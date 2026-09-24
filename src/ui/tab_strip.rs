@@ -1,7 +1,7 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, Context, FontWeight, MouseButton,
-    Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint, linear_color_stop,
-    linear_gradient, prelude::*, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, Context, Div, FontWeight,
+    MouseButton, Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint,
+    linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::Input;
@@ -17,8 +17,7 @@ use crate::core::actions::{
     SelectWorkspace2, SelectWorkspace3, SelectWorkspace4, SelectWorkspace5, SelectWorkspace6,
     SelectWorkspace7, SelectWorkspace8, SelectWorkspace9, SplitDown, SplitRight, TogglePalette,
 };
-use crate::core::config::{Config, RightPanelTab, SidebarGrouping};
-use crate::core::group_key::GroupKey;
+use crate::core::config::RightPanelTab;
 use crate::core::shells::DetectedShell;
 use crate::daemon::protocol::ShellSpec;
 use crate::ui::app::{SpawnWhere, TILE_GLYPH, TILE_SIZE, Tab, Tty7App, tile_trailing_inset};
@@ -32,6 +31,19 @@ use crate::ui::reorder::{self, Reorder, Surface};
 pub(crate) const TRANSITION_MS: u64 = 140;
 pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
 const CHIP_GAP: f32 = 6.;
+
+pub(crate) struct CloseSlide {
+    pub(crate) generation: u64,
+    pub(crate) extent: f32,
+    pub(crate) at: usize,
+    pub(crate) group: Option<std::path::PathBuf>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PanelMotion {
+    pub(crate) closing: bool,
+    pub(crate) generation: u64,
+}
 
 pub(crate) const GRAB_HANDLE_W: f32 = 80.;
 
@@ -229,6 +241,17 @@ fn tooltip_of(
         return None;
     }
     Some(SharedString::from(full.into_owned()))
+}
+
+pub(crate) fn last_segment_title(raw: &str) -> String {
+    let after_host = strip_host_prefix(raw.trim()).trim();
+    after_host
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+        .next_back()
+        .unwrap_or(after_host)
+        .trim()
+        .to_string()
 }
 
 /// Width of `text` shaped in `font` at `size`, in pixels.
@@ -512,6 +535,13 @@ impl Render for DragTab {
     }
 }
 
+pub(crate) fn chord_hint(what: &str, action: &str, cx: &gpui::App) -> SharedString {
+    match crate::ui::home::key_hint(action, cx) {
+        Some(keys) => SharedString::from(format!("{what}  {keys}")),
+        None => SharedString::from(what.to_string()),
+    }
+}
+
 /// What a chrome tile says on hover: what it does, then the chord that does it.
 /// The tile's own name is no use as a tooltip — the workspace head already
 /// wears it as its label.
@@ -574,6 +604,15 @@ pub(crate) const MIN_TARGET: f32 = 24.;
 
 pub(crate) fn hit_target(button: Button) -> Button {
     button.w(px(MIN_TARGET)).h(px(MIN_TARGET))
+}
+
+pub(crate) fn trailing_slot() -> Div {
+    div()
+        .flex_shrink_0()
+        .size(px(8.))
+        .flex()
+        .justify_center()
+        .items_center()
 }
 
 /// The narrowest a chip gets: its `min_w`, which flex-shrink cannot go under.
@@ -935,7 +974,7 @@ pub(crate) fn agent_status_label(
         AgentStatus::Idle => None,
         AgentStatus::Working => Some(t(L10nKey::AgentStatusWorking)),
         AgentStatus::Waiting => Some(t(L10nKey::AgentStatusWaiting)),
-        AgentStatus::Done => Some(t(L10nKey::AgentStatusDone)),
+        AgentStatus::Done | AgentStatus::Error => Some(t(L10nKey::AgentStatusDone)),
     }
 }
 
@@ -1002,17 +1041,15 @@ pub(crate) fn select_workspace_action(index: usize) -> Option<Box<dyn gpui::Acti
 }
 
 impl Tty7App {
-    pub(crate) const AVATAR_PX: f32 = 20.0;
-
     pub(crate) fn workspace_head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         if let Some(rename) = self.workspace_rename.as_ref() {
             return h_flex()
                 .id("workspace-rename")
                 .flex_shrink_0()
                 .items_center()
-                .h(px(28.))
+                .h(px(30.))
                 .w_full()
-                .px(px(9.))
+                .px(px(7.))
                 .rounded_md()
                 .bg(cx.theme().sidebar_accent)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1021,13 +1058,31 @@ impl Tty7App {
         }
 
         crate::terminal::pane_liveness::sweep(cx);
-        let current = crate::ui::machine_mirror::display_name_for(cx, self.workspace)
-            .unwrap_or_else(|| "tty7".to_string());
+        let entry = crate::core::session::WorkspaceStore::all(cx).get(self.workspace);
+        let current = match entry {
+            Some(entry) => crate::ui::machine_mirror::display_name(cx, entry)
+                .unwrap_or_else(|| "tty7".to_string()),
+            None => "tty7".to_string(),
+        };
         let monogram: String = current
             .chars()
             .next()
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_else(|| "~".to_string());
+        // The head's second line: the workspace's own subject path, spelled
+        // the way the switcher spells it — abbreviated against the home of the
+        // machine it lives on, not this one (#580).
+        let subject: Option<String> = entry.and_then(|entry| {
+            let home = crate::ui::path_display::home_for_host(cx, entry.host_id());
+            crate::ui::machine_mirror::subject_path(cx, entry)
+                .map(|p| crate::ui::home::display_path(std::path::Path::new(&p), home.as_deref()))
+        });
+
+        let border = cx.theme().border;
+        let muted = cx.theme().muted_foreground;
+        let accent = gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0);
+        let raised = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().popover.base);
+        let mono = self.font_family.clone();
 
         div()
             .occlude()
@@ -1038,77 +1093,116 @@ impl Tty7App {
                 }
             })
             .child(
-                Button::new("rail-workspace-head")
-                    .custom(chrome_tile_variant(cx))
+                div()
+                    .id("rail-workspace-head")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .w_full()
+                    .min_h(px(38.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .hover(|s| s.border_color(border).bg(raised))
+                    .cursor_pointer()
                     .child(
-                        h_flex()
-                            .id("rail-workspace-head-ink")
-                            .w_full()
-                            .h_full()
+                        // The workspace mark: a bordered 24px tile carrying the
+                        // monogram in the accent colour — the same shape
+                        // language as a tab's icon box, so the head and the rows
+                        // below it read as one surface.
+                        div()
+                            .flex()
+                            .flex_shrink_0()
                             .items_center()
-                            .gap(px(6.))
-                            // The tile's own hover is a fill the palette keeps
-                            // a hair off the surface, which on the rail is
-                            // barely a change at all — and the name and the
-                            // chevron pinned their own ink, so the pointer
-                            // landing on the one control at the top of the
-                            // column said nothing. Answer the way a group
-                            // header does: the ink steps up to full strength.
-                            .text_color(cx.theme().muted_foreground)
-                            .hover(|s| s.text_color(cx.theme().foreground))
+                            .justify_center()
+                            .size(px(24.))
+                            .border_1()
+                            .border_color(border)
+                            .rounded(px(5.))
+                            .text_color(accent)
+                            .text_size(px(9.))
+                            .font_weight(FontWeight::BOLD)
+                            .font_family(mono.clone())
+                            .child(monogram),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(Self::AVATAR_PX))
-                                    .rounded_full()
-                                    .bg(cx.theme().secondary)
-                                    .text_size(px(10.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(monogram),
-                            )
-                            .child(
-                                // Chrome, not a row: the tile inherits the
-                                // rail's title ink, which now belongs to the
-                                // tabs. The workspace name reads at the group
-                                // headers' weight so the one dark line in
-                                // the column stays the tab in front.
-                                div()
-                                    .flex_shrink(1.)
-                                    .min_w_0()
+                                    .w_full()
                                     .truncate()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().foreground)
                                     .child(SharedString::from(current.clone())),
                             )
-                            .child(
-                                // Not a chevron-down: this opens a centred
-                                // panel, not a menu hanging off the button.
-                                Icon::empty()
-                                    .path("icons/chevrons-up-down.svg")
-                                    .size(px(11.))
-                                    .flex_shrink_0(),
-                            ),
+                            .when_some(subject, |col, subject| {
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .mt(px(1.))
+                                        .text_size(px(10.))
+                                        .text_color(muted)
+                                        .font_family(mono)
+                                        .child(subject),
+                                )
+                            }),
                     )
-                    .xsmall()
-                    .w_full()
-                    .h(px(28.))
-                    .rounded_md()
-                    .tooltip_element(chord_tooltip(
-                        t(L10nKey::HomeSwitchWorkspace),
-                        "ToggleSwitcher",
-                        cx,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_switcher(window, cx);
+                    // The expander centers in the trailing slot — the same
+                    // centre line the tab rows' status dots and attention
+                    // chips sit on. A 13px glyph hugging the end edge put its
+                    // centre 2.5px past the dots'; the slot pins the centre,
+                    // not the edge.
+                    .child(
+                        trailing_slot().child(
+                            Icon::empty()
+                                .path("icons/chevrons-up-down.svg")
+                                .size(px(13.))
+                                .text_color(muted.opacity(0.7)),
+                        ),
+                    )
+                    // Where this trigger last painted: the dropdown hangs
+                    // from its bottom-left corner, and this is how it knows
+                    // where that is without hardcoding the rows above it.
+                    .child(
+                        canvas(
+                            {
+                                let cell = self.ws_head_bounds.clone();
+                                move |bounds, _, _| cell.set(Some(bounds))
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .when(!self.ws_menu_open, |head| {
+                        let hint =
+                            chord_hint(t(L10nKey::HomeSwitchWorkspace), "ToggleSwitcher", cx);
+                        head.tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
+                        })
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ws_menu_open = !this.ws_menu_open;
+                        if this.ws_menu_open {
+                            this.ws_menu_gen = this.menu_enter_gen();
+                        }
+                        cx.notify();
                     })),
             )
             .into_any_element()
     }
 
+    /// The appearance tile: the sun, the moon, or both glyphs together for
+    /// whichever of the three modes is live, and the menu that moves between
+    /// them. Lives here rather than in the sidebar rail because a theme is
+    /// app-global and this corner is the app-global cluster — and because the
+    /// rail disappears behind the tab-strip layout while this chrome never
+    /// does.
     pub(crate) fn app_menu_tile(
         &self,
         window: &Window,
@@ -1632,8 +1726,13 @@ impl Tty7App {
 
         let tab = this.tabs.get(index);
         if tab.is_some_and(|t| t.agent(cx).is_some()) {
-            let done = tab.and_then(|t| t.agent_status(cx))
-                == Some(crate::core::cli_agent::AgentStatus::Done);
+            let done = matches!(
+                tab.and_then(|t| t.agent_status(cx)),
+                Some(
+                    crate::core::cli_agent::AgentStatus::Done
+                        | crate::core::cli_agent::AgentStatus::Error
+                )
+            );
             menu = menu.item(
                 PopupMenuItem::new(t(L10nKey::TabContextMarkUnread))
                     .action(Box::new(MarkTabUnread))
@@ -1645,61 +1744,6 @@ impl Tty7App {
                         }
                     }),
             );
-        }
-
-        // Where this tab sits, and where it could be put instead.
-        //
-        // Laid out flat rather than behind a "Move to Group ▸" submenu: there
-        // are never many custom groups — they are maintained by hand — so a
-        // submenu would cost a second click to show two or three items, and
-        // `PopupMenu::submenu` wants a `&mut Context` this function does not
-        // have. The label above them says what the block is.
-        //
-        // Hidden entirely when grouping is off. The sidebar draws no headers
-        // then, so "move to group" would name something the user cannot see.
-        if cx.global::<Config>().sidebar_grouping != SidebarGrouping::None {
-            let stated = this
-                .tabs
-                .get(index)
-                .and_then(|t| t.sidebar_group.borrow().clone());
-            let here = match &stated {
-                Some(GroupKey::Custom(name)) => Some(name.clone()),
-                _ => None,
-            };
-            menu = menu
-                .separator()
-                .item(PopupMenuItem::label(t(L10nKey::SidebarMoveToGroup)));
-            for name in this.custom_group_names() {
-                menu = menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .checked(here.as_deref() == Some(name.as_str()))
-                        .on_click({
-                            let app = app.clone();
-                            let name = name.clone();
-                            move |_, _window, cx| {
-                                let key = GroupKey::custom(&name);
-                                let _ =
-                                    app.update(cx, |this, cx| this.set_tab_group(index, key, cx));
-                            }
-                        }),
-                );
-            }
-            menu = menu.item(PopupMenuItem::new(t(L10nKey::SidebarNewGroup)).on_click({
-                let app = app.clone();
-                move |_, window, cx| {
-                    let _ = app.update(cx, |this, cx| this.new_tab_group(index, window, cx));
-                }
-            }));
-            // Only worth offering once there is something to undo. A tab that
-            // never left its derived group is already grouped automatically.
-            if here.is_some() {
-                menu = menu.item(PopupMenuItem::new(t(L10nKey::SidebarAutoGroup)).on_click({
-                    let app = app.clone();
-                    move |_, _window, cx| {
-                        let _ = app.update(cx, |this, cx| this.set_tab_group(index, None, cx));
-                    }
-                }));
-            }
         }
 
         let in_repo = this.tab_is_in_repo(index, window, cx);
@@ -2523,6 +2567,11 @@ mod tests {
         // Idle draws no dot, so it has nothing to name.
         assert_eq!(agent_status_label(None), None);
         assert_eq!(agent_status_label(Some(AgentStatus::Idle)), None);
+        assert_eq!(
+            agent_status_label(Some(AgentStatus::Error)),
+            agent_status_label(Some(AgentStatus::Done)),
+            "the top tab keeps its prior finished-turn wording"
+        );
         // Every state that does draw a dot can be read out loud.
         for status in [
             AgentStatus::Working,

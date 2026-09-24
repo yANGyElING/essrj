@@ -77,6 +77,7 @@ pub struct Semantics {
     pub success: Semantic,
     pub info: Semantic,
     pub link: Semantic,
+    pub working: Semantic,
 }
 
 /// UI interaction roles. Terminal ANSI colours are deliberately independent.
@@ -139,6 +140,10 @@ pub fn scrim_fill(cx: &App) -> Hsla {
 pub struct ActiveAccent(pub u32);
 
 impl Global for ActiveAccent {}
+
+pub struct ActiveWorking(pub u32);
+
+impl Global for ActiveWorking {}
 
 /// How many lanes of the commit graph get a colour of their own.
 ///
@@ -339,6 +344,7 @@ impl Theme {
             warning: build(amber),
             info: build(self.accent),
             link: build(self.accent),
+            working: build(self.ansi_seed(4)),
         }
     }
 

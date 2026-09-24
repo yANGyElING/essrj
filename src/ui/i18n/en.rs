@@ -20,7 +20,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSaveChanges => "Save changes",
         L10nKey::SettingsThemeDraft => "Theme changes are previewed until you save.",
 
-        L10nKey::SearchTabs => "Search tabs…",
         L10nKey::SearchFiles => "Search files…",
         L10nKey::SearchThemes => "Search themes…",
         L10nKey::SearchSettings => "Search settings…",
@@ -86,6 +85,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::CloseTabBusyTitle => "Close this tab?",
         L10nKey::CloseBusyCommandBody => "{what} is still running. Closing ends it.",
         L10nKey::CloseBusyAgentBody => "{agent} is still working. Closing ends its turn.",
+        L10nKey::ClosePiSessionBody => "The Pi session is still open. Closing ends it.",
         L10nKey::Keep => "Keep",
         L10nKey::SettingsNavAppearance => "Appearance",
         L10nKey::SettingsNavTerminal => "Terminal",
@@ -1888,12 +1888,31 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::TabUnnamedShell => "Shell {n}",
         L10nKey::ShellDefault => "default",
         L10nKey::SidebarScratchGroup => "Scratch",
+        L10nKey::SidebarRecentGroup => "Recent",
+        L10nKey::SidebarNoRecentSessions => "No recent sessions.",
+        L10nKey::SidebarManageWorkspaces => "Manage workspaces",
+        L10nKey::SidebarManageModels => "Manage models",
+        L10nKey::SidebarAddProvider => "Add a provider",
+        L10nKey::SidebarThinkingStrength => "Thinking strength",
+        L10nKey::SidebarProviderNew => "Add custom provider",
+        L10nKey::SidebarProviderUrl => "Base URL",
+        L10nKey::SidebarProviderKey => "API key",
+        L10nKey::SidebarProviderModels => "Models (one per line)",
+        L10nKey::SidebarProviderInvalidUrl => "Enter an absolute HTTP(S) URL",
         L10nKey::SidebarMoveToGroup => "Move to Group",
         L10nKey::SidebarNewGroup => "New Group…",
         L10nKey::SidebarAutoGroup => "Group Automatically",
         L10nKey::SidebarNewGroupName => "New Group",
         L10nKey::SidebarRenameGroup => "Rename Group",
         L10nKey::TabContextCloseTab => "Close Tab",
+        L10nKey::TabContextCloseGroup => "Close Group",
+        L10nKey::RepoMenuRename => "Rename Repo",
+        L10nKey::RepoMenuNewTab => "New Tab",
+        L10nKey::RepoMenuOpenInExplorer => "Open in Explorer",
+        L10nKey::RepoMenuOpenInTerminal => "Open in Windows Terminal",
+        L10nKey::RepoMenuClose => "Close Repo",
+        L10nKey::RepoCloseHint => "Closes {n} tabs",
+        L10nKey::RepoOpenTerminalFailed => "Windows Terminal failed to open: {error}",
         L10nKey::TabContextCloseTabsBelow => "Close Tabs Below",
         L10nKey::AppAgentHooksOpFailed => "Failed: {error}",
         L10nKey::AppMenuEnterFullscreen => "Enter Full Screen",
@@ -2056,11 +2075,11 @@ mod tests {
 
     #[test]
     fn english_is_the_complete_table() {
-        assert_eq!(translate_en(L10nKey::SearchTabs), "Search tabs…");
+        assert_eq!(translate_en(L10nKey::SearchFiles), "Search files…");
         assert_eq!(
             translate_variant_en(L10nKey::SettingsAliasesLinked, "one"),
             Some("1 alias linked.")
         );
-        assert_eq!(translate_variant_en(L10nKey::SearchTabs, "one"), None);
+        assert_eq!(translate_variant_en(L10nKey::SearchFiles, "one"), None);
     }
 }

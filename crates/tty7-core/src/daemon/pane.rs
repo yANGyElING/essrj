@@ -1538,6 +1538,8 @@ impl DaemonPane {
         #[cfg(windows)]
         crate::daemon::winproc::allow_ctrl_c_in_children();
 
+        crate::core::agent_hooks::prewrite_pane_selection(id);
+
         let pair = native_pty_system().openpty(pty_size)?;
         let spawn = build_spawn_config(id, cwd, shell, workspace.as_deref())?;
 
@@ -5404,6 +5406,9 @@ mod tests {
             rich: true,
             cwd: None,
             activity: 0,
+            model: None,
+            provider: None,
+            thinking_level: None,
             turns: 0,
         });
         apply_signals(&mut st, sniffer.feed(b"\x1b]9;noise\x07"));

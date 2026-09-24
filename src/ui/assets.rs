@@ -25,6 +25,9 @@ impl AssetSource for Assets {
 fn agent_icon(path: &str) -> Option<&'static [u8]> {
     let bytes: &'static [u8] = match path {
         "icons/terminal.svg" => include_bytes!("../../assets/icons/terminal.svg"),
+        "icons/clock.svg" => include_bytes!("../../assets/icons/clock.svg"),
+        "icons/pencil.svg" => include_bytes!("../../assets/icons/pencil.svg"),
+        "icons/settings.svg" => include_bytes!("../../assets/icons/settings.svg"),
         "icons/git-branch.svg" => include_bytes!("../../assets/icons/git-branch.svg"),
         // Deliberately not `refresh.svg`: the panel header already carries a
         // refresh tile, and the same glyph meaning two different things one row
@@ -48,6 +51,9 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/machine-remote.svg" => include_bytes!("../../assets/icons/machine-remote.svg"),
         "icons/refresh.svg" => include_bytes!("../../assets/icons/refresh.svg"),
         "icons/agents/claude.svg" => include_bytes!("../../assets/icons/agents/claude.svg"),
+        "icons/agents/openai.svg" => include_bytes!("../../assets/icons/agents/openai.svg"),
+        "icons/agents/deepseek.svg" => include_bytes!("../../assets/icons/agents/deepseek.svg"),
+        "icons/agents/zhipu.svg" => include_bytes!("../../assets/icons/agents/zhipu.svg"),
         "icons/agents/codex.svg" => include_bytes!("../../assets/icons/agents/codex.svg"),
         "icons/agents/traecli.svg" => include_bytes!("../../assets/icons/agents/traecli.svg"),
         "icons/agents/gemini.svg" => include_bytes!("../../assets/icons/agents/gemini.svg"),
@@ -103,6 +109,17 @@ mod tests {
                 "{} points at {path}, which nothing serves",
                 agent.display_name()
             );
+        }
+    }
+
+    #[test]
+    fn every_sidebar_icon_resolves() {
+        for path in ["icons/clock.svg", "icons/pencil.svg", "icons/settings.svg"] {
+            assert!(Assets.load(path).unwrap().is_some(), "missing {path}");
+        }
+        for (key, _) in tty7_core::core::agent_provider::PROVIDER_ICONS {
+            let path = format!("icons/agents/{key}.svg");
+            assert!(Assets.load(&path).unwrap().is_some(), "missing {path}");
         }
     }
 

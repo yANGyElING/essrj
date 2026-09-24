@@ -140,6 +140,11 @@ pub struct AgentSessionChanged;
 
 impl gpui::EventEmitter<AgentSessionChanged> for TerminalView {}
 
+/// Emitted on a real cwd change, rather than on every terminal wakeup.
+pub struct EffectiveCwdChanged;
+
+impl gpui::EventEmitter<EffectiveCwdChanged> for TerminalView {}
+
 /// A file link the user clicked, on its way to whoever can show it. The
 /// terminal resolves the path — it is the only thing that knows the pane's
 /// directory and host — and the app opens it, because the editor and the file
@@ -438,9 +443,11 @@ pub struct TerminalView {
     running_agent: Option<crate::core::cli_agent::CLIAgent>,
     last_agent_status: Option<crate::core::cli_agent::AgentStatus>,
     last_agent_session: (Option<String>, Option<Vec<String>>),
+    last_agent_live_state: (Option<String>, Option<String>, Option<String>),
     agent_turn_started: Option<std::time::Instant>,
     agent_was_rich: bool,
     agent_result_unread: bool,
+    agent_manual_unread: bool,
     keep_unread_on_focus: bool,
     /// Whether this view has seen its pane's agent status move at all. The
     /// first move is where a rebuilt view consults [`AgentReadMarks`].
@@ -1509,6 +1516,7 @@ impl TerminalView {
                     view.keep_unread_on_focus = false;
                 } else {
                     view.agent_result_unread = false;
+                    view.agent_manual_unread = false;
                     view.note_agent_result_unread(cx);
                 }
                 view.report_focus_change(true);
@@ -1668,9 +1676,11 @@ impl TerminalView {
             running_agent: None,
             last_agent_status: None,
             last_agent_session: (None, None),
+            last_agent_live_state: (None, None, None),
             agent_turn_started: None,
             agent_was_rich: false,
             agent_result_unread: false,
+            agent_manual_unread: false,
             keep_unread_on_focus: false,
             agent_status_seen: false,
             git_status_cwd: None,
@@ -1949,13 +1959,23 @@ impl TerminalView {
     }
 
     pub fn agent_result_unread(&self) -> bool {
-        self.agent_result_unread
+        self.agent_result_unread || self.agent_manual_unread
     }
 
     pub fn mark_agent_result_unread(&mut self, refocus_incoming: bool, cx: &mut App) {
-        self.agent_result_unread = true;
+        self.agent_manual_unread = true;
         self.keep_unread_on_focus = refocus_incoming;
         self.note_agent_result_unread(cx);
+    }
+
+    pub fn mark_agent_attention_read(&mut self, cx: &mut App) {
+        self.agent_result_unread = false;
+        self.note_agent_result_unread(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_agent_auto_unread_for_test(&mut self) {
+        self.agent_result_unread = true;
     }
 
     /// Leave what the reader has seen of this pane's agent where the pane's
@@ -1970,7 +1990,7 @@ impl TerminalView {
                 session: self.last_agent_session.clone(),
                 status: self.last_agent_status,
                 turns,
-                unread: self.agent_result_unread,
+                unread: self.agent_result_unread(),
             },
         );
     }
@@ -1982,7 +2002,7 @@ impl TerminalView {
         }
         let key = (self.host_id, self.pane_id);
         if let Some(mark) = cx.global_mut::<AgentReadMarks>().0.get_mut(&key) {
-            mark.unread = self.agent_result_unread;
+            mark.unread = self.agent_result_unread();
         }
     }
 
@@ -3984,6 +4004,9 @@ impl TerminalView {
 
         let changed = self.git_status_cwd != cwd;
         self.git_status_cwd = cwd.clone();
+        if changed {
+            cx.emit(EffectiveCwdChanged);
+        }
         let Some(cwd) = cwd else {
             if changed {
                 cx.notify();
@@ -4086,6 +4109,19 @@ impl TerminalView {
             cx.emit(AgentSessionChanged);
         }
 
+        let live_state = (
+            session.as_ref().and_then(|state| state.model.clone()),
+            session.as_ref().and_then(|state| state.provider.clone()),
+            session
+                .as_ref()
+                .and_then(|state| state.thinking_level.clone()),
+        );
+        if live_state != self.last_agent_live_state {
+            self.last_agent_live_state = live_state;
+            cx.emit(AgentSessionChanged);
+            cx.notify();
+        }
+
         let status = session.as_ref().map(|s| s.status);
         let turns = session.as_ref().map_or(0, |s| s.turns);
         if adopted_baseline {
@@ -4124,22 +4160,22 @@ impl TerminalView {
             return false;
         }
 
-        let turn_finished = status == Some(AgentStatus::Done) && prev != Some(AgentStatus::Done);
+        let ended = |state: Option<AgentStatus>| {
+            matches!(state, Some(AgentStatus::Done | AgentStatus::Error))
+        };
+        let turn_finished = ended(status) && !ended(prev);
 
         match status {
-            Some(AgentStatus::Done) if prev != Some(AgentStatus::Done) => {
-                // Whether the reader saw the result is a question about the
-                // window's live focus, not about the last focus callback this
-                // pane happened to receive. A pane focused while it was being
-                // built, before its leaf was attached, never gets the blur that
-                // would clear `self.focused` — trusting the cached flag there
-                // drops the badge on the one pane the reader is not looking at.
+            Some(AgentStatus::Waiting) => {
                 self.agent_result_unread = !self.focus_handle.is_focused(window);
-                self.keep_unread_on_focus = false;
             }
-            Some(AgentStatus::Done) => {}
+            Some(AgentStatus::Done | AgentStatus::Error) if turn_finished => {
+                self.agent_result_unread = !self.focus_handle.is_focused(window);
+            }
+            Some(AgentStatus::Done | AgentStatus::Error) => {}
             _ => {
                 self.agent_result_unread = false;
+                self.agent_manual_unread = false;
                 self.keep_unread_on_focus = false;
             }
         }
@@ -4162,7 +4198,7 @@ impl TerminalView {
                     .unwrap_or_else(|| t(L10nKey::NotifyAgentWaiting).to_string());
                 self.notify_pane(Some(agent_name), &body, cx);
             }
-            Some(AgentStatus::Done)
+            Some(AgentStatus::Done | AgentStatus::Error)
                 if rich
                     && notify_allowed
                     && matches!(
@@ -10370,6 +10406,9 @@ mod gpui_tests {
                 rich: true,
                 cwd: None,
                 activity: 0,
+                model: None,
+                provider: None,
+                thinking_level: None,
                 turns: 0,
             }))
             .encode(daemon)
@@ -10426,6 +10465,9 @@ mod gpui_tests {
             rich: true,
             cwd: None,
             activity: 0,
+            model: None,
+            provider: None,
+            thinking_level: None,
             turns: 0,
         }))
         .encode(&mut daemon)
@@ -10465,6 +10507,31 @@ mod gpui_tests {
         );
     }
 
+    #[gpui::test]
+    fn effective_cwd_event_only_emits_on_a_change(cx: &mut TestAppContext) {
+        let (window, _daemon) = harness(cx);
+        let view = window.update(cx, |_, _, cx| cx.entity()).unwrap();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let count = count.clone();
+            cx.update(|cx| {
+                cx.subscribe(&view, move |_, _: &EffectiveCwdChanged, _| {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })
+                .detach();
+            });
+        }
+        window
+            .update(cx, |view, _window, cx| {
+                view.set_git_status_cwd_for_test(Some(std::env::temp_dir()));
+                view.refresh_git_status(None, GitRefresh::Edge, cx);
+                view.refresh_git_status(None, GitRefresh::Edge, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     /// Report a session in `status` on `daemon` and wait for `pane` to see it.
     fn report_agent_status(
         status: crate::core::cli_agent::AgentStatus,
@@ -10493,6 +10560,9 @@ mod gpui_tests {
             rich: true,
             cwd: None,
             activity: 0,
+            model: None,
+            provider: None,
+            thinking_level: None,
             turns,
         };
         DaemonMsg::AgentStatus(Some(state.clone()))
@@ -10950,6 +11020,9 @@ mod gpui_tests {
             rich: true,
             cwd: Some(working_in.clone()),
             activity: 0,
+            model: None,
+            provider: None,
+            thinking_level: None,
             turns: 0,
         }))
         .encode(&mut daemon)

@@ -56,6 +56,28 @@ pub(crate) fn with_inset_vertical_scrollbar<H: ScrollbarHandle + Clone>(
         .into_any_element()
 }
 
+pub(crate) fn fit_vertical_scroll(
+    id: impl Into<ElementId>,
+    scroll_area: impl IntoElement,
+    handle: &ScrollHandle,
+) -> AnyElement {
+    v_flex()
+        .relative()
+        .min_h_0()
+        .w_full()
+        .child(scroll_area)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .child(Scrollbar::vertical(handle).id(id)),
+        )
+        .into_any_element()
+}
+
 /// The same bar, for a scroll area that already carries its own height —
 /// a `max_h` box, say.
 ///

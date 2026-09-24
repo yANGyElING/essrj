@@ -1199,7 +1199,8 @@ fn wait(args: WaitArgs, ctx: &Context, backend: &mut dyn Backend) -> Result<Outc
                 AgentStatus::Idle => WaitState::Idle,
                 AgentStatus::Working => WaitState::Working,
                 AgentStatus::Waiting => WaitState::Waiting,
-                AgentStatus::Done => WaitState::Done,
+                // `done` means the turn ended, not that it succeeded.
+                AgentStatus::Done | AgentStatus::Error => WaitState::Done,
             },
             // No agent state for the pane: a live one is agentless — a plain
             // shell, or an agent whose hooks never got installed — and a dead

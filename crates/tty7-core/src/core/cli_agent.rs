@@ -564,6 +564,13 @@ impl CLIAgent {
         }
     }
 
+    pub fn brand_key(self) -> Option<&'static str> {
+        self.icon_path()
+            .strip_prefix("icons/agents/")
+            .and_then(|rest| rest.strip_suffix(".svg"))
+            .filter(|key| *key != "bot")
+    }
+
     pub fn icon_path(self) -> &'static str {
         match self {
             CLIAgent::Claude => "icons/agents/claude.svg",
@@ -729,6 +736,7 @@ pub enum AgentStatus {
     Working,
     Waiting,
     Done,
+    Error,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -747,6 +755,12 @@ pub struct AgentSessionState {
     pub cwd: Option<std::path::PathBuf>,
     #[serde(default)]
     pub activity: u64,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub thinking_level: Option<String>,
     /// How many turns this session has finished: bumped each time it settles
     /// into `Done`. The status alone cannot tell a client that attaches to a
     /// `Done` pane whether that is the turn it already showed the reader or a
@@ -761,7 +775,9 @@ impl AgentStatus {
             AgentStatus::Idle => None,
             AgentStatus::Working => Some(0x3B82F6),
             AgentStatus::Waiting => Some(0xF59E0B),
-            AgentStatus::Done => Some(0x22C55E),
+            // Existing chrome treats a failed turn as finished; the sidebar
+            // paints Error separately with its theme's danger colour.
+            AgentStatus::Done | AgentStatus::Error => Some(0x22C55E),
         }
     }
 }
@@ -778,6 +794,21 @@ impl AgentSessionState {
         }
         if let Some(cwd) = &ev.cwd {
             self.cwd = Some(cwd.clone());
+        }
+        if matches!(ev.kind, AgentEventKind::SessionStart) {
+            self.model = ev.model.clone();
+            self.provider = ev.provider.clone();
+            self.thinking_level = ev.thinking_level.clone();
+        } else {
+            if let Some(model) = &ev.model {
+                self.model = Some(model.clone());
+            }
+            if let Some(provider) = &ev.provider {
+                self.provider = Some(provider.clone());
+            }
+            if let Some(level) = &ev.thinking_level {
+                self.thinking_level = Some(level.clone());
+            }
         }
         match ev.kind {
             AgentEventKind::SessionStart => {
@@ -806,16 +837,27 @@ impl AgentSessionState {
                 }
             }
             AgentEventKind::Stop => {
-                if self.status != AgentStatus::Done {
+                if !matches!(self.status, AgentStatus::Done | AgentStatus::Error) {
                     self.turns = self.turns.wrapping_add(1);
                 }
                 self.status = AgentStatus::Done;
                 self.message = ev.message.clone();
             }
+            AgentEventKind::StopFailure => {
+                if !matches!(self.status, AgentStatus::Done | AgentStatus::Error) {
+                    self.turns = self.turns.wrapping_add(1);
+                }
+                self.status = AgentStatus::Error;
+                self.message = ev.message.clone();
+            }
+            AgentEventKind::StateChanged => {}
             AgentEventKind::SessionEnd => {
                 self.status = AgentStatus::Idle;
                 self.message = None;
                 self.cwd = None;
+                self.model = None;
+                self.provider = None;
+                self.thinking_level = None;
             }
         }
     }
@@ -831,6 +873,8 @@ pub enum AgentEventKind {
     ToolComplete,
     Notification,
     Stop,
+    StopFailure,
+    StateChanged,
     SessionEnd,
 }
 
@@ -848,6 +892,9 @@ pub struct AgentEvent {
     /// Separate from `message`, which carries what the *agent* said and is
     /// deliberately cleared when a turn starts.
     pub prompt: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub thinking_level: Option<String>,
 }
 
 pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
@@ -871,6 +918,12 @@ pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
         cwd: Option<String>,
         #[serde(default)]
         prompt: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        thinking_level: Option<String>,
     }
 
     let w: Wire = serde_json::from_slice(json).ok()?;
@@ -883,6 +936,9 @@ pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
         message: nonempty(w.message),
         cwd: nonempty(w.cwd).map(std::path::PathBuf::from),
         prompt: nonempty(w.prompt),
+        model: nonempty(w.model),
+        provider: nonempty(w.provider),
+        thinking_level: nonempty(w.thinking_level),
     })
 }
 
@@ -1252,6 +1308,43 @@ mod tests {
     }
 
     #[test]
+    fn model_effort_and_failed_turns_follow_pi_confirmations() {
+        let mut state = AgentSessionState::default();
+        let event = |wire: &[u8]| parse_agent_event(wire).expect("valid Pi status frame");
+        state.apply_event(&event(
+            br#"777;notify;tty7://cli-agent;{"agent":"pi","event":"session-start","model":"first","provider":"tty7-openai","thinking_level":"low"}"#,
+        ));
+        assert_eq!(state.status, AgentStatus::Idle);
+        assert_eq!(state.model.as_deref(), Some("first"));
+        assert_eq!(state.provider.as_deref(), Some("tty7-openai"));
+        assert_eq!(state.thinking_level.as_deref(), Some("low"));
+
+        state.apply_event(&event(
+            br#"777;notify;tty7://cli-agent;{"agent":"pi","event":"state-changed","model":"second","thinking_level":"high"}"#,
+        ));
+        assert_eq!(state.status, AgentStatus::Idle);
+        assert_eq!(state.model.as_deref(), Some("second"));
+        assert_eq!(state.provider.as_deref(), Some("tty7-openai"));
+        assert_eq!(state.thinking_level.as_deref(), Some("high"));
+
+        state.apply_event(&event(
+            br#"777;notify;tty7://cli-agent;{"agent":"pi","event":"prompt-submit"}"#,
+        ));
+        state.apply_event(&event(br#"777;notify;tty7://cli-agent;{"agent":"pi","event":"stop-failure","message":"failed"}"#));
+        assert_eq!(state.status, AgentStatus::Error);
+        assert_eq!(state.turns, 1);
+        assert_eq!(state.message.as_deref(), Some("failed"));
+        state.apply_event(&event(
+            br#"777;notify;tty7://cli-agent;{"agent":"pi","event":"session-end"}"#,
+        ));
+        assert_eq!(state.status, AgentStatus::Idle);
+        assert_eq!(
+            (state.model, state.provider, state.thinking_level),
+            (None, None, None)
+        );
+    }
+
+    #[test]
     fn session_state_machine_follows_the_turn() {
         let mut s = AgentSessionState::default();
         assert_eq!(s.status, AgentStatus::Idle);
@@ -1263,6 +1356,9 @@ mod tests {
             message: msg.map(String::from),
             cwd: None,
             prompt: None,
+            model: None,
+            provider: None,
+            thinking_level: None,
         };
 
         s.apply_event(&ev(AgentEventKind::SessionStart, None, Some("sid-1")));
@@ -1319,6 +1415,9 @@ mod tests {
             message: None,
             cwd: None,
             prompt: None,
+            model: None,
+            provider: None,
+            thinking_level: None,
         };
 
         let mut s = AgentSessionState::default();
@@ -1353,6 +1452,9 @@ mod tests {
             message: None,
             cwd: None,
             prompt: None,
+            model: None,
+            provider: None,
+            thinking_level: None,
         };
 
         let mut s = AgentSessionState::default();
@@ -1385,6 +1487,9 @@ mod tests {
             message: None,
             cwd: cwd.map(PathBuf::from),
             prompt: None,
+            model: None,
+            provider: None,
+            thinking_level: None,
         };
 
         let mut s = AgentSessionState::default();
@@ -2241,6 +2346,7 @@ mod tests {
     #[test]
     fn status_metadata_is_consistent() {
         assert_eq!(AgentStatus::Idle.dot_rgb(), None);
+        assert_eq!(AgentStatus::Error.dot_rgb(), AgentStatus::Done.dot_rgb());
         for st in [
             AgentStatus::Working,
             AgentStatus::Waiting,

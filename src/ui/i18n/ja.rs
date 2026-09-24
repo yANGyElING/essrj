@@ -19,7 +19,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSaveError => "変更を保存できませんでした：{error}",
         L10nKey::SettingsRetrySave => "保存を再試行",
 
-        L10nKey::SearchTabs => "タブを検索…",
         L10nKey::SearchFiles => "ファイルを検索…",
         L10nKey::SearchThemes => "テーマを検索…",
         L10nKey::SearchSettings => "設定を検索…",
@@ -88,6 +87,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::CloseBusyCommandBody => "{what} はまだ実行中です。閉じると終了します。",
         L10nKey::CloseBusyAgentBody => {
             "{agent} はまだ作業中です。閉じるとこのターンは中断されます。"
+        }
+        L10nKey::ClosePiSessionBody => {
+            "Pi セッションはまだ開いています。閉じるとセッションが終了します。"
         }
         L10nKey::Keep => "保持",
         L10nKey::SettingsNavAppearance => "外観",
@@ -1964,12 +1966,31 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabUnnamedShell => "シェル {n}",
         L10nKey::ShellDefault => "デフォルト",
         L10nKey::SidebarScratchGroup => "スクラッチ",
+        L10nKey::SidebarRecentGroup => "最近",
+        L10nKey::SidebarNoRecentSessions => "最近のセッションはありません。",
+        L10nKey::SidebarManageWorkspaces => "ワークスペースを管理",
+        L10nKey::SidebarManageModels => "モデルを管理",
+        L10nKey::SidebarAddProvider => "プロバイダーを追加",
+        L10nKey::SidebarThinkingStrength => "思考の強さ",
+        L10nKey::SidebarProviderNew => "カスタムプロバイダーを追加",
+        L10nKey::SidebarProviderUrl => "ベース URL",
+        L10nKey::SidebarProviderKey => "API キー",
+        L10nKey::SidebarProviderModels => "モデル（1 行に 1 件）",
+        L10nKey::SidebarProviderInvalidUrl => "完全な HTTP(S) URL を入力してください",
         L10nKey::SidebarMoveToGroup => "グループへ移動",
         L10nKey::SidebarNewGroup => "新規グループ…",
         L10nKey::SidebarAutoGroup => "自動グループ化に戻す",
         L10nKey::SidebarNewGroupName => "新規グループ",
         L10nKey::SidebarRenameGroup => "グループ名を変更",
         L10nKey::TabContextCloseTab => "タブを閉じる",
+        L10nKey::TabContextCloseGroup => "グループを閉じる",
+        L10nKey::RepoMenuRename => "リポジトリの名前を変更",
+        L10nKey::RepoMenuNewTab => "新しいタブ",
+        L10nKey::RepoMenuOpenInExplorer => "Explorer で開く",
+        L10nKey::RepoMenuOpenInTerminal => "Windows Terminal で開く",
+        L10nKey::RepoMenuClose => "リポジトリを閉じる",
+        L10nKey::RepoCloseHint => "{n} 個のタブを閉じます",
+        L10nKey::RepoOpenTerminalFailed => "Windows Terminal を開けませんでした：{error}",
         L10nKey::TabContextCloseTabsBelow => "下のタブを閉じる",
         L10nKey::AppAgentHooksOpFailed => "失敗: {error}",
         L10nKey::AppMenuEnterFullscreen => "全画面表示",
@@ -2125,7 +2146,7 @@ mod tests {
 
     #[test]
     fn japanese_covers_every_key() {
-        assert_eq!(translate_ja(L10nKey::SearchTabs), Some("タブを検索…"));
+        assert_eq!(translate_ja(L10nKey::SearchFiles), Some("ファイルを検索…"));
         assert!(translate_variant_ja(L10nKey::WindowDeleteShells, "other").is_some());
     }
 }

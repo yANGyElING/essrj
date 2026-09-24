@@ -1,4 +1,5 @@
 pub mod agent_hooks;
+pub mod agent_provider;
 pub mod cli_agent;
 pub mod clipboard;
 pub mod codename;
@@ -14,6 +15,7 @@ pub mod logfile;
 pub mod machine;
 pub mod osc;
 pub mod path_spelling;
+pub mod pi_models;
 pub mod proc;
 pub mod session;
 pub mod shells;

@@ -259,6 +259,9 @@ pub struct Config {
     pub editor_markdown_preview: bool,
     #[serde(default, deserialize_with = "de_lenient")]
     pub sidebar_grouping: SidebarGrouping,
+    /// Optional display-name overrides for repo groups, keyed by repo root.
+    #[serde(default)]
+    pub repo_labels: HashMap<String, String>,
     /// Which sidebar groups are folded shut, by group key: the repo root the
     /// group is named after, or the empty string for the scratch group, which
     /// has no root of its own and no real key can ever collide with.
@@ -393,6 +396,18 @@ pub struct Config {
     pub agent_commands: HashMap<String, String>,
     #[serde(default = "default_true")]
     pub restore_agent_sessions: bool,
+    /// The model selected from the sidebar footer.
+    #[serde(default)]
+    pub agent_model: Option<String>,
+    /// Provider owning the selected model.
+    #[serde(default)]
+    pub agent_provider: Option<uuid::Uuid>,
+    /// Pi reasoning effort selected from the sidebar footer.
+    #[serde(default)]
+    pub agent_effort: Option<String>,
+    /// Provider endpoints and the models offered by the sidebar footer.
+    #[serde(default)]
+    pub agent_providers: Vec<crate::core::agent_provider::AgentProvider>,
     /// Give each pane its own shell history instead of one file every pane
     /// appends to and reads back.
     ///
@@ -679,6 +694,7 @@ impl Default for Config {
             editor_soft_wrap: false,
             editor_markdown_preview: false,
             sidebar_grouping: SidebarGrouping::Repo,
+            repo_labels: HashMap::new(),
             sidebar_collapsed_groups: Vec::new(),
             sidebar_diff_preview: true,
             notify_on_command_finish: NotifyMode::Unfocused,
@@ -718,6 +734,10 @@ impl Default for Config {
             command_frecency: HashMap::new(),
             agent_commands: HashMap::new(),
             restore_agent_sessions: true,
+            agent_model: None,
+            agent_provider: None,
+            agent_effort: None,
+            agent_providers: Vec::new(),
             per_pane_history: false,
             quarantined: false,
         }
@@ -888,6 +908,7 @@ impl Config {
         if !SUPPORTED_GUI_LANGUAGES.contains(&self.gui_language.as_str()) {
             self.gui_language = default_gui_language();
         }
+        crate::core::agent_provider::seed_builtins(&mut self.agent_providers);
     }
 
     pub fn save(&self) {
@@ -909,7 +930,43 @@ impl Config {
             std::fs::create_dir_all(parent)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        write_atomic(&path, text.as_bytes())
+        // Provider records contain API keys, so config.json is a secrets file.
+        write_atomic_private(&path, text.as_bytes())
+    }
+
+    /// Environment required by the provider selected in the sidebar footer.
+    pub fn selected_provider_env(&self) -> Vec<(String, String)> {
+        let Some(id) = self.agent_provider else {
+            return Vec::new();
+        };
+        let Some(provider) = self.agent_providers.iter().find(|p| p.id == id) else {
+            return Vec::new();
+        };
+        let mut env = provider.pane_env();
+        if !env.is_empty()
+            && let Some(var) = provider.format.model_var()
+            && let Some(model) = self
+                .agent_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+        {
+            env.push((var.to_string(), model.to_string()));
+        }
+        env
+    }
+
+    /// A selection only becomes effective when both its provider and model route.
+    pub fn effective_agent_model(
+        &self,
+    ) -> Option<(&crate::core::agent_provider::AgentProvider, &str)> {
+        let model = self.agent_model.as_deref()?.trim();
+        let id = self.agent_provider?;
+        let provider = self
+            .agent_providers
+            .iter()
+            .find(|provider| provider.id == id && provider.routable())?;
+        (!model.is_empty()).then_some((provider, model))
     }
 
     fn path() -> Option<PathBuf> {
@@ -1191,7 +1248,11 @@ pub fn working_directory_base() -> Option<PathBuf> {
 }
 
 pub fn extra_env() -> HashMap<String, String> {
-    Config::load().env
+    let cfg = Config::load();
+    // Explicit `env` entries win over the sidebar's provider defaults.
+    let mut env: HashMap<String, String> = cfg.selected_provider_env().into_iter().collect();
+    env.extend(cfg.env);
+    env
 }
 
 pub fn agent_commands_cached() -> &'static HashMap<String, String> {

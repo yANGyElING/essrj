@@ -657,7 +657,8 @@ impl Tab {
     )> {
         use crate::core::cli_agent::AgentStatus;
         let urgency = |s: AgentStatus| match s {
-            AgentStatus::Waiting => 3,
+            AgentStatus::Waiting => 4,
+            AgentStatus::Error => 3,
             AgentStatus::Working => 2,
             AgentStatus::Done => 1,
             AgentStatus::Idle => 0,
@@ -686,19 +687,79 @@ impl Tab {
 
     pub(crate) fn agent_unread_count(&self, cx: &App) -> usize {
         use crate::core::cli_agent::AgentStatus;
-        if self.agent_status(cx) != Some(AgentStatus::Done) {
+        if !matches!(
+            self.agent_status(cx),
+            Some(AgentStatus::Done) | Some(AgentStatus::Error)
+        ) {
             return 0;
         }
         self.pane
             .terminals()
             .into_iter()
-            .filter(|l| {
-                let v = l.read(cx);
-                v.agent_session().map(|s| s.status) == Some(AgentStatus::Done)
-                    && v.agent_result_unread()
+            .filter(|leaf| {
+                let view = leaf.read(cx);
+                matches!(
+                    view.agent_session().map(|session| session.status),
+                    Some(AgentStatus::Done) | Some(AgentStatus::Error)
+                ) && view.agent_result_unread()
             })
             .count()
     }
+
+    pub(crate) fn agent_attention_unread_status(
+        &self,
+        cx: &App,
+    ) -> Option<crate::core::cli_agent::AgentStatus> {
+        attention_unread_status(self.pane.terminals().into_iter().map(|leaf| {
+            let view = leaf.read(cx);
+            (
+                view.agent_session().map(|session| session.status),
+                view.agent_result_unread(),
+            )
+        }))
+    }
+
+    pub(crate) fn agent_attention_count(&self, cx: &App) -> usize {
+        attention_count(
+            self.agent_status(cx),
+            self.pane
+                .terminals()
+                .into_iter()
+                .map(|leaf| leaf.read(cx).agent_session().map(|session| session.status)),
+            self.agent_unread_count(cx),
+        )
+    }
+}
+
+fn attention_count(
+    tab_status: Option<crate::core::cli_agent::AgentStatus>,
+    panes: impl Iterator<Item = Option<crate::core::cli_agent::AgentStatus>>,
+    unread: usize,
+) -> usize {
+    use crate::core::cli_agent::AgentStatus;
+    match tab_status {
+        Some(wanted @ (AgentStatus::Waiting | AgentStatus::Error)) => {
+            panes.filter(|status| *status == Some(wanted)).count()
+        }
+        Some(AgentStatus::Done) => unread,
+        _ => 0,
+    }
+}
+
+fn attention_unread_status(
+    panes: impl Iterator<Item = (Option<crate::core::cli_agent::AgentStatus>, bool)>,
+) -> Option<crate::core::cli_agent::AgentStatus> {
+    use crate::core::cli_agent::AgentStatus::{Done, Error, Waiting};
+    let urgency = |status| match status {
+        Waiting => 3,
+        Error => 2,
+        Done => 1,
+        _ => 0,
+    };
+    panes
+        .filter_map(|(status, unread)| unread.then_some(status).flatten())
+        .filter(|status| matches!(status, Waiting | Error | Done))
+        .max_by_key(|status| urgency(*status))
 }
 
 /// What a rename box's contents mean for the tab's name.
@@ -748,18 +809,6 @@ pub(crate) struct Renaming {
 pub(crate) struct WorkspaceRename {
     pub(crate) input: Entity<InputState>,
     _subs: Vec<Subscription>,
-}
-
-pub(crate) struct GroupRename {
-    /// The group being renamed, by the key it had when the box opened.
-    ///
-    /// A custom group *is* its name — there is no group record anywhere for
-    /// an id to point at, only the tabs that claim it. So renaming one means
-    /// rewriting every tab that says the old name, and this is what says
-    /// which those are.
-    pub(crate) key: crate::core::group_key::GroupKey,
-    pub(crate) input: Entity<InputState>,
-    pub(crate) _subs: Vec<Subscription>,
 }
 
 pub(crate) struct LoopbackForwardPanelState {
@@ -822,6 +871,23 @@ pub struct Tty7App {
     /// disk, and closing the palette without confirming puts this one back.
     theme_preview_restore: Option<String>,
     pub(crate) closed: Vec<SessionTab>,
+    pub(crate) recent_sessions: Vec<crate::ui::recent_sessions::RecentSession>,
+    pub(crate) recent_selected: Option<String>,
+    recent_cache: std::collections::HashMap<
+        std::path::PathBuf,
+        (
+            std::time::Instant,
+            Vec<crate::ui::recent_sessions::RecentSession>,
+        ),
+    >,
+    recent_refresh_inflight: bool,
+    recent_refresh_dirty: bool,
+    pub(crate) sidebar_recent_collapsed: bool,
+    pub(crate) sidebar_recent_gen: u64,
+    pub(crate) sidebar_recent_fading: bool,
+    pub(crate) sidebar_recent_scroll: gpui::ScrollHandle,
+    pub(crate) sidebar_groups_gen: std::collections::HashMap<Option<std::path::PathBuf>, u64>,
+    pub(crate) sidebar_group_fold: Option<crate::ui::tab_sidebar::SidebarGroupFold>,
     pub(crate) renaming: Option<Renaming>,
     pub(crate) worktree_prompt: Option<crate::ui::worktree_prompt::WorktreePrompt>,
     pub(crate) maximized: Option<Entity<TerminalView>>,
@@ -841,6 +907,8 @@ pub struct Tty7App {
     /// half-second tick as the home cursor, and only while some tab has an
     /// agent at work — two repaints a second, not an animation's sixty.
     pub(crate) working_dot_on: bool,
+    pub(crate) sidebar_activity_on: Cell<bool>,
+    pub(crate) sidebar_activity_timer_armed: Cell<bool>,
     pub(crate) shells: ShellInventory,
     pub(crate) shells_host: HostId,
     pub(crate) loopback_panel: LoopbackForwardPanelState,
@@ -915,18 +983,30 @@ pub struct Tty7App {
     /// the sidebar — and takes no part in the reading.
     pub(crate) strip_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     pub(crate) sidebar_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    /// Where each custom group's block was drawn last frame, so a tab held
-    /// over one can be told which group it is over. Only custom groups are
-    /// here: a repo group's membership is decided by cwd, so dropping a tab
-    /// into one has no meaning to record.
-    pub(crate) sidebar_group_slots:
-        Rc<RefCell<Vec<(crate::core::group_key::GroupKey, Bounds<Pixels>)>>>,
+    pub(crate) sidebar_close_slide: Option<crate::ui::tab_strip::CloseSlide>,
+    pub(crate) close_slide_gen: u64,
     /// Where the active tab's panes were last drawn, which is the frame of
     /// reference a drag's landing is worked out in.
     pub(crate) pane_area: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub(crate) sidebar_search: Entity<InputState>,
+    pub(crate) ws_menu_open: bool,
+    pub(crate) ws_head_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) ws_menu_scroll: gpui::ScrollHandle,
+    pub(crate) model_menu_open: bool,
+    pub(crate) sidebar_provider_editor: Option<crate::ui::sidebar_providers::ProviderEditor>,
+    pub(crate) think_menu_open: bool,
+    pub(crate) menu_anim_gen: u64,
+    pub(crate) model_menu_gen: u64,
+    pub(crate) think_menu_gen: u64,
+    pub(crate) ws_menu_gen: u64,
+    pub(crate) menu_fades: Vec<crate::ui::model_bar::MenuFade>,
+    pub(crate) model_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) think_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) model_menu_scroll: gpui::ScrollHandle,
+    pub(crate) model_open_providers: RefCell<std::collections::HashSet<uuid::Uuid>>,
+    pub(crate) model_open_gens: RefCell<std::collections::HashMap<uuid::Uuid, u64>>,
+    pub(crate) sidebar_motion: Option<crate::ui::tab_strip::PanelMotion>,
+    pub(crate) panel_anim_gen: u64,
     pub(crate) file_search: Entity<InputState>,
-    _sidebar_search_sub: Subscription,
     _file_search_sub: Subscription,
     settings: Option<SettingsState>,
     /// The window settings are drawn in, and the workspace window that opened
@@ -935,14 +1015,12 @@ pub struct Tty7App {
     /// they can drive it through the one test window they have.
     settings_window: Option<(gpui::AnyWindowHandle, gpui::AnyWindowHandle)>,
     pub(crate) ssh_prompt: crate::ui::ssh_prompt::SshPromptState,
-    /// A close question is on screen. It carries no target: the answer acts on
-    /// the tab or pane captured when the question was raised, not on whatever
-    /// the app happens to be pointing at by the time it is answered.
-    close_prompt_open: bool,
+    pub(crate) sidebar_close_confirm: Option<SidebarCloseConfirm>,
+    pub(crate) sidebar_group_rename: Option<SidebarGroupRename>,
+    pub(crate) sidebar_group_close_confirm: Option<SidebarGroupCloseConfirm>,
     window_bounds: Bounds<Pixels>,
     pub(crate) workspace: WorkspaceId,
     pub(crate) workspace_rename: Option<WorkspaceRename>,
-    pub(crate) group_rename: Option<GroupRename>,
     window_title: std::cell::RefCell<String>,
     pub(crate) connect: Option<crate::ui::remote_workspace::ConnectFlow>,
     pub(crate) switcher: Option<crate::ui::switcher::Switcher>,
@@ -980,6 +1058,25 @@ pub(crate) enum CloseTarget {
     Pane,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SidebarCloseConfirm {
+    pub(crate) tab: tty7_core::core::machine::TabId,
+    pub(crate) pane_only: bool,
+    pub(crate) hint: String,
+}
+
+pub(crate) struct SidebarGroupRename {
+    pub(crate) key: std::path::PathBuf,
+    pub(crate) input: Entity<InputState>,
+    _subs: Vec<Subscription>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SidebarGroupCloseConfirm {
+    pub(crate) key: std::path::PathBuf,
+    pub(crate) hint: String,
+}
+
 /// Why closing needs a question first. Closing a tab is the highest-frequency
 /// destructive key in any terminal, and the product's headline claim is that
 /// shells outlive the app — so the one action that permanently ends one has to
@@ -987,29 +1084,19 @@ pub(crate) enum CloseTarget {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum CloseReason {
     LiveSsh,
+    PiSession,
     Busy(crate::terminal::view::PaneBusy),
 }
 
-/// The question to put to the user before ending work that is still going on.
-fn close_prompt(ends_the_tab: bool, reason: &CloseReason) -> (String, String) {
+fn close_hint(reason: &CloseReason) -> String {
     use crate::terminal::view::PaneBusy;
-    use crate::ui::i18n::L10nKey;
     match reason {
-        CloseReason::LiveSsh => (
-            t(L10nKey::CloseSshConnectionTitle).to_string(),
-            t(L10nKey::CloseSshConnectionBody).to_string(),
-        ),
-        CloseReason::Busy(busy) => {
-            let title = match ends_the_tab {
-                true => t(L10nKey::CloseTabBusyTitle),
-                false => t(L10nKey::ClosePaneBusyTitle),
-            };
-            let body = match busy {
-                PaneBusy::Command(what) => t_fmt(L10nKey::CloseBusyCommandBody, &[("what", what)]),
-                PaneBusy::Agent(name) => t_fmt(L10nKey::CloseBusyAgentBody, &[("agent", name)]),
-            };
-            (title.to_string(), body)
-        }
+        CloseReason::LiveSsh => t(L10nKey::CloseSshConnectionBody).to_string(),
+        CloseReason::PiSession => t(L10nKey::ClosePiSessionBody).to_string(),
+        CloseReason::Busy(busy) => match busy {
+            PaneBusy::Command(what) => t_fmt(L10nKey::CloseBusyCommandBody, &[("what", what)]),
+            PaneBusy::Agent(name) => t_fmt(L10nKey::CloseBusyAgentBody, &[("agent", name)]),
+        },
     }
 }
 
@@ -1431,15 +1518,6 @@ impl Tty7App {
                 (tabs, active)
             }
         };
-        let sidebar_search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(crate::ui::i18n::L10nKey::SearchTabs))
-        });
-        let sidebar_search_sub =
-            cx.subscribe_in(&sidebar_search, window, |_this, _i, ev, _w, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    cx.notify();
-                }
-            });
         let file_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t(crate::ui::i18n::L10nKey::SearchFiles))
         });
@@ -1472,6 +1550,17 @@ impl Tty7App {
             palette_sub: None,
             theme_preview_restore: None,
             closed: Vec::new(),
+            recent_sessions: Vec::new(),
+            recent_selected: None,
+            recent_cache: std::collections::HashMap::new(),
+            recent_refresh_inflight: false,
+            recent_refresh_dirty: false,
+            sidebar_recent_collapsed: false,
+            sidebar_recent_gen: 0,
+            sidebar_recent_fading: false,
+            sidebar_recent_scroll: gpui::ScrollHandle::new(),
+            sidebar_groups_gen: std::collections::HashMap::new(),
+            sidebar_group_fold: None,
             renaming: None,
             worktree_prompt: None,
             maximized: None,
@@ -1481,6 +1570,8 @@ impl Tty7App {
             home_focus: cx.focus_handle(),
             home_cursor_on: true,
             working_dot_on: true,
+            sidebar_activity_on: Cell::new(true),
+            sidebar_activity_timer_armed: Cell::new(false),
             shells: ShellInventory::default(),
             shells_host: HostId::LOCAL,
             loopback_panel: LoopbackForwardPanelState {
@@ -1531,20 +1622,38 @@ impl Tty7App {
             pane_detach: Cell::new(None),
             strip_slots: Rc::new(RefCell::new(Vec::new())),
             sidebar_slots: Rc::new(RefCell::new(Vec::new())),
-            sidebar_group_slots: Rc::new(RefCell::new(Vec::new())),
+            sidebar_close_slide: None,
+            close_slide_gen: 0,
             pane_area: Rc::new(Cell::new(None)),
-            sidebar_search,
-            _sidebar_search_sub: sidebar_search_sub,
+            ws_menu_open: false,
+            ws_head_bounds: Rc::new(Cell::new(None)),
+            ws_menu_scroll: gpui::ScrollHandle::new(),
+            model_menu_open: false,
+            sidebar_provider_editor: None,
+            think_menu_open: false,
+            menu_anim_gen: 0,
+            model_menu_gen: 0,
+            think_menu_gen: 0,
+            ws_menu_gen: 0,
+            menu_fades: Vec::new(),
+            model_trigger_bounds: Rc::new(Cell::new(None)),
+            think_trigger_bounds: Rc::new(Cell::new(None)),
+            model_menu_scroll: gpui::ScrollHandle::new(),
+            model_open_providers: RefCell::new(std::collections::HashSet::new()),
+            model_open_gens: RefCell::new(std::collections::HashMap::new()),
+            sidebar_motion: None,
+            panel_anim_gen: 0,
             file_search,
             _file_search_sub: file_search_sub,
             settings: None,
             settings_window: None,
             ssh_prompt: crate::ui::ssh_prompt::SshPromptState::new(cx),
-            close_prompt_open: false,
+            sidebar_close_confirm: None,
+            sidebar_group_rename: None,
+            sidebar_group_close_confirm: None,
             window_bounds: window_bounds_to_remember(window),
             workspace,
             workspace_rename: None,
-            group_rename: None,
             window_title: std::cell::RefCell::new(String::new()),
             connect: None,
             switcher: None,
@@ -1614,7 +1723,169 @@ impl Tty7App {
         });
 
         app.focus_active(window, cx);
+        app.refresh_recent_sessions(cx);
         app
+    }
+
+    fn recent_workspace_key(&self, cx: &gpui::App) -> Option<std::path::PathBuf> {
+        if !matches!(
+            crate::terminal::PaneRoute::for_workspace(self.window_workspace(cx).as_ref()),
+            crate::terminal::PaneRoute::Local
+        ) {
+            return None;
+        }
+        self.tabs
+            .get(self.active)
+            .and_then(|tab| tab.pane.terminals().into_iter().next())
+            .and_then(|leaf| leaf.read(cx).effective_cwd())
+            .as_deref()
+            .map(crate::ui::recent_sessions::workspace_key)
+    }
+
+    fn show_recent_sessions(
+        &mut self,
+        sessions: Vec<crate::ui::recent_sessions::RecentSession>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = self.recent_sessions != sessions;
+        self.recent_sessions = sessions;
+        if self
+            .recent_selected
+            .as_ref()
+            .is_some_and(|id| !self.recent_sessions.iter().any(|session| &session.id == id))
+        {
+            self.recent_selected = None;
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn invalidate_recent_sessions(&mut self, cx: &mut Context<Self>) {
+        if let Some(cwd) = self.recent_workspace_key(cx) {
+            self.recent_cache.remove(&cwd);
+        }
+        self.refresh_recent_sessions(cx);
+    }
+
+    pub(crate) fn refresh_recent_sessions(&mut self, cx: &mut Context<Self>) {
+        let Some(cwd) = self.recent_workspace_key(cx) else {
+            self.show_recent_sessions(Vec::new(), cx);
+            return;
+        };
+        let now = std::time::Instant::now();
+        self.recent_cache.retain(|_, (cached_at, _)| {
+            crate::ui::recent_sessions::cache_is_fresh(*cached_at, now)
+        });
+        if let Some((_, sessions)) = self.recent_cache.get(&cwd) {
+            self.show_recent_sessions(sessions.clone(), cx);
+            return;
+        }
+        if self.recent_refresh_inflight {
+            self.recent_refresh_dirty = true;
+            return;
+        }
+        self.recent_refresh_inflight = true;
+        let scanning = cwd.clone();
+        cx.spawn(async move |this, cx| {
+            let sessions = cx
+                .background_spawn(async move {
+                    crate::ui::recent_sessions::scan_for_workspace(Some(&scanning))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.recent_refresh_inflight = false;
+                app.recent_cache
+                    .insert(cwd.clone(), (std::time::Instant::now(), sessions.clone()));
+                if app.recent_workspace_key(cx).as_ref() == Some(&cwd) {
+                    app.show_recent_sessions(sessions, cx);
+                }
+                if std::mem::take(&mut app.recent_refresh_dirty) {
+                    app.recent_cache.remove(&cwd);
+                    app.refresh_recent_sessions(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn select_recent_session(&mut self, id: String, cx: &mut Context<Self>) {
+        self.recent_selected = Some(id);
+        cx.notify();
+    }
+
+    pub(crate) fn open_recent_session(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self
+            .recent_sessions
+            .iter()
+            .find(|session| session.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        if !crate::ui::recent_sessions::valid_session_id(&session.id)
+            || !session.cwd.is_dir()
+            || !matches!(
+                crate::terminal::PaneRoute::for_workspace(self.window_workspace(cx).as_ref()),
+                crate::terminal::PaneRoute::Local
+            )
+        {
+            window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
+            return;
+        }
+        if !self.guard_local_spawn(window, cx) {
+            return;
+        }
+        let group = self.spawn_group(Some(&session.cwd), cx);
+        let pane = match new_terminal(
+            self.window_workspace(cx),
+            Some(self.workspace),
+            self.font_size,
+            Some(session.cwd.clone()),
+            None,
+            None,
+            window,
+            cx,
+        ) {
+            Ok(pane) => pane,
+            Err(error) => {
+                window.push_notification(
+                    t_fmt(
+                        L10nKey::AppOpenTerminalFailed,
+                        &[("error", &error.to_string())],
+                    ),
+                    cx,
+                );
+                return;
+            }
+        };
+        if let PaneSlot::Ready(view) = &pane {
+            view.read(cx)
+                .run_command_line(&format!("pi --session {}", session.id));
+        } else {
+            window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
+            return;
+        }
+        self.startup_error = None;
+        self.remember_active_pane(window, cx);
+        self.maximized = None;
+        let insert_at = self.new_tab_insert_at(cx);
+        let new_tab = Tab::new(Pane::leaf(pane));
+        if let Some(group) = group {
+            *new_tab.sidebar_group.borrow_mut() = group;
+        }
+        self.tabs.insert(insert_at, new_tab);
+        self.active = insert_at;
+        self.focus_active(window, cx);
+        self.refresh_recent_sessions(cx);
+        self.save_session(cx);
+        cx.notify();
     }
 
     pub(crate) fn save_session(&self, cx: &mut App) {
@@ -3446,7 +3717,11 @@ impl Tty7App {
     }
 
     pub(crate) fn set_tab_bar_position(&mut self, pos: TabBarPosition, cx: &mut Context<Self>) {
+        let was_open = self.left_panel_open(cx);
         self.update_config(cx, |cfg| cfg.tab_bar_position = pos);
+        if was_open != self.left_panel_open(cx) {
+            self.start_sidebar_motion(!self.left_panel_open(cx), cx);
+        }
     }
 
     pub(crate) fn set_sidebar_grouping(
@@ -3470,6 +3745,7 @@ impl Tty7App {
     }
 
     pub(crate) fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
+        let was_open = self.left_panel_open(cx);
         let (pos, collapsed) = match cx.global::<Config>().tab_bar_position {
             TabBarPosition::Top => (TabBarPosition::Left, false),
             TabBarPosition::Left => (TabBarPosition::Left, !self.sidebar_collapsed),
@@ -3479,7 +3755,39 @@ impl Tty7App {
             cfg.tab_bar_position = pos;
             cfg.sidebar_collapsed = collapsed;
         });
+        if was_open != self.left_panel_open(cx) {
+            self.start_sidebar_motion(!self.left_panel_open(cx), cx);
+        }
         cx.notify();
+    }
+
+    fn start_sidebar_motion(&mut self, closing: bool, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        self.panel_anim_gen += 1;
+        let generation = self.panel_anim_gen;
+        self.sidebar_motion = Some(crate::ui::tab_strip::PanelMotion {
+            closing,
+            generation,
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(
+                    crate::ui::tab_strip::TRANSITION_MS,
+                ))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .sidebar_motion
+                    .is_some_and(|motion| motion.generation == generation)
+                {
+                    this.sidebar_motion = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn left_panel_open(&self, cx: &gpui::App) -> bool {
@@ -3785,6 +4093,7 @@ impl Tty7App {
         if was_focused {
             self.focus_leaf(&slot, window, cx);
         }
+        self.refresh_recent_sessions(cx);
         self.save_session(cx);
         cx.notify();
     }
@@ -4096,7 +4405,7 @@ impl Tty7App {
     /// state a second, unrelated close could have overwritten.
     fn close_pane_inner(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !confirmed && let Some(reason) = self.focused_pane_close_reason(window, cx) {
-            self.ask_before_closing(CloseTarget::Pane, reason, window, cx);
+            self.ask_before_closing(CloseTarget::Pane, reason, cx);
             return;
         }
         self.maximized = None;
@@ -4684,6 +4993,22 @@ impl Tty7App {
         tab.last_used.set(next);
     }
 
+    pub(crate) fn active_pane_id(&self, cx: &gpui::App) -> Option<u64> {
+        let focus = self.tabs.get(self.active)?.focus_target()?;
+        let terminal = focus.terminal()?;
+        Some(terminal.read(cx).pane_id)
+    }
+
+    pub(crate) fn active_agent_session(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<(u64, crate::core::cli_agent::AgentSessionState)> {
+        let focus = self.tabs.get(self.active)?.focus_target()?;
+        let terminal = focus.terminal()?;
+        let terminal = terminal.read(cx);
+        Some((terminal.pane_id, terminal.agent_session()?))
+    }
+
     /// Tab indices most-recently-used first. The active tab always leads, even
     /// before its own stamp lands; tabs never activated trail in strip order.
     pub(crate) fn tabs_by_mru(&self) -> Vec<usize> {
@@ -4702,36 +5027,62 @@ impl Tty7App {
     }
 
     pub(crate) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.tabs.len() && index != self.active {
-            self.remember_active_pane(window, cx);
-            // Zoom rides with its tab (#599): stash the outgoing tab's zoom
-            // and bring the incoming tab's back. The clears elsewhere (drag,
-            // split, close) still stand — those genuinely reshape what was
-            // zoomed; merely looking at another tab does not.
-            if let Some(outgoing) = self.tabs.get_mut(self.active) {
-                outgoing.zoomed = self.maximized.take();
-            }
-            self.active = index;
-            self.maximized = self.tabs[index].zoomed.take().filter(|leaf| {
-                // The zoomed pane may have exited while its tab was away —
-                // a stale entity must not come back as the zoom.
-                self.tabs[index]
-                    .pane
-                    .leaves()
-                    .iter()
-                    .any(|l| l.entity_id() == leaf.entity_id())
-            });
-            self.maybe_refresh_diff_overlay(cx);
-            self.sidebar_scroll.scroll_to_item(index);
-            if self.code_panel_visible() {
-                self.file_tree_refresh_roots(window, cx);
-                self.file_tree.focus_handle.focus(window, cx);
-            } else {
-                self.focus_active(window, cx);
-            }
-            self.save_session(cx);
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.mark_tab_attention_read(index, cx) {
             cx.notify();
         }
+        if index == self.active {
+            return;
+        }
+        self.remember_active_pane(window, cx);
+        if let Some(outgoing) = self.tabs.get_mut(self.active) {
+            outgoing.zoomed = self.maximized.take();
+        }
+        self.active = index;
+        let keys = self.sidebar_group_keys(cx);
+        if let Some(key) = keys.get(index).cloned()
+            && cx
+                .global::<Config>()
+                .sidebar_collapsed_groups
+                .contains(&crate::ui::tab_sidebar::collapse_key(&key))
+        {
+            let id = crate::ui::tab_sidebar::collapse_key(&key);
+            self.update_config(cx, |config| {
+                if let Some(at) = config
+                    .sidebar_collapsed_groups
+                    .iter()
+                    .position(|collapsed| *collapsed == id)
+                {
+                    config.sidebar_collapsed_groups.remove(at);
+                }
+            });
+            let generation = *self
+                .sidebar_groups_gen
+                .entry(key.clone())
+                .and_modify(|value| *value += 1)
+                .or_insert(1);
+            self.start_sidebar_group_fold(key, false, generation, cx);
+        }
+        self.maximized = self.tabs[index].zoomed.take().filter(|leaf| {
+            self.tabs[index]
+                .pane
+                .leaves()
+                .iter()
+                .any(|candidate| candidate.entity_id() == leaf.entity_id())
+        });
+        self.maybe_refresh_diff_overlay(cx);
+        self.refresh_recent_sessions(cx);
+        self.sidebar_scroll.scroll_to_item(index);
+        if self.code_panel_visible() {
+            self.file_tree_refresh_roots(window, cx);
+            self.file_tree.focus_handle.focus(window, cx);
+        } else {
+            self.focus_active(window, cx);
+        }
+        self.save_session(cx);
+        cx.notify();
     }
 
     /// Whether tab `index` has a pane zoomed over hidden siblings — what the
@@ -4795,6 +5146,62 @@ impl Tty7App {
         self.close_tab_inner(index, false, window, cx);
     }
 
+    pub(crate) fn confirm_sidebar_tab_close(
+        &mut self,
+        id: tty7_core::core::machine::TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(confirm) = self.sidebar_close_confirm.take() else {
+            return;
+        };
+        if confirm.tab != id {
+            self.sidebar_close_confirm = Some(confirm);
+            return;
+        }
+        let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == id) else {
+            cx.notify();
+            return;
+        };
+        if !confirm.pane_only {
+            self.close_tab_inner(index, true, window, cx);
+            return;
+        }
+        let Some(leaf) = self.tabs[index].pane.focused_or_first(window, cx) else {
+            cx.notify();
+            return;
+        };
+        let leaf_id = leaf.entity_id();
+        match self.tabs[index].pane.close_leaf(leaf_id) {
+            CloseOutcome::RemoveSelf => self.close_tab_inner(index, true, window, cx),
+            CloseOutcome::NotFound => {}
+            CloseOutcome::Collapsed => {
+                kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
+                if index == self.active {
+                    self.maximized = None;
+                    self.focus_active(window, cx);
+                }
+                self.save_session(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn cancel_sidebar_tab_close(
+        &mut self,
+        id: tty7_core::core::machine::TabId,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .sidebar_close_confirm
+            .as_ref()
+            .is_some_and(|confirm| confirm.tab == id)
+        {
+            self.sidebar_close_confirm = None;
+            cx.notify();
+        }
+    }
+
     /// See [`Self::close_pane_inner`] for what `confirmed` carries.
     fn close_tab_inner(
         &mut self,
@@ -4808,9 +5215,10 @@ impl Tty7App {
         }
         if !confirmed && let Some(reason) = self.tab_close_reason(index, cx) {
             let id = self.tabs[index].tree_id.get();
-            self.ask_before_closing(CloseTarget::Tab(id), reason, window, cx);
+            self.ask_before_closing(CloseTarget::Tab(id), reason, cx);
             return;
         }
+        let closing_id = self.tabs[index].tree_id.get();
         self.maximized = None;
         let worktree_cwd = self.tab_host_cwd(index, window, cx);
         let snapshot = tab_to_session(&self.tabs[index], cx);
@@ -4821,7 +5229,51 @@ impl Tty7App {
         for leaf in self.tabs[index].pane.terminals() {
             kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
         }
+        let close_slide = {
+            let keys = self.sidebar_group_keys(cx);
+            let group = keys.get(index).cloned().flatten();
+            let at = keys.iter().take(index).filter(|key| **key == group).count();
+            let row_h = self
+                .sidebar_slots
+                .borrow()
+                .get(index)
+                .map(|bounds| f32::from(bounds.size.height))
+                .unwrap_or(0.);
+            (group, at, row_h)
+        };
         self.tabs.remove(index);
+        self.close_slide_gen += 1;
+        let slide_generation = self.close_slide_gen;
+        let (group, at, row_h) = close_slide;
+        self.sidebar_close_slide = (row_h > 0.).then(|| crate::ui::tab_strip::CloseSlide {
+            generation: slide_generation,
+            extent: row_h + crate::ui::tab_sidebar::ROW_GAP,
+            at,
+            group,
+        });
+        if self.sidebar_close_slide.is_some() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(
+                        crate::ui::tab_strip::TRANSITION_MS,
+                    ))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.close_slide_gen == slide_generation {
+                        this.sidebar_close_slide = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        if self
+            .sidebar_close_confirm
+            .as_ref()
+            .is_some_and(|confirm| confirm.tab == closing_id)
+        {
+            self.sidebar_close_confirm = None;
+        }
         // Only losing the renaming tab itself ends the rename — closing an
         // unrelated tab must not throw the half-typed name away (#598).
         if self
@@ -4831,6 +5283,25 @@ impl Tty7App {
         {
             self.renaming = None;
         }
+        let keys = self.sidebar_group_keys(cx);
+        if self
+            .sidebar_group_close_confirm
+            .as_ref()
+            .is_some_and(|confirm| {
+                !keys
+                    .iter()
+                    .any(|key| key.as_deref() == Some(confirm.key.as_path()))
+            })
+        {
+            self.sidebar_group_close_confirm = None;
+        }
+        if self.sidebar_group_rename.as_ref().is_some_and(|rename| {
+            !keys
+                .iter()
+                .any(|key| key.as_deref() == Some(rename.key.as_path()))
+        }) {
+            self.sidebar_group_rename = None;
+        }
         if self.tabs.is_empty() {
             self.active = 0;
         } else if self.active >= self.tabs.len() {
@@ -4839,6 +5310,7 @@ impl Tty7App {
             self.active -= 1;
         }
         self.focus_active(window, cx);
+        self.refresh_recent_sessions(cx);
         self.save_session(cx);
         cx.notify();
         self.offer_worktree_cleanup(worktree_cwd, cx);
@@ -4969,6 +5441,35 @@ impl Tty7App {
         }
     }
 
+    pub(crate) fn close_sidebar_group_tabs(
+        &mut self,
+        group_tabs: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for index in group_tabs.into_iter().rev() {
+            if index >= self.tabs.len() || self.tab_has_warn_ssh(index, cx) {
+                continue;
+            }
+            self.close_tab_inner(index, true, window, cx);
+        }
+    }
+
+    pub(crate) fn mark_tab_attention_read(&self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(index) else {
+            return false;
+        };
+        let mut changed = false;
+        for leaf in tab.pane.terminals() {
+            changed |= leaf.update(cx, |view, cx| {
+                let before = view.agent_result_unread();
+                view.mark_agent_attention_read(cx);
+                before != view.agent_result_unread()
+            });
+        }
+        changed
+    }
+
     pub(crate) fn mark_tab_unread(&mut self, index: usize, cx: &mut Context<Self>) {
         use crate::core::cli_agent::AgentStatus;
         let Some(tab) = self.tabs.get(index) else {
@@ -4979,7 +5480,10 @@ impl Tty7App {
             let refocus_incoming =
                 refocus.as_ref().map(|s| s.entity_id()) == Some(leaf.entity_id());
             leaf.update(cx, |view, cx| {
-                if view.agent_session().map(|s| s.status) == Some(AgentStatus::Done) {
+                if matches!(
+                    view.agent_session().map(|s| s.status),
+                    Some(AgentStatus::Done) | Some(AgentStatus::Error)
+                ) {
                     view.mark_agent_result_unread(refocus_incoming, cx);
                     cx.notify();
                 }
@@ -5372,6 +5876,59 @@ impl Tty7App {
         crate::ui::tree_sync::rename_workspace(cx, id, (!value.is_empty()).then_some(value));
         crate::ui::windows::refresh_menu(cx);
         self.sync_window_title(window, cx);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn start_repo_rename(
+        &mut self,
+        key: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key_text = key.display().to_string();
+        let current = cx
+            .global::<Config>()
+            .repo_labels
+            .get(&key_text)
+            .cloned()
+            .unwrap_or_else(|| {
+                key.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| key_text.clone())
+            });
+        let input = Self::rename_box(current, window, cx);
+        let subs = vec![cx.subscribe_in(
+            &input,
+            window,
+            |this, _input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.commit_repo_rename(window, cx)
+                }
+                _ => {}
+            },
+        )];
+        self.sidebar_group_rename = Some(SidebarGroupRename {
+            key,
+            input,
+            _subs: subs,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn commit_repo_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.sidebar_group_rename.take() else {
+            return;
+        };
+        let value = rename.input.read(cx).value().trim().to_string();
+        let key = rename.key.display().to_string();
+        self.update_config(cx, |config| {
+            if value.is_empty() {
+                config.repo_labels.remove(&key);
+            } else {
+                config.repo_labels.insert(key.clone(), value.clone());
+            }
+        });
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -6472,9 +7029,6 @@ impl Tty7App {
     }
 
     pub(crate) fn refresh_locale_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_search.update(cx, |state, cx| {
-            state.set_placeholder(t(L10nKey::SearchTabs), window, cx)
-        });
         self.file_search.update(cx, |state, cx| {
             state.set_placeholder(t(L10nKey::SearchFiles), window, cx)
         });
@@ -7265,61 +7819,28 @@ impl Tty7App {
         per_profile.unwrap_or(cfg.ssh_warn_on_close)
     }
 
-    /// The app asks every other question of this class through the platform's
-    /// own dialog. This one used to be a bespoke in-app card with no scrim, no
-    /// Escape and no click-outside — the two buttons were the only way out.
     fn ask_before_closing(
         &mut self,
         target: CloseTarget,
         reason: CloseReason,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_prompt_open {
-            return;
-        }
-        self.close_prompt_open = true;
-        // ⌘W closes a pane, but when it is the only one in its tab the tab goes
-        // with it — the question has to name what actually disappears.
-        let ends_the_tab = matches!(target, CloseTarget::Tab(_))
-            || self
-                .tabs
-                .get(self.active)
-                .is_some_and(|tab| tab.pane.leaves().len() <= 1);
-        let (title, body) = close_prompt(ends_the_tab, &reason);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &title,
-            Some(&body),
-            &crate::ui::confirm_answers(
-                t(crate::ui::i18n::L10nKey::Close),
-                t(crate::ui::i18n::L10nKey::Keep),
-            ),
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let close = matches!(answer.await, Ok(0));
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.close_prompt_open = false;
-                // Cancelled, or the window went away with the question open:
-                // either way the work carries on.
-                if !close {
-                    cx.notify();
+        self.sidebar_group_close_confirm = None;
+        let (tab, pane_only) = match target {
+            CloseTarget::Tab(id) => (id, false),
+            CloseTarget::Pane => {
+                let Some(tab) = self.tabs.get(self.active) else {
                     return;
-                }
-                match target {
-                    // The tab may have moved, or gone, while the question was
-                    // up; find it by id and let it be if it is already closed.
-                    CloseTarget::Tab(id) => {
-                        if let Some(i) = this.tabs.iter().position(|t| t.tree_id.get() == id) {
-                            this.close_tab_inner(i, true, window, cx);
-                        }
-                    }
-                    CloseTarget::Pane => this.close_pane_inner(true, window, cx),
-                }
-            });
-        })
-        .detach();
+                };
+                (tab.tree_id.get(), true)
+            }
+        };
+        self.sidebar_close_confirm = Some(SidebarCloseConfirm {
+            tab,
+            pane_only,
+            hint: close_hint(&reason),
+        });
+        cx.notify();
     }
 
     /// The first reason this pane should not simply vanish.
@@ -7327,7 +7848,11 @@ impl Tty7App {
         if self.leaf_is_warn_ssh(leaf, cx) {
             return Some(CloseReason::LiveSsh);
         }
-        leaf.read(cx).busy().map(CloseReason::Busy)
+        let view = leaf.read(cx);
+        if view.agent() == Some(crate::core::cli_agent::CLIAgent::Pi) {
+            return Some(CloseReason::PiSession);
+        }
+        view.busy().map(CloseReason::Busy)
     }
 
     /// Whether closing this tab would drop a connection the user asked to be
@@ -7957,16 +8482,40 @@ impl Tty7App {
         if !path.exists() {
             cx.global::<Config>().save();
         }
-        let opener = if cfg!(target_os = "macos") {
-            "open"
-        } else if cfg!(windows) {
-            "explorer"
-        } else {
-            "xdg-open"
-        };
-        if let Err(e) = std::process::Command::new(opener).arg(&path).spawn() {
-            log::warn!("failed to open {}: {e}", path.display());
-        }
+        open_in_file_manager(&path);
+    }
+}
+
+pub(crate) fn open_in_file_manager(path: &std::path::Path) {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    if let Err(error) = std::process::Command::new(opener).arg(path).spawn() {
+        log::warn!("failed to open {}: {error}", path.display());
+    }
+}
+
+pub(crate) fn open_in_windows_terminal(path: &std::path::Path, window: &mut Window, cx: &mut App) {
+    if let Err(error) = std::process::Command::new("wt.exe")
+        .arg("-d")
+        .arg(path)
+        .spawn()
+    {
+        log::warn!(
+            "failed to open {} in Windows Terminal: {error}",
+            path.display()
+        );
+        window.push_notification(
+            t_fmt(
+                L10nKey::RepoOpenTerminalFailed,
+                &[("error", &error.to_string())],
+            ),
+            cx,
+        );
     }
 }
 
@@ -8261,12 +8810,6 @@ impl Render for Tty7App {
             let landed = crate::ui::reorder::take_landed(&self.reorder);
             if let Some((tab, zone)) = self.tab_merge.take() {
                 self.merge_tab(tab, zone, window, cx);
-            } else if let Some((tab, key)) = landed.regroup {
-                // A drop into another group outranks the reordering the drag
-                // did on its way out of the one it came from. The pointer
-                // left that group; the shuffle it caused before leaving is
-                // not what was being asked for.
-                self.regroup_tab(tab, key, cx);
             } else if let Some(order) = landed.order {
                 self.apply_tab_order(&order, cx);
             }
@@ -8306,7 +8849,8 @@ impl Render for Tty7App {
         let tab_landing = self.tab_landing(window, cx);
         let detach_caret = self.detach_caret(window, cx);
         let strip = self.tab_strip(!vertical, window, cx);
-        let sidebar = rail.then(|| self.tab_sidebar(window, cx));
+        let sidebar_fading = self.sidebar_motion.is_some_and(|motion| motion.closing);
+        let sidebar = (rail || sidebar_fading).then(|| self.tab_sidebar(window, cx));
         let ssh_status = self
             .tabs
             .get(self.active)
@@ -8982,6 +9526,10 @@ impl Render for Tty7App {
                     this.child(el)
                 })
                 .children(self.render_switcher(window, cx))
+                .children(self.render_ws_menu(window, cx))
+                .children(self.render_model_menu(window, cx))
+                .children(self.render_think_menu(window, cx))
+                .children(self.render_sidebar_provider_editor(window, cx))
                 .when_some(self.palette.clone(), |this, palette| this.child(palette))
                 .children(gpui_component::Root::render_notification_layer(window, cx));
 
@@ -9448,6 +9996,16 @@ fn build_terminal_view(
         window,
         |app, _view, _: &crate::terminal::view::AgentSessionChanged, _window, cx| {
             app.save_session(cx);
+            app.invalidate_recent_sessions(cx);
+            cx.notify();
+        },
+    )
+    .detach();
+    cx.subscribe_in(
+        &view,
+        window,
+        |app, _view, _: &crate::terminal::view::EffectiveCwdChanged, _window, cx| {
+            app.refresh_recent_sessions(cx);
         },
     )
     .detach();
@@ -10085,7 +10643,7 @@ mod window_drag_tests {
 mod tests {
     use super::{
         CloseReason, DOCUMENT_MIN_W, Dir, Pane, Rename, TERMINAL_MIN_W, TITLE_BAR_HEIGHT, Tab,
-        TabAgentSession, clear_window_override_values, close_prompt, document_column_px,
+        TabAgentSession, clear_window_override_values, close_hint, document_column_px,
         join_shell_args, leaf_shares_the_window_daemon, mru_order, pane_free_for,
         parse_ssh_connect_input, parse_ssh_option_words, rename_outcome, side_panel_max,
         split_shell_args, step_in_order, strip_band, wd_path_saveable,
@@ -10336,32 +10894,42 @@ mod tests {
     }
 
     #[test]
-    fn the_close_question_names_what_it_is_about_to_end() {
+    fn the_inline_close_hint_names_what_it_will_end() {
         use crate::terminal::view::PaneBusy;
         crate::ui::i18n::set_locale("en");
 
-        let build = CloseReason::Busy(PaneBusy::Command("cargo build".into()));
-        // The command is in the body, not a generic "are you sure".
-        let (title, body) = close_prompt(true, &build);
-        assert!(body.contains("cargo build"), "{body}");
-        assert!(!body.contains("{what}"), "the placeholder leaked: {body}");
-        assert!(title.contains("tab"), "{title}");
-        // Same reason, but the pane has siblings: the tab survives, so the
-        // question must not claim otherwise.
-        let (pane_title, _) = close_prompt(false, &build);
-        assert!(pane_title.contains("pane"), "{pane_title}");
-        assert_ne!(title, pane_title);
+        let command = close_hint(&CloseReason::Busy(PaneBusy::Command("cargo build".into())));
+        assert!(command.contains("cargo build"));
+        assert!(!command.contains("{what}"));
+        let agent = close_hint(&CloseReason::Busy(PaneBusy::Agent("Claude Code")));
+        assert!(agent.contains("Claude Code"));
+        assert!(!agent.contains("{agent}"));
+        assert_ne!(close_hint(&CloseReason::LiveSsh), command);
+        assert!(close_hint(&CloseReason::PiSession).contains("Pi session"));
+    }
 
-        let agent = CloseReason::Busy(PaneBusy::Agent("Claude Code"));
-        let (_, body) = close_prompt(true, &agent);
-        assert!(body.contains("Claude Code"), "{body}");
-        assert!(!body.contains("{agent}"), "the placeholder leaked: {body}");
+    #[gpui::test]
+    fn recent_invalidation_during_a_scan_queues_a_fresh_read(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+        let workspace = tempfile::TempDir::new().unwrap();
+        app.update_in(&mut vcx, |app, _window, cx| {
+            let leaf = app.tabs[0]
+                .pane
+                .first_leaf()
+                .and_then(|slot| slot.terminal().cloned())
+                .expect("test tab has a terminal");
+            leaf.update(cx, |view, _| {
+                view.set_git_status_cwd_for_test(Some(workspace.path().to_path_buf()));
+            });
+            let key = app.recent_workspace_key(cx).expect("local cwd is known");
+            app.recent_cache
+                .insert(key.clone(), (std::time::Instant::now(), Vec::new()));
+            app.recent_refresh_inflight = true;
 
-        // A live SSH connection keeps its own wording rather than being folded
-        // into the busy copy.
-        let (ssh_title, ssh_body) = close_prompt(true, &CloseReason::LiveSsh);
-        assert_ne!(ssh_title, title);
-        assert!(!ssh_body.is_empty());
+            app.invalidate_recent_sessions(cx);
+            assert!(!app.recent_cache.contains_key(&key));
+            assert!(app.recent_refresh_dirty);
+        });
     }
 
     #[test]

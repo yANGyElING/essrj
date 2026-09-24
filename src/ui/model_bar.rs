@@ -1,0 +1,1359 @@
+//! The sidebar footer: which model an agent is launched with, and how hard it
+//! is told to think.
+//!
+//! tty7 does not talk to any of these APIs — it starts a CLI in a pane and the
+//! CLI does the talking. So everything here is a *display* taxonomy over a
+//! string that reaches a running agent through a pane-local file the tty7
+//! bridge polls, not a client for anybody's SDK. That is why a model is a
+//! `String` all the way down: the set of real models turns over faster than
+//! this app ships, and a value tty7 has never heard of still has to survive a
+//! round trip through the picker.
+
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, Context, MouseButton, SharedString, Window, canvas,
+    div, prelude::*, px, radians,
+};
+use gpui_component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+
+use crate::core::config::Config;
+use crate::ui::app::Tty7App;
+use crate::ui::i18n::{L10nKey, t};
+use tty7_core::core::agent_provider::AgentProvider;
+
+/// One dropdown group, lifted out of the config so the render is not holding a
+/// borrow of it while it builds click handlers that need `cx` mutably.
+///
+/// Deliberately not the whole `AgentProvider`: copying that per frame would
+/// mean copying an API key per frame, and nothing on screen needs one.
+pub(crate) struct ProviderRow {
+    pub(crate) id: uuid::Uuid,
+    pub(crate) name: String,
+    /// Stable Pi provider key for built-ins; custom providers fall back to name/icon matching.
+    pub(crate) key: Option<String>,
+    /// The id this row registers under inside a Pi pane when the sidebar's
+    /// pick routes it there (`tty7-…`). A v2 switch reports this exact string
+    /// back, so the confirmation maps to its row by full-string compare —
+    /// the slug under `tty7-` is a lossy projection of the name, and a
+    /// name like "BAI 中转" would never re-match after being slugified.
+    /// No key material: it is a public identifier.
+    pub(crate) pi_id: String,
+    /// The two-letter monogram, derived from the name. Kept as a fallback
+    /// when the brand SVG fails to load or is not a recognised provider.
+    pub(crate) mark: String,
+    /// The icon key in `PROVIDER_ICONS`, used to look up the brand SVG for
+    /// the coloured mark in the trigger and the dropdown.
+    pub(crate) icon: String,
+    pub(crate) models: Vec<String>,
+}
+
+/// One menu card that has been closed but is still on screen fading out:
+/// which overlay it belongs to, and the animation generation that
+/// restarts the exit motion. A timer drops it one transition after the
+/// close.
+pub(crate) struct MenuFade {
+    pub(crate) overlay: &'static str,
+    pub(crate) generation: u64,
+}
+
+/// Which way a menu card is moving, and under what identity: rising out
+/// of its trigger after a fresh open, or sinking back into it after a
+/// close. The generation comes from the app's menu animation counter, stamped
+/// at the transition so a later transition on another menu cannot
+/// restart this one mid-flight.
+pub(crate) struct MenuMotion {
+    pub(crate) entering: bool,
+    pub(crate) generation: u64,
+}
+
+/// A rung on the thinking-strength ladder.
+pub(crate) struct Effort {
+    pub(crate) id: &'static str,
+    pub(crate) label: &'static str,
+    /// The demo gives each rung its own colour so the ladder reads as ordered
+    /// at a glance. These are the demo's own values rather than theme tokens:
+    /// the theme has no six-step ordinal scale, and a ramp assembled out of
+    /// unrelated semantic tokens (info, success, warning, danger) would not
+    /// read as ordered — it would read as five different meanings. They are
+    /// tuned for the dark surface the sidebar has always been.
+    pub(crate) rgb: u32,
+}
+
+/// Off first, Max last.
+///
+/// The demo hoists the current rung to the top of its menu; this does not. An
+/// ordinal scale has to render in its own order — hoisting means the rungs
+/// change places every time one is picked, so the position a user just learned
+/// is wrong the next time they open it.
+///
+/// The five rungs from `low` up are the API's own effort levels. `off` is a
+/// different axis — thinking disabled, not the weakest thinking — and is kept
+/// here because a user reaching for "don't think about it" looks in this menu.
+pub(crate) const EFFORTS: &[Effort] = &[
+    Effort {
+        id: "off",
+        label: "Off",
+        rgb: 0x3d434d,
+    },
+    Effort {
+        id: "low",
+        label: "Low",
+        rgb: 0x6ea8dc,
+    },
+    Effort {
+        id: "medium",
+        label: "Med",
+        rgb: 0x4fbf8a,
+    },
+    Effort {
+        id: "high",
+        label: "High",
+        rgb: 0x3aa6a0,
+    },
+    Effort {
+        id: "xhigh",
+        label: "X-High",
+        rgb: 0xe59a3c,
+    },
+    Effort {
+        id: "max",
+        label: "Max",
+        rgb: 0xe5534b,
+    },
+];
+
+impl Tty7App {
+    /// Every routable provider that has at least one model to offer.
+    ///
+    /// The list is the user's curation — `picker_models`: the checked set
+    /// when the provider has been curated, the typed/preset list while it
+    /// has not. Never the live `/models` answer: the menu is offline and
+    /// instant, and the live query is the settings page's editing aid (see
+    /// `model_fetch`). A provider left with nothing to show — checked empty,
+    /// or never given a list — is dropped rather than drawn as a group that
+    /// expands into nothing.
+    pub(crate) fn provider_rows(&self, cx: &gpui::App) -> Vec<ProviderRow> {
+        cx.global::<Config>()
+            .agent_providers
+            .iter()
+            .filter(|p| p.routable())
+            .filter_map(|p| {
+                let models: Vec<String> = p
+                    .picker_models()
+                    .iter()
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .collect();
+                (!models.is_empty()).then(|| ProviderRow {
+                    id: p.id,
+                    name: p.name.clone(),
+                    key: p.builtin.clone(),
+                    pi_id: p.pi_provider_id(),
+                    mark: p.mark(),
+                    icon: p.icon.clone(),
+                    models,
+                })
+            })
+            .collect()
+    }
+
+    /// The model the picker is showing, or `None` when nothing is configured.
+    ///
+    /// A stored selection wins even if it no longer appears in any list — a
+    /// model dropped from a relay's line-up should show as what it is, not be
+    /// silently swapped for a neighbour — but only while its provider can
+    /// route (see `Config::effective_agent_model`): one left half-filled, key
+    /// not typed yet, counts as no selection until the key arrives.
+    pub(crate) fn current_model(&self, cx: &gpui::App) -> Option<String> {
+        if let Some(model) = self
+            .active_agent_session(cx)
+            .and_then(|(_, state)| state.model)
+            .filter(|model| !model.trim().is_empty())
+        {
+            return Some(model);
+        }
+        if let Some((_, model)) = cx.global::<Config>().effective_agent_model() {
+            return Some(model.to_string());
+        }
+        self.provider_rows(cx)
+            .into_iter()
+            .find_map(|row| row.models.into_iter().next())
+    }
+
+    /// The selection in effect as the dropdown marks it: a provider's row
+    /// and the model on it. [`Self::current_model`] keeps only the model
+    /// half — the trigger's label is a name — but the same id can be served
+    /// by several relays, and a marker that ignores the provider lights
+    /// them all up at once. Same tiers as `current_model`, keeping the
+    /// provider each tier drops:
+    /// 1. what the running Pi says it is on — its provider names the row;
+    ///    a provider that names no row leaves the marker nowhere (the
+    ///    model runs somewhere this menu does not offer, and marking a
+    ///    look-alike row would claim otherwise), while a Pi that named no
+    ///    provider at all falls back to the id alone;
+    /// 2. the stored default, when its provider can route;
+    /// 3. nothing configured — the first row's first model, the same
+    ///    stand-in the trigger's label shows.
+    pub(crate) fn current_route<'a>(
+        &self,
+        rows: &'a [ProviderRow],
+        cx: &gpui::App,
+    ) -> Option<(&'a ProviderRow, String)> {
+        if let Some((_, state)) = self.active_agent_session(cx)
+            && let Some(model) = state.model.filter(|m| !m.trim().is_empty())
+        {
+            // Pi named a provider: the ladder `live_provider_row` walks
+            // for the trigger's mark — full-string pi_id first (a v2
+            // switch reports it verbatim), then the bare-field matches
+            // for providers Pi named itself. A provider that names no
+            // row leaves the marker nowhere: the model runs somewhere
+            // this menu does not offer, and marking a look-alike row
+            // would claim otherwise.
+            let row = if state
+                .provider
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty())
+            {
+                self.live_provider_row(rows, cx)
+            } else {
+                // Pi did not say which provider: the id is all there is,
+                // and the first row serving it keeps the marker — the
+                // information to place it better does not exist.
+                rows.iter()
+                    .find(|row| row.models.iter().any(|m| *m == model))
+            };
+            return row.map(|row| (row, model));
+        }
+        if let Some((provider, model)) = cx.global::<Config>().effective_agent_model() {
+            // The stored selection wins even when its row is not offerable
+            // here (routable, but no models listed): the marker simply has
+            // nowhere to sit, not somewhere else to go.
+            return rows
+                .iter()
+                .find(|row| row.id == provider.id)
+                .map(|row| (row, model.to_string()));
+        }
+        rows.first()
+            .and_then(|row| row.models.first().map(|model| (row, model.clone())))
+    }
+
+    fn live_provider_row<'a>(
+        &self,
+        rows: &'a [ProviderRow],
+        cx: &gpui::App,
+    ) -> Option<&'a ProviderRow> {
+        let provider = self.active_agent_session(cx)?.1.provider?;
+        // A v2 switch reports the registered id back verbatim (`tty7-…`);
+        // full-string compare first, because the tail under `tty7-` is a
+        // slug of the name and a slugified "BAI 中转" never equals "BAI
+        // 中转". The bare-field matches stay for providers Pi named itself.
+        if let Some(row) = rows.iter().find(|row| row.pi_id == provider) {
+            return Some(row);
+        }
+        rows.iter().find(|row| {
+            row.key
+                .as_deref()
+                .is_some_and(|key| key.eq_ignore_ascii_case(&provider))
+                || row.name.eq_ignore_ascii_case(&provider)
+                || row.icon.eq_ignore_ascii_case(&provider)
+        })
+    }
+
+    /// The mark for the trigger's tile: the live pane provider wins, then the
+    /// configured default is used when no running Pi has reported one.
+    pub(crate) fn current_mark(&self, cx: &gpui::App) -> String {
+        let rows = self.provider_rows(cx);
+        if let Some(row) = self.live_provider_row(&rows, cx) {
+            return row.mark.clone();
+        }
+        let has_live_state = self.active_agent_session(cx).is_some();
+        if !has_live_state
+            && let Some((provider, _)) = cx.global::<Config>().effective_agent_model()
+            && let Some(row) = rows.iter().find(|r| r.id == provider.id)
+        {
+            return row.mark.clone();
+        }
+        let Some(model) = self.current_model(cx) else {
+            return "··".to_string();
+        };
+        rows.iter()
+            .find(|r| r.models.iter().any(|m| *m == model))
+            .map(|r| r.mark.clone())
+            .unwrap_or_else(|| "··".to_string())
+    }
+
+    /// The icon key behind [`Self::current_mark`].
+    pub(crate) fn current_icon(&self, cx: &gpui::App) -> Option<String> {
+        let rows = self.provider_rows(cx);
+        let row = self.live_provider_row(&rows, cx).or_else(|| {
+            if self.active_agent_session(cx).is_some() {
+                return None;
+            }
+            let (provider, _) = cx.global::<Config>().effective_agent_model()?;
+            rows.iter().find(|r| r.id == provider.id)
+        });
+        let row = row.or_else(|| {
+            let model = self.current_model(cx)?;
+            rows.iter().find(|r| r.models.iter().any(|m| *m == model))
+        })?;
+        row.icon.clone().into()
+    }
+}
+
+impl Tty7App {
+    /// Close the model dropdown: the flag drops now — everything that
+    /// reads it (focus, seeding, pick handling) sees a closed menu — while
+    /// the card itself lingers for one 140ms fade back into its trigger.
+    pub(crate) fn close_model_menu(&mut self, cx: &mut Context<Self>) {
+        if self.model_menu_open {
+            self.model_menu_open = false;
+            self.start_menu_fade("model-menu-overlay", cx);
+        }
+    }
+
+    /// Close the thinking-strength dropdown, same contract as the model
+    /// menu's close.
+    pub(crate) fn close_think_menu(&mut self, cx: &mut Context<Self>) {
+        if self.think_menu_open {
+            self.think_menu_open = false;
+            self.start_menu_fade("think-menu-overlay", cx);
+        }
+    }
+
+    /// Close the workspace dropdown, same contract as the model menu's
+    /// close.
+    pub(crate) fn close_ws_menu(&mut self, cx: &mut Context<Self>) {
+        if self.ws_menu_open {
+            self.ws_menu_open = false;
+            self.start_menu_fade("ws-menu-overlay", cx);
+        }
+    }
+
+    /// Stamp a new menu-animation generation. Called at every menu
+    /// transition (an open's entrance, a close's exit) so each motion
+    /// starts under an identity no earlier motion used.
+    pub(crate) fn menu_enter_gen(&mut self) -> u64 {
+        self.menu_anim_gen += 1;
+        self.menu_anim_gen
+    }
+
+    /// Keep a just-closed menu's card on screen for its exit fade, and
+    /// arm the timer that finally drops it.
+    fn start_menu_fade(&mut self, overlay: &'static str, cx: &mut Context<Self>) {
+        let generation = self.menu_enter_gen();
+        self.menu_fades.retain(|fade| fade.overlay != overlay);
+        self.menu_fades.push(MenuFade {
+            overlay,
+            generation,
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(
+                    crate::ui::tab_strip::TRANSITION_MS,
+                ))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.menu_fades
+                    .retain(|fade| fade.overlay != overlay || fade.generation != generation);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The exit generation of an overlay still fading out, if any.
+    pub(crate) fn menu_fade_gen(&self, overlay: &str) -> Option<u64> {
+        self.menu_fades
+            .iter()
+            .find(|fade| fade.overlay == overlay)
+            .map(|fade| fade.generation)
+    }
+
+    /// Whether an overlay's exit fade is still on screen and should be
+    /// drawn: only while every dropdown is closed. The menu that replaced
+    /// this one owns the corner now — a fading ghost stacked above the
+    /// new card, with rows that still take clicks, would intercept the
+    /// input meant for it.
+    pub(crate) fn fading_visible(&self, overlay: &str) -> bool {
+        self.menu_fade_gen(overlay).is_some()
+            && !(self.model_menu_open || self.think_menu_open || self.ws_menu_open)
+    }
+
+    /// The pane-local level Pi confirmed, falling back to the launch default.
+    pub(crate) fn current_effort(&self, cx: &gpui::App) -> &'static Effort {
+        let live = self
+            .active_agent_session(cx)
+            .and_then(|(_, state)| state.thinking_level)
+            .filter(|level| EFFORTS.iter().any(|effort| effort.id == level));
+        let want = live.unwrap_or_else(|| {
+            cx.global::<Config>()
+                .agent_effort
+                .clone()
+                .unwrap_or_default()
+        });
+        EFFORTS
+            .iter()
+            .find(|effort| effort.id == want)
+            .unwrap_or_else(|| &EFFORTS[2])
+    }
+}
+
+/// The tty7 extension directory under Pi's agent config. The generated
+/// `~/.pi/agent/extensions/tty7/index.ts` polls pane-local selection files.
+fn pi_tty7_extension_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join(".pi")
+            .join("agent")
+            .join("extensions")
+            .join("tty7"),
+    )
+}
+
+/// Write the chosen thinking strength for one running Pi pane.
+pub(crate) fn sync_pi_effort(effort: &Effort, pane_id: Option<u64>) {
+    if cfg!(test) {
+        return;
+    }
+    let (Some(dir), Some(pane_id)) = (pi_tty7_extension_dir(), pane_id) else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(dir.join(format!("effort-{pane_id}")), effort.id.as_bytes());
+    }
+}
+
+/// Write the chosen model route for one running Pi pane. The file carries
+/// the bridge's v2 payload — the whole route: provider id, endpoint, key,
+/// wire shape, context window — because the sidebar's choice is the routing
+/// authority. The bridge registers the provider inside the Pi process
+/// (pane-local, in-memory) and switches to it, rather than resolving a bare
+/// id against whatever Pi happens to authenticate — its own defaults, a
+/// cc-switch relay. A provider that cannot route (no key yet) is never
+/// written: such rows are not pickable in the first place.
+pub(crate) fn sync_pi_model(provider: &AgentProvider, model: &str, pane_id: Option<u64>) {
+    if cfg!(test) {
+        return;
+    }
+    let (Some(dir), Some(pane_id), Some(payload)) = (
+        pi_tty7_extension_dir(),
+        pane_id,
+        provider.pi_model_payload(model),
+    ) else {
+        return;
+    };
+    // Private like config.json itself (write_atomic_private): the payload
+    // carries the key in the clear. Atomic temp+rename, so the bridge never
+    // reads a half-written route — and the rename bumps the mtime the
+    // poller keys on just the same.
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let _ = crate::core::config::write_atomic_private(
+        &dir.join(format!("model-{pane_id}")),
+        payload.as_bytes(),
+    );
+}
+
+impl Tty7App {
+    /// The sidebar's last row: the model trigger, and the thinking pill beside
+    /// it. Sized from the demo's `.model` block — 10px of air above, 14px
+    /// below, so the rail ends on breathing room rather than on a control.
+    pub(crate) fn model_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
+        let text = cx.theme().sidebar_foreground;
+        let muted = cx.theme().muted_foreground;
+        let dim = muted.opacity(0.7);
+        let accent: gpui::Hsla =
+            gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0).into();
+        let mono = self.font_family.clone();
+        let rem = window.rem_size().as_f32();
+
+        let model = self.current_model(cx);
+        let mark = self.current_mark(cx);
+        let icon = self.current_icon(cx);
+        let dark = crate::ui::theme::theme_dark(cx);
+        let effort = self.current_effort(cx);
+        // Nothing configured yet. The trigger becomes the way in rather than
+        // showing a model that does not exist: with no provider there is no
+        // list to open, so the click goes straight to where one is made.
+        let unconfigured = model.is_none();
+        let label = model.unwrap_or_else(|| t(L10nKey::SidebarAddProvider).to_string());
+
+        // Use the provider's brand mark, or its monogram for an unknown brand.
+        let trigger_mark = icon
+            .as_deref()
+            .and_then(|key| crate::ui::sidebar_brand::provider_brand_mark(key, 15., dark))
+            .unwrap_or_else(|| {
+                div()
+                    .text_color(accent)
+                    .text_size(px(9.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .font_family(mono.clone())
+                    .child(mark)
+                    .into_any_element()
+            });
+
+        let trigger = h_flex()
+            .id("model-trigger")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(7.))
+            .px(px(6.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .child(
+                canvas(
+                    {
+                        let cell = self.model_trigger_bounds.clone();
+                        move |bounds, _window, _cx| cell.set(Some(bounds))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .child(trigger_mark),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(0.78125 * rem))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(if unconfigured { muted } else { text })
+                    .child(label),
+            )
+            .child(Icon::new(IconName::ChevronUp).size(px(12.)).text_color(dim))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                // No provider yet: open the place one is made, not an empty
+                // dropdown that explains nothing.
+                if unconfigured {
+                    this.open_sidebar_provider_editor(None, window, cx);
+                    return;
+                }
+                // One at a time: the two cards would otherwise overlap in the
+                // corner they both open into. The displaced menu keeps its
+                // exit fade — being replaced is still a close.
+                this.close_think_menu(cx);
+                this.model_menu_open = !this.model_menu_open;
+                if this.model_menu_open {
+                    this.model_menu_gen = this.menu_enter_gen();
+                    // No query on open: the menu draws the user's curation
+                    // (`picker_models`), not a live /models answer, so opening
+                    // it is offline and instant. The live query lives in the
+                    // settings page's model panel, where checking happens.
+                }
+                // Open on the group the current model lives in, so the menu
+                // lands showing the answer to "what am I on now" rather than
+                // a column of collapsed rows.
+                //
+                // The emptiness check is read into a `bool` first: holding the
+                // shared borrow across the body while taking a mutable one
+                // inside it is a runtime panic the compiler cannot see.
+                let unseeded = this.model_open_providers.borrow().is_empty();
+                if this.model_menu_open && unseeded {
+                    let seed = cx.global::<Config>().agent_provider.or_else(|| {
+                        let model = this.current_model(cx)?;
+                        this.provider_rows(cx)
+                            .into_iter()
+                            .find(|r| r.models.iter().any(|m| *m == model))
+                            .map(|r| r.id)
+                    });
+                    if let Some(id) = seed {
+                        this.model_open_providers.borrow_mut().insert(id);
+                    }
+                }
+                cx.notify();
+            }));
+
+        let pill = h_flex()
+            .id("think-trigger")
+            .relative()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(5.))
+            .px(px(6.))
+            .py(px(3.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .child(
+                canvas(
+                    {
+                        let cell = self.think_trigger_bounds.clone();
+                        move |bounds, _window, _cx| cell.set(Some(bounds))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(gpui::rgb(effort.rgb)),
+            )
+            .child(
+                div()
+                    .text_size(px(0.625 * rem))
+                    .text_color(muted)
+                    .font_family(mono.clone())
+                    .child(effort.label),
+            )
+            // The chevron centers in the trailing slot — the same centre
+            // line the sidebar rows' status dots and the workspace head's
+            // expander sit on.
+            .child(
+                crate::ui::tab_strip::trailing_slot()
+                    .child(Icon::new(IconName::ChevronUp).size(px(11.)).text_color(dim)),
+            )
+            .on_click(cx.listener(|this, _, _window, cx| {
+                cx.stop_propagation();
+                this.close_model_menu(cx);
+                this.think_menu_open = !this.think_menu_open;
+                if this.think_menu_open {
+                    this.think_menu_gen = this.menu_enter_gen();
+                }
+                cx.notify();
+            }));
+
+        h_flex()
+            .flex_shrink_0()
+            .w_full()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .pt(px(10.))
+            .pb(px(14.))
+            .child(trigger)
+            .child(pill)
+            .into_any_element()
+    }
+
+    /// The model dropdown: a pinned management entry, then one collapsible
+    /// group per provider, its models drawn hanging off a tree trunk that
+    /// starts at the group's own mark.
+    ///
+    /// Opens *upward*. The trigger is the last thing in the rail, so a card
+    /// hung from its bottom edge would be off-screen.
+    pub(crate) fn render_model_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.model_menu_open && !self.fading_visible("model-menu-overlay") {
+            return None;
+        }
+        let anchor = self.model_trigger_bounds.get()?;
+
+        let raised = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().popover.base);
+        let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
+        let border: gpui::Hsla = cx.theme().border;
+        let text = cx.theme().sidebar_foreground;
+        let muted = cx.theme().muted_foreground;
+        let dim = muted.opacity(0.7);
+        let accent: gpui::Hsla =
+            gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0).into();
+        let mono = self.font_family.clone();
+        let rem = window.rem_size().as_f32();
+        let dark = crate::ui::theme::theme_dark(cx);
+        // The tree is structure, not content: half-strength so it guides the
+        // eye down the list without competing with the names on it.
+        let line = border.opacity(0.5);
+
+        // The marker's anchor: the provider's row AND the model on it.
+        // `current_model` keeps only the name — the trigger's label — and
+        // the same id served by several relays would light them all up.
+        let rows = self.provider_rows(cx);
+        let current = self.current_route(&rows, cx);
+        // One counter across every group: a per-group index would hand the
+        // first model of each provider the same element id.
+        let mut row = 0usize;
+
+        let mut body = v_flex()
+            .id("model-menu-list")
+            .track_scroll(&self.model_menu_scroll)
+            .min_w(px(240.))
+            .max_h(px(window.viewport_size().height.as_f32() * 0.6))
+            .overflow_y_scroll()
+            .py(px(4.))
+            .child(
+                h_flex()
+                    .id("model-menu-manage")
+                    .cursor_pointer()
+                    .items_center()
+                    .gap(px(7.))
+                    .mx(px(4.))
+                    .min_h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(5.))
+                    .text_color(muted)
+                    .hover(|s| s.bg(hover).text_color(text))
+                    .child(
+                        gpui::svg()
+                            .path("icons/settings.svg")
+                            .flex_shrink_0()
+                            .size(px(13.))
+                            .text_color(dim),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(0.75 * rem))
+                            .child(t(L10nKey::SidebarManageModels)),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_sidebar_provider_editor(
+                            cx.global::<Config>().agent_provider,
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                div()
+                    .h(px(1.))
+                    .mx(px(8.))
+                    .my(px(4.))
+                    .bg(border.opacity(0.6)),
+            );
+
+        for (pi, provider) in rows.iter().enumerate() {
+            let open = self.model_open_providers.borrow().contains(&provider.id);
+            // The group's animation generation: every toggle bumps it, so
+            // the rows below and the header's chevron restart their
+            // entrance when this group reopens — and only this group's.
+            let reveal_gen = *self
+                .model_open_gens
+                .borrow()
+                .get(&provider.id)
+                .unwrap_or(&0);
+            let models = provider.models.clone();
+            let header = h_flex()
+                .id(("model-menu-provider", pi))
+                .items_center()
+                .gap(px(8.))
+                .mx(px(4.))
+                .min_h(px(30.))
+                .px(px(6.))
+                .rounded(px(5.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.))
+                        .border_1()
+                        .border_color(border)
+                        .rounded(px(4.))
+                        .bg(raised)
+                        .child(
+                            crate::ui::sidebar_brand::provider_brand_mark(
+                                &provider.icon,
+                                13.,
+                                dark,
+                            )
+                            .unwrap_or_else(|| {
+                                div()
+                                    .text_color(accent)
+                                    .text_size(px(8.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_family(mono.clone())
+                                    .child(provider.mark.clone())
+                                    .into_any_element()
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(0.75 * rem))
+                        .text_color(muted)
+                        .child(provider.name.clone()),
+                )
+                // The disclosure arrow rotates through the turn rather than
+                // swapping glyphs: the motion itself says which way the group
+                // went, and the rotation is what the demo does for the same
+                // control.
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(px(12.))
+                        .text_color(if open { muted } else { dim })
+                        .with_animation(
+                            (
+                                SharedString::from(format!("model-provider-chevron-{reveal_gen}")),
+                                pi,
+                            ),
+                            Animation::new(std::time::Duration::from_millis(
+                                crate::ui::tab_strip::TRANSITION_MS,
+                            ))
+                            .with_easing(gpui::ease_out_quint()),
+                            move |icon, delta| {
+                                let turn = if open { delta } else { 1. - delta };
+                                icon.rotate(radians(std::f32::consts::FRAC_PI_2 * turn))
+                            },
+                        ),
+                );
+            let header = header
+                .cursor_pointer()
+                .hover(|s| s.bg(hover))
+                .on_click(cx.listener({
+                    let id = provider.id;
+                    move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        let mut set = this.model_open_providers.borrow_mut();
+                        if !set.remove(&id) {
+                            set.insert(id);
+                        }
+                        drop(set);
+                        // The toggle doubles as the generation bump that
+                        // restarts this group's reveal and chevron turn.
+                        *this.model_open_gens.borrow_mut().entry(id).or_insert(0) += 1;
+                        cx.notify();
+                    }
+                }));
+            body = body.child(header);
+
+            if !open {
+                continue;
+            }
+
+            let mut list = v_flex().relative().w_full().child(
+                // The trunk, dropped from the centre of the 18px provider mark
+                // (6px of card padding + 4px of row margin + 9px to its middle)
+                // and stopped short of the last row's own tick.
+                div()
+                    .absolute()
+                    .left(px(19.))
+                    .top_0()
+                    .bottom(px(6.))
+                    .w(px(1.))
+                    .bg(line)
+                    // The trunk grows in with the rows it carries.
+                    .with_animation(
+                        (SharedString::from(format!("model-trunk-{reveal_gen}")), pi),
+                        Animation::new(std::time::Duration::from_millis(
+                            crate::ui::tab_strip::TRANSITION_MS,
+                        ))
+                        .with_easing(gpui::ease_out_quint()),
+                        |el, delta| el.opacity(delta),
+                    ),
+            );
+            for (mi, model) in models.into_iter().enumerate() {
+                let is_current = current
+                    .as_ref()
+                    .is_some_and(|(r, m)| r.id == provider.id && *m == model);
+                let pick = model.clone();
+                let from = provider.id;
+                row += 1;
+                let model_row = h_flex()
+                    .id(("model-menu-model", row))
+                    .relative()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_h(px(28.))
+                    .pl(px(40.))
+                    .pr(px(10.))
+                    .text_size(px(0.75 * rem))
+                    .text_color(if is_current { text } else { muted })
+                    // The branch: a tick from the trunk across to this
+                    // row's dot, vertically centred by a flex box rather
+                    // than a 50% offset so it stays put if the row grows.
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(19.))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(21.))
+                            .flex()
+                            .items_center()
+                            .child(div().w_full().h(px(1.)).bg(line)),
+                    )
+                    // Unselected models carry a hollow ring so the list
+                    // reads as a radio group: one filled dot marks the
+                    // route, the rest are stops on the tree.
+                    .child(if is_current {
+                        div().flex_shrink_0().size(px(8.)).rounded_full().bg(accent)
+                    } else {
+                        div()
+                            .flex_shrink_0()
+                            .size(px(8.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(muted.opacity(0.75))
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(model));
+                let model_row = model_row
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover).text_color(text))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.close_model_menu(cx);
+                        let cfg = cx.global_mut::<Config>();
+                        // The provider is recorded alongside the model: the
+                        // same model id can be served by several relays, so
+                        // the name alone does not say where to send it.
+                        let changed = cfg.agent_model.as_deref() != Some(pick.as_str())
+                            || cfg.agent_provider != Some(from);
+                        if changed {
+                            cfg.agent_model = Some(pick.clone());
+                            cfg.agent_provider = Some(from);
+                            cfg.save();
+                            // The pick is also the new startup default
+                            // for Pi itself: a bare `pi` outside tty7
+                            // starts here too, and the catalog picks up
+                            // any provider edits that never got a launch
+                            // sync (see `pi_models::sync_pi_catalog`).
+                            crate::core::pi_models::sync_pi_catalog();
+                        }
+                        // A live Pi reads this within a second (see
+                        // `sync_pi_model`): picking here moves the running
+                        // agent, not just the next launch. Unconditional
+                        // on `changed` — a re-pick of the stored default
+                        // can still differ from the model the pane is on.
+                        let pane_id = this.active_pane_id(cx);
+                        // The whole route goes with the pick (v2): the
+                        // running Pi registers this provider inside its
+                        // own process and switches to it — the sidebar's
+                        // choice is where the traffic goes.
+                        let record = cx
+                            .global::<Config>()
+                            .agent_providers
+                            .iter()
+                            .find(|p| p.id == from)
+                            .cloned();
+                        if let Some(record) = record {
+                            sync_pi_model(&record, &pick, pane_id);
+                        }
+                        cx.notify();
+                    }))
+                    // Rows emerge from the trunk they hang off — a 6px slide
+                    // out of it plus the fade, one 140ms ease-out, staggered
+                    // ~12ms a row so a long group cascades rather than
+                    // flashes. Collapsing stays instant: the reveal is the
+                    // gesture's answer, and un-mounting rows have nowhere
+                    // to go.
+                    //
+                    // The identity is the group and the row's place in it —
+                    // deliberately NOT the strip-wide row counter the
+                    // element ids use: collapsing a group above, or a slow
+                    // `/models` answer landing in one, renumbers every row
+                    // below it, and ids that moved would replay this
+                    // group's cascade for something it did not do.
+                    .with_animation(
+                        (
+                            SharedString::from(format!("model-row-{reveal_gen}-{pi}")),
+                            mi,
+                        ),
+                        Animation::new(std::time::Duration::from_millis(
+                            crate::ui::tab_strip::TRANSITION_MS,
+                        ))
+                        .with_easing(move |t| {
+                            let stagger = (mi as f32 * 0.09).min(0.3);
+                            gpui::ease_out_quint()(((t - stagger) / (1. - stagger)).max(0.))
+                        }),
+                        move |el, delta| el.opacity(delta).ml(px(-6. * (1. - delta))),
+                    );
+                list = list.child(model_row);
+            }
+            body = body.child(list);
+        }
+
+        let card = v_flex()
+            .bg(raised)
+            .border_1()
+            .border_color(border)
+            .rounded(px(6.))
+            .shadow_lg()
+            .overflow_hidden()
+            .child(body);
+
+        let motion = if self.model_menu_open {
+            MenuMotion {
+                entering: true,
+                generation: self.model_menu_gen,
+            }
+        } else {
+            MenuMotion {
+                entering: false,
+                generation: self.menu_fade_gen("model-menu-overlay").unwrap_or(0),
+            }
+        };
+        Some(self.menu_overlay(
+            "model-menu-overlay",
+            card.into_any_element(),
+            anchor,
+            false,
+            motion,
+            window,
+            cx,
+            |this, cx| this.close_model_menu(cx),
+        ))
+    }
+
+    /// The thinking-strength dropdown: the ladder, one row per rung.
+    pub(crate) fn render_think_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.think_menu_open && !self.fading_visible("think-menu-overlay") {
+            return None;
+        }
+        let anchor = self.think_trigger_bounds.get()?;
+
+        let raised = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().popover.base);
+        let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
+        let border: gpui::Hsla = cx.theme().border;
+        let text = cx.theme().sidebar_foreground;
+        let muted = cx.theme().muted_foreground;
+        let dim = muted.opacity(0.7);
+        let accent: gpui::Hsla =
+            gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0).into();
+        let mono = self.font_family.clone();
+        let rem = window.rem_size().as_f32();
+        let current = self.current_effort(cx).id;
+
+        let mut body = v_flex().min_w(px(170.)).py(px(4.)).child(
+            div()
+                .px(px(10.))
+                .pt(px(4.))
+                .pb(px(4.))
+                .text_size(px(0.59375 * rem))
+                .text_color(dim)
+                .font_family(mono.clone())
+                .child(t(L10nKey::SidebarThinkingStrength).to_uppercase()),
+        );
+
+        for (ei, effort) in EFFORTS.iter().enumerate() {
+            let is_current = effort.id == current;
+            body = body.child(
+                h_flex()
+                    .id(("think-menu-item", ei))
+                    .cursor_pointer()
+                    .items_center()
+                    .gap(px(8.))
+                    .mx(px(4.))
+                    .min_h(px(30.))
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .text_size(px(0.75 * rem))
+                    .text_color(if is_current { text } else { muted })
+                    .hover(|s| s.bg(hover).text_color(text))
+                    // The dot always sits in the same 14px slot whether or not
+                    // it is wearing the selection halo, so picking a rung does
+                    // not shift every label one pixel sideways.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .size(px(14.))
+                            .rounded_full()
+                            .when(is_current, |d| {
+                                d.border_1().border_color(accent.opacity(0.55))
+                            })
+                            .child(div().size(px(8.)).rounded_full().bg(gpui::rgb(effort.rgb))),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(effort.label))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.close_think_menu(cx);
+                        let cfg = cx.global_mut::<Config>();
+                        if cfg.agent_effort.as_deref() != Some(effort.id) {
+                            cfg.agent_effort = Some(effort.id.to_string());
+                            cfg.save();
+                        }
+                        // A live Pi reads this within a second (see
+                        // `sync_pi_effort`): flipping the rung here moves the
+                        // running agent, not just the next launch.
+                        let pane_id = this.active_pane_id(cx);
+                        sync_pi_effort(effort, pane_id);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let card = v_flex()
+            .bg(raised)
+            .border_1()
+            .border_color(border)
+            .rounded(px(6.))
+            .shadow_lg()
+            .overflow_hidden()
+            .child(body);
+
+        let motion = if self.think_menu_open {
+            MenuMotion {
+                entering: true,
+                generation: self.think_menu_gen,
+            }
+        } else {
+            MenuMotion {
+                entering: false,
+                generation: self.menu_fade_gen("think-menu-overlay").unwrap_or(0),
+            }
+        };
+        Some(self.menu_overlay(
+            "think-menu-overlay",
+            card.into_any_element(),
+            anchor,
+            true,
+            motion,
+            window,
+            cx,
+            |this, cx| this.close_think_menu(cx),
+        ))
+    }
+
+    /// The scrim and the card's placement, shared by both footer menus.
+    ///
+    /// Both open upward from a trigger on the rail's bottom edge, so the card
+    /// is positioned by its *bottom* against the trigger's top rather than the
+    /// other way round. `align_right` hangs it off the trigger's right edge —
+    /// the thinking pill is narrow and sits in the corner, so a left-aligned
+    /// card would run off the rail.
+    #[allow(clippy::too_many_arguments)]
+    fn menu_overlay(
+        &self,
+        id: &'static str,
+        card: AnyElement,
+        anchor: gpui::Bounds<gpui::Pixels>,
+        align_right: bool,
+        motion: MenuMotion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        close: impl Fn(&mut Self, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        let viewport = window.viewport_size();
+        // The card's resting bottom inset, hovering just above its trigger.
+        let rest_bottom = viewport.height - anchor.origin.y + px(4.);
+        let mut placed = div()
+            .occlude()
+            .absolute()
+            .bottom(rest_bottom)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(card);
+        placed = if align_right {
+            placed.right(viewport.width - (anchor.origin.x + anchor.size.width))
+        } else {
+            placed
+                .left(anchor.origin.x)
+                .w(anchor.size.width.max(px(240.)))
+        };
+        // Materialize, don't just fade: the card rises 4px out of its
+        // trigger on the way in and sinks those 4px back on the way out —
+        // the same path both directions, one shared 140ms ease-out,
+        // restarted per generation so a reopen replays it.
+        let entering = motion.entering;
+        let placed = placed.with_animation(
+            (
+                SharedString::from(format!("{id}-{}", if entering { "in" } else { "out" })),
+                motion.generation as usize,
+            ),
+            Animation::new(std::time::Duration::from_millis(
+                crate::ui::tab_strip::TRANSITION_MS,
+            ))
+            .with_easing(gpui::ease_out_quint()),
+            move |el, delta| {
+                let (opacity, sink) = if entering {
+                    (delta, 1. - delta)
+                } else {
+                    (1. - delta, delta)
+                };
+                el.opacity(opacity).bottom(rest_bottom - px(4. * sink))
+            },
+        );
+        div()
+            .id(id)
+            .absolute()
+            .inset_0()
+            // Click-away close: the scrim is the overlay itself, and the
+            // occluded card above it keeps its own clicks.
+            .on_mouse_down(MouseButton::Left, {
+                let close = close.clone();
+                cx.listener(move |this, _, _, cx| {
+                    close(this, cx);
+                    cx.notify();
+                })
+            })
+            .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    close(this, cx);
+                    cx.notify();
+                }
+            }))
+            .child(placed)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn model_menu_hides_incomplete_providers(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
+        app.update(&mut vcx, |app, cx| {
+            let provider = |base: &str, key: &str| AgentProvider {
+                base_url: base.into(),
+                api_key: key.into(),
+                models: vec!["model".into()],
+                ..Default::default()
+            };
+            let valid = provider("https://api.test/v1", "key");
+            let empty = AgentProvider {
+                models: Vec::new(),
+                ..provider("https://api.test/v1", "key")
+            };
+            let providers = vec![
+                provider("https://api.test/v1", ""),
+                provider("https://api.test/v1", " \t"),
+                provider("", "key"),
+                provider(" \t", "key"),
+                empty,
+                valid.clone(),
+            ];
+            cx.global_mut::<Config>().agent_providers = providers.clone();
+            let rows = app.provider_rows(cx);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, valid.id);
+            assert_eq!(rows[0].models, ["model"]);
+            assert_eq!(cx.global::<Config>().agent_providers, providers);
+
+            // The picker always reads the saved curation, not a network probe.
+            assert_eq!(app.provider_rows(cx)[0].models, ["model"]);
+
+            // The curation narrows what the menu offers — hand-checked ids
+            // the fallback never carried included — and checking nothing
+            // hides the provider's group entirely rather than falling back.
+            let curated = AgentProvider {
+                visible_models: Some(vec![" model ".into(), "extra".into()]),
+                ..valid.clone()
+            };
+            let unchecked = AgentProvider {
+                visible_models: Some(Vec::new()),
+                ..valid.clone()
+            };
+            cx.global_mut::<Config>().agent_providers = vec![curated, unchecked.clone()];
+            let rows = app.provider_rows(cx);
+            assert_eq!(rows.len(), 1, "a checked-empty provider hides");
+            assert_eq!(rows[0].models, ["model", "extra"]);
+
+            cx.global_mut::<Config>().agent_providers = vec![unchecked];
+            assert!(app.provider_rows(cx).is_empty());
+            assert_eq!(app.current_model(cx), None);
+        });
+    }
+
+    #[gpui::test]
+    fn picking_a_model_inside_the_menu_reaches_the_row(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, point};
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        let provider = AgentProvider {
+            name: "Test provider".into(),
+            base_url: "https://example.test/v1".into(),
+            api_key: "test-key".into(),
+            models: vec!["first".into(), "second".into()],
+            ..Default::default()
+        };
+        let id = provider.id;
+        app.update_in(&mut vcx, |_, _, cx| {
+            cx.global_mut::<Config>().agent_providers = vec![provider];
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        let anchor = app.update(&mut vcx, |app, _| {
+            app.model_trigger_bounds
+                .get()
+                .expect("model trigger painted")
+        });
+        vcx.simulate_click(
+            point(anchor.origin.x + px(28.), anchor.origin.y + px(8.)),
+            Modifiers::none(),
+        );
+        app.update(&mut vcx, |app, _| assert!(app.model_menu_open));
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        // The final 28px row ends above the trigger's 4px gap and the
+        // menu's 4px inner padding; it is the second model in this fixture.
+        vcx.simulate_click(
+            point(anchor.origin.x + px(90.), anchor.origin.y - px(24.)),
+            Modifiers::none(),
+        );
+
+        app.update(&mut vcx, |app, cx| {
+            assert!(!app.model_menu_open);
+            assert_eq!(cx.global::<Config>().agent_provider, Some(id));
+            assert_eq!(cx.global::<Config>().agent_model.as_deref(), Some("second"));
+        });
+    }
+
+    #[gpui::test]
+    fn model_menu_marker_is_provider_scoped(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
+        app.update(&mut vcx, |app, cx| {
+            let a = AgentProvider {
+                name: "Relay A".into(),
+                base_url: "https://a.test/v1".into(),
+                api_key: "key-a".into(),
+                models: vec!["gpt-5.6-sol".into()],
+                ..Default::default()
+            };
+            let b = AgentProvider {
+                name: "Relay B".into(),
+                base_url: "https://b.test/v1".into(),
+                api_key: "key-b".into(),
+                models: vec!["gpt-5.6-sol".into()],
+                ..Default::default()
+            };
+            cx.global_mut::<Config>().agent_providers = vec![a.clone(), b.clone()];
+            // The stored selection is B's copy of the shared id: the
+            // marker must sit on B's row alone, not on every row serving
+            // the id.
+            cx.global_mut::<Config>().agent_provider = Some(b.id);
+            cx.global_mut::<Config>().agent_model = Some("gpt-5.6-sol".into());
+            let rows = app.provider_rows(cx);
+            let (row, model) = app.current_route(&rows, cx).expect("routable selection");
+            assert_eq!(row.id, b.id);
+            assert_eq!(model, "gpt-5.6-sol");
+
+            // Nothing stored: the stand-in is the first row's first model,
+            // on that row alone.
+            let cfg = cx.global_mut::<Config>();
+            cfg.agent_provider = None;
+            cfg.agent_model = None;
+            let (row, model) = app.current_route(&rows, cx).expect("stand-in");
+            assert_eq!(row.id, a.id);
+            assert_eq!(model, "gpt-5.6-sol");
+        });
+    }
+}

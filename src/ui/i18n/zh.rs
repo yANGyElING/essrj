@@ -19,7 +19,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSaveError => "无法保存更改：{error}",
         L10nKey::SettingsRetrySave => "重新保存",
 
-        L10nKey::SearchTabs => "搜索标签页…",
         L10nKey::SearchFiles => "搜索文件…",
         L10nKey::SearchThemes => "搜索主题…",
         L10nKey::SearchSettings => "搜索设置…",
@@ -81,6 +80,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::CloseTabBusyTitle => "关闭这个标签页？",
         L10nKey::CloseBusyCommandBody => "{what} 还在运行，关闭会终止它。",
         L10nKey::CloseBusyAgentBody => "{agent} 还在工作，关闭会中断这一轮。",
+        L10nKey::ClosePiSessionBody => "Pi 会话仍处于打开状态，关闭会结束该会话。",
         L10nKey::Keep => "保留",
         L10nKey::SettingsNavAppearance => "外观",
         L10nKey::SettingsNavTerminal => "终端",
@@ -1783,12 +1783,31 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabUnnamedShell => "终端 {n}",
         L10nKey::ShellDefault => "默认",
         L10nKey::SidebarScratchGroup => "草稿",
+        L10nKey::SidebarRecentGroup => "最近",
+        L10nKey::SidebarNoRecentSessions => "当前没有新的会话。",
+        L10nKey::SidebarManageWorkspaces => "管理空间",
+        L10nKey::SidebarManageModels => "管理模型",
+        L10nKey::SidebarAddProvider => "添加供应商",
+        L10nKey::SidebarThinkingStrength => "思考强度",
+        L10nKey::SidebarProviderNew => "添加自定义供应商",
+        L10nKey::SidebarProviderUrl => "接口地址",
+        L10nKey::SidebarProviderKey => "API 密钥",
+        L10nKey::SidebarProviderModels => "模型（每行一个）",
+        L10nKey::SidebarProviderInvalidUrl => "请输入完整的 HTTP(S) 地址",
         L10nKey::SidebarMoveToGroup => "移到分组",
         L10nKey::SidebarNewGroup => "新建分组…",
         L10nKey::SidebarAutoGroup => "恢复自动分组",
         L10nKey::SidebarNewGroupName => "新建分组",
         L10nKey::SidebarRenameGroup => "重命名分组",
         L10nKey::TabContextCloseTab => "关闭标签页",
+        L10nKey::TabContextCloseGroup => "关闭分组",
+        L10nKey::RepoMenuRename => "重命名 repo",
+        L10nKey::RepoMenuNewTab => "新建标签页",
+        L10nKey::RepoMenuOpenInExplorer => "在 Explorer 中打开",
+        L10nKey::RepoMenuOpenInTerminal => "在 Windows Terminal 中打开",
+        L10nKey::RepoMenuClose => "关闭 repo",
+        L10nKey::RepoCloseHint => "将关闭 {n} 个标签页",
+        L10nKey::RepoOpenTerminalFailed => "Windows Terminal 打开失败：{error}",
         L10nKey::TabContextCloseTabsBelow => "关闭下方标签页",
         L10nKey::AppAgentHooksOpFailed => "失败：{error}",
         L10nKey::AppMenuEnterFullscreen => "进入全屏",
@@ -1920,6 +1939,6 @@ mod tests {
 
     #[test]
     fn chinese_covers_every_key() {
-        assert_eq!(translate_zh(L10nKey::SearchTabs), Some("搜索标签页…"));
+        assert_eq!(translate_zh(L10nKey::SearchFiles), Some("搜索文件…"));
     }
 }

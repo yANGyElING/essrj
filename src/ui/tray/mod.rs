@@ -65,7 +65,7 @@ pub(crate) fn urgency(status: AgentStatus) -> u8 {
     match status {
         AgentStatus::Waiting => 3,
         AgentStatus::Working => 2,
-        AgentStatus::Done => 1,
+        AgentStatus::Done | AgentStatus::Error => 1,
         AgentStatus::Idle => 0,
     }
 }
@@ -103,7 +103,7 @@ impl TraySnapshot {
                 t(crate::ui::i18n::L10nKey::PanelAgentWorking),
             ),
             (
-                count(AgentStatus::Done),
+                count(AgentStatus::Done) + count(AgentStatus::Error),
                 t(crate::ui::i18n::L10nKey::PanelAgentDone),
             ),
         ] {
@@ -152,7 +152,9 @@ pub(crate) fn menu_spec(snap: &TraySnapshot) -> Vec<SpecItem> {
             AgentStatus::Working => {
                 format!(" — {}", t(crate::ui::i18n::L10nKey::PanelAgentWorking))
             }
-            AgentStatus::Done => format!(" — {}", t(crate::ui::i18n::L10nKey::PanelAgentDone)),
+            AgentStatus::Done | AgentStatus::Error => {
+                format!(" — {}", t(crate::ui::i18n::L10nKey::PanelAgentDone))
+            }
             AgentStatus::Idle => String::new(),
         };
         items.push(SpecItem::Item {
@@ -274,6 +276,22 @@ mod tests {
             )
         );
         assert_eq!(TraySnapshot::default().tooltip(), "tty7");
+    }
+
+    #[test]
+    fn failed_turns_keep_the_existing_tray_presentation() {
+        crate::ui::i18n::set_locale("en");
+        assert_eq!(urgency(AgentStatus::Error), urgency(AgentStatus::Done));
+        let done = snapshot_with_agent(AgentStatus::Done);
+        let failed = snapshot_with_agent(AgentStatus::Error);
+        assert_eq!(failed.tooltip(), done.tooltip());
+        let agent_label = |snap: &TraySnapshot| {
+            menu_spec(snap).into_iter().find_map(|item| match item {
+                SpecItem::Item { id, label, .. } if id.starts_with("agent:") => Some(label),
+                _ => None,
+            })
+        };
+        assert_eq!(agent_label(&failed), agent_label(&done));
     }
 
     #[test]

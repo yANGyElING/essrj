@@ -264,6 +264,10 @@ pub(crate) fn system_dark(cx: &App) -> bool {
         .is_some_and(|appearance| appearance.dark)
 }
 
+pub(crate) fn theme_dark(cx: &App) -> bool {
+    crate::ui::presets::surface_is_dark(cx.theme().background)
+}
+
 pub(crate) fn effective_preset_id(cx: &App) -> String {
     let config = cx.global::<Config>();
     if !config.theme_follow_system {
@@ -620,6 +624,7 @@ pub(crate) fn apply_theme(mut window: Option<&mut Window>, cx: &mut App) {
     cx.set_global(surfaces.clone());
     cx.set_global(interaction);
     cx.set_global(presets::ActiveAccent(m.accent));
+    cx.set_global(presets::ActiveWorking(sem.working.ink));
     // Same treatment as `Surfaces`: derived once here rather than recomputed
     // in `render`, because the graph reads it once per visible row per frame
     // and each entry costs a contrast bisection on three surfaces.
