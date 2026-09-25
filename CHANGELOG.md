@@ -7,52 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- **A title that only swaps its status mark no longer repaints the window.**
-  An agent that animates its title (Claude Code turns a circle one quadrant at
-  a time) sends a new OSC title every few hundred milliseconds, and each one
-  rebuilt the whole window for a tab that reads the same: the tab never draws
-  the mark. The pane's own title now takes the same `strip_status_mark` reading
-  as the label, so `settle_title` drops such a frame, and a pane-facts delta
-  that leaves everything a tab shows as it was no longer ends in a
-  `cx.notify()` on the root view. A title whose words change still lands as
-  before, so a ticking counter in the title repaints as often as it did.
-
-- **Escape keeps reaching an agent CLI after the window reopens on a long
-  session** (#1074). A program that asks for the kitty keyboard protocol does
-  so once, at startup, and a long enough session pushes that request out of the
-  8 MB the daemon keeps for replay. A window that reattached after that — a
-  restart, or reopening from the tray — rebuilt the pane without the protocol
-  and sent Escape as a bare `ESC`, which the program, still parsing the kitty
-  form, never took for a key. The daemon now tracks the kitty keyboard flag
-  stacks, one per screen, alongside the modes it already restores, and puts
-  them back as they stood where the replay begins, so the pushes and pops the
-  replay still carries land on the stack they were written against.
-
-### Fixed
-
-- **The character under the cursor no longer disappears in vim and Neovim**
-  (#966). An input-method composition with nothing visible in it — Windows
-  IMEs can leave one behind — was still painted at the cursor, as a cell of
-  the theme's background with an underline under it, covering both the
-  character and the block cursor on every cell the cursor moved to. A
-  composition that has nothing to draw is no longer painted, so the cell keeps
-  its character and the block cursor draws it in reverse video as usual.
-- **Nerd Font icons from a fallback font come out at the text's size** (#866).
-  With a Nerd Font icon face such as Symbols Nerd Font Mono behind a primary
-  that lacks the icons, an icon followed by a space on the same background —
-  every icon in a coloured Powerline or p10k segment — was held to one cell
-  and shrunk to about two thirds of the text's height. Icons with a plain
-  space after them were already drawn full size, so one prompt had icons in
-  two sizes. A lone Private Use Area glyph supplied by a fallback face is now
-  fitted, aspect ratio kept, to its cells and one em of height, taking the
-  blank after it when that blank paints no background or the icon's own and
-  when doing so makes it bigger, and centred in the row; a face whose icons
-  ink less than a cell grows (at most 2×). The Powerline separators, CJK,
-  emoji, other text and the primary font's own icons are drawn as before.
-  Not on Linux, where the text system reports a glyph's advance box rather
-  than its ink.
+- **The source control panel's changed files can be filtered and shown as a
+  tree** (#473). A filter field sits above the list: every word typed has to
+  appear somewhere in a file's path, in any order and any case, and the group
+  headers' counts and their stage/unstage/discard-all buttons follow what the
+  filter leaves on screen. The tile at its end switches the list to a
+  directory tree — directories before files, a chain of directories that hold
+  nothing but the next one compacted into a single row (`crates/core/src`),
+  each directory row foldable and counting the files beneath it. A filter
+  opens every folded directory while it is set. The choice between list and
+  tree is remembered in the config. Both are built from the status the host
+  already sends, so a remote repository gets them unchanged. Searching the
+  diff text itself is not part of this.
 
 ## [26.9.3] - 2026-09-23
 
