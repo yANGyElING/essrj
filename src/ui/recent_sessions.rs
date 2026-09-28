@@ -37,9 +37,21 @@ pub(crate) fn scan_for_workspace(workspace_cwd: Option<&Path>) -> Vec<RecentSess
 
 fn scan_in_dir(root: &Path, workspace_cwd: &Path) -> Vec<RecentSession> {
     let workspace_cwd = normalized_path(workspace_cwd);
+    let workspace_dir = root.join(pi_session_folder(&workspace_cwd));
+    if !workspace_dir.is_dir() {
+        return Vec::new();
+    }
     let mut candidates = Vec::new();
     let mut visited = 0;
-    collect_files(root, 0, &mut visited, MAX_SCAN_ENTRIES, &mut candidates);
+    // Pi stores sessions by cwd. Constrain both enumeration and probe limits
+    // to that directory so other projects cannot crowd out this workspace.
+    collect_files(
+        &workspace_dir,
+        0,
+        &mut visited,
+        MAX_SCAN_ENTRIES,
+        &mut candidates,
+    );
     candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
 
     let mut sessions = Vec::with_capacity(MAX_RECENT_SESSIONS);
@@ -64,6 +76,16 @@ fn scan_in_dir(root: &Path, workspace_cwd: &Path) -> Vec<RecentSession> {
             .then_with(|| a.id.cmp(&b.id))
     });
     sessions
+}
+
+fn pi_session_folder(cwd: &Path) -> String {
+    let path = cwd.to_string_lossy();
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let slug: String = path
+        .chars()
+        .map(|ch| if ch.is_alphanumeric() { ch } else { '-' })
+        .collect();
+    format!("--{}--", slug.trim_matches('-'))
 }
 
 struct Candidate {
@@ -333,8 +355,8 @@ mod tests {
     fn scanner_finds_only_user_sessions_in_the_current_workspace() {
         let workspace = tempfile::TempDir::new().unwrap();
         let sessions = tempfile::TempDir::new().unwrap();
-        let local = sessions.path().join("local");
-        let child = sessions.path().join("run-child");
+        let local = sessions.path().join(pi_session_folder(workspace.path()));
+        let child = local.join("run-child");
         std::fs::create_dir_all(&local).unwrap();
         std::fs::create_dir_all(&child).unwrap();
         let root = |id: &str, cwd: &Path| {
@@ -370,6 +392,45 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].id, "current-1");
         assert_eq!(result[0].title, "Sidebar migration check");
+    }
+
+    #[test]
+    fn newer_foreign_sessions_do_not_exhaust_the_current_workspaces_probe_budget() {
+        let workspace = tempfile::TempDir::new().unwrap();
+        let sessions = tempfile::TempDir::new().unwrap();
+        let current = sessions.path().join(pi_session_folder(workspace.path()));
+        let foreign = sessions.path().join("other-workspace");
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::create_dir_all(&foreign).unwrap();
+        let record = |id: &str, cwd: &Path| {
+            serde_json::json!({ "type": "session", "id": id, "cwd": cwd }).to_string()
+        };
+        std::fs::write(
+            current.join("mine.jsonl"),
+            format!("{}\n", record("mine", workspace.path())),
+        )
+        .unwrap();
+        for n in 0..(MAX_SESSION_PROBES + 1) {
+            std::fs::write(
+                foreign.join(format!("{n}.jsonl")),
+                format!("{}\n", record(&format!("foreign-{n}"), sessions.path())),
+            )
+            .unwrap();
+        }
+        let found = scan_in_dir(sessions.path(), workspace.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "mine");
+    }
+
+    #[test]
+    fn pi_folder_name_matches_windows_cwd_with_or_without_verbatim_prefix() {
+        let path = r"D:\Personal\vibe-coding\tty-fork\tty7";
+        let expected = "--D--Personal-vibe-coding-tty-fork-tty7--";
+        assert_eq!(pi_session_folder(Path::new(path)), expected);
+        assert_eq!(
+            pi_session_folder(Path::new(&format!(r"\\?\{path}"))),
+            expected
+        );
     }
 
     #[test]

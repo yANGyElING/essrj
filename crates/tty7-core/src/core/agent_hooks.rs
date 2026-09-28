@@ -1696,12 +1696,8 @@ let modelCurrent: string | undefined;
 /** Poll tty7's model file and switch the running Pi session to it — the
  *  sidebar's model menu, live. Two shapes:
  *  - v2 (JSON) is the whole route: provider id, endpoint, key, wire shape.
- *    The sidebar's choice is the routing authority. The provider is
- *    usually already in the registry — tty7 publishes its providers to
- *    Pi's models.json catalog (see `pi_models.rs`), which every Pi process
- *    loads — so the bridge reuses it and only registers pane-locally as
- *    the fallback for a registry that does not carry it (see
- *    `applyRoute`).
+ *    Register it inside this pane to keep the sidebar's choice authoritative,
+ *    even when a stale provider with that id remains in Pi's global catalog.
  *  - A bare id is the legacy shape: tty7's providers are its own taxonomy
  *    and do not name Pi's, so Pi resolves the id against the models it can
  *    actually authenticate; the same id under two live providers is refused
@@ -1762,49 +1758,40 @@ function watchModel(pi: ExtensionAPI): void {{
   setInterval(apply, 250);
 }}
 
-/** Switch the pane to the v2 route's model. The catalog is tried first:
- *  tty7's models.json takeover means the provider is usually already in
- *  the registry with its full model list, and re-registering would
- *  clobber that with a single-model entry (or fight a duplicate id).
- *  Pane-local registration is the fallback for a registry without the
- *  provider — an older catalog, a hand-stripped models.json — and stays
- *  in-memory, reaching no other pane and no file. */
+/** Register the v2 route in this Pi process only. Never trust a model
+ *  already found in the global registry: its endpoint or key may belong to
+ *  another application or to an earlier sidebar selection. */
 function applyRoute(pi: ExtensionAPI, registry: any, spec: any): void {{
   const provider = String(spec.provider);
   const id = String(spec.id);
-  let hits = registry
+  const contextWindow = Number(spec.contextWindow) || 200000;
+  try {{
+    pi.registerProvider(provider, {{
+      baseUrl: String(spec.baseUrl ?? ""),
+      apiKey: String(spec.apiKey ?? ""),
+      api: String(spec.api ?? "openai-completions"),
+      models: [
+        {{
+          id,
+          name: String(spec.name ?? id),
+          reasoning: true,
+          input: ["text", "image"],
+          cost: {{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }},
+          contextWindow,
+          maxTokens: Math.min(64000, contextWindow),
+        }},
+      ],
+    }});
+  }} catch (e) {{
+    sessionCtx?.ui?.notify?.(
+      `tty7: cannot register "${{provider}}" (${{String(e)}})`,
+      "warning",
+    );
+    return;
+  }}
+  const hits = registry
     .getAvailable()
     .filter((m: any) => m?.id === id && m?.provider === provider);
-  if (hits.length !== 1) {{
-    const contextWindow = Number(spec.contextWindow) || 200000;
-    try {{
-      pi.registerProvider(provider, {{
-        baseUrl: String(spec.baseUrl ?? ""),
-        apiKey: String(spec.apiKey ?? ""),
-        api: String(spec.api ?? "openai-completions"),
-        models: [
-          {{
-            id,
-            name: String(spec.name ?? id),
-            reasoning: true,
-            input: ["text", "image"],
-            cost: {{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }},
-            contextWindow,
-            maxTokens: Math.min(64000, contextWindow),
-          }},
-        ],
-      }});
-    }} catch (e) {{
-      sessionCtx?.ui?.notify?.(
-        `tty7: cannot register "${{provider}}" (${{String(e)}})`,
-        "warning",
-      );
-      return;
-    }}
-    hits = registry
-      .getAvailable()
-      .filter((m: any) => m?.id === id && m?.provider === provider);
-  }}
   if (hits.length !== 1) {{
     sessionCtx?.ui?.notify?.(`tty7: no available model "${{id}}"`, "warning");
     return;
@@ -2940,6 +2927,15 @@ mod tests {
             assert!(bridge.contains(r#"`effort-${PANE}`"#));
             assert!(bridge.contains("spec.v === 2"));
             assert!(bridge.contains("pi.registerProvider("));
+            let route = bridge
+                .split("function applyRoute(")
+                .nth(1)
+                .expect("v2 route");
+            assert!(
+                route.find("pi.registerProvider(").unwrap()
+                    < route.find(".getAvailable()").unwrap(),
+                "the pane route must override a stale global provider before lookup"
+            );
             assert!(bridge.contains(r#"(pi as any).on("model_select""#));
             assert!(bridge.contains(r#"pi.on("thinking_level_select""#));
             assert!(bridge.contains("state-changed"));

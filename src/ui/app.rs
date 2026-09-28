@@ -1016,6 +1016,7 @@ pub struct Tty7App {
     settings_window: Option<(gpui::AnyWindowHandle, gpui::AnyWindowHandle)>,
     pub(crate) ssh_prompt: crate::ui::ssh_prompt::SshPromptState,
     pub(crate) sidebar_close_confirm: Option<SidebarCloseConfirm>,
+    close_prompt_open: bool,
     pub(crate) sidebar_group_rename: Option<SidebarGroupRename>,
     pub(crate) sidebar_group_close_confirm: Option<SidebarGroupCloseConfirm>,
     window_bounds: Bounds<Pixels>,
@@ -1055,13 +1056,16 @@ pub struct Tty7App {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CloseTarget {
     Tab(tty7_core::core::machine::TabId),
-    Pane,
+    Pane {
+        tab: tty7_core::core::machine::TabId,
+        leaf: gpui::EntityId,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SidebarCloseConfirm {
     pub(crate) tab: tty7_core::core::machine::TabId,
-    pub(crate) pane_only: bool,
+    pub(crate) leaf: Option<gpui::EntityId>,
     pub(crate) hint: String,
 }
 
@@ -1649,6 +1653,7 @@ impl Tty7App {
             settings_window: None,
             ssh_prompt: crate::ui::ssh_prompt::SshPromptState::new(cx),
             sidebar_close_confirm: None,
+            close_prompt_open: false,
             sidebar_group_rename: None,
             sidebar_group_close_confirm: None,
             window_bounds: window_bounds_to_remember(window),
@@ -1782,6 +1787,7 @@ impl Tty7App {
             self.show_recent_sessions(sessions.clone(), cx);
             return;
         }
+        self.show_recent_sessions(Vec::new(), cx);
         if self.recent_refresh_inflight {
             self.recent_refresh_dirty = true;
             return;
@@ -1798,10 +1804,11 @@ impl Tty7App {
                 app.recent_refresh_inflight = false;
                 app.recent_cache
                     .insert(cwd.clone(), (std::time::Instant::now(), sessions.clone()));
-                if app.recent_workspace_key(cx).as_ref() == Some(&cwd) {
+                let dirty = std::mem::take(&mut app.recent_refresh_dirty);
+                if !dirty && app.recent_workspace_key(cx).as_ref() == Some(&cwd) {
                     app.show_recent_sessions(sessions, cx);
                 }
-                if std::mem::take(&mut app.recent_refresh_dirty) {
+                if dirty {
                     app.recent_cache.remove(&cwd);
                     app.refresh_recent_sessions(cx);
                 }
@@ -1831,6 +1838,8 @@ impl Tty7App {
         };
         if !crate::ui::recent_sessions::valid_session_id(&session.id)
             || !session.cwd.is_dir()
+            || self.recent_workspace_key(cx).as_ref()
+                != Some(&crate::ui::recent_sessions::workspace_key(&session.cwd))
             || !matches!(
                 crate::terminal::PaneRoute::for_workspace(self.window_workspace(cx).as_ref()),
                 crate::terminal::PaneRoute::Local
@@ -3719,6 +3728,10 @@ impl Tty7App {
     pub(crate) fn set_tab_bar_position(&mut self, pos: TabBarPosition, cx: &mut Context<Self>) {
         let was_open = self.left_panel_open(cx);
         self.update_config(cx, |cfg| cfg.tab_bar_position = pos);
+        if was_open && !self.left_panel_open(cx) {
+            self.sidebar_close_confirm = None;
+            self.sidebar_group_close_confirm = None;
+        }
         if was_open != self.left_panel_open(cx) {
             self.start_sidebar_motion(!self.left_panel_open(cx), cx);
         }
@@ -3755,6 +3768,10 @@ impl Tty7App {
             cfg.tab_bar_position = pos;
             cfg.sidebar_collapsed = collapsed;
         });
+        if was_open && !self.left_panel_open(cx) {
+            self.sidebar_close_confirm = None;
+            self.sidebar_group_close_confirm = None;
+        }
         if was_open != self.left_panel_open(cx) {
             self.start_sidebar_motion(!self.left_panel_open(cx), cx);
         }
@@ -4397,15 +4414,26 @@ impl Tty7App {
     }
 
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_pane_inner(false, window, cx);
+        self.close_pane_inner(window, cx);
     }
 
-    /// `confirmed` is set only by the answer to this pane's own close question,
-    /// so it travels with the close rather than being read back off shared
-    /// state a second, unrelated close could have overwritten.
-    fn close_pane_inner(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !confirmed && let Some(reason) = self.focused_pane_close_reason(window, cx) {
-            self.ask_before_closing(CloseTarget::Pane, reason, cx);
+    /// Only unconfirmed closes resolve the current focus. A confirmation
+    /// closes the original pane by identity through `close_confirmed_pane`.
+    fn close_pane_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reason) = self.focused_pane_close_reason(window, cx) {
+            if let Some(tab) = self.tabs.get(self.active)
+                && let Some(leaf) = tab.pane.focused_or_first(window, cx)
+            {
+                self.ask_before_closing(
+                    CloseTarget::Pane {
+                        tab: tab.tree_id.get(),
+                        leaf: leaf.entity_id(),
+                    },
+                    reason,
+                    window,
+                    cx,
+                );
+            }
             return;
         }
         self.maximized = None;
@@ -4421,11 +4449,9 @@ impl Tty7App {
             None => return,
         };
         match outcome {
-            // The last pane takes its tab with it. The question was already
-            // asked about this very pane, so carry the answer across rather
-            // than letting the tab re-derive the same reason and ask again.
+            // A final pane takes its tab with it.
             CloseOutcome::RemoveSelf => {
-                self.close_tab_inner(self.active, confirmed, window, cx);
+                self.close_tab_inner(self.active, false, window, cx);
             }
             CloseOutcome::NotFound => {
                 let single = self
@@ -4433,7 +4459,7 @@ impl Tty7App {
                     .get(self.active)
                     .is_some_and(|tab| tab.pane.leaves().len() <= 1);
                 if single {
-                    self.close_tab_inner(self.active, confirmed, window, cx);
+                    self.close_tab_inner(self.active, false, window, cx);
                 }
             }
             CloseOutcome::Collapsed => {
@@ -5163,22 +5189,41 @@ impl Tty7App {
             cx.notify();
             return;
         };
-        if !confirm.pane_only {
+        if let Some(leaf_id) = confirm.leaf {
+            self.close_confirmed_pane(id, leaf_id, window, cx);
+        } else {
             self.close_tab_inner(index, true, window, cx);
-            return;
         }
-        let Some(leaf) = self.tabs[index].pane.focused_or_first(window, cx) else {
-            cx.notify();
+    }
+
+    fn close_confirmed_pane(
+        &mut self,
+        tab_id: tty7_core::core::machine::TabId,
+        leaf_id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == tab_id) else {
             return;
         };
-        let leaf_id = leaf.entity_id();
+        let Some(leaf) = self.tabs[index]
+            .pane
+            .leaves()
+            .into_iter()
+            .find(|slot| slot.entity_id() == leaf_id)
+            .and_then(|slot| slot.terminal().cloned())
+        else {
+            return;
+        };
+        if index == self.active {
+            self.maximized = None;
+        }
         match self.tabs[index].pane.close_leaf(leaf_id) {
             CloseOutcome::RemoveSelf => self.close_tab_inner(index, true, window, cx),
             CloseOutcome::NotFound => {}
             CloseOutcome::Collapsed => {
                 kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
                 if index == self.active {
-                    self.maximized = None;
                     self.focus_active(window, cx);
                 }
                 self.save_session(cx);
@@ -5215,7 +5260,7 @@ impl Tty7App {
         }
         if !confirmed && let Some(reason) = self.tab_close_reason(index, cx) {
             let id = self.tabs[index].tree_id.get();
-            self.ask_before_closing(CloseTarget::Tab(id), reason, cx);
+            self.ask_before_closing(CloseTarget::Tab(id), reason, window, cx);
             return;
         }
         let closing_id = self.tabs[index].tree_id.get();
@@ -7823,21 +7868,70 @@ impl Tty7App {
         &mut self,
         target: CloseTarget,
         reason: CloseReason,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sidebar_group_close_confirm = None;
-        let (tab, pane_only) = match target {
-            CloseTarget::Tab(id) => (id, false),
-            CloseTarget::Pane => {
-                let Some(tab) = self.tabs.get(self.active) else {
-                    return;
-                };
-                (tab.tree_id.get(), true)
+        if !self.sidebar_open(cx) {
+            self.sidebar_close_confirm = None;
+            self.sidebar_group_close_confirm = None;
+            if self.close_prompt_open {
+                return;
             }
+            self.close_prompt_open = true;
+            let ends_the_tab = matches!(target, CloseTarget::Tab(_))
+                || match target {
+                    CloseTarget::Pane { tab, .. } => self
+                        .tabs
+                        .iter()
+                        .find(|candidate| candidate.tree_id.get() == tab)
+                        .is_some_and(|candidate| candidate.pane.leaves().len() <= 1),
+                    CloseTarget::Tab(_) => false,
+                };
+            let title = match reason {
+                CloseReason::LiveSsh => t(L10nKey::CloseSshConnectionTitle),
+                _ if ends_the_tab => t(L10nKey::CloseTabBusyTitle),
+                _ => t(L10nKey::ClosePaneBusyTitle),
+            };
+            let body = close_hint(&reason);
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                title,
+                Some(&body),
+                &crate::ui::confirm_answers(t(L10nKey::Close), t(L10nKey::Keep)),
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                let close = matches!(answer.await, Ok(0));
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.close_prompt_open = false;
+                    if close {
+                        match target {
+                            CloseTarget::Tab(id) => {
+                                if let Some(index) =
+                                    this.tabs.iter().position(|tab| tab.tree_id.get() == id)
+                                {
+                                    this.close_tab_inner(index, true, window, cx);
+                                }
+                            }
+                            CloseTarget::Pane { tab, leaf } => {
+                                this.close_confirmed_pane(tab, leaf, window, cx)
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        self.sidebar_group_close_confirm = None;
+        let (tab, leaf) = match target {
+            CloseTarget::Tab(id) => (id, None),
+            CloseTarget::Pane { tab, leaf } => (tab, Some(leaf)),
         };
         self.sidebar_close_confirm = Some(SidebarCloseConfirm {
             tab,
-            pane_only,
+            leaf,
             hint: close_hint(&reason),
         });
         cx.notify();
@@ -10642,12 +10736,14 @@ mod window_drag_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        CloseReason, DOCUMENT_MIN_W, Dir, Pane, Rename, TERMINAL_MIN_W, TITLE_BAR_HEIGHT, Tab,
-        TabAgentSession, clear_window_override_values, close_hint, document_column_px,
-        join_shell_args, leaf_shares_the_window_daemon, mru_order, pane_free_for,
-        parse_ssh_connect_input, parse_ssh_option_words, rename_outcome, side_panel_max,
-        split_shell_args, step_in_order, strip_band, wd_path_saveable,
+        CloseReason, CloseTarget, DOCUMENT_MIN_W, Dir, Pane, Rename, TERMINAL_MIN_W,
+        TITLE_BAR_HEIGHT, Tab, TabAgentSession, clear_window_override_values, close_hint,
+        document_column_px, join_shell_args, leaf_shares_the_window_daemon, mru_order,
+        pane_free_for, parse_ssh_connect_input, parse_ssh_option_words, rename_outcome,
+        side_panel_max, split_shell_args, step_in_order, strip_band, wd_path_saveable,
     };
+    use crate::core::config::{Config, TabBarPosition};
+    use crate::ui::i18n::{L10nKey, t};
     use gpui::{Edges, point, px, size};
 
     #[test]
@@ -10906,6 +11002,153 @@ mod tests {
         assert!(!agent.contains("{agent}"));
         assert_ne!(close_hint(&CloseReason::LiveSsh), command);
         assert!(close_hint(&CloseReason::PiSession).contains("Pi session"));
+    }
+
+    #[gpui::test]
+    fn hidden_sidebar_uses_a_visible_close_prompt(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+        app.update_in(&mut vcx, |app, window, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Top;
+            let id = app.tabs[0].tree_id.get();
+            app.ask_before_closing(CloseTarget::Tab(id), CloseReason::PiSession, window, cx);
+            assert!(app.sidebar_close_confirm.is_none());
+            assert!(app.close_prompt_open);
+        });
+        assert!(vcx.has_pending_prompt());
+        vcx.simulate_prompt_answer(t(L10nKey::Keep));
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| {
+            assert_eq!(app.tabs.len(), 1);
+            assert!(!app.close_prompt_open);
+        });
+    }
+
+    #[gpui::test]
+    fn close_prompt_targets_the_original_pane_after_focus_changes(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _streams) = super::test_window::harness_with_tabs(cx, 2);
+        let survivor = app.update_in(&mut vcx, |app, window, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Top;
+            let target = app.tabs[0].tree_id.get();
+            let leaf = app.tabs[0].pane.first_leaf().unwrap().entity_id();
+            let survivor = app.tabs[1].tree_id.get();
+            app.ask_before_closing(
+                CloseTarget::Pane { tab: target, leaf },
+                CloseReason::PiSession,
+                window,
+                cx,
+            );
+            app.active = 1;
+            survivor
+        });
+        assert!(vcx.has_pending_prompt());
+        vcx.simulate_prompt_answer(t(L10nKey::Close));
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| {
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].tree_id.get(), survivor);
+        });
+    }
+
+    #[gpui::test]
+    fn close_prompt_does_not_close_a_replacement_pane(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _streams) = super::test_window::harness_with_tabs(cx, 2);
+        let survivor = app.update_in(&mut vcx, |app, window, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Top;
+            let target = app.tabs[0].tree_id.get();
+            let leaf = app.tabs[0].pane.first_leaf().unwrap().entity_id();
+            let survivor = app.tabs[1].tree_id.get();
+            app.ask_before_closing(
+                CloseTarget::Pane { tab: target, leaf },
+                CloseReason::PiSession,
+                window,
+                cx,
+            );
+            app.close_tab_inner(0, true, window, cx);
+            survivor
+        });
+        assert!(vcx.has_pending_prompt());
+        vcx.simulate_prompt_answer(t(L10nKey::Close));
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| {
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].tree_id.get(), survivor);
+        });
+    }
+
+    #[gpui::test]
+    fn confirming_a_background_pane_preserves_active_tab_zoom(cx: &mut gpui::TestAppContext) {
+        use crate::terminal::view::quiet_test_pane;
+        use crate::ui::pane::{Pane, PaneSlot};
+
+        let (app, mut vcx, mut streams) = super::test_window::harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, window, cx| {
+            for index in 0..2 {
+                let (other, stream) = quiet_test_pane(index as u64 + 90, window, cx);
+                streams.push(stream);
+                let first = app.tabs[index].pane.first_leaf().expect("tab has a pane");
+                app.tabs[index].pane = Pane::split_node(
+                    gpui::Axis::Horizontal,
+                    0.5,
+                    Pane::leaf(first),
+                    Pane::leaf(PaneSlot::Ready(other)),
+                );
+            }
+            let target = app.tabs[0].tree_id.get();
+            let leaf = app.tabs[0].pane.first_leaf().unwrap().entity_id();
+            app.active = 1;
+            app.maximized = app.tabs[1]
+                .pane
+                .first_leaf()
+                .and_then(|slot| slot.terminal().cloned());
+            assert!(app.tab_is_zoomed(1));
+            app.ask_before_closing(
+                CloseTarget::Pane { tab: target, leaf },
+                CloseReason::PiSession,
+                window,
+                cx,
+            );
+            app.confirm_sidebar_tab_close(target, window, cx);
+            assert!(app.tab_is_zoomed(1));
+            assert_eq!(app.tabs[0].pane.leaves().len(), 1);
+            assert_eq!(app.tabs[1].pane.leaves().len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn recent_switch_discards_stale_rows_and_rejects_open(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+        let old = tempfile::TempDir::new().unwrap();
+        let current = tempfile::TempDir::new().unwrap();
+        app.update_in(&mut vcx, |app, window, cx| {
+            let leaf = app.tabs[0]
+                .pane
+                .first_leaf()
+                .and_then(|slot| slot.terminal().cloned())
+                .expect("test tab has a terminal");
+            leaf.update(cx, |view, _| {
+                view.set_git_status_cwd_for_test(Some(old.path().to_path_buf()));
+            });
+            let stale = crate::ui::recent_sessions::RecentSession {
+                id: "old-session".into(),
+                title: "Old workspace".into(),
+                cwd: old.path().to_path_buf(),
+                updated_at: 1,
+            };
+            app.recent_sessions = vec![stale.clone()];
+            app.recent_refresh_inflight = true;
+            leaf.update(cx, |view, _| {
+                view.set_git_status_cwd_for_test(Some(current.path().to_path_buf()));
+            });
+            app.refresh_recent_sessions(cx);
+            assert!(app.recent_sessions.is_empty());
+            assert!(app.recent_refresh_dirty);
+
+            // Even if a stale row survives an asynchronous workspace change,
+            // opening it must not create a tab in the new workspace.
+            app.recent_sessions = vec![stale];
+            app.open_recent_session("old-session".into(), window, cx);
+            assert_eq!(app.tabs.len(), 1);
+        });
     }
 
     #[gpui::test]

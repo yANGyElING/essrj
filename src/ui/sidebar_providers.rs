@@ -161,7 +161,6 @@ impl Tty7App {
             cx.notify();
             return;
         }
-        tty7_core::core::pi_models::sync_pi_catalog();
         self.sidebar_provider_editor = None;
         cx.notify();
     }
@@ -195,7 +194,6 @@ impl Tty7App {
                 editor.delete_armed = false;
             }
         } else {
-            tty7_core::core::pi_models::sync_pi_catalog();
             self.sidebar_provider_editor = None;
         }
         cx.notify();

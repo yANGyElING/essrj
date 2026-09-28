@@ -923,12 +923,6 @@ impl Tty7App {
                             cfg.agent_model = Some(pick.clone());
                             cfg.agent_provider = Some(from);
                             cfg.save();
-                            // The pick is also the new startup default
-                            // for Pi itself: a bare `pi` outside tty7
-                            // starts here too, and the catalog picks up
-                            // any provider edits that never got a launch
-                            // sync (see `pi_models::sync_pi_catalog`).
-                            crate::core::pi_models::sync_pi_catalog();
                         }
                         // A live Pi reads this within a second (see
                         // `sync_pi_model`): picking here moves the running

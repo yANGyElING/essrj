@@ -15,7 +15,6 @@ pub mod logfile;
 pub mod machine;
 pub mod osc;
 pub mod path_spelling;
-pub mod pi_models;
 pub mod proc;
 pub mod session;
 pub mod shells;

@@ -934,28 +934,6 @@ impl Config {
         write_atomic_private(&path, text.as_bytes())
     }
 
-    /// Environment required by the provider selected in the sidebar footer.
-    pub fn selected_provider_env(&self) -> Vec<(String, String)> {
-        let Some(id) = self.agent_provider else {
-            return Vec::new();
-        };
-        let Some(provider) = self.agent_providers.iter().find(|p| p.id == id) else {
-            return Vec::new();
-        };
-        let mut env = provider.pane_env();
-        if !env.is_empty()
-            && let Some(var) = provider.format.model_var()
-            && let Some(model) = self
-                .agent_model
-                .as_deref()
-                .map(str::trim)
-                .filter(|model| !model.is_empty())
-        {
-            env.push((var.to_string(), model.to_string()));
-        }
-        env
-    }
-
     /// A selection only becomes effective when both its provider and model route.
     pub fn effective_agent_model(
         &self,
@@ -1248,11 +1226,7 @@ pub fn working_directory_base() -> Option<PathBuf> {
 }
 
 pub fn extra_env() -> HashMap<String, String> {
-    let cfg = Config::load();
-    // Explicit `env` entries win over the sidebar's provider defaults.
-    let mut env: HashMap<String, String> = cfg.selected_provider_env().into_iter().collect();
-    env.extend(cfg.env);
-    env
+    Config::load().env
 }
 
 pub fn agent_commands_cached() -> &'static HashMap<String, String> {
