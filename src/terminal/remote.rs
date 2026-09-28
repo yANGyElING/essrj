@@ -36,6 +36,7 @@ use super::size::TermSize;
 pub struct EventProxy {
     tx: smol::channel::Sender<AlacEvent>,
     replaying: Arc<AtomicBool>,
+    interaction_trace: Option<std::sync::Weak<super::interaction_trace::InteractionTrace>>,
 }
 
 impl EventListener for EventProxy {
@@ -52,7 +53,18 @@ impl EventListener for EventProxy {
         {
             return;
         }
-        let _ = self.tx.try_send(event);
+        let trace = self
+            .interaction_trace
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        if let Some(trace) = &trace {
+            trace.sent();
+        }
+        if self.tx.try_send(event).is_err()
+            && let Some(trace) = &trace
+        {
+            trace.send_failed();
+        }
     }
 }
 
@@ -567,6 +579,7 @@ fn send_loop(
 pub struct RemoteTerminal {
     pub term: Arc<FairMutex<Term<EventProxy>>>,
     pub events: smol::channel::Receiver<AlacEvent>,
+    pub(crate) interaction_trace: Option<Arc<super::interaction_trace::InteractionTrace>>,
     pub palette: [alacritty_terminal::vte::ansi::Rgb; 256],
     pub exited: bool,
     size: TermSize,
@@ -891,7 +904,11 @@ impl RemoteTerminal {
         cell_h: u16,
     ) -> anyhow::Result<()> {
         self.stop_reader();
-        while self.events.try_recv().is_ok() {}
+        while self.events.try_recv().is_ok() {
+            if let Some(trace) = &self.interaction_trace {
+                trace.received();
+            }
+        }
         if let Ok(mut pending) = self.clipboard_writes.lock() {
             pending.clear();
         }
@@ -1019,9 +1036,12 @@ impl RemoteTerminal {
         let write_half = stream;
 
         let (tx, rx) = smol::channel::unbounded();
+        let interaction_trace = super::interaction_trace::InteractionTrace::enabled()
+            .then(super::interaction_trace::InteractionTrace::new);
         let proxy = EventProxy {
             tx,
             replaying: Arc::new(AtomicBool::new(false)),
+            interaction_trace: interaction_trace.as_ref().map(Arc::downgrade),
         };
 
         let user_config = crate::core::config::Config::load();
@@ -1083,6 +1103,7 @@ impl RemoteTerminal {
         Ok(Self {
             term,
             events: rx,
+            interaction_trace,
             palette: super::palette::build(),
             exited: false,
             size,
@@ -1293,6 +1314,7 @@ impl RemoteTerminal {
                                 command_cuts(&mut command_tok, &out_batch, &mut cuts);
                                 {
                                     let t0 = trace.then(std::time::Instant::now);
+                                    let interaction_start = proxy.interaction_trace.as_ref().and_then(std::sync::Weak::upgrade).map(|_| std::time::Instant::now());
                                     let Some(waited) = feed_grid(
                                         &term,
                                         &mut processor,
@@ -1313,6 +1335,10 @@ impl RemoteTerminal {
                                     if let Some(t0) = t0 {
                                         tr_lock_t += waited;
                                         tr_adv_t += t0.elapsed() - waited;
+                                    }
+                                    if let (Some(trace), Some(start)) = (proxy.interaction_trace.as_ref().and_then(std::sync::Weak::upgrade), interaction_start) {
+                                        trace.record(super::interaction_trace::Metric::ReaderWait, waited);
+                                        trace.record(super::interaction_trace::Metric::ReaderAdvance, start.elapsed().saturating_sub(waited));
                                     }
                                 }
                                 let mut notes = Vec::new();
@@ -1370,6 +1396,9 @@ impl RemoteTerminal {
                                 });
                                 if chunk_retires_the_title!(&out_batch) {
                                     proxy.send_event(AlacEvent::ResetTitle);
+                                }
+                                if let Some(trace) = proxy.interaction_trace.as_ref().and_then(std::sync::Weak::upgrade) {
+                                    trace.output_bytes(out_batch.len());
                                 }
                                 proxy.send_event(AlacEvent::Wakeup);
                                 out_batch.clear();
@@ -2583,6 +2612,9 @@ fn daemon_disconnected_before_spawn_reply(err: &anyhow::Error) -> bool {
 
 impl Drop for RemoteTerminal {
     fn drop(&mut self) {
+        if let Some(trace) = &self.interaction_trace {
+            trace.stop();
+        }
         self.link.send(ClientMsg::Detach);
         self.stop_reader();
     }

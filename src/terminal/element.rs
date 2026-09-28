@@ -1902,6 +1902,9 @@ impl TerminalElement {
             }
             let (col, row, left) = geom.pos_to_cell(ev.position);
             let raw_row = geom.pos_to_row_raw(ev.position);
+            if let Some(trace) = &view.read(cx).interaction_trace {
+                trace.input();
+            }
             let mods = ev.modifiers;
             let button = ev.button;
             let clicks = ev.click_count;
@@ -1968,6 +1971,9 @@ impl TerminalElement {
                 return;
             };
             view.update(cx, |v, cx| {
+                if let Some(trace) = &v.interaction_trace {
+                    trace.input();
+                }
                 if v.mouse_mode() && !mods.shift {
                     v.mouse_drag(button, col, row, &mods);
                     return;
@@ -2104,6 +2110,8 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         let fps_start = super::fps::enabled().then(std::time::Instant::now);
+        let trace = self.view.read(cx).interaction_trace.clone();
+        let paint_start = trace.as_ref().map(|_| std::time::Instant::now());
 
         let frac = self.view.read(cx).scroll_frac.clamp(0., 1.);
         let input_shift = self.view.read(cx).input_scroll_rows();
@@ -2387,6 +2395,13 @@ impl Element for TerminalElement {
             window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
         }
 
+        if let (Some(trace), Some(start)) = (&trace, paint_start) {
+            trace.painted(
+                start.elapsed(),
+                snap.history_size,
+                self.view.read(cx).search.is_some(),
+            );
+        }
         if let Some(start) = fps_start {
             super::fps::record(start.elapsed());
         }

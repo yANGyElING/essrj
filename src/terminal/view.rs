@@ -19,6 +19,7 @@ use super::completion::{self, CandidateKind, CompletionSession};
 use super::element::{GridSnapshot, RenderCell, TerminalElement};
 use super::highlight::{self, TokenKind};
 use super::hold::{GapHold, Verdict};
+use super::interaction_trace::{InteractionTrace, Metric};
 use super::remote::RemoteTerminal;
 use super::reverse_search::{self, ReverseSearch};
 use super::scrollbar::{GridScroll, TerminalScrollHandle};
@@ -311,6 +312,7 @@ fn link_path_style(
 
 pub struct TerminalView {
     pub terminal: RemoteTerminal,
+    pub(super) interaction_trace: Option<std::sync::Arc<InteractionTrace>>,
     host_id: crate::ui::host_ops::HostId,
     workspace: Option<crate::terminal::PaneWorkspace>,
     pub pane_id: u64,
@@ -1479,13 +1481,34 @@ impl TerminalView {
 
         let focus_handle = cx.focus_handle();
 
+        let interaction_trace = terminal.interaction_trace.clone();
+        if let Some(trace) = &interaction_trace {
+            trace.start(pane_id);
+        }
+        let scroll_handle = TerminalScrollHandle::default();
+        if let Some(trace) = &interaction_trace {
+            scroll_handle.set_trace(trace.clone());
+        }
         let events = terminal.events.clone();
+        let event_trace = interaction_trace.clone();
         cx.spawn(async move |this, cx| {
             let mut batch = Vec::new();
             while let Ok(ev) = events.recv().await {
+                if let Some(trace) = &event_trace {
+                    trace.begin_drain();
+                    trace.received();
+                }
+                let drain_start = event_trace.as_ref().map(|_| std::time::Instant::now());
                 batch.push(ev);
                 while let Ok(ev) = events.try_recv() {
+                    if let Some(trace) = &event_trace {
+                        trace.received();
+                    }
                     batch.push(ev);
+                }
+                if let (Some(trace), Some(start)) = (&event_trace, drain_start) {
+                    trace.record(Metric::Drain, start.elapsed());
+                    trace.end_drain();
                 }
                 // Output reaches the screen through `handle_event`'s
                 // `notify()`, which gpui scopes to windows currently
@@ -1493,6 +1516,10 @@ impl TerminalView {
                 // out of the frame loop entirely: refreshing the window
                 // directly from here pinned the visible tab at full frame
                 // rate whenever any hidden pane was producing output.
+                let dispatch_start = event_trace.as_ref().map(|trace| {
+                    trace.begin_dispatch();
+                    std::time::Instant::now()
+                });
                 let res = this.update(cx, |view, cx| {
                     let mut woke = false;
                     for ev in batch.drain(..) {
@@ -1502,6 +1529,10 @@ impl TerminalView {
                         view.handle_event(ev, cx);
                     }
                 });
+                if let (Some(trace), Some(start)) = (&event_trace, dispatch_start) {
+                    trace.record(Metric::Dispatch, start.elapsed());
+                    trace.end_dispatch();
+                }
                 if res.is_err() {
                     break;
                 }
@@ -1583,6 +1614,9 @@ impl TerminalView {
             .insert(entity_id, displayed.clone());
 
         cx.on_release_in(window, move |view, window, cx| {
+            if let Some(trace) = &view.interaction_trace {
+                trace.stop();
+            }
             if let Some(registry) = cx.try_global::<DisplayedRegistry>() {
                 registry.0.lock().unwrap().remove(&entity_id);
             }
@@ -1607,6 +1641,7 @@ impl TerminalView {
 
         Self {
             terminal,
+            interaction_trace,
             host_id: crate::ui::host_ops::HostId::LOCAL,
             workspace: None,
             pane_id,
@@ -1656,7 +1691,7 @@ impl TerminalView {
             scroll_debt: 0.,
             zoom_debt: 0.,
             scroll_frac: 0.,
-            scroll_handle: TerminalScrollHandle::default(),
+            scroll_handle,
             search: None,
             cursor_visible: true,
             dim: 1.,
@@ -3259,7 +3294,14 @@ impl TerminalView {
             return;
         }
         self.cancel_scroll_anim();
+        let wait_start = self
+            .interaction_trace
+            .as_ref()
+            .map(|trace| trace.begin_wait(Metric::WheelWait));
         let mut mode = *self.terminal.term.lock().mode();
+        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
+            trace.end_wait(Metric::WheelWait, start);
+        }
         if !self.report_mouse {
             mode.remove(TermMode::MOUSE_MODE);
         }
@@ -3279,10 +3321,16 @@ impl TerminalView {
             }
             WheelRoute::Scrollback => {
                 self.scroll_frac = 0.;
-                self.terminal
-                    .term
-                    .lock()
-                    .scroll_display(Scroll::Delta(lines));
+                let wait_start = self
+                    .interaction_trace
+                    .as_ref()
+                    .map(|trace| trace.begin_wait(Metric::WheelWait));
+                let mut term = self.terminal.term.lock();
+                if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
+                    trace.end_wait(Metric::WheelWait, start);
+                }
+                term.scroll_display(Scroll::Delta(lines));
+                drop(term);
                 cx.notify();
             }
         }
@@ -5469,7 +5517,18 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let smart = cx.global::<Config>().smart_select;
+        let select_start = self
+            .interaction_trace
+            .as_ref()
+            .map(|_| std::time::Instant::now());
+        let wait_start = self
+            .interaction_trace
+            .as_ref()
+            .map(|trace| trace.begin_wait(Metric::SelectWait));
         let mut term = self.terminal.term.lock();
+        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
+            trace.end_wait(Metric::SelectWait, start);
+        }
         let display_offset = term.grid().display_offset() as i32;
         let point = Point::new(Line(row as i32 - display_offset), Column(col));
         let side = if left { Side::Left } else { Side::Right };
@@ -5480,6 +5539,9 @@ impl TerminalView {
             drop(term);
             self.selecting = true;
             cx.notify();
+            if let (Some(trace), Some(start)) = (&self.interaction_trace, select_start) {
+                trace.record(Metric::Select, start.elapsed());
+            }
             return;
         }
         let ty = match clicks {
@@ -5504,13 +5566,27 @@ impl TerminalView {
         drop(term);
         self.selecting = true;
         cx.notify();
+        if let (Some(trace), Some(start)) = (&self.interaction_trace, select_start) {
+            trace.record(Metric::Select, start.elapsed());
+        }
     }
 
     pub fn on_select_update(&mut self, col: usize, row: usize, left: bool, cx: &mut Context<Self>) {
         if !self.selecting {
             return;
         }
+        let select_start = self
+            .interaction_trace
+            .as_ref()
+            .map(|_| std::time::Instant::now());
+        let wait_start = self
+            .interaction_trace
+            .as_ref()
+            .map(|trace| trace.begin_wait(Metric::SelectWait));
         let mut term = self.terminal.term.lock();
+        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
+            trace.end_wait(Metric::SelectWait, start);
+        }
         let display_offset = term.grid().display_offset() as i32;
         let point = Point::new(Line(row as i32 - display_offset), Column(col));
         let side = if left { Side::Left } else { Side::Right };
@@ -5519,6 +5595,9 @@ impl TerminalView {
         }
         drop(term);
         cx.notify();
+        if let (Some(trace), Some(start)) = (&self.interaction_trace, select_start) {
+            trace.record(Metric::Select, start.elapsed());
+        }
     }
 
     pub fn select_autoscroll(
@@ -5572,7 +5651,14 @@ impl TerminalView {
             return false;
         };
         self.cancel_scroll_anim();
+        let wait_start = self
+            .interaction_trace
+            .as_ref()
+            .map(|trace| trace.begin_wait(Metric::SelectWait));
         let mut term = self.terminal.term.lock();
+        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
+            trace.end_wait(Metric::SelectWait, start);
+        }
         let before = term.grid().display_offset();
         term.scroll_display(Scroll::Delta(drag_scroll_step(ds.overshoot)));
         let offset = term.grid().display_offset();
@@ -5616,6 +5702,10 @@ impl TerminalView {
     }
 
     fn on_scroll(&mut self, ev: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let scroll_start = self.interaction_trace.as_ref().map(|trace| {
+            trace.input();
+            std::time::Instant::now()
+        });
         let gesturing = self.track_scroll_gesture(ev.touch_phase);
         // One modifier turns the wheel into a zoom, the way it does in a
         // browser. Which one is the user's to say, because the default is the
@@ -5648,6 +5738,9 @@ impl TerminalView {
         };
         if zoom {
             self.zoom_scroll(ev, gesturing, window, cx);
+            if let (Some(trace), Some(start)) = (&self.interaction_trace, scroll_start) {
+                trace.record(Metric::Wheel, start.elapsed());
+            }
             return;
         }
         let mult = cx.global::<Config>().mouse_scroll_multiplier;
@@ -5658,7 +5751,14 @@ impl TerminalView {
         let delta = raw * mult;
 
         let quantized = !ev.modifiers.shift && {
+            let wait_start = self
+                .interaction_trace
+                .as_ref()
+                .map(|trace| trace.begin_wait(Metric::WheelWait));
             let mode = *self.terminal.term.lock().mode();
+            if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
+                trace.end_wait(Metric::WheelWait, start);
+            }
             mode.intersects(TermMode::MOUSE_MODE)
                 || mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
         };
@@ -5672,6 +5772,9 @@ impl TerminalView {
             if lines != 0 {
                 self.scroll(lines, &ev.modifiers, cx);
             }
+            if let (Some(trace), Some(start)) = (&self.interaction_trace, scroll_start) {
+                trace.record(Metric::Wheel, start.elapsed());
+            }
             return;
         }
 
@@ -5680,6 +5783,9 @@ impl TerminalView {
         } else {
             self.cancel_scroll_anim();
             self.smooth_scroll(delta, cx);
+        }
+        if let (Some(trace), Some(start)) = (&self.interaction_trace, scroll_start) {
+            trace.record(Metric::Wheel, start.elapsed());
         }
     }
 
@@ -5812,7 +5918,14 @@ impl TerminalView {
 
     /// Apply `delta` lines right now. Returns whether anything actually moved.
     fn smooth_scroll(&mut self, delta: f32, cx: &mut Context<Self>) -> bool {
+        let wait_start = self
+            .interaction_trace
+            .as_ref()
+            .map(|trace| trace.begin_wait(Metric::WheelWait));
         let mut term = self.terminal.term.lock();
+        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
+            trace.end_wait(Metric::WheelWait, start);
+        }
         let offset = term.grid().display_offset();
         let max = term.grid().history_size();
         let (jump, frac) = smooth_scroll_step(offset, self.scroll_frac, delta, max);
@@ -5838,7 +5951,14 @@ impl TerminalView {
         if let Some(target) = self.scroll_handle.take_pending() {
             // Whatever the wheel had in flight was heading somewhere else.
             self.cancel_scroll_anim();
+            let wait_start = self
+                .interaction_trace
+                .as_ref()
+                .map(|trace| trace.begin_wait(Metric::BarWait));
             let mut term = self.terminal.term.lock();
+            if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
+                trace.end_wait(Metric::BarWait, start);
+            }
             let delta = target as i32 - term.grid().display_offset() as i32;
             if delta != 0 {
                 term.scroll_display(Scroll::Delta(delta));
@@ -7135,6 +7255,9 @@ impl Focusable for TerminalView {
 
 impl Drop for TerminalView {
     fn drop(&mut self) {
+        if let Some(trace) = &self.interaction_trace {
+            trace.stop();
+        }
         self.flush_pending_history();
     }
 }

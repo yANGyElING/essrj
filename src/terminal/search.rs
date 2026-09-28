@@ -225,7 +225,14 @@ impl TerminalView {
         let Ok(mut regex) = RegexSearch::new(&pattern) else {
             return Scan::empty(true);
         };
+        let trace = self.interaction_trace.as_ref();
+        let scan_start = trace.map(|_| std::time::Instant::now());
+        let wait_start =
+            trace.map(|trace| trace.begin_wait(super::interaction_trace::Metric::SearchWait));
         let term = self.terminal.term.lock();
+        if let (Some(trace), Some(start)) = (trace, wait_start) {
+            trace.end_wait(super::interaction_trace::Metric::SearchWait, start);
+        }
         let grid = term.grid();
         let history = grid.history_size();
         let mut origin = Point::new(grid.topmost_line(), Column(0));
@@ -244,6 +251,9 @@ impl TerminalView {
             if wrapped {
                 break;
             }
+        }
+        if let (Some(trace), Some(start)) = (trace, scan_start) {
+            trace.record(super::interaction_trace::Metric::Search, start.elapsed());
         }
         Scan {
             matches,

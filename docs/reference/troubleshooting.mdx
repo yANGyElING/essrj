@@ -184,6 +184,50 @@ If the file cannot be parsed, tty7 starts on defaults and keeps your original at
 - `scrollback_limit` applies to **new** panes only.
 - An unknown action name in `keybindings` is skipped with a warning.
 
+## Terminal scrolling or selection becomes slow after a long-running task
+
+Start tty7 with `TTY7_TRACE=1` and `TTY7_LOG=info` **before** reproducing the
+problem. Both switches are required for the interaction summaries in the GUI's
+`tty7.log`; they are off by default. For example, in PowerShell, set
+`$env:TTY7_TRACE="1"` and `$env:TTY7_LOG="info"`, then start `tty7-app.exe`
+from that same shell. On Unix, use `TTY7_TRACE=1 TTY7_LOG=info tty7-app`.
+Restarting an already-running window without these settings will not enable
+tracing in that process.
+
+The log is in tty7's config directory: `%APPDATA%\tty7\tty7.log` on Windows or
+`~/.config/tty7/tty7.log` on macOS/Linux by default. An explicit
+`--config-dir`, `TTY7_CONFIG_DIR`, or a portable Windows install's `data`
+folder can change the location. Search for `terminal_interaction` lines around
+the time of the slowdown and keep the lines for a few seconds before and after
+it. The file is rewritten after exceeding 4 MiB, so collect it soon after
+reproducing the issue.
+
+Each line identifies a process-local anonymous `instance` (unique even when
+local and remote daemons assign the same numeric `pane` ID), output bytes for
+that second, total notifications sent/received, and their approximate
+`pending~` difference.
+`pending_age_upper_ms` is how long the current uninterrupted backlog has
+existed. It is a conservative upper bound, not the exact age of its oldest
+remaining event, because the queue does not retain per-event timestamps.
+`ui_idle_ms` is time since that pane's last observed UI activity; it can also
+rise when the pane is simply idle, so compare it with `pending~`, output bytes,
+`wait_active`, `drain_active_ms`, and `dispatch_active_ms`. The latter two
+show how long the UI has been draining notifications or processing an already
+collected batch; they are `-` outside those stages. `wait_active` names a lock
+the UI is still waiting for and its elapsed milliseconds, or `-` when none is
+pending. Timing fields such as `reader_advance`, `reader_wait`, `wheel_wait`, `select_wait`,
+`bar_wait`, `search_scan`, `paint`, and `input_paint` have the form
+`count/average/max ms` for that second; `-` means there was no sample.
+`input_paint` starts when the input handler runs and stops at the CPU paint
+call, not GPU presentation. `history` is the last painted scrollback size;
+`search_open=1` means the search bar was open on that last paint.
+
+The new timing lines contain no terminal text, commands, selections, or search
+terms. **Other existing lines in the same log may include paths or host names:**
+review and redact the file before sharing it. Full-screen apps can take over
+mouse gestures; hold Shift while scrolling or selecting to test the terminal's
+own scrollback.
+
 ## Selecting text inside vim / less selects the app's own thing
 
 Hold <kbd>⇧</kbd> while dragging to keep the gesture local, or turn off

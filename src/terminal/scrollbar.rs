@@ -50,11 +50,19 @@ impl GridScroll {
 #[derive(Clone, Default)]
 pub(crate) struct TerminalScrollHandle {
     grid: Rc<Cell<GridScroll>>,
+    trace: Rc<std::cell::OnceCell<std::sync::Arc<super::interaction_trace::InteractionTrace>>>,
     /// The `display_offset` the bar wants and the pane has not applied yet.
     pending: Rc<Cell<Option<usize>>>,
 }
 
 impl TerminalScrollHandle {
+    pub(crate) fn set_trace(
+        &self,
+        trace: std::sync::Arc<super::interaction_trace::InteractionTrace>,
+    ) {
+        let _ = self.trace.set(trace);
+    }
+
     /// Report where the grid stands now.
     ///
     /// Scrollback piling up at the live edge is deliberately *not* reported:
@@ -97,6 +105,9 @@ impl ScrollbarHandle for TerminalScrollHandle {
     }
 
     fn set_offset(&self, offset: Point<Pixels>) {
+        if let Some(trace) = self.trace.get() {
+            trace.input();
+        }
         let grid = self.grid.get();
         let above = (-offset.y.as_f32() / grid.line_height())
             .round()
