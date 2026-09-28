@@ -148,7 +148,7 @@ export const sidebar = (ch, t) => {
   const g = GROUPS.map((x) => ({ ...x, items: x.items.map((it) => ({ ...it })) }));
   const find = (title) => g.flatMap((x) => x.items).find((it) => it.t === title);
   if (ch === 0) find("Refactor session auth").s = t < 3.1 ? "working" : "waiting";
-  // A split stays in the same tab; the tab picks up the agent's status.
+  /* A split stays in the same tab; the tab picks up the agent's status. */
   if (ch === 1 && t >= 3.2) find("~/code/orbit").s = t < 6.4 ? "working" : "done";
   if ((ch === 3 && t >= 4.1) || ch === 4) {
     find("~/code/orbit").on = false;
@@ -374,8 +374,9 @@ export const Frame = ({ ch, t }) => {
 
 export const Demo = () => {
   const [st, setSt] = useState({ ch: 0, t: 0 });
-  // Mintlify documents useState and useEffect in MDX, so the mutable clock
-  // and the element handle live in state rather than refs.
+  /* Mintlify documents useState and useEffect in MDX, so the mutable clock
+     and the element handle live in state rather than refs. No // comments in
+     this file: the hosted build fails to parse a page that has them. */
   const [c0] = useState(() => ({ ch: 0, start: 0, visible: true, last: 0, paused: 0 }));
   const [el, setEl] = useState(null);
   useEffect(() => {
