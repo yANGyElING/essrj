@@ -53,11 +53,11 @@ pub(crate) mod row_metrics {
     /// `gap_2` between the row's children.
     pub(crate) const GAP: f32 = 8.;
     /// What the elision budget holds back for the row's trailing content at
-    /// its widest — the ⌘N digit, the attention count chip. The trailing
-    /// glyphs themselves center in the 8px slot at the row's end edge (the
-    /// dot's own box; wider glyphs overflow it evenly into the end padding),
-    /// so this is a worst-case reserve, not a layout slot: titles may elide
-    /// a few px early, never overflow into CSS truncation.
+    /// its widest — the ⌘N digit (the status dot and its attention disc ride
+    /// the icon tile now, not this end of the row). The trailing glyphs
+    /// themselves center in the 8px slot at the row's end edge, so this is a
+    /// worst-case reserve, not a layout slot: titles may elide a few px
+    /// early, never overflow into CSS truncation.
     pub(super) const TRAILING: f32 = 20.;
     /// The branch chip's git-branch glyph.
     pub(super) const BRANCH_ICON: f32 = 11.;
@@ -329,6 +329,10 @@ impl Tty7App {
                 let agent = tab.agent(cx);
                 let agent_status = tab.agent_status(cx);
                 let agent_attention = tab.agent_attention_count(cx);
+                // The row's live signal rides the icon tile's corner now (the
+                // demo pins it there), so the trailing slot is the close
+                // button's alone.
+                let status_dot = self.sidebar_row_status_dot(agent_status, agent_attention, cx);
                 let remote = tab
                     .pane
                     .focused_or_first(window, cx)
@@ -708,8 +712,9 @@ impl Tty7App {
                     // The leading tile: the agent's brand mark, or the
                     // terminal / remote glyph, in a bordered 22px circle — the
                     // same column the band's fold slot occupies. The active
-                    // row retints the border with the accent; the SSH
-                    // connection state rides along as a corner dot.
+                    // row retints the border with the accent. The demo pins the
+                    // row's status dot on this tile's bottom-right corner; the
+                    // SSH connection state keeps its corner dot opposite it.
                     .child(
                         div()
                             .id(("sidebar-icon", i))
@@ -765,7 +770,11 @@ impl Tty7App {
                                 tile.child(
                                     div()
                                         .absolute()
-                                        .right(px(-3.))
+                                        // The status dot owns the
+                                        // bottom-right corner, so the SSH
+                                        // dot takes the opposite one when
+                                        // both ride the tile.
+                                        .left(px(-3.))
                                         .bottom(px(-3.))
                                         .size(px(7.))
                                         .rounded_full()
@@ -774,18 +783,11 @@ impl Tty7App {
                                         .bg(gpui::rgb(rgb)),
                                 )
                             })
+                            .child(status_dot)
                             .into_any_element(),
                     )
                     .child(label_region)
-                    .child(self.sidebar_row_trailing(
-                        i,
-                        badge_pos,
-                        is_active,
-                        agent_status,
-                        agent_attention,
-                        confirm,
-                        cx,
-                    ));
+                    .child(self.sidebar_row_trailing(i, badge_pos, is_active, confirm, cx));
 
                 let menu_app = cx.entity().downgrade();
                 rows.push(row.context_menu(move |menu, window, cx| {
@@ -1381,9 +1383,15 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = confirm.key.clone();
+        // The ✕'s hit zone overhangs the row's right padding to reach the
+        // band edge; the confirm pair rides out to that same edge, so the
+        // cancel ✗ lands where the ✕ was and the red ✓ extends left — the
+        // demo's `.confirm { right: 0 }`, instead of a pair that jumps 8px
+        // inboard the moment it appears.
         h_flex()
             .flex_shrink_0()
             .items_center()
+            .mr(px(-row_metrics::ROW_PAD))
             .gap(px(2.))
             .child(self.sidebar_group_confirm_button(
                 group_ix,
@@ -1447,8 +1455,6 @@ impl Tty7App {
         index: usize,
         badge_pos: usize,
         is_active: bool,
-        status: Option<crate::core::cli_agent::AgentStatus>,
-        attention: usize,
         confirm: Option<&crate::ui::app::SidebarCloseConfirm>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1466,7 +1472,94 @@ impl Tty7App {
         }
         match confirm {
             Some(confirm) => self.sidebar_row_confirm(index, confirm, cx),
-            None => self.sidebar_row_status(index, status, attention, cx),
+            // The status dot moved onto the icon tile's corner; the slot it
+            // vacated is the close button's, revealed on hover only.
+            None => self.sidebar_row_close_slot(index, cx),
+        }
+    }
+
+    /// The trailing slot once the status dot moved onto the icon: the row's
+    /// close button, hovered into the 8px column the fold chevron and the ⌘N
+    /// digits share. Nothing shows at rest — the live signal is the dot.
+    fn sidebar_row_close_slot(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let group = SharedString::from(format!("tab-row-{index}"));
+        crate::ui::tab_strip::trailing_slot()
+            .relative()
+            .child(self.sidebar_row_close_button(index, group, cx))
+            .into_any_element()
+    }
+
+    /// The row's status dot: coloured by the agent state — muted grey for a
+    /// plain terminal, the working pulse / warning ask / done / error colours
+    /// while an agent runs — and a counted disc while any of its attention is
+    /// unseen. It rides the icon tile's bottom-right corner the way the demo
+    /// pins it, ringed against the tile and the row fill the same way the SSH
+    /// dot is. The row no longer fades it on hover: the close button it used
+    /// to swap with sits on the other end of the row now.
+    fn sidebar_row_status_dot(
+        &self,
+        status: Option<crate::core::cli_agent::AgentStatus>,
+        attention: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::core::cli_agent::AgentStatus;
+        let muted = cx.theme().muted_foreground;
+        let working: gpui::Hsla =
+            gpui::rgb(cx.global::<crate::ui::presets::ActiveWorking>().0).into();
+        let color = match status {
+            Some(AgentStatus::Working) => working,
+            Some(AgentStatus::Waiting) => cx.theme().warning,
+            Some(AgentStatus::Done) => cx.theme().success,
+            Some(AgentStatus::Error) => cx.theme().danger,
+            _ => muted.opacity(0.75),
+        };
+        let ring = crate::ui::theme::workspace_surface_color(cx);
+        // The demo pins the badge at the tile's bottom-right corner: the dot
+        // is 42% of the 22px tile, overhanging by 22% of its own diameter,
+        // and the counted disc is 72%, overhanging enough to keep its
+        // centre on the corner (`sidebar-demo-v11.html`, `.act` /
+        // `.act.count`). A flat 8px / −3px guess did not match it.
+        let d = row_metrics::BOX * 0.42; // 9.24
+        let off = -(d * 0.22); // −2.03
+        let nd = row_metrics::BOX * 0.72; // 15.84
+        let noff = -((nd - d) / 2. + d * 0.22); // −5.33
+        if attention > 0 {
+            div()
+                .absolute()
+                .right(px(noff))
+                .bottom(px(noff))
+                .min_w(px(nd))
+                .h(px(nd))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(gpui::white())
+                .rounded_full()
+                .border_1()
+                .border_color(ring)
+                .bg(color)
+                .child(attention.min(9).to_string())
+                .into_any_element()
+        } else {
+            div()
+                .absolute()
+                .right(px(off))
+                .bottom(px(off))
+                .size(px(d))
+                .rounded_full()
+                .border_2()
+                .border_color(ring)
+                .bg(color)
+                .opacity(
+                    if status == Some(AgentStatus::Working) && !self.sidebar_activity_on.get() {
+                        0.55
+                    } else {
+                        1.
+                    },
+                )
+                .into_any_element()
         }
     }
 
@@ -1477,9 +1570,12 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab_id = confirm.tab;
+        // Same right edge as the ✕'s hit zone: the cancel ✗ replaces the
+        // ✕ in place, the red ✓ to its left.
         h_flex()
             .flex_shrink_0()
             .items_center()
+            .mr(px(-row_metrics::ROW_PAD))
             .gap(px(2.))
             .child(self.sidebar_confirm_close_button(index, tab_id, confirm.hint.clone(), cx))
             .child(self.sidebar_cancel_close_button(index, tab_id, cx))
@@ -1531,65 +1627,6 @@ impl Tty7App {
             this.cancel_sidebar_tab_close(tab_id, cx);
         }))
         .into_any_element()
-    }
-
-    fn sidebar_row_status(
-        &self,
-        index: usize,
-        status: Option<crate::core::cli_agent::AgentStatus>,
-        attention: usize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use crate::core::cli_agent::AgentStatus;
-        let muted = cx.theme().muted_foreground;
-        let working: gpui::Hsla =
-            gpui::rgb(cx.global::<crate::ui::presets::ActiveWorking>().0).into();
-        let color = match status {
-            Some(AgentStatus::Working) => working,
-            Some(AgentStatus::Waiting) => cx.theme().warning,
-            Some(AgentStatus::Done) => cx.theme().success,
-            Some(AgentStatus::Error) => cx.theme().danger,
-            _ => muted.opacity(0.75),
-        };
-        let dot = if attention > 0 {
-            div()
-                .rounded_full()
-                .size(px(14.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(9.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(gpui::white())
-                .bg(color)
-                .child(attention.min(9).to_string())
-                .into_any_element()
-        } else {
-            div()
-                .size(px(8.))
-                .rounded_full()
-                .bg(color)
-                .opacity(
-                    if status == Some(AgentStatus::Working) && !self.sidebar_activity_on.get() {
-                        0.55
-                    } else {
-                        1.
-                    },
-                )
-                .into_any_element()
-        };
-        let group = SharedString::from(format!("tab-row-{index}"));
-        crate::ui::tab_strip::trailing_slot()
-            .relative()
-            .child(
-                div()
-                    .id(("sidebar-dot", index))
-                    .opacity(1.)
-                    .group_hover(group.clone(), |dot| dot.opacity(0.))
-                    .child(dot),
-            )
-            .child(self.sidebar_row_close_button(index, group, cx))
-            .into_any_element()
     }
 
     fn sidebar_row_close_button(
