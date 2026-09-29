@@ -1514,15 +1514,16 @@ impl Tty7App {
             _ => muted.opacity(0.75),
         };
         let ring = crate::ui::theme::workspace_surface_color(cx);
-        // The demo pins the badge at the tile's bottom-right corner: the dot
-        // is 42% of the 22px tile, overhanging by 22% of its own diameter,
-        // and the counted disc is 72%, overhanging enough to keep its
-        // centre on the corner (`sidebar-demo-v11.html`, `.act` /
-        // `.act.count`). A flat 8px / −3px guess did not match it.
-        let d = row_metrics::BOX * 0.42; // 9.24
-        let off = -(d * 0.22); // −2.03
-        let nd = row_metrics::BOX * 0.72; // 15.84
-        let noff = -((nd - d) / 2. + d * 0.22); // −5.33
+        // The badge rides the tile's bottom-right corner, pinned the way
+        // `demo-badge-size.html` confirmed after v11's 42% read too small: the
+        // dot at 52% of the 22px tile, overhanging by 22% of its own diameter,
+        // and the counted disc 15px wide, concentric with the dot (the same
+        // centre, 28% of the dot's diameter inside the corner) with a 10px
+        // digit.
+        let d = row_metrics::BOX * 0.52; // 11.44
+        let off = -(d * 0.22); // −2.52
+        let nd = 15.;
+        let noff = -((nd - d) / 2. + d * 0.22); // −4.30
         if attention > 0 {
             div()
                 .absolute()
