@@ -1743,8 +1743,7 @@ impl Tty7App {
             .get(self.active)
             .and_then(|tab| tab.pane.terminals().into_iter().next())
             .and_then(|leaf| leaf.read(cx).effective_cwd())
-            .as_deref()
-            .map(crate::ui::recent_sessions::workspace_key)
+            .map(|cwd| cwd.to_path_buf())
     }
 
     fn show_recent_sessions(
@@ -1837,9 +1836,6 @@ impl Tty7App {
             return;
         };
         if !crate::ui::recent_sessions::valid_session_id(&session.id)
-            || !session.cwd.is_dir()
-            || self.recent_workspace_key(cx).as_ref()
-                != Some(&crate::ui::recent_sessions::workspace_key(&session.cwd))
             || !matches!(
                 crate::terminal::PaneRoute::for_workspace(self.window_workspace(cx).as_ref()),
                 crate::terminal::PaneRoute::Local
@@ -1851,12 +1847,12 @@ impl Tty7App {
         if !self.guard_local_spawn(window, cx) {
             return;
         }
-        let group = self.spawn_group(Some(&session.cwd), cx);
+        let group = self.spawn_group(None, cx);
         let pane = match new_terminal(
             self.window_workspace(cx),
             Some(self.workspace),
             self.font_size,
-            Some(session.cwd.clone()),
+            None,
             None,
             None,
             window,
@@ -11131,7 +11127,8 @@ mod tests {
             let stale = crate::ui::recent_sessions::RecentSession {
                 id: "old-session".into(),
                 title: "Old workspace".into(),
-                cwd: old.path().to_path_buf(),
+                stage: crate::ui::recent_sessions::EmmaStage::Plan,
+                stashed_from: None,
                 updated_at: 1,
             };
             app.recent_sessions = vec![stale.clone()];

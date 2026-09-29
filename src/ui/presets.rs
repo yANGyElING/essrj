@@ -145,6 +145,24 @@ pub struct ActiveWorking(pub u32);
 
 impl Global for ActiveWorking {}
 
+/// Inks for the sidebar's Emma session stages — the five in-progress stages
+/// seeded from the theme's ANSI palette the way the lanes are, stashed dropped
+/// to the resting text colour, completed left to the caller (it is the theme's
+/// `success`, the same green "done" means everywhere else in the UI).
+#[derive(Debug, Clone, Copy)]
+pub struct EmmaStages {
+    pub shape: u32,
+    pub plan: u32,
+    pub build: u32,
+    pub hunt: u32,
+    pub direct: u32,
+    pub stashed: u32,
+}
+
+pub struct ActiveEmmaStages(pub EmmaStages);
+
+impl Global for ActiveEmmaStages {}
+
 /// How many lanes of the commit graph get a colour of their own.
 ///
 /// Six because that is how many hues of the ANSI set survive being pulled to a
@@ -377,6 +395,26 @@ impl Theme {
         Lanes {
             ink,
             overflow: dim(fg, bg, state::TEXT_RESTING),
+        }
+    }
+
+    /// Inks for the sidebar's Emma stage glyphs. Seeded from the ANSI palette
+    /// through `clear_ink` so all thirteen built-ins — light and dark — keep
+    /// the glyphs legible on the sidebar fill. The five in-progress stages
+    /// take five distinct hues (magenta, blue, cyan, yellow, green); direct
+    /// and completed share the green family and are told apart by glyph
+    /// (zap vs circle-check); stashed is the neutral the graph's overflow
+    /// uses, because being shelved is not a hue.
+    pub fn emma_stages(&self) -> EmmaStages {
+        let bg = self.background_color();
+        let fg = legible_foreground(bg, self.foreground);
+        EmmaStages {
+            shape: self.clear_ink(self.ansi_seed(5), ACCENT_FLOOR),
+            plan: self.clear_ink(self.ansi_seed(4), ACCENT_FLOOR),
+            build: self.clear_ink(self.ansi_seed(6), ACCENT_FLOOR),
+            hunt: self.clear_ink(self.ansi_seed(3), ACCENT_FLOOR),
+            direct: self.clear_ink(self.ansi_seed(2), ACCENT_FLOOR),
+            stashed: dim(fg, bg, state::TEXT_RESTING),
         }
     }
 

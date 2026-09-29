@@ -22,8 +22,7 @@ impl Tty7App {
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.7);
-        let working: gpui::Hsla =
-            gpui::rgb(cx.global::<crate::ui::presets::ActiveWorking>().0).into();
+        let stages = cx.global::<crate::ui::presets::ActiveEmmaStages>().0;
         let mono = self.font_family.clone();
         let rem = window.rem_size().as_f32();
         // Recent is a persisted Pi-session history, not a list of closed tabs.
@@ -57,21 +56,74 @@ impl Tty7App {
                 .map(|(index, session)| {
                     let id = session.id.clone();
                     let selected = self.recent_selected.as_deref() == Some(session.id.as_str());
-                    let active =
-                        self.tabs
-                            .iter()
-                            .flat_map(|tab| tab.pane.terminals())
-                            .any(|leaf| {
-                                leaf.read(cx)
-                                    .agent_session()
-                                    .and_then(|state| state.session_id)
-                                    .as_deref()
-                                    == Some(session.id.as_str())
-                            });
                     let row_bg = if selected {
                         cx.theme().list_active
                     } else {
                         cx.theme().transparent
+                    };
+                    use crate::ui::recent_sessions::EmmaStage;
+                    // The stage glyph and its ink, decided by the row's data:
+                    // the five in-progress stages keep their own hue from the
+                    // theme's ANSI seeds, stashed drops to the neutral the
+                    // graph's overflow uses, and completed is the same green
+                    // "done" is everywhere else — the glyph (zap vs
+                    // circle-check) tells direct and completed apart within
+                    // the green family.
+                    let (icon_path, ink): (&str, gpui::Hsla) = match session.stage {
+                        EmmaStage::Shape => ("icons/compass.svg", gpui::rgb(stages.shape).into()),
+                        EmmaStage::Plan => {
+                            ("icons/list-checks.svg", gpui::rgb(stages.plan).into())
+                        }
+                        EmmaStage::Build => ("icons/package.svg", gpui::rgb(stages.build).into()),
+                        EmmaStage::Hunt => ("icons/search.svg", gpui::rgb(stages.hunt).into()),
+                        EmmaStage::Direct => ("icons/zap.svg", gpui::rgb(stages.direct).into()),
+                        EmmaStage::Stashed => {
+                            ("icons/archive.svg", gpui::rgb(stages.stashed).into())
+                        }
+                        EmmaStage::Completed => {
+                            ("icons/circle-check.svg", cx.theme().success)
+                        }
+                    };
+                    // The icon is the row's status, not its label: the tooltip
+                    // carries the stage's name (plus where a stashed row was
+                    // shelved from) because a bare glyph cannot say it itself.
+                    let stage_tip = match session.stage {
+                        EmmaStage::Shape => t(L10nKey::SidebarStageShape).to_owned(),
+                        EmmaStage::Plan => t(L10nKey::SidebarStagePlan).to_owned(),
+                        EmmaStage::Build => t(L10nKey::SidebarStageBuild).to_owned(),
+                        EmmaStage::Hunt => t(L10nKey::SidebarStageHunt).to_owned(),
+                        EmmaStage::Direct => t(L10nKey::SidebarStageDirect).to_owned(),
+                        EmmaStage::Stashed => match session.stashed_from {
+                            Some(EmmaStage::Shape) => format!(
+                                "{} · {}",
+                                t(L10nKey::SidebarStageStashed),
+                                t(L10nKey::SidebarStageShape)
+                            ),
+                            Some(EmmaStage::Plan) => format!(
+                                "{} · {}",
+                                t(L10nKey::SidebarStageStashed),
+                                t(L10nKey::SidebarStagePlan)
+                            ),
+                            Some(EmmaStage::Build) => format!(
+                                "{} · {}",
+                                t(L10nKey::SidebarStageStashed),
+                                t(L10nKey::SidebarStageBuild)
+                            ),
+                            Some(EmmaStage::Hunt) => format!(
+                                "{} · {}",
+                                t(L10nKey::SidebarStageStashed),
+                                t(L10nKey::SidebarStageHunt)
+                            ),
+                            Some(EmmaStage::Direct) => format!(
+                                "{} · {}",
+                                t(L10nKey::SidebarStageStashed),
+                                t(L10nKey::SidebarStageDirect)
+                            ),
+                            Some(EmmaStage::Stashed) | Some(EmmaStage::Completed) | None => {
+                                t(L10nKey::SidebarStageStashed).to_owned()
+                            }
+                        },
+                        EmmaStage::Completed => t(L10nKey::SidebarStageCompleted).to_owned(),
                     };
                     h_flex()
                         .id(("sidebar-recent", index))
@@ -92,6 +144,7 @@ impl Tty7App {
                         // happens to measure.
                         .child(
                             div()
+                                .id(("sidebar-recent-stage", index))
                                 .flex()
                                 .flex_shrink_0()
                                 .w(px(18.))
@@ -99,21 +152,31 @@ impl Tty7App {
                                 .justify_center()
                                 .child(
                                     gpui::svg()
-                                        .path("icons/clock.svg")
+                                        .path(icon_path)
                                         .flex_shrink_0()
                                         .size(px(14.))
-                                        // A tier under the title, the way the
-                                        // demo steps text-3 below text-2: the
-                                        // glyph labels the row, it does not
-                                        // compete with what the row says —
-                                        // running or not, it stays neutral.
-                                        .text_color(muted.opacity(0.85))
+                                        // The stage's own ink — a hue per
+                                        // in-progress stage, the resting
+                                        // neutral for stashed, success green
+                                        // for completed — is the row's status
+                                        // signal; the glyph itself stays a
+                                        // tier under the title the way the
+                                        // clock it replaced was.
+                                        .text_color(ink)
                                         .with_animation(
                                             ("sidebar-recent-icon", index),
                                             Animation::new(std::time::Duration::from_millis(180)),
                                             |icon, delta| icon.opacity(0.72 + 0.28 * delta),
                                         ),
-                                ),
+                                )
+                                .tooltip({
+                                    let tip =
+                                        SharedString::from(stage_tip);
+                                    move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    }
+                                }),
                         )
                         .child(
                             div()
@@ -132,39 +195,6 @@ impl Tty7App {
                                 .font_family(mono.clone())
                                 .child(compact_time_ago(now, session.updated_at)),
                         )
-                        // The status dot hugs the row's end edge the way the
-                        // tab rows' dots do (and the way the demo puts both),
-                        // so the two lists keep their dots on one line down
-                        // the sidebar — and the time label meets the dot at
-                        // the row's own gap, with no slot slack in between.
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .child(if active {
-                                    // Colour is enough to say this session is
-                                    // open; it does not keep the frame clock on.
-                                    div()
-                                        .size(px(8.))
-                                        .rounded_full()
-                                        .bg(working)
-                                        .into_any_element()
-                                } else {
-                                    div()
-                                        .size(px(8.))
-                                        .rounded_full()
-                                        .bg(muted.opacity(0.75))
-                                        .into_any_element()
-                                }),
-                        )
-                        .tooltip({
-                            let tip =
-                                SharedString::from(session.cwd.to_string_lossy().into_owned());
-                            move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                            }
-                        })
                         .on_click(cx.listener({
                             let id = id.clone();
                             move |this, _, _window, cx| {

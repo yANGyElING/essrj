@@ -26,6 +26,12 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
     let bytes: &'static [u8] = match path {
         "icons/terminal.svg" => include_bytes!("../../assets/icons/terminal.svg"),
         "icons/clock.svg" => include_bytes!("../../assets/icons/clock.svg"),
+        "icons/compass.svg" => include_bytes!("../../assets/icons/compass.svg"),
+        "icons/list-checks.svg" => include_bytes!("../../assets/icons/list-checks.svg"),
+        "icons/package.svg" => include_bytes!("../../assets/icons/package.svg"),
+        "icons/zap.svg" => include_bytes!("../../assets/icons/zap.svg"),
+        "icons/archive.svg" => include_bytes!("../../assets/icons/archive.svg"),
+        "icons/circle-check.svg" => include_bytes!("../../assets/icons/circle-check.svg"),
         "icons/pencil.svg" => include_bytes!("../../assets/icons/pencil.svg"),
         "icons/settings.svg" => include_bytes!("../../assets/icons/settings.svg"),
         "icons/git-branch.svg" => include_bytes!("../../assets/icons/git-branch.svg"),
