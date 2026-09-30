@@ -1,0 +1,7 @@
+{
+  "hookRule": "confirmed scope only; unrelated change -> stash with intent; independent diagnosis -> Hunt; smallest sufficient change",
+  "writeScope": "workspace",
+  "writeArtifacts": ["report.md"],
+  "allowedFrom": ["no_session", "hunt"],
+  "next": ["plan", "hunt", "stash"]
+}

@@ -1,0 +1,33 @@
+{
+  "name": "vibe-emma-local",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./runtime/extension.ts",
+      "./runtime/public-tools.ts",
+      "./runtime/essrj/index.ts",
+      "./runtime/caveman.ts",
+      "./runtime/fast-context/index.ts"
+    ],
+    "skills": [
+      "./skills/brainstorm",
+      "./skills/commit",
+      "./skills/continue",
+      "./skills/handoff",
+      "./skills/hunt",
+      "./skills/memory",
+      "./skills/plan",
+      "./skills/research",
+      "./skills/review",
+      "./skills/taste"
+    ],
+    "prompts": []
+  }
+}

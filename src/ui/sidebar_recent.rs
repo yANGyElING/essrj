@@ -71,18 +71,14 @@ impl Tty7App {
                     // the green family.
                     let (icon_path, ink): (&str, gpui::Hsla) = match session.stage {
                         EmmaStage::Shape => ("icons/compass.svg", gpui::rgb(stages.shape).into()),
-                        EmmaStage::Plan => {
-                            ("icons/list-checks.svg", gpui::rgb(stages.plan).into())
-                        }
+                        EmmaStage::Plan => ("icons/list-checks.svg", gpui::rgb(stages.plan).into()),
                         EmmaStage::Build => ("icons/package.svg", gpui::rgb(stages.build).into()),
                         EmmaStage::Hunt => ("icons/search.svg", gpui::rgb(stages.hunt).into()),
                         EmmaStage::Direct => ("icons/zap.svg", gpui::rgb(stages.direct).into()),
                         EmmaStage::Stashed => {
                             ("icons/archive.svg", gpui::rgb(stages.stashed).into())
                         }
-                        EmmaStage::Completed => {
-                            ("icons/circle-check.svg", cx.theme().success)
-                        }
+                        EmmaStage::Completed => ("icons/circle-check.svg", cx.theme().success),
                     };
                     // The icon is the row's status, not its label: the tooltip
                     // carries the stage's name (plus where a stashed row was
@@ -170,8 +166,7 @@ impl Tty7App {
                                         ),
                                 )
                                 .tooltip({
-                                    let tip =
-                                        SharedString::from(stage_tip);
+                                    let tip = SharedString::from(stage_tip);
                                     move |window, cx| {
                                         gpui_component::tooltip::Tooltip::new(tip.clone())
                                             .build(window, cx)

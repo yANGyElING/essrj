@@ -1,0 +1,7 @@
+{
+  "hookRule": "Direction and material trade-offs only, grounded in evidence; research only decision-changing gaps; delegate only cross-file tracing. No implementation planning or product edits.",
+  "artifact": "design.md",
+  "writeArtifacts": ["design.md", "demo.html"],
+  "allowedFrom": ["no_session", "plan", "build", "direct", "hunt"],
+  "next": ["plan", "stash"]
+}

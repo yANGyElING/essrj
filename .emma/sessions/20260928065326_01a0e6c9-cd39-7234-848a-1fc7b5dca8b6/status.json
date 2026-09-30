@@ -1,0 +1,9 @@
+{
+  "status": "direct",
+  "command": "direct",
+  "mainArtifact": "",
+  "intent": "左侧sidebar的tab item上的活动徽章（原点）目前在item右侧，希望改到tab item左侧icon的右下角，按demo中的设计。",
+  "from": "no_session",
+  "updatedAt": "2026-09-28T06:53:26.107Z",
+  "runtime": "shared"
+}

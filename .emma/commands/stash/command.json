@@ -1,0 +1,5 @@
+{
+  "hookRule": "record Memory candidates first; archive task artifacts; pending new intent -> route from no-session",
+  "allowedFrom": ["no_session", "shape", "plan", "build", "direct", "hunt"],
+  "next": ["shape", "plan", "direct", "hunt"]
+}

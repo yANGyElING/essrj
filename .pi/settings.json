@@ -1,0 +1,12 @@
+{
+  "packages": [
+    "npm:@gotgenes/pi-permission-system",
+    "npm:@ff-labs/pi-fff",
+    "npm:pi-web-access",
+    "npm:@cortexkit/pi-magic-context",
+    "npm:pi-cc-extensions",
+    "npm:@narumitw/pi-goal",
+    "npm:@narumitw/pi-btw",
+    "..\\.emma"
+  ]
+}

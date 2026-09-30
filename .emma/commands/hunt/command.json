@@ -1,0 +1,6 @@
+{
+  "hookRule": "Evidence-backed diagnosis only; separate confirmed causes, inference, and unknowns; repair requires explicit approval. Report repair boundaries and blockers; no product edits.",
+  "artifact": "issue.md",
+  "allowedFrom": ["no_session", "shape", "plan", "build", "direct"],
+  "next": ["direct", "plan", "build", "shape", "stash"]
+}

@@ -1,0 +1,10 @@
+{
+  "status": "direct",
+  "command": "direct",
+  "mainArtifact": "",
+  "intent": "执行 issue.md 已批准的修复（src/ui/sidebar_tabs.rs 两处）：1) sidebar_row_status_dot 圆点改 9.24/−2.03/2px 环、计数盘改 15.84/−5.33/10px 字，常数以 row_metrics::BOX 表达；2) sidebar_group_confirm_tail 与 sidebar_row_confirm 的 h_flex 加 .mr(px(-row_metrics::ROW_PAD)) 使确认对右缘与 ✕ 命中区共线。然后 cargo check。",
+  "from": "hunt",
+  "artifactCommand": "hunt",
+  "updatedAt": "2026-09-28T23:58:01.233Z",
+  "runtime": "shared"
+}

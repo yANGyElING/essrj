@@ -1,0 +1,22 @@
+{
+  "hookRule": "Plan around observable outcomes; cover each requirement with implementation and verification. Keep unresolved requirements explicit and low-level choices open. Confirm before handoff; no product edits.",
+  "artifact": "prd.md",
+  "writeArtifacts": [
+    "prd.md",
+    "implement.md",
+    "design.md"
+  ],
+  "planState": "draft",
+  "allowedFrom": [
+    "no_session",
+    "shape",
+    "build",
+    "direct",
+    "hunt"
+  ],
+  "next": [
+    "shape",
+    "build",
+    "stash"
+  ]
+}

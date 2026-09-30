@@ -1,0 +1,268 @@
+{
+  "$schema": "https://raw.githubusercontent.com/gotgenes/pi-packages/main/packages/pi-permission-system/schemas/permissions.schema.json",
+  "debugLog": false,
+  "permissionReviewLog": false,
+  "yoloMode": false,
+  "piInfrastructureReadPaths": [
+    "*"
+  ],
+  "permission": {
+    "*": "allow",
+    "external_directory": {
+      "*": "allow",
+      "~/.ssh": "deny",
+      "~/.ssh/*": "deny",
+      "~/.aws": "deny",
+      "~/.aws/*": "deny",
+      "~/.gnupg": "deny",
+      "~/.gnupg/*": "deny",
+      "~/.config/git": "deny",
+      "~/.config/git/*": "deny",
+      "~/.cargo/credentials": "deny",
+      "~/.npmrc": "deny"
+    },
+    "path": {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "*.env.example": "allow",
+      "~/.ssh/*": "deny",
+      "$HOME/.ssh/*": "deny",
+      "~/.aws/*": "deny",
+      "~/.gnupg/*": "deny",
+      "~/.config/git/*": "deny",
+      "~/.npmrc": "deny",
+      "~/.cargo/credentials": "deny",
+      "~/.pi/agent/auth.json": "deny",
+      "~/.pi/agent/models.json": "deny",
+      "~/.codex/auth.json": "deny"
+    },
+    "bash": {
+      "*": "allow",
+      "Remove-Item *": "ask",
+      "rm *": "ask",
+      "del *": "ask",
+      "erase *": "ask",
+      "rd *": "ask",
+      "rmdir *": "ask",
+      "ri *": "ask",
+      "mv *": "ask",
+      "Move-Item *": "ask",
+      "Rename-Item *": "ask",
+      "Clear-Content *": "ask",
+      "Set-Content *": "ask",
+      "Out-File *": "ask",
+      "cmd /c del *": "ask",
+      "cmd /c erase *": "ask",
+      "cmd /c rd *": "ask",
+      "cmd /c rmdir *": "ask",
+      "cmd.exe /c del *": "ask",
+      "cmd.exe /c erase *": "ask",
+      "cmd.exe /c rd *": "ask",
+      "cmd.exe /c rmdir *": "ask",
+      "powershell *Remove-Item*": "ask",
+      "powershell.exe *Remove-Item*": "ask",
+      "pwsh *Remove-Item*": "ask",
+      "pwsh.exe *Remove-Item*": "ask",
+      "powershell *Move-Item*": "ask",
+      "powershell.exe *Move-Item*": "ask",
+      "pwsh *Move-Item*": "ask",
+      "pwsh.exe *Move-Item*": "ask",
+      "powershell *Rename-Item*": "ask",
+      "powershell.exe *Rename-Item*": "ask",
+      "pwsh *Rename-Item*": "ask",
+      "pwsh.exe *Rename-Item*": "ask",
+      "powershell *Clear-Content*": "ask",
+      "powershell.exe *Clear-Content*": "ask",
+      "pwsh *Clear-Content*": "ask",
+      "pwsh.exe *Clear-Content*": "ask",
+      "powershell *Set-Content*": "ask",
+      "powershell.exe *Set-Content*": "ask",
+      "pwsh *Set-Content*": "ask",
+      "pwsh.exe *Set-Content*": "ask",
+      "powershell *Out-File*": "ask",
+      "powershell.exe *Out-File*": "ask",
+      "pwsh *Out-File*": "ask",
+      "pwsh.exe *Out-File*": "ask",
+      "git clean *": "ask",
+      "git reset --hard *": "ask",
+      "git checkout -- *": "ask",
+      "git restore *": "ask",
+      "grep -r *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -R *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -rn *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -nr *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -Rn *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -nR *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -ri *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -ir *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -rin *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -irn *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -rni *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "grep -inr *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search: smart-case, git-aware, ranked, output-capped, paginated. This rule targets recursive file search; cmd | grep ... pipe filtering is not affected."
+      },
+      "rg *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search — rg default-recursive dumps unranked output into context the same way grep does. For stdin filtering use cmd | grep ..."
+      },
+      "find *": {
+        "action": "deny",
+        "reason": "Use the file-find tool (named find or fffind depending on fff mode) for filename/path search: fuzzy + glob, frecency-ranked. Note: find -exec also bypasses the rm/mv ask rules."
+      },
+      "git grep *": {
+        "action": "deny",
+        "reason": "git grep is recursive unranked content search over tracked files and bypasses the indexed content-search tool. Use the content-search tool (named grep or ffgrep depending on fff mode): smart-case, git-aware, ranked, output-capped, paginated."
+      },
+      "findstr /s*": {
+        "action": "deny",
+        "reason": "findstr /s is recursive content search, including combined flags like /spin. Use the content-search tool (named grep or ffgrep depending on fff mode): smart-case, git-aware, ranked, output-capped, paginated."
+      },
+      "findstr */s *": {
+        "action": "deny",
+        "reason": "findstr /s is recursive content search. Use the content-search tool (named grep or ffgrep depending on fff mode): smart-case, git-aware, ranked, output-capped, paginated."
+      },
+      "tree *": {
+        "action": "deny",
+        "reason": "Windows tree always walks the entire directory tree recursively. Use the file-find tool (named find or fffind depending on fff mode) for filename/path search: fuzzy + glob, frecency-ranked."
+      },
+      "ls -R *": {
+        "action": "deny",
+        "reason": "Recursive directory listing. Use the file-find tool (named find or fffind depending on fff mode) for filename/path search: fuzzy + glob, frecency-ranked."
+      },
+      "dir /s *": {
+        "action": "deny",
+        "reason": "Recursive directory listing (cmd dir /s). Use the file-find tool (named find or fffind depending on fff mode) for filename/path search: fuzzy + glob, frecency-ranked."
+      },
+      "dir */s *": {
+        "action": "deny",
+        "reason": "Recursive directory listing (cmd dir /s). Use the file-find tool (named find or fffind depending on fff mode) for filename/path search: fuzzy + glob, frecency-ranked."
+      },
+      "cmd *dir */s*": {
+        "action": "deny",
+        "reason": "Recursive directory listing via cmd /c dir /s. Use the file-find tool (named find or fffind depending on fff mode) for filename/path search: fuzzy + glob, frecency-ranked."
+      },
+      "cmd.exe *dir */s*": {
+        "action": "deny",
+        "reason": "Recursive directory listing via cmd /c dir /s. Use the file-find tool (named find or fffind depending on fff mode) for filename/path search: fuzzy + glob, frecency-ranked."
+      },
+      "powershell *-Recurse*": {
+        "action": "deny",
+        "reason": "-Recurse walks whole subtrees from PowerShell. Use the file-find or content-search tools (find/fffind, grep/ffgrep) instead; they are indexed and bounded."
+      },
+      "powershell.exe *-Recurse*": {
+        "action": "deny",
+        "reason": "-Recurse walks whole subtrees from PowerShell. Use the file-find or content-search tools (find/fffind, grep/ffgrep) instead; they are indexed and bounded."
+      },
+      "pwsh *-Recurse*": {
+        "action": "deny",
+        "reason": "-Recurse walks whole subtrees from PowerShell. Use the file-find or content-search tools (find/fffind, grep/ffgrep) instead; they are indexed and bounded."
+      },
+      "pwsh.exe *-Recurse*": {
+        "action": "deny",
+        "reason": "-Recurse walks whole subtrees from PowerShell. Use the file-find or content-search tools (find/fffind, grep/ffgrep) instead; they are indexed and bounded."
+      }
+    },
+    "powershell": {
+      "*": "allow",
+      "Remove-Item *": "ask",
+      "ri *": "ask",
+      "rm *": "ask",
+      "del *": "ask",
+      "erase *": "ask",
+      "rd *": "ask",
+      "rmdir *": "ask",
+      "mv *": "ask",
+      "Move-Item *": "ask",
+      "mi *": "ask",
+      "Rename-Item *": "ask",
+      "rni *": "ask",
+      "Clear-Content *": "ask",
+      "Set-Content *": "ask",
+      "Out-File *": "ask",
+      "Add-Content *": "ask",
+      "cmd /c del *": "ask",
+      "cmd /c erase *": "ask",
+      "cmd /c rd *": "ask",
+      "cmd /c rmdir *": "ask",
+      "cmd.exe /c del *": "ask",
+      "cmd.exe /c erase *": "ask",
+      "cmd.exe /c rd *": "ask",
+      "cmd.exe /c rmdir *": "ask",
+      "git clean *": "ask",
+      "git reset --hard *": "ask",
+      "git checkout -- *": "ask",
+      "git restore *": "ask",
+      "rg *": {
+        "action": "deny",
+        "reason": "Use the content-search tool (named grep or ffgrep depending on fff mode) for file content search — rg default-recursive dumps unranked output into context the same way grep does. For stdin filtering use cmd | grep ..."
+      },
+      "git grep *": {
+        "action": "deny",
+        "reason": "git grep is recursive unranked content search over tracked files and bypasses the indexed content-search tool. Use the content-search tool (named grep or ffgrep depending on fff mode): smart-case, git-aware, ranked, output-capped, paginated."
+      },
+      "findstr /s*": {
+        "action": "deny",
+        "reason": "findstr /s is recursive content search, including combined flags like /spin. Use the content-search tool (named grep or ffgrep depending on fff mode): smart-case, git-aware, ranked, output-capped, paginated."
+      },
+      "findstr */s *": {
+        "action": "deny",
+        "reason": "findstr /s is recursive content search. Use the content-search tool (named grep or ffgrep depending on fff mode): smart-case, git-aware, ranked, output-capped, paginated."
+      },
+      "tree *": {
+        "action": "deny",
+        "reason": "Windows tree always walks the entire directory tree recursively. Use the file-find tool (named find or fffind depending on fff mode) for filename/path search: fuzzy + glob, frecency-ranked."
+      },
+      "Get-ChildItem *-Recurse*": {
+        "action": "deny",
+        "reason": "-Recurse walks whole subtrees from PowerShell. Use the file-find or content-search tools (find/fffind, grep/ffgrep) instead; they are indexed and bounded."
+      },
+      "gci *-Recurse*": {
+        "action": "deny",
+        "reason": "-Recurse walks whole subtrees from PowerShell. Use the file-find or content-search tools (find/fffind, grep/ffgrep) instead; they are indexed and bounded."
+      },
+      "ls *-Recurse*": {
+        "action": "deny",
+        "reason": "-Recurse walks whole subtrees from PowerShell. Use the file-find or content-search tools (find/fffind, grep/ffgrep) instead; they are indexed and bounded."
+      },
+      "dir *-Recurse*": {
+        "action": "deny",
+        "reason": "-Recurse walks whole subtrees from PowerShell. Use the file-find or content-search tools (find/fffind, grep/ffgrep) instead; they are indexed and bounded."
+      }
+    }
+  }
+}

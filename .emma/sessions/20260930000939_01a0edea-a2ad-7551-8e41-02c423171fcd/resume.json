@@ -1,0 +1,11 @@
+{
+  "status": "stashed",
+  "lastCommand": "build",
+  "mainArtifact": "implement.md",
+  "artifactCommand": "build",
+  "intent": "用户在 demo 确认后明确指示\"直接施工\"：按已确认的 implement.md 计划实现终端右键行为配置项",
+  "from": "plan",
+  "planStatus": "approved",
+  "stashedAt": "2026-09-30T01:47:16.616Z",
+  "runtime": "shared"
+}

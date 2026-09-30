@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "kind": "vibe-emma-project-install",
+  "emmaVersion": "0.2.0",
+  "packages": [
+    {
+      "source": "npm:@cortexkit/pi-magic-context",
+      "identity": "npm:@cortexkit/pi-magic-context",
+      "entry": "npm:@cortexkit/pi-magic-context"
+    },
+    {
+      "source": "npm:@ff-labs/pi-fff",
+      "identity": "npm:@ff-labs/pi-fff",
+      "entry": "npm:@ff-labs/pi-fff"
+    },
+    {
+      "source": "npm:@gotgenes/pi-permission-system",
+      "identity": "npm:@gotgenes/pi-permission-system",
+      "entry": "npm:@gotgenes/pi-permission-system"
+    },
+    {
+      "source": "npm:@narumitw/pi-btw",
+      "identity": "npm:@narumitw/pi-btw",
+      "entry": "npm:@narumitw/pi-btw"
+    },
+    {
+      "source": "npm:@narumitw/pi-goal",
+      "identity": "npm:@narumitw/pi-goal",
+      "entry": "npm:@narumitw/pi-goal"
+    },
+    {
+      "source": "npm:pi-cc-extensions",
+      "identity": "npm:pi-cc-extensions",
+      "entry": "npm:pi-cc-extensions"
+    },
+    {
+      "source": "npm:pi-web-access",
+      "identity": "npm:pi-web-access",
+      "entry": "npm:pi-web-access"
+    }
+  ],
+  "files": [
+    {
+      "path": ".emma/agents/explorer-web.md",
+      "fingerprint": "sha256:64085162a82d383d3e5e0b2b2f4e3984d0794e5fb682e62fba4619771dec3467"
+    },
+    {
+      "path": ".emma/agents/explorer.md",
+      "fingerprint": "sha256:da0713434c5ab5cd1ddd24f2a3671c1cb0da780f2cc44be258bb5d24f2e2b0b7"
+    },
+    {
+      "path": ".emma/agents/hunt-searcher.md",
+      "fingerprint": "sha256:3e3971d366f0089a8005d9ae09c0c94a398ece35049c7d9bf59b9f3a97a97080"
+    },
+    {
+      "path": ".emma/agents/web-modes/explore.md",
+      "fingerprint": "sha256:ba628a2917c9e018e7d73c57c7a6e8b3fc31d598e9f2bec5779c9313f9521865"
+    },
+    {
+      "path": ".emma/agents/web-modes/risk.md",
+      "fingerprint": "sha256:b8f08897175012fb751ea97f126f73034499270c7bdabf360d0d59af29cec649"
+    },
+    {
+      "path": ".emma/agents/web-modes/verify.md",
+      "fingerprint": "sha256:0c9ad58c6a9d77acdcd8f519f575e686d4e79f505af4ae8ff5cba25890231aa5"
+    },
+    {
+      "path": ".pi/extensions/pi-permission-system/config.json",
+      "fingerprint": "sha256:4a4765ba8b7b64cf6c2cf9282646483b53b352eb935d6e3b8f836a92cd7fbed0"
+    }
+  ]
+}

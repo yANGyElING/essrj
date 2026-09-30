@@ -1,0 +1,9 @@
+{
+  "status": "stashed",
+  "lastCommand": "direct",
+  "mainArtifact": "",
+  "intent": "收工后用户要求兑现的 demo：生成 demo-right-click.html 展示终端右键行为配置项的交互（弹菜单 vs 直接粘贴），一次性新建演示文件",
+  "from": "no_session",
+  "stashedAt": "2026-09-30T00:09:39.954Z",
+  "runtime": "shared"
+}

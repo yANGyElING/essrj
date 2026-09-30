@@ -1,0 +1,9 @@
+{
+  "hookRule": "execute the approved plan; plan invalidation -> Plan; smallest sufficient change; risk-appropriate verification",
+  "artifact": "implement.md",
+  "writeArtifacts": ["report.md"],
+  "planState": "approved",
+  "writeScope": "workspace",
+  "allowedFrom": ["shape", "plan", "direct", "hunt"],
+  "next": ["plan", "hunt", "stash"]
+}

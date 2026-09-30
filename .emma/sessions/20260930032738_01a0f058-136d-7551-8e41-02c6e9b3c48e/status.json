@@ -1,0 +1,10 @@
+{
+  "status": "shape",
+  "command": "shape",
+  "mainArtifact": "design.md",
+  "intent": "用户想把 model 供应商配置页改成截图中的类型（类似 SillyTavern/聊天应用的供应商配置面板），集成到 essrj 的配置页面中，先要一个 demo HTML 原型看效果",
+  "from": "no_session",
+  "artifactCommand": "shape",
+  "updatedAt": "2026-09-30T03:27:38.422Z",
+  "runtime": "shared"
+}

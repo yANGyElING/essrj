@@ -90,7 +90,11 @@ pub(crate) fn scan_for_workspace(workspace_cwd: Option<&Path>) -> Vec<RecentSess
             sessions.push(session);
         }
     }
-    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+    sessions.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
     sessions.truncate(MAX_RECENT_SESSIONS);
     sessions
 }
@@ -109,46 +113,45 @@ fn scan_session(dir: &Path, name: &str) -> Option<RecentSession> {
         .split_once('_')
         .and_then(|(stamp, _)| stamp.parse::<u64>().ok())
         .map(dir_stamp_to_unix);
-    let (stage, intent, updated_at, stashed_from) = if let Some(status) =
-        read_json(dir.join("status.json"))
-    {
-        let stage = EmmaStage::from_status(
-            status.get("status").and_then(Value::as_str)?,
-            status.get("command").and_then(Value::as_str),
-        )?;
-        let updated_at = iso_unix_seconds(status.get("updatedAt").and_then(Value::as_str)?)
-            .or_else(|| file_mtime(&dir.join("status.json")))
-            .or(dir_stamp)
-            .unwrap_or(0);
-        let intent = status
-            .get("intent")
-            .and_then(Value::as_str)
-            .and_then(|text| first_line(text))
-            .map(|text| text.chars().take(120).collect::<String>());
-        (stage, intent, updated_at, None)
-    } else if let Some(resume) = read_json(dir.join("resume.json")) {
-        let updated_at = iso_unix_seconds(resume.get("stashedAt").and_then(Value::as_str)?)
-            .or_else(|| file_mtime(&dir.join("resume.json")))
-            .or(dir_stamp)
-            .unwrap_or(0);
-        // A stashed row shows one archive glyph regardless of where it was
-        // shelved from; the tooltip carries the `lastCommand` so the colour
-        // does not have to.
-        let stashed_from = resume
-            .get("lastCommand")
-            .and_then(Value::as_str)
-            .and_then(|cmd| EmmaStage::from_status(cmd, None));
-        let intent = resume
-            .get("intent")
-            .and_then(Value::as_str)
-            .and_then(|text| first_line(text))
-            .map(|text| text.chars().take(120).collect::<String>());
-        (EmmaStage::Stashed, intent, updated_at, stashed_from)
-    } else {
-        // Neither file: the directory is mid-adoption or mid-migration —
-        // skip it; the 60s cache refresh picks it up once it settles.
-        return None;
-    };
+    let (stage, intent, updated_at, stashed_from) =
+        if let Some(status) = read_json(dir.join("status.json")) {
+            let stage = EmmaStage::from_status(
+                status.get("status").and_then(Value::as_str)?,
+                status.get("command").and_then(Value::as_str),
+            )?;
+            let updated_at = iso_unix_seconds(status.get("updatedAt").and_then(Value::as_str)?)
+                .or_else(|| file_mtime(&dir.join("status.json")))
+                .or(dir_stamp)
+                .unwrap_or(0);
+            let intent = status
+                .get("intent")
+                .and_then(Value::as_str)
+                .and_then(|text| first_line(text))
+                .map(|text| text.chars().take(120).collect::<String>());
+            (stage, intent, updated_at, None)
+        } else if let Some(resume) = read_json(dir.join("resume.json")) {
+            let updated_at = iso_unix_seconds(resume.get("stashedAt").and_then(Value::as_str)?)
+                .or_else(|| file_mtime(&dir.join("resume.json")))
+                .or(dir_stamp)
+                .unwrap_or(0);
+            // A stashed row shows one archive glyph regardless of where it was
+            // shelved from; the tooltip carries the `lastCommand` so the colour
+            // does not have to.
+            let stashed_from = resume
+                .get("lastCommand")
+                .and_then(Value::as_str)
+                .and_then(|cmd| EmmaStage::from_status(cmd, None));
+            let intent = resume
+                .get("intent")
+                .and_then(Value::as_str)
+                .and_then(|text| first_line(text))
+                .map(|text| text.chars().take(120).collect::<String>());
+            (EmmaStage::Stashed, intent, updated_at, stashed_from)
+        } else {
+            // Neither file: the directory is mid-adoption or mid-migration —
+            // skip it; the 60s cache refresh picks it up once it settles.
+            return None;
+        };
 
     let title = title_from(intent.as_deref(), &dir.join("prd.md"), stage);
     Some(RecentSession {
@@ -312,7 +315,10 @@ mod tests {
     fn write_status(dir: &Path, body: serde_json::Value) {
         let mut merged = serde_json::Map::new();
         merged.insert("status".into(), serde_json::json!(""));
-        merged.insert("updatedAt".into(), serde_json::json!("2026-09-29T10:21:05.000Z"));
+        merged.insert(
+            "updatedAt".into(),
+            serde_json::json!("2026-09-29T10:21:05.000Z"),
+        );
         if let Some(extra) = body.as_object() {
             for (key, value) in extra {
                 merged.insert(key.clone(), value.clone());
@@ -372,7 +378,10 @@ mod tests {
         )
         .unwrap();
         // No intent anywhere: falls back to the prd heading.
-        let prd_only = session_dir(workspace.path(), "20260927120000_01a0d000-0000-0000-0000-000000000001");
+        let prd_only = session_dir(
+            workspace.path(),
+            "20260927120000_01a0d000-0000-0000-0000-000000000001",
+        );
         write_status(
             &prd_only,
             serde_json::json!({
@@ -382,9 +391,16 @@ mod tests {
                 "updatedAt": "2026-09-27T12:00:00.000Z",
             }),
         );
-        fs::write(prd_only.join("prd.md"), "# Diff overlay over the terminal pane\n\nbody").unwrap();
+        fs::write(
+            prd_only.join("prd.md"),
+            "# Diff overlay over the terminal pane\n\nbody",
+        )
+        .unwrap();
         // No intent and no prd: falls back to the stage name.
-        let bare = session_dir(workspace.path(), "20260926120000_01a0d000-0000-0000-0000-000000000002");
+        let bare = session_dir(
+            workspace.path(),
+            "20260926120000_01a0d000-0000-0000-0000-000000000002",
+        );
         write_status(
             &bare,
             serde_json::json!({
@@ -406,7 +422,10 @@ mod tests {
         )
         .unwrap();
         // Neither file: skipped entirely.
-        session_dir(workspace.path(), "20260925120000_01a0d000-0000-0000-0000-000000000003");
+        session_dir(
+            workspace.path(),
+            "20260925120000_01a0d000-0000-0000-0000-000000000003",
+        );
 
         let found = scan_for_workspace(Some(workspace.path()));
         assert_eq!(found.len(), 5, "{found:#?}");
@@ -420,10 +439,7 @@ mod tests {
         assert_eq!(found[3].title, "Diff overlay over the terminal pane");
         assert_eq!(found[4].title, "Hunting");
         // The id is the pi session id, not the directory name.
-        assert_eq!(
-            found[0].id,
-            "01a0ebb1-97d5-7551-8e41-02c0821274c8"
-        );
+        assert_eq!(found[0].id, "01a0ebb1-97d5-7551-8e41-02c0821274c8");
     }
 
     #[test]
@@ -454,7 +470,10 @@ mod tests {
     #[test]
     fn command_beats_status_and_legacy_stage_names_are_mapped() {
         let workspace = emma_workspace();
-        let dir = session_dir(workspace.path(), "20260929140335_01a0ed61-560d-7551-8e41-02c2ce4e2d6b");
+        let dir = session_dir(
+            workspace.path(),
+            "20260929140335_01a0ed61-560d-7551-8e41-02c2ce4e2d6b",
+        );
         write_status(
             &dir,
             serde_json::json!({
@@ -481,7 +500,10 @@ mod tests {
             iso_unix_seconds("2026-09-29T10:21:05.123Z"),
             Some(1_790_677_265)
         );
-        assert_eq!(iso_unix_seconds("2026-09-29T10:21:05Z"), Some(1_790_677_265));
+        assert_eq!(
+            iso_unix_seconds("2026-09-29T10:21:05Z"),
+            Some(1_790_677_265)
+        );
         assert_eq!(iso_unix_seconds("not-a-date"), None);
         assert_eq!(iso_unix_seconds("2026-13-01T00:00:00Z"), None);
     }
@@ -489,9 +511,16 @@ mod tests {
     #[test]
     fn title_chain_collapses_whitespace_and_caps_length() {
         let long = "a".repeat(300);
-        assert_eq!(title_from(Some(&long), Path::new("/none"), EmmaStage::Plan).len(), 120);
         assert_eq!(
-            title_from(Some("  first   line\n\nsecond"), Path::new("/none"), EmmaStage::Plan),
+            title_from(Some(&long), Path::new("/none"), EmmaStage::Plan).len(),
+            120
+        );
+        assert_eq!(
+            title_from(
+                Some("  first   line\n\nsecond"),
+                Path::new("/none"),
+                EmmaStage::Plan
+            ),
             "first line"
         );
         assert_eq!(
@@ -502,7 +531,10 @@ mod tests {
             title_from(Some(" \n "), Path::new("/none"), EmmaStage::Stashed),
             "Stashed"
         );
-        assert_eq!(title_from(None, Path::new("/none"), EmmaStage::Stashed), "Stashed");
+        assert_eq!(
+            title_from(None, Path::new("/none"), EmmaStage::Stashed),
+            "Stashed"
+        );
     }
 
     #[test]
@@ -520,7 +552,9 @@ mod tests {
 
     #[test]
     fn session_directory_names_are_validated() {
-        assert!(is_session_dir_name("20260929140335_01a0ed61-560d-7551-8e41-02c2ce4e2d6b"));
+        assert!(is_session_dir_name(
+            "20260929140335_01a0ed61-560d-7551-8e41-02c2ce4e2d6b"
+        ));
         assert!(!is_session_dir_name("20260929140335"));
         assert!(!is_session_dir_name("run-child"));
         assert!(!is_session_dir_name("2026092914035_extra; rm -rf /"));
