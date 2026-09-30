@@ -413,6 +413,12 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsMouseZoom => "滚轮缩放",
         L10nKey::SettingsMouseZoomDesc => "按住该修饰键滚轮时缩放终端字号，而不是滚动。",
         L10nKey::SettingsMouseZoomOff => "关闭",
+        L10nKey::SettingsRightClick => "右键行为",
+        L10nKey::SettingsRightClickDesc => {
+            "右键点击终端时的行为（仅当 tty7 拥有该点击时生效）。vim / tmux 中右键仍归程序所有；Shift+右键始终打开 tty7 菜单。"
+        }
+        L10nKey::SettingsRightClickMenu => "菜单",
+        L10nKey::SettingsRightClickPaste => "粘贴",
         L10nKey::SettingsReportMouseToApps => "向应用报告鼠标",
         L10nKey::SettingsReportMouseToAppsDesc => {
             "让全屏应用（如 vim、tmux）处理点击和滚动；按住 Shift 可让操作保持本地。\
@@ -874,6 +880,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchScrollSpeedKeywords => {
             "滚动速度 鼠标滚轮 滚动倍率 scroll speed mouse wheel multiplier scrolling"
+        }
+        L10nKey::SettingsSearchRightClickKeywords => {
+            "右键 右键行为 右击 粘贴 菜单 剪贴板 right click paste menu clipboard"
         }
         L10nKey::SettingsSearchSmoothScrollKeywords => {
             "平滑滚动 动画 缓动 滚轮 触控板 smooth animation ease wheel trackpad scrolling"

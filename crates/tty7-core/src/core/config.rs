@@ -355,6 +355,11 @@ pub struct Config {
     /// (#668). Movable, and switchable off.
     #[serde(default, deserialize_with = "de_lenient")]
     pub mouse_zoom_modifier: MouseZoomModifier,
+    /// What a right click over a terminal pane does. Defaults to the
+    /// context menu; `paste` makes the click paste the clipboard instead.
+    /// Only consulted when tty7 owns the click — see `RightClickBehavior`.
+    #[serde(default, deserialize_with = "de_lenient")]
+    pub terminal_right_click: RightClickBehavior,
     pub clipboard_trim_trailing_spaces: bool,
     pub copy_on_select: bool,
     /// Optional HTTP/SOCKS proxy for tty7's *own* update checks and release
@@ -577,6 +582,21 @@ pub enum MouseZoomModifier {
     None,
 }
 
+/// What a right click over a terminal pane does when tty7 owns the click
+/// (no mouse-reporting program is drawing its own menus).
+///
+/// `Menu` is the historical behaviour — the copy/paste/links popup. `Paste`
+/// pastes the clipboard straight away, the way Windows Terminal's default
+/// does. A mouse-reporting program (vim, tmux, …) keeps the click either way
+/// (#251); Shift stays the escape hatch that reaches tty7's own handling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RightClickBehavior {
+    #[default]
+    Menu,
+    Paste,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BellMode {
@@ -718,6 +738,7 @@ impl Default for Config {
             smooth_scroll: true,
             mouse_reporting: true,
             mouse_zoom_modifier: MouseZoomModifier::default(),
+            terminal_right_click: RightClickBehavior::default(),
             clipboard_trim_trailing_spaces: false,
             copy_on_select: false,
             http_proxy: None,

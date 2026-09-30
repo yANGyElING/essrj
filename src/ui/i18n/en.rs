@@ -472,6 +472,12 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "Modifier that makes the mouse wheel resize the terminal font instead of scrolling."
         }
         L10nKey::SettingsMouseZoomOff => "Off",
+        L10nKey::SettingsRightClick => "Right click",
+        L10nKey::SettingsRightClickDesc => {
+            "What a right click over a terminal does when tty7 owns it. Inside vim or tmux the click stays the application's; Shift+right click still opens tty7's menu."
+        }
+        L10nKey::SettingsRightClickMenu => "Menu",
+        L10nKey::SettingsRightClickPaste => "Paste",
         L10nKey::SettingsReportMouseToApps => "Report mouse to apps",
         L10nKey::SettingsReportMouseToAppsDesc => {
             "Let full-screen apps (vim, tmux) handle clicks and scrolling; hold Shift to keep a gesture local. \
@@ -924,6 +930,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "restore session previous tabs splits reopen launch startup layout"
         }
         L10nKey::SettingsSearchScrollSpeedKeywords => "mouse wheel multiplier scrolling",
+        L10nKey::SettingsSearchRightClickKeywords => {
+            "右键 right click paste menu clipboard context 粘贴 菜单"
+        }
         L10nKey::SettingsSearchSmoothScrollKeywords => {
             "smooth animation ease wheel notch trackpad scrolling"
         }

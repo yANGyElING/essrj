@@ -484,6 +484,12 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "この修飾キーを押しながらホイールを回すと、スクロールではなくフォントサイズが変わる"
         }
         L10nKey::SettingsMouseZoomOff => "オフ",
+        L10nKey::SettingsRightClick => "右クリック",
+        L10nKey::SettingsRightClickDesc => {
+            "ターミナル上の右クリックの動作（tty7 がクリックを処理できる場合のみ）。vim / tmux ではクリックはアプリのもの。Shift+右クリックならいつでも tty7 のメニューが開きます。"
+        }
+        L10nKey::SettingsRightClickMenu => "メニュー",
+        L10nKey::SettingsRightClickPaste => "貼り付け",
         L10nKey::SettingsReportMouseToApps => "マウスイベントをアプリに報告",
         L10nKey::SettingsReportMouseToAppsDesc => {
             "フルスクリーンアプリ（vim、tmux）にクリックとスクロールを処理させる。Shift を押している間はローカルで処理されます。\
@@ -985,6 +991,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchScrollSpeedKeywords => {
             "マウス ホイール 倍率 スクロール scroll speed mouse wheel multiplier scrolling"
+        }
+        L10nKey::SettingsSearchRightClickKeywords => {
+            "右クリック 貼り付け メニュー クリップボード right click paste menu clipboard"
         }
         L10nKey::SettingsSearchSmoothScrollKeywords => {
             "スムーズ スクロール アニメーション ホイール トラックパッド smooth animation ease wheel trackpad"

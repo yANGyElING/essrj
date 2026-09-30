@@ -31,7 +31,9 @@ use crate::core::actions::{
     OpenLinkUnderPointer, RevealLinkUnderPointer, SendBackTab, SendTab, SplitDown, SplitRight,
     ToggleMaximizePane,
 };
-use crate::core::config::{BellMode, Config, LinkFileOpen, MouseZoomModifier, NotifyMode};
+use crate::core::config::{
+    BellMode, Config, LinkFileOpen, MouseZoomModifier, NotifyMode, RightClickBehavior,
+};
 use crate::core::shell_quote::quote_for_shell;
 use crate::daemon::protocol::{RemoteContext, ShellSpec};
 use crate::ui::i18n::{L10nKey, t, t_fmt};
@@ -7338,9 +7340,21 @@ impl Render for TerminalView {
             // once the whole mouse dispatch has unwound.
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, ev: &MouseDownEvent, _window, _cx| {
-                    this.context_menu_allowed =
+                cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
+                    let owns_click =
                         should_show_context_menu(this.mouse_mode(), ev.modifiers.shift);
+                    // A configured right-click paste only ever claims a click
+                    // tty7 owns — inside a mouse-reporting program the click is
+                    // the application's and no setting changes that (#251).
+                    // Shift is exempt too: it is the documented escape hatch
+                    // that reaches tty7's own menu, so it always does.
+                    let paste_instead = owns_click
+                        && !ev.modifiers.shift
+                        && cx.global::<Config>().terminal_right_click == RightClickBehavior::Paste;
+                    this.context_menu_allowed = owns_click && !paste_instead;
+                    if paste_instead {
+                        this.paste_from_clipboard(cx);
+                    }
                 }),
             )
             .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().drag_border.opacity(0.12)))
@@ -9313,6 +9327,28 @@ mod tests {
                     menu, reported,
                     "mouse_mode={mouse_mode} shift={shift} must route to exactly one consumer"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn right_click_paste_claims_only_a_click_tty7_owns() {
+        // The mouse-down listener routes a configured paste through the same
+        // `owns_click` verdict the menu reads, so every (mouse_mode, shift)
+        // pair must keep landing in exactly one place: the app, the menu, or
+        // (when configured) the paste.
+        for mouse_mode in [false, true] {
+            for shift in [false, true] {
+                let owns_click = should_show_context_menu(mouse_mode, shift);
+                let reported = mouse_mode && !shift;
+                assert_ne!(
+                    owns_click, reported,
+                    "mouse_mode={mouse_mode} shift={shift} must route to exactly one consumer"
+                );
+                // Paste only replaces the menu, never the application's click.
+                if owns_click {
+                    assert!(!reported);
+                }
             }
         }
     }

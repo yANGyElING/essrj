@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use crate::core::actions::*;
 use crate::core::config::{
-    Config, CursorStyle as ConfigCursorStyle, MouseZoomModifier, NewTabPosition, RightPanelTab,
-    ShellConfig, TabBarPosition, WindowBackdrop,
+    Config, CursorStyle as ConfigCursorStyle, MouseZoomModifier, NewTabPosition,
+    RightClickBehavior, RightPanelTab, ShellConfig, TabBarPosition, WindowBackdrop,
 };
 use crate::core::session::{
     Session, SessionAxis, SessionPane, SessionTab, WorkspaceId, WorkspaceStore,
@@ -3894,6 +3894,16 @@ impl Tty7App {
         self.update_config(cx, |cfg| cfg.mouse_zoom_modifier = modifier);
     }
 
+    /// Panes read the behavior off the global config as each right mouse-down
+    /// arrives, so there is nothing to push at them here.
+    pub(crate) fn set_terminal_right_click(
+        &mut self,
+        behavior: RightClickBehavior,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_config(cx, |cfg| cfg.terminal_right_click = behavior);
+    }
+
     pub(crate) fn set_clipboard_trim(&mut self, on: bool, cx: &mut Context<Self>) {
         self.update_config(cx, |cfg| cfg.clipboard_trim_trailing_spaces = on);
     }
@@ -6449,6 +6459,9 @@ impl Tty7App {
             L10nKey::SettingsSmoothScroll => self.set_smooth_scroll(defaults.smooth_scroll, cx),
             L10nKey::SettingsMouseZoom => {
                 self.set_mouse_zoom_modifier(defaults.mouse_zoom_modifier, cx)
+            }
+            L10nKey::SettingsRightClick => {
+                self.set_terminal_right_click(defaults.terminal_right_click, cx)
             }
             L10nKey::SettingsTrimTrailingSpaces => {
                 self.set_clipboard_trim(defaults.clipboard_trim_trailing_spaces, cx)

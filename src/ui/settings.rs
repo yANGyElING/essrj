@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::core::config::{
     BellMode, Config, CursorStyle, LinkFileOpen, MouseZoomModifier, NewTabPosition, NotifyMode,
-    TabBarPosition, UI_FONT_SIZE_DEFAULT, UpdateChannel, WindowBackdrop,
+    RightClickBehavior, TabBarPosition, UI_FONT_SIZE_DEFAULT, UpdateChannel, WindowBackdrop,
 };
 use crate::core::keychain::{
     CredentialRef, CredentialStore as _, OsCredentialStore, key_account_from_contents,
@@ -459,6 +459,11 @@ fn settings_search_entries() -> &'static [SearchEntry] {
             section: KeyboardMouse,
             title: SettingsMouseZoom,
             keywords: SettingsSearchScrollSpeedKeywords,
+        },
+        SearchEntry {
+            section: KeyboardMouse,
+            title: SettingsRightClick,
+            keywords: SettingsSearchRightClickKeywords,
         },
         SearchEntry {
             section: Terminal,
@@ -911,6 +916,7 @@ impl SearchEntry {
             L10nKey::SettingsScrollSpeed => "mouse_scroll_multiplier",
             L10nKey::SettingsSmoothScroll => "smooth_scroll",
             L10nKey::SettingsMouseZoom => "mouse_zoom_modifier",
+            L10nKey::SettingsRightClick => "terminal_right_click",
             L10nKey::SettingsTrimTrailingSpaces => "clipboard_trim_trailing_spaces",
             L10nKey::SettingsCopyOnSelect => "copy_on_select",
             L10nKey::SettingsSmartSelection => "smart_select",
@@ -1075,6 +1081,9 @@ impl SearchEntry {
             }
             L10nKey::SettingsSmoothScroll => cfg.smooth_scroll != defaults.smooth_scroll,
             L10nKey::SettingsMouseZoom => cfg.mouse_zoom_modifier != defaults.mouse_zoom_modifier,
+            L10nKey::SettingsRightClick => {
+                cfg.terminal_right_click != defaults.terminal_right_click
+            }
             L10nKey::SettingsTrimTrailingSpaces => {
                 cfg.clipboard_trim_trailing_spaces != defaults.clipboard_trim_trailing_spaces
             }
@@ -7207,6 +7216,7 @@ impl Tty7App {
         let focus_follows = cfg.focus_follows_mouse;
         let mouse_reporting = cfg.mouse_reporting;
         let mouse_zoom = cfg.mouse_zoom_modifier;
+        let right_click = cfg.terminal_right_click;
         let focus_switch = crate::ui::theme::switch("term-focus-follows", cx)
             .checked(focus_follows)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_focus_follows_mouse(*on, cx)))
@@ -7257,6 +7267,27 @@ impl Tty7App {
                 this.set_mouse_zoom_modifier(modifier, cx);
             },
         );
+        let right_click_labels = vec![
+            t(L10nKey::SettingsRightClickMenu),
+            t(L10nKey::SettingsRightClickPaste),
+        ];
+        let right_click_idx = match right_click {
+            RightClickBehavior::Menu => 0,
+            RightClickBehavior::Paste => 1,
+        };
+        let right_click_control = self.segmented(
+            "term-right-click",
+            &right_click_labels,
+            right_click_idx,
+            cx,
+            move |this, ix, _w, cx| {
+                let behavior = match ix {
+                    0 => RightClickBehavior::Menu,
+                    _ => RightClickBehavior::Paste,
+                };
+                this.set_terminal_right_click(behavior, cx);
+            },
+        );
         v_flex()
             .child(
                 self.settings_row(
@@ -7297,6 +7328,12 @@ impl Tty7App {
                 t(L10nKey::SettingsMouseZoom),
                 t(L10nKey::SettingsMouseZoomDesc),
                 zoom_control,
+                cx,
+            ))
+            .child(self.settings_row(
+                t(L10nKey::SettingsRightClick),
+                t(L10nKey::SettingsRightClickDesc),
+                right_click_control,
                 cx,
             ))
             .into_any_element()
