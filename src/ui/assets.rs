@@ -42,6 +42,8 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/git-commit.svg" => include_bytes!("../../assets/icons/git-commit.svg"),
         "icons/panel-left.svg" => include_bytes!("../../assets/icons/panel-left.svg"),
         "icons/panel-right.svg" => include_bytes!("../../assets/icons/panel-right.svg"),
+        "icons/split-right.svg" => include_bytes!("../../assets/icons/split-right.svg"),
+        "icons/split-down.svg" => include_bytes!("../../assets/icons/split-down.svg"),
         "icons/plus.svg" => include_bytes!("../../assets/icons/plus.svg"),
         "icons/ellipsis.svg" => include_bytes!("../../assets/icons/ellipsis.svg"),
         "icons/folder-closed.svg" => include_bytes!("../../assets/icons/folder-closed.svg"),
@@ -120,7 +122,17 @@ mod tests {
 
     #[test]
     fn every_sidebar_icon_resolves() {
-        for path in ["icons/clock.svg", "icons/pencil.svg", "icons/settings.svg"] {
+        for path in [
+            "icons/clock.svg",
+            "icons/pencil.svg",
+            "icons/settings.svg",
+            "icons/split-right.svg",
+            "icons/split-down.svg",
+            "icons/folder-open.svg",
+            "icons/copy.svg",
+            "icons/eye.svg",
+            "icons/machine-remote.svg",
+        ] {
             assert!(Assets.load(path).unwrap().is_some(), "missing {path}");
         }
         for (key, _) in tty7_core::core::agent_provider::PROVIDER_ICONS {

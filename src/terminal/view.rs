@@ -451,6 +451,7 @@ pub struct TerminalView {
     agent_turn_started: Option<std::time::Instant>,
     agent_was_rich: bool,
     agent_result_unread: bool,
+    agent_attention_generation: u64,
     agent_manual_unread: bool,
     keep_unread_on_focus: bool,
     /// Whether this view has seen its pane's agent status move at all. The
@@ -1717,6 +1718,7 @@ impl TerminalView {
             agent_turn_started: None,
             agent_was_rich: false,
             agent_result_unread: false,
+            agent_attention_generation: 0,
             agent_manual_unread: false,
             keep_unread_on_focus: false,
             agent_status_seen: false,
@@ -1999,14 +2001,25 @@ impl TerminalView {
         self.agent_result_unread || self.agent_manual_unread
     }
 
+    pub fn agent_attention_generation(&self) -> u64 {
+        self.agent_attention_generation
+    }
+
     pub fn mark_agent_result_unread(&mut self, refocus_incoming: bool, cx: &mut App) {
+        if !self.agent_result_unread() {
+            self.agent_attention_generation = self.agent_attention_generation.wrapping_add(1);
+        }
         self.agent_manual_unread = true;
         self.keep_unread_on_focus = refocus_incoming;
         self.note_agent_result_unread(cx);
     }
 
-    pub fn mark_agent_attention_read(&mut self, cx: &mut App) {
+    pub fn mark_agent_attention_read(&mut self, viewed: bool, cx: &mut App) {
         self.agent_result_unread = false;
+        if viewed {
+            self.agent_manual_unread = false;
+            self.keep_unread_on_focus = false;
+        }
         self.note_agent_result_unread(cx);
     }
 
@@ -4214,6 +4227,7 @@ impl TerminalView {
             matches!(state, Some(AgentStatus::Done | AgentStatus::Error))
         };
         let turn_finished = ended(status) && !ended(prev);
+        let was_unread = self.agent_result_unread();
 
         match status {
             Some(AgentStatus::Waiting) => {
@@ -4228,6 +4242,9 @@ impl TerminalView {
                 self.agent_manual_unread = false;
                 self.keep_unread_on_focus = false;
             }
+        }
+        if !was_unread && self.agent_result_unread() {
+            self.agent_attention_generation = self.agent_attention_generation.wrapping_add(1);
         }
         self.record_agent_read_mark(turns, cx);
 

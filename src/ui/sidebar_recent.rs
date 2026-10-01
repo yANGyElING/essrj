@@ -12,6 +12,13 @@ use crate::ui::sidebar_rules::compact_time_ago;
 use crate::ui::sidebar_tabs::row_metrics;
 
 impl Tty7App {
+    pub(crate) fn toggle_sidebar_recent(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_recent_from = self.sidebar_recent_progress.get();
+        self.sidebar_recent_collapsed = !self.sidebar_recent_collapsed;
+        self.sidebar_recent_gen += 1;
+        cx.notify();
+    }
+
     pub(crate) fn sidebar_recent_area(
         &self,
         window: &mut Window,
@@ -32,9 +39,7 @@ impl Tty7App {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let collapsed = self.sidebar_recent_collapsed;
-        let recent_rows: Vec<AnyElement> = if collapsed {
-            Vec::new()
-        } else if self.recent_sessions.is_empty() {
+        let recent_rows: Vec<AnyElement> = if self.recent_sessions.is_empty() {
             vec![
                 div()
                     .w_full()
@@ -228,6 +233,8 @@ impl Tty7App {
                 })
                 .collect()
         };
+        let chevron_from = self.sidebar_recent_progress.get();
+        let chevron_target = if collapsed { 0. } else { 1. };
         let label = h_flex()
             .id("sidebar-recent-toggle")
             .w_full()
@@ -264,27 +271,15 @@ impl Tty7App {
                             ))
                             .with_easing(ease_out_quint()),
                             move |icon, delta| {
-                                let turn = if collapsed { 1. - delta } else { delta };
-                                icon.rotate(radians(std::f32::consts::FRAC_PI_2 * turn))
+                                let share = chevron_from + (chevron_target - chevron_from) * delta;
+                                icon.rotate(radians(std::f32::consts::FRAC_PI_2 * share))
                             },
                         ),
                 ),
             )
             .on_click(cx.listener(|this, _, _window, cx| {
                 cx.stop_propagation();
-                this.sidebar_recent_collapsed = !this.sidebar_recent_collapsed;
-                // The toggle doubles as the generation bump that restarts
-                // the chevron's rotation — and the rows' cascade on the way
-                // out, the fold's on the way in.
-                this.sidebar_recent_gen += 1;
-                if this.sidebar_recent_collapsed {
-                    this.start_recent_fold(cx);
-                } else {
-                    // Reopening mid-fold retires the collapsing slot at
-                    // once: the rows mounting over it are the answer now.
-                    this.sidebar_recent_fading = false;
-                }
-                cx.notify();
+                this.toggle_sidebar_recent(cx);
             }));
 
         // The rows scroll in their own area; the caption above them is pinned,
@@ -298,38 +293,19 @@ impl Tty7App {
             .w_full()
             .overflow_y_scroll()
             .px(px(row_metrics::LIST_PAD))
-            .pb(px(12.))
             .children(recent_rows);
-        // The rows' slot, folding away under the caption: the extent is the
-        // rows' own height — 32px each, their min-height is border-box so the
-        // padding lives inside it — or the empty state's own line, retraced
-        // by a placeholder that shrinks over one transition so the model
-        // dock rides up into place instead of jumping. The section's bottom
-        // padding does not fold: expanded it sits inside the scroll area,
-        // collapsed the section carries it from here, so it never moves.
-        let recent_fold = self
-            .sidebar_recent_fading
-            .then(|| {
-                let row = if self.recent_sessions.is_empty() {
-                    33.
-                } else {
-                    32.
-                };
-                self.recent_sessions.len().max(1) as f32 * row
-            })
-            .map(|extent| {
-                let fold_gen = self.sidebar_recent_gen;
-                div().w_full().with_animation(
-                    ("sidebar-recent-fold", fold_gen as usize),
-                    Animation::new(std::time::Duration::from_millis(
-                        crate::ui::tab_strip::TRANSITION_MS,
-                    ))
-                    .with_easing(ease_out_quint()),
-                    move |el, delta| el.h(px(extent * (1. - delta))),
-                )
-            });
+        // The caption remains just above the dock. Giving this section a
+        // fixed caption basis and animating only its share of free space lets
+        // the tab list take back the rest without either scroll area remounting.
+        let target = if collapsed { 0. } else { 1. };
+        let from = self.sidebar_recent_from;
+        let progress = self.sidebar_recent_progress.clone();
         let recent_area = v_flex()
             .w_full()
+            .min_h(px(46.))
+            .flex_basis(px(46.))
+            .flex_shrink(0.)
+            .overflow_hidden()
             .child(
                 div()
                     .w_full()
@@ -338,17 +314,82 @@ impl Tty7App {
                     .px(px(row_metrics::LIST_PAD))
                     .child(label),
             )
-            .when(collapsed, |col| col.pb(px(12.)).children(recent_fold))
-            .when(!collapsed, |col| {
-                col.flex_1()
-                    .min_h_0()
-                    .child(crate::ui::scrollbar::with_vertical_scrollbar(
-                        "sidebar-recent-scrollbar",
-                        rows_area,
-                        &self.sidebar_recent_scroll,
-                    ))
-            });
+            .child(crate::ui::scrollbar::with_vertical_scrollbar(
+                "sidebar-recent-scrollbar",
+                rows_area.h_full(),
+                &self.sidebar_recent_scroll,
+            ))
+            .pb(px(12.));
+        if cfg!(test) || !crate::ui::tab_strip::badge_motion_enabled() {
+            progress.set(target);
+            return recent_area.flex_grow(target).into_any_element();
+        }
+        recent_area
+            .with_animation(
+                ("sidebar-recent-space", self.sidebar_recent_gen as usize),
+                Animation::new(std::time::Duration::from_millis(
+                    crate::ui::tab_strip::TRANSITION_MS,
+                ))
+                .with_easing(ease_out_quint()),
+                move |area, delta| {
+                    let share = from + (target - from) * delta;
+                    progress.set(share);
+                    area.flex_grow(share)
+                },
+            )
+            .into_any_element()
+    }
+}
 
-        recent_area.into_any_element()
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use crate::ui::app::test_window::harness_with_tabs;
+    use crate::ui::recent_sessions::{EmmaStage, RecentSession};
+
+    #[gpui::test]
+    fn recent_toggle_ends_at_last_requested_state_with_and_without_rows(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        for count in [0, 20] {
+            app.update_in(&mut vcx, |app, _window, cx| {
+                app.recent_sessions = (0..count)
+                    .map(|index| RecentSession {
+                        id: index.to_string(),
+                        title: format!("Recent {index}"),
+                        stage: EmmaStage::Completed,
+                        stashed_from: None,
+                        updated_at: 0,
+                    })
+                    .collect();
+                app.toggle_sidebar_recent(cx);
+                app.toggle_sidebar_recent(cx);
+                app.toggle_sidebar_recent(cx);
+                assert!(app.sidebar_recent_collapsed);
+                assert_eq!(app.sidebar_recent_gen % 2, 1);
+            });
+            vcx.run_until_parked();
+            app.update_in(&mut vcx, |app, _window, cx| {
+                assert_eq!(app.sidebar_recent_progress.get(), 0.);
+                let tabs = app.sidebar_scroll.bounds();
+                let recent = app.sidebar_recent_scroll.bounds();
+                assert!(tabs.size.height > gpui::px(0.));
+                assert_eq!(recent.size.height, gpui::px(0.));
+                app.toggle_sidebar_recent(cx);
+                assert!(!app.sidebar_recent_collapsed);
+            });
+            vcx.run_until_parked();
+            app.update_in(&mut vcx, |app, _window, _cx| {
+                assert_eq!(app.sidebar_recent_progress.get(), 1.);
+                let tabs = app.sidebar_scroll.bounds();
+                let recent = app.sidebar_recent_scroll.bounds();
+                assert!(tabs.size.height > gpui::px(0.));
+                assert!(recent.size.height > gpui::px(0.));
+                assert!(recent.top() >= tabs.bottom());
+                if count == 20 {
+                    assert!(app.sidebar_recent_scroll.max_offset().y > gpui::px(0.));
+                }
+            });
+        }
     }
 }

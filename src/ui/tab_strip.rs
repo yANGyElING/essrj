@@ -1040,6 +1040,87 @@ pub(crate) fn select_workspace_action(index: usize) -> Option<Box<dyn gpui::Acti
     })
 }
 
+pub(crate) fn attention_badge_rgb(status: crate::core::cli_agent::AgentStatus) -> u32 {
+    use crate::core::cli_agent::AgentStatus;
+    match status {
+        AgentStatus::Waiting => 0xFFAF26,
+        AgentStatus::Error => 0xFA4855,
+        AgentStatus::Done => 0x19C98A,
+        AgentStatus::Working => 0x33B7ED,
+        AgentStatus::Idle => 0x889794,
+    }
+}
+
+pub(crate) fn attention_badge_width(count: usize, base: f32) -> f32 {
+    base + count.to_string().chars().count().saturating_sub(1) as f32 * 5.
+}
+
+pub(crate) fn badge_motion_enabled() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+        };
+        let mut enabled = 1i32;
+        // A failed OS query must not hide the status; it only falls back to motion.
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                (&mut enabled as *mut i32).cast(),
+                0,
+            )
+        };
+        return ok == 0 || enabled != 0;
+    }
+    #[cfg(not(windows))]
+    {
+        use std::sync::OnceLock;
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        *ENABLED.get_or_init(platform_motion_enabled)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn platform_motion_enabled() -> bool {
+    let Ok(output) = std::process::Command::new("defaults")
+        .args(["read", "-g", "NSReduceMotion"])
+        .output()
+    else {
+        return true;
+    };
+    let value = String::from_utf8_lossy(&output.stdout);
+    !value.trim().eq_ignore_ascii_case("1") && !value.trim().eq_ignore_ascii_case("true")
+}
+
+#[cfg(target_os = "linux")]
+fn platform_motion_enabled() -> bool {
+    let Ok(output) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output()
+    else {
+        return true;
+    };
+    let value = String::from_utf8_lossy(&output.stdout);
+    !value.trim().eq_ignore_ascii_case("false")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn platform_motion_enabled() -> bool {
+    true
+}
+
+pub(crate) fn badge_pop_scale(delta: f32) -> f32 {
+    if delta < 0.7 {
+        0.5 + 0.66 * (delta / 0.7)
+    } else {
+        1.16 - 0.16 * ((delta - 0.7) / 0.3)
+    }
+}
+
 impl Tty7App {
     pub(crate) fn workspace_head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         if let Some(rename) = self.workspace_rename.as_ref() {
@@ -1462,6 +1543,7 @@ impl Tty7App {
         agent: Option<crate::core::cli_agent::CLIAgent>,
         status: Option<crate::core::cli_agent::AgentStatus>,
         unread: usize,
+        _generation: u64,
         ssh: Option<u32>,
         size: f32,
         cx: &App,
@@ -1686,6 +1768,16 @@ impl Tty7App {
         let tab_count = this.tabs.len();
         let cwd = this.tab_cwd_text(index, window, cx);
         let has_cwd = cwd.is_some();
+        let local_cwd = this
+            .tabs
+            .get(index)
+            .and_then(|tab| tab.pane.focused_or_first(window, cx))
+            .and_then(|leaf| {
+                let view = leaf.read(cx);
+                (view.remote_context().is_none())
+                    .then(|| view.local_cwd())
+                    .flatten()
+            });
         let mut menu = menu.min_w(px(200.));
 
         // Every item here acts on *this* tab, so the work is done by the click
@@ -1696,6 +1788,7 @@ impl Tty7App {
         // right-clicking its tab offered a bare "Split Right".
         menu = menu.item(
             PopupMenuItem::new(t(L10nKey::AppMenuRenameTab))
+                .icon(Icon::empty().path("icons/pencil.svg"))
                 .action(Box::new(RenameTab))
                 .on_click({
                     let app = app.clone();
@@ -1716,6 +1809,7 @@ impl Tty7App {
             );
             menu = menu.item(
                 PopupMenuItem::new(t(L10nKey::TabContextMarkUnread))
+                    .icon(Icon::empty().path("icons/eye.svg"))
                     .action(Box::new(MarkTabUnread))
                     .disabled(!done)
                     .on_click({
@@ -1731,6 +1825,7 @@ impl Tty7App {
         if in_repo {
             menu = menu.separator().item(
                 PopupMenuItem::new(t(L10nKey::AppMenuNewWorktreeTab))
+                    .icon(Icon::empty().path("icons/git-branch.svg"))
                     .action(Box::new(NewWorktreeTab))
                     .on_click({
                         let app = app.clone();
@@ -1752,6 +1847,7 @@ impl Tty7App {
             let forkable = session.forkable();
             menu = menu.item(
                 PopupMenuItem::new(label)
+                    .icon(Icon::empty().path("icons/git-branch.svg"))
                     .action(Box::new(ForkAgentSession))
                     .disabled(!forkable)
                     .on_click({
@@ -1781,21 +1877,26 @@ impl Tty7App {
         // there is one, an offer to keep the address when it was dialled by
         // hand, and nothing at all for a tab with no host form behind it.
         if let Some((form, label)) = this.tab_ssh_host_form(index, window, cx) {
-            menu = menu.separator().item(PopupMenuItem::new(label).on_click({
-                let app = app.clone();
-                move |_, window, cx| {
-                    let form = form.clone();
-                    let _ = app.update(cx, |this, cx| {
-                        this.open_tab_ssh_host_form(&form, window, cx)
-                    });
-                }
-            }));
+            menu = menu.separator().item(
+                PopupMenuItem::new(label)
+                    .icon(Icon::empty().path("icons/machine-remote.svg"))
+                    .on_click({
+                        let app = app.clone();
+                        move |_, window, cx| {
+                            let form = form.clone();
+                            let _ = app.update(cx, |this, cx| {
+                                this.open_tab_ssh_host_form(&form, window, cx)
+                            });
+                        }
+                    }),
+            );
         }
 
         menu = menu
             .separator()
             .item(
                 PopupMenuItem::new(t(L10nKey::AppMenuSplitRight))
+                    .icon(Icon::empty().path("icons/split-right.svg"))
                     .action(Box::new(SplitRight))
                     .on_click({
                         let app = app.clone();
@@ -1809,6 +1910,7 @@ impl Tty7App {
             )
             .item(
                 PopupMenuItem::new(t(L10nKey::AppMenuSplitDown))
+                    .icon(Icon::empty().path("icons/split-down.svg"))
                     .action(Box::new(SplitDown))
                     .on_click({
                         let app = app.clone();
@@ -1821,8 +1923,17 @@ impl Tty7App {
                     }),
             );
 
-        menu = menu.separator().item(
+        menu = menu.separator();
+        if let Some(path) = local_cwd {
+            menu = menu.item(
+                PopupMenuItem::new(t(L10nKey::RepoMenuOpenInExplorer))
+                    .icon(Icon::empty().path("icons/folder-open.svg"))
+                    .on_click(move |_, _, _| crate::ui::app::open_in_file_manager(&path)),
+            );
+        }
+        menu = menu.item(
             PopupMenuItem::new(t(L10nKey::AppMenuCopyWorkingDirectory))
+                .icon(Icon::empty().path("icons/copy.svg"))
                 .action(Box::new(CopyWorkingDirectory))
                 .disabled(!has_cwd)
                 .on_click(move |_, _window, cx| {
@@ -1835,6 +1946,7 @@ impl Tty7App {
         if let Some(session_id) = agent_session.map(|(_, s)| s.session_id) {
             menu = menu.item(
                 PopupMenuItem::new(t(L10nKey::AppMenuCopySessionId))
+                    .icon(Icon::empty().path("icons/copy.svg"))
                     .action(Box::new(CopyAgentSessionId))
                     .disabled(session_id.is_none())
                     .on_click(move |_, _window, cx| {
@@ -1848,6 +1960,7 @@ impl Tty7App {
         menu.separator()
             .item(
                 PopupMenuItem::new(t(L10nKey::TabContextCloseTab))
+                    .icon(IconName::Close)
                     .action(Box::new(CloseActiveTab))
                     .on_click({
                         let app = app.clone();
@@ -1858,6 +1971,7 @@ impl Tty7App {
             )
             .item(
                 PopupMenuItem::new(t(L10nKey::AppMenuCloseOtherTabs))
+                    .icon(IconName::Close)
                     .action(Box::new(CloseOtherTabs))
                     .disabled(tab_count <= 1)
                     .on_click({
@@ -1874,6 +1988,7 @@ impl Tty7App {
                 } else {
                     t(L10nKey::AppMenuCloseTabsRight)
                 })
+                .icon(IconName::Close)
                 .action(Box::new(CloseTabsToTheRight))
                 .disabled(index + 1 >= tab_count)
                 .on_click({
@@ -1988,7 +2103,9 @@ impl Tty7App {
             let full_title = self.tab_title_tooltip(tab, i, Some(window), cx);
             let ssh_dot = self.tab_ssh_dot(tab, cx);
             let agent = tab.agent(cx);
-            let agent_status = tab.agent_status(cx);
+            let agent_status = tab
+                .agent_attention_unread_status(cx)
+                .or(tab.agent_status(cx));
             let agent_unread = tab.agent_unread_count(cx);
             let zoomed = self.tab_is_zoomed(i);
 
@@ -2026,6 +2143,8 @@ impl Tty7App {
                     .into_any_element(),
             };
 
+            let confirming_close = self.top_tab_close_confirm == Some(tab.tree_id.get());
+            let close_id = tab.tree_id.get();
             let chip = h_flex()
                 .id(("tab-chip", i))
                 .on_drag(DragTab, {
@@ -2113,6 +2232,7 @@ impl Tty7App {
                         Some(agent),
                         agent_status,
                         agent_unread,
+                        tab.agent_attention_generation(cx),
                         None,
                         18.,
                         cx,
@@ -2144,18 +2264,63 @@ impl Tty7App {
                             .child(tab_badge_label(i)),
                     )
                 })
-                .when(!(show_badges && i < 9), |chip| {
+                .when(!(show_badges && i < 9) || confirming_close, |chip| {
                     let backing = if is_active {
                         cx.theme().secondary
                     } else {
                         cx.theme().muted
                     };
+                    if confirming_close {
+                        let danger = cx.theme().danger;
+                        let variant = ButtonCustomVariant::new(cx)
+                            .color(cx.theme().transparent)
+                            .foreground(danger)
+                            .hover(danger.opacity(0.14))
+                            .active(danger.opacity(0.2));
+                        return chip.child(
+                            h_flex()
+                                .absolute()
+                                .top(px(3.))
+                                .right(px(6.))
+                                .bg(backing)
+                                .gap(px(2.))
+                                .child(
+                                    hit_target(
+                                        Button::new(("tab-close-confirm", i))
+                                            .icon(Icon::new(IconName::Check).size(px(12.)))
+                                            .custom(variant)
+                                            .xsmall(),
+                                    )
+                                    .tooltip(t(L10nKey::TabContextCloseTab))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.confirm_top_tab_close(close_id, window, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    hit_target(
+                                        Button::new(("tab-close-cancel", i))
+                                            .icon(Icon::new(IconName::Close).size(px(12.)))
+                                            .ghost()
+                                            .xsmall(),
+                                    )
+                                    .tooltip(t(L10nKey::Keep))
+                                    .on_click(cx.listener(
+                                        |this, _, _window, cx| {
+                                            cx.stop_propagation();
+                                            this.cancel_top_tab_close(cx);
+                                        },
+                                    )),
+                                ),
+                        );
+                    }
                     let mut fade_from = backing;
                     fade_from.a = 0.;
                     chip.child(
                         h_flex()
                             .absolute()
-                            // 3 + MIN_TARGET + 3 centres the button in the 30px chip.
                             .top(px(3.))
                             .right(px(6.))
                             .opacity(0.)
@@ -2171,20 +2336,15 @@ impl Tty7App {
                                 div().bg(backing).child(
                                     hit_target(
                                         Button::new(("tab-close", i))
-                                            .icon(IconName::Close)
+                                            .icon(Icon::new(IconName::Close).size(px(12.)))
                                             .ghost()
                                             .xsmall(),
                                     )
                                     .tooltip(t(L10nKey::TabContextCloseTab))
-                                    // Held here, because the chip behind it
-                                    // switches tabs on the release too: without
-                                    // this the same click closes tab `i` and
-                                    // then activates whichever tab slid into
-                                    // its place.
                                     .on_click(cx.listener(
-                                        move |this, _, window, cx| {
+                                        move |this, _, _window, cx| {
                                             cx.stop_propagation();
-                                            this.close_tab(i, window, cx);
+                                            this.ask_before_closing_top_tab(i, cx);
                                         },
                                     )),
                                 ),

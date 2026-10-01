@@ -61,13 +61,16 @@ pub(crate) const BADGE_BREATH_MS: u64 = 1000;
 /// the timer stops the moment the last one leaves.
 fn sidebar_activity_needed(
     sidebar_open: bool,
-    mut statuses: impl Iterator<Item = Option<crate::core::cli_agent::AgentStatus>>,
+    mut statuses: impl Iterator<Item = (bool, Option<crate::core::cli_agent::AgentStatus>)>,
 ) -> bool {
     use crate::core::cli_agent::AgentStatus;
-    statuses.any(|status| match status {
-        Some(AgentStatus::Working) => true,
-        Some(AgentStatus::Waiting) => sidebar_open,
-        _ => false,
+    statuses.any(|(visible, status)| {
+        visible
+            && match status {
+                Some(AgentStatus::Working) => true,
+                Some(AgentStatus::Waiting) => sidebar_open,
+                _ => false,
+            }
     })
 }
 
@@ -119,38 +122,39 @@ impl Tty7App {
             .clamp(MIN_SIDEBAR_WIDTH, self.sidebar_max_px(window, cx))
     }
 
-    /// Fold the RECENT section away on screen. The flag has already flipped
-    /// when this runs — the caption, the chevron and the tab list's cap all
-    /// read the section closed — and this keeps the rows' slot collapsing
-    /// under the caption for one transition before the collapsed layout
-    /// owns the geometry outright.
-    pub(crate) fn start_recent_fold(&mut self, cx: &mut Context<Self>) {
-        // Same stand-down as the panel folds: a test window freezes the
-        // collapsing slot at its full extent and reads as a layout bug.
-        if cfg!(test) {
-            return;
-        }
-        self.sidebar_recent_fading = true;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(
-                    crate::ui::tab_strip::TRANSITION_MS,
-                ))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.sidebar_recent_fading = false;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// The coarse phase's audience: a working row's badge (on the strip as well
-    /// as in the sidebar) and a visible waiting row's veil.
+    /// Shared phase for visible working badges and sidebar waiting-row veils.
+    /// Recent's fold transition is independently driven by sidebar_recent_area.
     fn activity_phase_needed(&self, cx: &gpui::App) -> bool {
+        if !crate::ui::tab_strip::badge_motion_enabled() {
+            return false;
+        }
+        let sidebar_open = self.sidebar_open(cx);
+        let strip_open =
+            cx.global::<Config>().tab_bar_position == crate::core::config::TabBarPosition::Top;
+        let keys = self.sidebar_group_keys(cx);
         sidebar_activity_needed(
-            self.sidebar_open(cx),
-            self.tabs.iter().map(|tab| tab.agent_status(cx)),
+            sidebar_open,
+            self.tabs.iter().enumerate().map(|(index, tab)| {
+                let row_visible = sidebar_open
+                    && keys.get(index).is_some_and(|key| {
+                        !self.sidebar_group_collapsed(key, cx)
+                            || self
+                                .sidebar_group_fold
+                                .as_ref()
+                                .is_some_and(|fold| fold.key == *key)
+                    });
+                let attention = tab.agent_attention_unread_status(cx);
+                let status = if row_visible
+                    && attention == Some(crate::core::cli_agent::AgentStatus::Waiting)
+                {
+                    attention
+                } else if tab.agent_attention_count(cx) == 0 {
+                    tab.agent_status(cx)
+                } else {
+                    None
+                };
+                (row_visible || strip_open, status)
+            }),
         )
     }
 
@@ -229,7 +233,7 @@ impl Tty7App {
             let keys = self.sidebar_group_keys(cx);
             for (i, tab_key) in keys.iter().enumerate() {
                 if *tab_key == key {
-                    self.mark_tab_attention_read(i, cx);
+                    self.mark_tab_attention_read(i, false, cx);
                 }
             }
         }
@@ -243,9 +247,8 @@ impl Tty7App {
     }
 
     /// Keep a moving slot under a toggling group's header for one
-    /// transition so the sessions slide rather than pop. Mirrors
-    /// `start_recent_fold`, including the test-window stand-down: a test
-    /// window freezes the slot and reads as a layout bug.
+    /// transition so the sessions slide rather than pop. Like Recent,
+    /// a test window stands down animation to keep geometry deterministic.
     pub(crate) fn start_sidebar_group_fold(
         &mut self,
         key: Option<PathBuf>,
@@ -377,7 +380,7 @@ impl Tty7App {
                     let tabs = tabs.to_vec();
                     move |_, _, cx| {
                         let _ = app.update(cx, |this, cx| {
-                            this.ask_before_closing_group(key.clone(), &tabs, cx)
+                            this.ask_before_closing_group(Some(key.clone()), &tabs, cx)
                         });
                     }
                 }),
@@ -389,7 +392,7 @@ impl Tty7App {
     /// one, the same bargain both ways.
     pub(crate) fn ask_before_closing_group(
         &mut self,
-        key: PathBuf,
+        key: Option<PathBuf>,
         tabs: &[usize],
         cx: &mut Context<Self>,
     ) {
@@ -401,11 +404,15 @@ impl Tty7App {
         cx.notify();
     }
 
-    pub(crate) fn cancel_sidebar_group_close(&mut self, key: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_sidebar_group_close(
+        &mut self,
+        key: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .sidebar_group_close_confirm
             .as_ref()
-            .is_some_and(|confirm| confirm.key == key)
+            .is_some_and(|confirm| confirm.key.as_deref() == key)
         {
             self.sidebar_group_close_confirm = None;
             cx.notify();
@@ -417,14 +424,14 @@ impl Tty7App {
     /// have come or gone while it sat open, and indices age fast.
     pub(crate) fn confirm_sidebar_group_close(
         &mut self,
-        key: &Path,
+        key: Option<&Path>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(confirm) = self.sidebar_group_close_confirm.take() else {
             return;
         };
-        if confirm.key != key {
+        if confirm.key.as_deref() != key {
             self.sidebar_group_close_confirm = Some(confirm);
             return;
         }
@@ -432,7 +439,7 @@ impl Tty7App {
             .sidebar_group_keys(cx)
             .into_iter()
             .enumerate()
-            .filter(|(_, k)| k.as_deref() == Some(key))
+            .filter(|(_, k)| k.as_deref() == key)
             .map(|(i, _)| i)
             .collect();
         self.close_sidebar_group_tabs(group_tabs, true, window, cx);
@@ -500,7 +507,6 @@ impl Tty7App {
             .pb(px(10.))
             .child(self.workspace_head(cx));
 
-        let collapsed = self.sidebar_recent_collapsed;
         let recent_area = self.sidebar_recent_area(window, cx);
 
         let container: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
@@ -625,14 +631,8 @@ impl Tty7App {
                         cx,
                     ))
                     .child(workspace_head)
-                    .child(tabs_area)
+                    .child(v_flex().flex_1().min_h(px(80.)).w_full().child(tabs_area))
                     .child(recent_area)
-                    // Collapsed, neither neighbour above has any slack left to
-                    // eat, so the footer needs its own — without this it rides
-                    // straight up under the Recent caption instead of sitting
-                    // on the rail's bottom edge. Expanded, Recent's `flex_1`
-                    // already does the job and this is not in the tree.
-                    .when(collapsed, |col| col.child(div().flex_1()))
                     .child(self.model_bar(window, cx)),
             )
             .children(motion.is_none().then_some(handle));
@@ -767,27 +767,37 @@ mod tests {
     fn activity_phase_runs_for_a_working_badge_or_a_visible_waiting_row() {
         use crate::core::cli_agent::AgentStatus;
         let needed = |open, statuses: &[AgentStatus]| {
-            sidebar_activity_needed(open, statuses.iter().copied().map(Some))
+            sidebar_activity_needed(
+                open,
+                statuses.iter().copied().map(|status| (true, Some(status))),
+            )
         };
-        // A working badge breathes, and the strip draws it with the sidebar
-        // shut — so this one state keeps the phase alive either way.
+        // Working badges also appear on the top strip; waiting veils do not.
         assert!(needed(false, &[AgentStatus::Working]));
         assert!(needed(true, &[AgentStatus::Working]));
-        // The veil is the sidebar's own; with the sidebar down there is nothing
-        // left to draw it on.
         assert!(needed(true, &[AgentStatus::Waiting]));
         assert!(!needed(false, &[AgentStatus::Waiting]));
-        // Nothing else moves: an idle, finished or failed row is a still disc.
         assert!(!needed(true, &[AgentStatus::Idle, AgentStatus::Done]));
         assert!(!needed(true, &[AgentStatus::Error]));
         assert!(!needed(false, &[]));
+        for status in [AgentStatus::Working, AgentStatus::Waiting] {
+            assert!(!sidebar_activity_needed(
+                true,
+                [(false, Some(status))].into_iter(),
+            ));
+        }
     }
 
     #[test]
     fn group_badge_sums_unseen_attention_across_states() {
         use crate::core::cli_agent::AgentStatus::{Done, Error, Idle, Waiting, Working};
-        let badge =
-            |ss: &[Option<crate::core::cli_agent::AgentStatus>]| group_badge(ss.iter().copied());
+        let badge = |ss: &[Option<crate::core::cli_agent::AgentStatus>]| {
+            group_badge(
+                ss.iter()
+                    .copied()
+                    .map(|status| (status, usize::from(status.is_some()))),
+            )
+        };
         // Nothing unseen — whatever the live states — draws nothing.
         assert_eq!(badge(&[]), None);
         assert_eq!(badge(&[None, Some(Idle), Some(Working)]), None);
@@ -814,8 +824,13 @@ mod tests {
                 count: 3
             })
         );
-        // Working and idle never feed the badge.
-        assert_eq!(badge(&[Some(Working), Some(Idle)]), None);
+        assert_eq!(
+            group_badge([(Some(Waiting), 2usize), (Some(Done), 1usize)].into_iter()),
+            Some(GroupBadge {
+                status: Waiting,
+                count: 3,
+            })
+        );
     }
 
     #[test]
@@ -1161,7 +1176,7 @@ mod fold_gpui_tests {
             plant_repo(app, 0, &a, cx);
             plant_repo(app, 1, &a, cx);
             let remaining = app.tabs[1].tree_id.get();
-            app.ask_before_closing_group(a.clone(), &[0, 1], cx);
+            app.ask_before_closing_group(Some(a.clone()), &[0, 1], cx);
             assert_eq!(app.tabs.len(), 2);
             remaining
         });
@@ -1169,7 +1184,7 @@ mod fold_gpui_tests {
         app.update_in(&mut vcx, |app, window, cx| {
             assert!(app.sidebar_group_close_confirm.is_some());
             plant_repo(app, 1, &b, cx);
-            app.confirm_sidebar_group_close(&a, window, cx);
+            app.confirm_sidebar_group_close(Some(&a), window, cx);
             assert_eq!(app.tabs.len(), 1);
             assert_eq!(app.tabs[0].tree_id.get(), remaining);
         });
@@ -1230,9 +1245,9 @@ mod fold_gpui_tests {
             app.close_tab(0, window, cx);
             assert!(app.sidebar_close_confirm.is_some());
             assert_eq!(app.tabs.len(), 3);
-            app.ask_before_closing_group(root.clone(), &[0, 2], cx);
+            app.ask_before_closing_group(Some(root.clone()), &[0, 2], cx);
             assert!(app.sidebar_close_confirm.is_none());
-            app.confirm_sidebar_group_close(&root, window, cx);
+            app.confirm_sidebar_group_close(Some(&root), window, cx);
             assert!(app.sidebar_group_close_confirm.is_none());
             assert!(app.sidebar_close_confirm.is_none());
             assert_eq!(app.tabs.len(), 1);
@@ -1271,7 +1286,9 @@ mod fold_gpui_tests {
             );
         }
         vcx.run_until_parked();
-        let band = vcx.debug_bounds("sidebar-group-0").expect("group is rendered");
+        let band = vcx
+            .debug_bounds("sidebar-group-0")
+            .expect("group is rendered");
         vcx.simulate_click(
             point(band.right() - px(12.), band.center().y),
             Modifiers::none(),
@@ -1331,15 +1348,16 @@ mod fold_gpui_tests {
             assert!(app.sidebar_close_confirm.is_some());
             assert_eq!(app.tabs.len(), 2);
             app.cancel_sidebar_tab_close(app.tabs[0].tree_id.get(), cx);
-            // Without group approval, Scratch's bulk close still protects SSH.
+            // Without group approval, bulk close queues SSH confirmation.
             app.close_sidebar_group_tabs(vec![0, 1], false, window, cx);
             assert_eq!(app.tabs.len(), 2);
-            assert!(app.sidebar_close_confirm.is_none());
-            app.ask_before_closing_group(root.clone(), &[0, 1], cx);
-            app.cancel_sidebar_group_close(&root, cx);
+            assert!(app.sidebar_close_confirm.is_some());
+            app.cancel_sidebar_tab_close(app.tabs[0].tree_id.get(), cx);
+            app.ask_before_closing_group(Some(root.clone()), &[0, 1], cx);
+            app.cancel_sidebar_group_close(Some(&root), cx);
             assert_eq!(app.tabs.len(), 2);
-            app.ask_before_closing_group(root.clone(), &[0, 1], cx);
-            app.confirm_sidebar_group_close(&root, window, cx);
+            app.ask_before_closing_group(Some(root.clone()), &[0, 1], cx);
+            app.confirm_sidebar_group_close(Some(&root), window, cx);
             assert!(app.sidebar_group_close_confirm.is_none());
             assert!(app.sidebar_close_confirm.is_none());
             assert!(
@@ -1358,15 +1376,97 @@ mod fold_gpui_tests {
         app.update_in(&mut vcx, |app, _window, cx| {
             plant_repo(app, 0, &root, cx);
             plant_repo(app, 1, &root, cx);
-            app.ask_before_closing_group(root.clone(), &[0, 1], cx);
+            app.ask_before_closing_group(Some(root.clone()), &[0, 1], cx);
         });
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _window, cx| {
             assert!(app.sidebar_group_close_confirm.is_some());
-            app.cancel_sidebar_group_close(&root, cx);
+            app.cancel_sidebar_group_close(Some(&root), cx);
             assert!(app.sidebar_group_close_confirm.is_none());
             assert_eq!(app.tabs.len(), 2);
         });
         vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn closing_scratch_waits_for_confirmation(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 3);
+        let root = std::env::temp_dir().join("tty7-sidebar-scratch-survivor");
+        let remaining = app.update_in(&mut vcx, |app, _window, cx| {
+            plant_repo(app, 2, &root, cx);
+            assert_eq!(app.sidebar_group_keys(cx), vec![None, None, Some(root)]);
+            let remaining = app.tabs[2].tree_id.get();
+            app.ask_before_closing_group(None, &[0, 1], cx);
+            assert_eq!(app.tabs.len(), 3);
+            app.cancel_sidebar_group_close(None, cx);
+            assert_eq!(app.tabs.len(), 3);
+            app.ask_before_closing_group(None, &[0, 1], cx);
+            remaining
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.confirm_sidebar_group_close(None, window, cx);
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].tree_id.get(), remaining);
+        });
+    }
+
+    #[gpui::test]
+    fn tab_close_buttons_wait_for_confirmation(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, window, cx| {
+            let target = app.tabs[0].tree_id.get();
+            let remaining = app.tabs[1].tree_id.get();
+            app.ask_before_closing_sidebar_tab(0, cx);
+            assert_eq!(app.tabs.len(), 2);
+            app.cancel_sidebar_tab_close(target, cx);
+            assert_eq!(app.tabs.len(), 2);
+            app.ask_before_closing_sidebar_tab(0, cx);
+            app.confirm_sidebar_tab_close(target, window, cx);
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].tree_id.get(), remaining);
+        });
+    }
+
+    #[gpui::test]
+    fn top_close_uses_tab_identity_after_reorder(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, window, cx| {
+            let target = app.tabs[1].tree_id.get();
+            let remaining = app.tabs[0].tree_id.get();
+            app.ask_before_closing_top_tab(1, cx);
+            assert_eq!(app.tabs.len(), 2);
+            app.tabs.swap(0, 1);
+            app.confirm_top_tab_close(target, window, cx);
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].tree_id.get(), remaining);
+        });
+    }
+
+    #[gpui::test]
+    fn visiting_tab_consumes_manual_unread_but_group_expansion_does_not(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        let root = std::env::temp_dir().join("tty7-sidebar-manual-unread");
+        let leaf = app.update_in(&mut vcx, |app, _window, cx| {
+            plant_repo(app, 0, &root, cx);
+            plant_repo(app, 1, &root, cx);
+            let leaf = app.tabs[1]
+                .pane
+                .first_leaf()
+                .unwrap()
+                .terminal()
+                .unwrap()
+                .clone();
+            leaf.update(cx, |view, cx| view.mark_agent_result_unread(false, cx));
+            app.toggle_sidebar_group(Some(root.clone()), cx);
+            app.toggle_sidebar_group(Some(root.clone()), cx);
+            assert!(leaf.read(cx).agent_result_unread());
+            leaf
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.activate(1, window, cx);
+            assert!(!leaf.read(cx).agent_result_unread());
+        });
     }
 }

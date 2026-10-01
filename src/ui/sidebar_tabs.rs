@@ -123,6 +123,7 @@ impl Tty7App {
     ) -> AnyElement {
         let active = self.active;
         let phase = self.sidebar_activity_phase.get();
+        let motion = crate::ui::tab_strip::badge_motion_enabled();
         let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
         let width = self.sidebar_px(window, cx);
         // Blanked here, written again from paint: a row hidden with its
@@ -296,11 +297,12 @@ impl Tty7App {
             // ask/error/done attention, summed across states. An expanded
             // group never draws it — its rows carry their own dots.
             let badge = if group_has_header && is_collapsed {
-                group_badge(
-                    visible_by_section[group_ix]
-                        .iter()
-                        .map(|&i| self.tabs[i].agent_attention_unread_status(cx)),
-                )
+                group_badge(visible_by_section[group_ix].iter().map(|&i| {
+                    (
+                        self.tabs[i].agent_attention_unread_status(cx),
+                        self.tabs[i].agent_attention_count(cx),
+                    )
+                }))
             } else {
                 None
             };
@@ -330,11 +332,12 @@ impl Tty7App {
                 let agent_status = tab.agent_status(cx);
                 let agent_live = tab.agent_session_started(cx);
                 let agent_attention = tab.agent_attention_count(cx);
+                let attention_status = tab.agent_attention_unread_status(cx);
                 // The row's live signal rides the icon tile's corner now (the
                 // demo pins it there), so the trailing slot is the close
                 // button's alone.
                 let status_dot = self.sidebar_row_status_dot(
-                    agent_status,
+                    attention_status.or(agent_status),
                     agent_live,
                     agent_attention,
                     cx,
@@ -663,12 +666,8 @@ impl Tty7App {
                     .when(row_preview.as_ref().is_some_and(|p| p.from == slot), |s| {
                         s.opacity(0.75)
                     })
-                    // The ask glow: a warning veil that breathes while the
-                    // agent waits on input — a state-change cue, not
-                    // decoration: it stops the moment the ask is answered.
-                    // First child, so the row's own content paints above it.
                     .when(
-                        agent_status == Some(crate::core::cli_agent::AgentStatus::Waiting),
+                        attention_status == Some(crate::core::cli_agent::AgentStatus::Waiting),
                         |row| {
                             row.child(
                                 div()
@@ -682,7 +681,11 @@ impl Tty7App {
                                     // waiting row, rather than toggling
                                     // between two alphas.
                                     .bg(cx.theme().warning.opacity(0.32))
-                                    .opacity(pulsating_between(0.5625, 1.)(phase)),
+                                    .opacity(if motion {
+                                        pulsating_between(0.5625, 1.)(phase)
+                                    } else {
+                                        0.78125
+                                    }),
                             )
                         },
                     )
@@ -914,7 +917,7 @@ impl Tty7App {
             let group_confirm = self
                 .sidebar_group_close_confirm
                 .as_ref()
-                .filter(|c| Some(&c.key) == group_key.as_ref());
+                .filter(|c| c.key == group_key);
             let header = section.name.clone().map(|name| {
                 // The workspace band: a section header that paints the
                 // same hover box a row does — same inset, same rounding —
@@ -1123,13 +1126,12 @@ impl Tty7App {
                             // click answers "keep" rather than folding:
                             // the release is aimed at the question the
                             // band is wearing.
-                            if let Some(key) = key.as_deref()
-                                && this
-                                    .sidebar_group_close_confirm
-                                    .as_ref()
-                                    .is_some_and(|confirm| confirm.key == key)
+                            if this
+                                .sidebar_group_close_confirm
+                                .as_ref()
+                                .is_some_and(|confirm| confirm.key == key)
                             {
-                                this.cancel_sidebar_group_close(key, cx);
+                                this.cancel_sidebar_group_close(key.as_deref(), cx);
                                 return;
                             }
                             this.toggle_sidebar_group(key.clone(), cx);
@@ -1161,6 +1163,7 @@ impl Tty7App {
                     .child(match confirm_tail {
                         Some(tail) => tail,
                         None => crate::ui::tab_strip::trailing_slot()
+                            .mr(px(4.))
                             .relative()
                             .child(
                                 // The close zone: the 24×24 hover group the
@@ -1208,7 +1211,7 @@ impl Tty7App {
                                     .child(
                                         crate::ui::tab_strip::hit_target(
                                             Button::new(("sidebar-group-close", group_ix))
-                                                .icon(IconName::Close)
+                                                .icon(Icon::new(IconName::Close).size(px(12.)))
                                                 .ghost()
                                                 .xsmall(),
                                         )
@@ -1236,31 +1239,13 @@ impl Tty7App {
                                                 let key = group_key.clone();
                                                 let group_tabs =
                                                     visible_by_section[group_ix].clone();
-                                                move |this, _, window, cx| {
+                                                move |this, _, _window, cx| {
                                                     cx.stop_propagation();
-                                                    // The ✕ asks the same question
-                                                    // the menu's close does — an
-                                                    // inline ✓/✗, not a straight
-                                                    // close. It used to end N
-                                                    // sessions on one slipped
-                                                    // hover-click. Scratch has no
-                                                    // repo key for a question to
-                                                    // anchor on, so its ✕ keeps
-                                                    // the straight close it
-                                                    // always had.
-                                                    match key.clone() {
-                                                        Some(key) => this.ask_before_closing_group(
-                                                            key,
-                                                            &group_tabs,
-                                                            cx,
-                                                        ),
-                                                        None => this.close_sidebar_group_tabs(
-                                                            group_tabs.clone(),
-                                                            false,
-                                                            window,
-                                                            cx,
-                                                        ),
-                                                    }
+                                                    this.ask_before_closing_group(
+                                                        key.clone(),
+                                                        &group_tabs,
+                                                        cx,
+                                                    );
                                                 }
                                             }),
                                         ),
@@ -1385,23 +1370,13 @@ impl Tty7App {
             });
         }
 
-        // The Recent section sits directly under this list. When expanded it
-        // reserves part of the rail; when collapsed the list stops at its last
-        // row and scrolls only if the entire rail fills up.
-        if !self.sidebar_recent_collapsed {
-            let cap = window.viewport_size().height.as_f32() * 0.6;
-            crate::ui::scrollbar::over_vertical_scroll(
-                "tab-sidebar-scrollbar",
-                list.max_h(px(cap)),
-                &self.sidebar_scroll,
-            )
-        } else {
-            crate::ui::scrollbar::fit_vertical_scroll(
-                "tab-sidebar-scrollbar",
-                list.min_h_0(),
-                &self.sidebar_scroll,
-            )
-        }
+        // Keep the same scroll container across Recent toggles. Its flex
+        // sibling takes the remaining room when Recent folds to its caption.
+        crate::ui::scrollbar::with_vertical_scrollbar(
+            "tab-sidebar-scrollbar",
+            list.h_full(),
+            &self.sidebar_scroll,
+        )
     }
 
     fn sidebar_group_confirm_tail(
@@ -1422,7 +1397,7 @@ impl Tty7App {
             })
             .flex_shrink_0()
             .items_center()
-            .mr(px(-row_metrics::ROW_PAD))
+            .mr(px(-row_metrics::ROW_PAD + 4.))
             .gap(px(2.))
             .child(self.sidebar_group_confirm_button(
                 group_ix,
@@ -1437,7 +1412,7 @@ impl Tty7App {
     fn sidebar_group_confirm_button(
         &self,
         group_ix: usize,
-        key: PathBuf,
+        key: Option<std::path::PathBuf>,
         hint: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1449,14 +1424,14 @@ impl Tty7App {
             .active(danger.opacity(0.2));
         crate::ui::tab_strip::hit_target(
             Button::new(("sidebar-group-close-confirm", group_ix))
-                .icon(IconName::Check)
+                .icon(Icon::new(IconName::Check).size(px(12.)))
                 .custom(variant)
                 .xsmall(),
         )
         .tooltip(hint)
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            this.confirm_sidebar_group_close(&key, window, cx);
+            this.confirm_sidebar_group_close(key.as_deref(), window, cx);
         }))
         .into_any_element()
     }
@@ -1464,19 +1439,19 @@ impl Tty7App {
     fn sidebar_group_cancel_button(
         &self,
         group_ix: usize,
-        key: PathBuf,
+        key: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         crate::ui::tab_strip::hit_target(
             Button::new(("sidebar-group-close-cancel", group_ix))
-                .icon(IconName::Close)
+                .icon(Icon::new(IconName::Close).size(px(12.)))
                 .ghost()
                 .xsmall(),
         )
         .tooltip(t(L10nKey::Keep))
         .on_click(cx.listener(move |this, _, _window, cx| {
             cx.stop_propagation();
-            this.cancel_sidebar_group_close(&key, cx);
+            this.cancel_sidebar_group_close(key.as_deref(), cx);
         }))
         .into_any_element()
     }
@@ -1491,6 +1466,7 @@ impl Tty7App {
     ) -> AnyElement {
         if self.mod_hint_badges && badge_pos < 9 && confirm.is_none() {
             return crate::ui::tab_strip::trailing_slot()
+                .mr(px(4.))
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_active {
@@ -1515,6 +1491,7 @@ impl Tty7App {
     fn sidebar_row_close_slot(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let group = SharedString::from(format!("tab-row-{index}"));
         crate::ui::tab_strip::trailing_slot()
+            .mr(px(4.))
             .relative()
             .child(self.sidebar_row_close_button(index, group, cx))
             .into_any_element()
@@ -1599,7 +1576,7 @@ impl Tty7App {
         h_flex()
             .flex_shrink_0()
             .items_center()
-            .mr(px(-row_metrics::ROW_PAD))
+            .mr(px(-row_metrics::ROW_PAD + 4.))
             .gap(px(2.))
             .child(self.sidebar_confirm_close_button(index, tab_id, confirm.hint.clone(), cx))
             .child(self.sidebar_cancel_close_button(index, tab_id, cx))
@@ -1621,7 +1598,7 @@ impl Tty7App {
             .active(danger.opacity(0.2));
         crate::ui::tab_strip::hit_target(
             Button::new(("sidebar-close-confirm", index))
-                .icon(IconName::Check)
+                .icon(Icon::new(IconName::Check).size(px(12.)))
                 .custom(variant)
                 .xsmall(),
         )
@@ -1641,7 +1618,7 @@ impl Tty7App {
     ) -> AnyElement {
         crate::ui::tab_strip::hit_target(
             Button::new(("sidebar-close-cancel", index))
-                .icon(IconName::Close)
+                .icon(Icon::new(IconName::Close).size(px(12.)))
                 .ghost()
                 .xsmall(),
         )
@@ -1661,7 +1638,7 @@ impl Tty7App {
     ) -> AnyElement {
         crate::ui::tab_strip::hit_target(
             Button::new(("sidebar-close", index))
-                .icon(IconName::Close)
+                .icon(Icon::new(IconName::Close).size(px(12.)))
                 .ghost()
                 .xsmall(),
         )
@@ -1671,9 +1648,9 @@ impl Tty7App {
         .opacity(0.)
         .group_hover(group, |button| button.opacity(1.))
         .tooltip(t(L10nKey::TabContextCloseTab))
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(cx.listener(move |this, _, _window, cx| {
             cx.stop_propagation();
-            this.close_tab(index, window, cx);
+            this.ask_before_closing_sidebar_tab(index, cx);
         }))
         .into_any_element()
     }

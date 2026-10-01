@@ -2939,6 +2939,7 @@ impl Tty7App {
                         tab.agent,
                         tab.status,
                         tab.unread,
+                        0,
                         tab.ssh,
                         ROW_AVATAR,
                         cx,

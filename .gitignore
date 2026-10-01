@@ -29,5 +29,6 @@ repomix-output.*
 .bench/
 /big.log
 
-# Lavish review artifacts (design surfaces rendered for a single review pass)
-/.lavish/
+# Local Emma and Pi runtime state
+/.emma/
+/.pi/

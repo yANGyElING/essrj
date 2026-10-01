@@ -18,15 +18,17 @@ pub(crate) struct GroupBadge {
 }
 
 pub(crate) fn group_badge(
-    statuses: impl Iterator<Item = Option<crate::core::cli_agent::AgentStatus>>,
+    statuses: impl Iterator<Item = (Option<crate::core::cli_agent::AgentStatus>, usize)>,
 ) -> Option<GroupBadge> {
     use crate::core::cli_agent::AgentStatus::{Done, Error, Waiting};
-    // Highest attention first.
+    // Highest attention first. A tab may contain several panes, so its count
+    // must be added in full even though it contributes only one colour.
     let rank = [Waiting, Error, Done];
     let mut counts = [0usize; 3];
-    for status in statuses.flatten() {
+    for (status, count) in statuses {
+        let Some(status) = status else { continue };
         if let Some(i) = rank.iter().position(|r| *r == status) {
-            counts[i] += 1;
+            counts[i] += count;
         }
     }
     for (i, &status) in rank.iter().enumerate() {

@@ -691,34 +691,20 @@ impl Tab {
     /// badge at all: the muted dot it used to carry read as "live" when
     /// nothing was.
     pub(crate) fn agent_session_started(&self, cx: &App) -> bool {
-        self.pane
-            .terminals()
-            .into_iter()
-            .any(|l| {
-                let view = l.read(cx);
-                view.agent().is_some() && view.agent_session().is_some()
-            })
+        self.pane.terminals().into_iter().any(|l| {
+            let view = l.read(cx);
+            view.agent().is_some() && view.agent_session().is_some()
+        })
     }
 
     pub(crate) fn agent_unread_count(&self, cx: &App) -> usize {
-        use crate::core::cli_agent::AgentStatus;
-        if !matches!(
-            self.agent_status(cx),
-            Some(AgentStatus::Done) | Some(AgentStatus::Error)
-        ) {
-            return 0;
-        }
-        self.pane
-            .terminals()
-            .into_iter()
-            .filter(|leaf| {
-                let view = leaf.read(cx);
-                matches!(
-                    view.agent_session().map(|session| session.status),
-                    Some(AgentStatus::Done) | Some(AgentStatus::Error)
-                ) && view.agent_result_unread()
-            })
-            .count()
+        attention_count(self.pane.terminals().into_iter().map(|leaf| {
+            let view = leaf.read(cx);
+            (
+                view.agent_session().map(|session| session.status),
+                view.agent_result_unread(),
+            )
+        }))
     }
 
     pub(crate) fn agent_attention_unread_status(
@@ -734,31 +720,30 @@ impl Tab {
         }))
     }
 
+    pub(crate) fn agent_attention_generation(&self, cx: &App) -> u64 {
+        self.pane.terminals().into_iter().fold(0u64, |total, leaf| {
+            total.wrapping_add(leaf.read(cx).agent_attention_generation())
+        })
+    }
+
     pub(crate) fn agent_attention_count(&self, cx: &App) -> usize {
-        attention_count(
-            self.agent_status(cx),
-            self.pane
-                .terminals()
-                .into_iter()
-                .map(|leaf| leaf.read(cx).agent_session().map(|session| session.status)),
-            self.agent_unread_count(cx),
-        )
+        self.agent_unread_count(cx)
     }
 }
 
 fn attention_count(
-    tab_status: Option<crate::core::cli_agent::AgentStatus>,
-    panes: impl Iterator<Item = Option<crate::core::cli_agent::AgentStatus>>,
-    unread: usize,
+    panes: impl Iterator<Item = (Option<crate::core::cli_agent::AgentStatus>, bool)>,
 ) -> usize {
     use crate::core::cli_agent::AgentStatus;
-    match tab_status {
-        Some(wanted @ (AgentStatus::Waiting | AgentStatus::Error)) => {
-            panes.filter(|status| *status == Some(wanted)).count()
-        }
-        Some(AgentStatus::Done) => unread,
-        _ => 0,
-    }
+    panes
+        .filter(|(status, unread)| {
+            *unread
+                && matches!(
+                    status,
+                    Some(AgentStatus::Waiting | AgentStatus::Error | AgentStatus::Done)
+                )
+        })
+        .count()
 }
 
 fn attention_unread_status(
@@ -899,7 +884,8 @@ pub struct Tty7App {
     recent_refresh_dirty: bool,
     pub(crate) sidebar_recent_collapsed: bool,
     pub(crate) sidebar_recent_gen: u64,
-    pub(crate) sidebar_recent_fading: bool,
+    pub(crate) sidebar_recent_from: f32,
+    pub(crate) sidebar_recent_progress: Rc<Cell<f32>>,
     pub(crate) sidebar_recent_scroll: gpui::ScrollHandle,
     pub(crate) sidebar_groups_gen: std::collections::HashMap<Option<std::path::PathBuf>, u64>,
     pub(crate) sidebar_group_fold: Option<crate::ui::tab_sidebar::SidebarGroupFold>,
@@ -918,12 +904,7 @@ pub struct Tty7App {
     /// home page is otherwise perfectly still: it cost more than a live
     /// terminal did, on a window with nothing open in it.
     pub(crate) home_cursor_on: bool,
-    /// The sidebar's shared activity phase: a 0..1 ramp the coarse timer
-    /// advances, read by the indicators that have to swell and fade rather
-    /// than flip — the ask veil over a waiting row. One ramp for the slot
-    /// instead of a timer each, and the audience is one state: a working row's
-    /// badge is a still disc, so it neither wants a phase nor the repaints that
-    /// ramp costs.
+    /// Shared 0..1 phase for working badges and visible waiting-row veils.
     pub(crate) sidebar_activity_phase: Cell<f32>,
     pub(crate) sidebar_activity_timer_armed: Cell<bool>,
     pub(crate) shells: ShellInventory,
@@ -1033,9 +1014,11 @@ pub struct Tty7App {
     settings_window: Option<(gpui::AnyWindowHandle, gpui::AnyWindowHandle)>,
     pub(crate) ssh_prompt: crate::ui::ssh_prompt::SshPromptState,
     pub(crate) sidebar_close_confirm: Option<SidebarCloseConfirm>,
+    pub(crate) top_tab_close_confirm: Option<tty7_core::core::machine::TabId>,
     close_prompt_open: bool,
     pub(crate) sidebar_group_rename: Option<SidebarGroupRename>,
     pub(crate) sidebar_group_close_confirm: Option<SidebarGroupCloseConfirm>,
+    pub(crate) sidebar_group_close_pending: Option<Vec<tty7_core::core::machine::TabId>>,
     window_bounds: Bounds<Pixels>,
     pub(crate) workspace: WorkspaceId,
     pub(crate) workspace_rename: Option<WorkspaceRename>,
@@ -1083,6 +1066,7 @@ pub(crate) enum CloseTarget {
 pub(crate) struct SidebarCloseConfirm {
     pub(crate) tab: tty7_core::core::machine::TabId,
     pub(crate) leaf: Option<gpui::EntityId>,
+    pub(crate) reason: Option<CloseReason>,
     pub(crate) hint: String,
 }
 
@@ -1094,7 +1078,7 @@ pub(crate) struct SidebarGroupRename {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SidebarGroupCloseConfirm {
-    pub(crate) key: std::path::PathBuf,
+    pub(crate) key: Option<std::path::PathBuf>,
     pub(crate) hint: String,
 }
 
@@ -1578,7 +1562,8 @@ impl Tty7App {
             recent_refresh_dirty: false,
             sidebar_recent_collapsed: false,
             sidebar_recent_gen: 0,
-            sidebar_recent_fading: false,
+            sidebar_recent_from: 1.,
+            sidebar_recent_progress: Rc::new(Cell::new(1.)),
             sidebar_recent_scroll: gpui::ScrollHandle::new(),
             sidebar_groups_gen: std::collections::HashMap::new(),
             sidebar_group_fold: None,
@@ -1669,9 +1654,11 @@ impl Tty7App {
             settings_window: None,
             ssh_prompt: crate::ui::ssh_prompt::SshPromptState::new(cx),
             sidebar_close_confirm: None,
+            top_tab_close_confirm: None,
             close_prompt_open: false,
             sidebar_group_rename: None,
             sidebar_group_close_confirm: None,
+            sidebar_group_close_pending: None,
             window_bounds: window_bounds_to_remember(window),
             workspace,
             workspace_rename: None,
@@ -5070,7 +5057,10 @@ impl Tty7App {
         if index >= self.tabs.len() {
             return;
         }
-        if self.mark_tab_attention_read(index, cx) {
+        if self.mark_tab_attention_read(index, true, cx) {
+            cx.notify();
+        }
+        if self.top_tab_close_confirm.take().is_some() {
             cx.notify();
         }
         if index == self.active {
@@ -5182,8 +5172,52 @@ impl Tty7App {
         }
     }
 
+    pub(crate) fn ask_before_closing_top_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.top_tab_close_confirm = self.tabs.get(index).map(|tab| tab.tree_id.get());
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_top_tab_close(&mut self, cx: &mut Context<Self>) {
+        self.top_tab_close_confirm = None;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_top_tab_close(
+        &mut self,
+        id: tty7_core::core::machine::TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.top_tab_close_confirm.take() != Some(id) {
+            return;
+        }
+        if let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == id) {
+            self.close_tab(index, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_tab_inner(index, false, window, cx);
+    }
+
+    pub(crate) fn ask_before_closing_sidebar_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let reason = self.tab_close_reason(index, cx);
+        let hint = reason
+            .as_ref()
+            .map(close_hint)
+            .unwrap_or_else(|| t(L10nKey::TabContextCloseTab).to_string());
+        self.sidebar_group_close_confirm = None;
+        self.sidebar_close_confirm = Some(SidebarCloseConfirm {
+            tab: tab.tree_id.get(),
+            leaf: None,
+            reason,
+            hint,
+        });
+        cx.notify();
     }
 
     pub(crate) fn confirm_sidebar_tab_close(
@@ -5206,7 +5240,22 @@ impl Tty7App {
         if let Some(leaf_id) = confirm.leaf {
             self.close_confirmed_pane(id, leaf_id, window, cx);
         } else {
+            if let Some(reason) = self.tab_close_reason(index, cx)
+                && confirm.reason.as_ref() != Some(&reason)
+            {
+                self.sidebar_close_confirm = Some(SidebarCloseConfirm {
+                    tab: id,
+                    leaf: None,
+                    hint: close_hint(&reason),
+                    reason: Some(reason),
+                });
+                cx.notify();
+                return;
+            }
             self.close_tab_inner(index, true, window, cx);
+            if self.sidebar_group_close_pending.is_some() {
+                self.continue_sidebar_group_close(window, cx);
+            }
         }
     }
 
@@ -5257,6 +5306,7 @@ impl Tty7App {
             .is_some_and(|confirm| confirm.tab == id)
         {
             self.sidebar_close_confirm = None;
+            self.sidebar_group_close_pending = None;
             cx.notify();
         }
     }
@@ -5278,6 +5328,9 @@ impl Tty7App {
             return;
         }
         let closing_id = self.tabs[index].tree_id.get();
+        if self.top_tab_close_confirm == Some(closing_id) {
+            self.top_tab_close_confirm = None;
+        }
         self.maximized = None;
         let worktree_cwd = self.tab_host_cwd(index, window, cx);
         let snapshot = tab_to_session(&self.tabs[index], cx);
@@ -5346,11 +5399,7 @@ impl Tty7App {
         if self
             .sidebar_group_close_confirm
             .as_ref()
-            .is_some_and(|confirm| {
-                !keys
-                    .iter()
-                    .any(|key| key.as_deref() == Some(confirm.key.as_path()))
-            })
+            .is_some_and(|confirm| !keys.iter().any(|key| *key == confirm.key))
         {
             self.sidebar_group_close_confirm = None;
         }
@@ -5500,8 +5549,8 @@ impl Tty7App {
         }
     }
 
-    /// A confirmed repo close covers every member, including warn-SSH tabs.
-    /// Scratch has no group confirmation and keeps the bulk-close protection.
+    /// Group approval covers every member, including warn-SSH tabs. Without
+    /// approval, stable tab identities carry the individual confirmation queue.
     pub(crate) fn close_sidebar_group_tabs(
         &mut self,
         group_tabs: Vec<usize>,
@@ -5509,15 +5558,58 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for index in group_tabs.into_iter().rev() {
-            if index >= self.tabs.len() || (!confirmed && self.tab_has_warn_ssh(index, cx)) {
-                continue;
+        let pending: Vec<_> = group_tabs
+            .into_iter()
+            .filter_map(|index| self.tabs.get(index).map(|tab| tab.tree_id.get()))
+            .collect();
+        if confirmed {
+            self.sidebar_group_close_pending = None;
+            for id in pending.into_iter().rev() {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == id) {
+                    self.close_tab_inner(index, true, window, cx);
+                }
             }
-            self.close_tab_inner(index, true, window, cx);
+            return;
+        }
+        self.sidebar_group_close_pending = Some(pending);
+        self.continue_sidebar_group_close(window, cx);
+    }
+
+    fn continue_sidebar_group_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut pending) = self.sidebar_group_close_pending.take() else {
+            return;
+        };
+        pending.retain(|id| self.tabs.iter().any(|tab| tab.tree_id.get() == *id));
+        let protected = pending.iter().find_map(|id| {
+            let index = self.tabs.iter().position(|tab| tab.tree_id.get() == *id)?;
+            self.tab_close_reason(index, cx)
+                .map(|reason| (index, reason))
+        });
+        if let Some((index, reason)) = protected {
+            self.sidebar_group_close_pending = Some(pending);
+            let id = self.tabs[index].tree_id.get();
+            self.sidebar_close_confirm = Some(SidebarCloseConfirm {
+                tab: id,
+                leaf: None,
+                reason: Some(reason.clone()),
+                hint: close_hint(&reason),
+            });
+            cx.notify();
+            return;
+        }
+        for id in pending.into_iter().rev() {
+            if let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == id) {
+                self.close_tab_inner(index, true, window, cx);
+            }
         }
     }
 
-    pub(crate) fn mark_tab_attention_read(&self, index: usize, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn mark_tab_attention_read(
+        &self,
+        index: usize,
+        viewed: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(tab) = self.tabs.get(index) else {
             return false;
         };
@@ -5525,7 +5617,7 @@ impl Tty7App {
         for leaf in tab.pane.terminals() {
             changed |= leaf.update(cx, |view, cx| {
                 let before = view.agent_result_unread();
-                view.mark_agent_attention_read(cx);
+                view.mark_agent_attention_read(viewed, cx);
                 before != view.agent_result_unread()
             });
         }
@@ -7952,6 +8044,7 @@ impl Tty7App {
         self.sidebar_close_confirm = Some(SidebarCloseConfirm {
             tab,
             leaf,
+            reason: Some(reason.clone()),
             hint: close_hint(&reason),
         });
         cx.notify();
@@ -11435,6 +11528,24 @@ mod tests {
             assert_eq!(agent_session_id.as_deref(), Some("sid-abc"));
             assert_eq!(agent_launch_argv, Some(vec!["claude".to_string()]));
         });
+    }
+
+    #[test]
+    fn attention_counts_only_unread_attention_across_panes() {
+        use crate::core::cli_agent::AgentStatus::{Done, Error, Idle, Waiting, Working};
+        let panes = [
+            (Some(Waiting), true),
+            (Some(Error), true),
+            (Some(Done), true),
+            (Some(Waiting), false),
+            (Some(Working), true),
+            (Some(Idle), true),
+        ];
+        assert_eq!(super::attention_count(panes.into_iter()), 3);
+        assert_eq!(
+            super::attention_count([(Some(Waiting), false)].into_iter()),
+            0
+        );
     }
 
     #[test]
