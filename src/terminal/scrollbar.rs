@@ -90,8 +90,12 @@ impl TerminalScrollHandle {
         self.pending.take()
     }
 
+    pub(crate) fn restore_pending(&self, target: usize) {
+        self.pending.set(Some(target));
+    }
+
     #[cfg(test)]
-    fn snapshot(&self) -> GridScroll {
+    pub(super) fn snapshot(&self) -> GridScroll {
         self.grid.get()
     }
 }

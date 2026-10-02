@@ -34,9 +34,65 @@ use super::size::TermSize;
 
 #[derive(Clone)]
 pub struct EventProxy {
-    tx: smol::channel::Sender<AlacEvent>,
+    tx: smol::channel::Sender<QueuedEvent>,
     replaying: Arc<AtomicBool>,
+    event_state: Arc<Mutex<EventState>>,
+    generation: Option<u64>,
     interaction_trace: Option<std::sync::Weak<super::interaction_trace::InteractionTrace>>,
+}
+
+/// Events staged for UI dispatch retain their wakeup lease. A relink retires
+/// already-staged events as well as events still sitting in the channel.
+pub(super) struct QueuedEvent {
+    pub(super) event: AlacEvent,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct EventState {
+    generation: u64,
+    wakeup_pending: bool,
+}
+
+#[derive(Clone)]
+pub struct EventReceiver {
+    rx: smol::channel::Receiver<QueuedEvent>,
+    event_state: Arc<Mutex<EventState>>,
+}
+
+impl EventReceiver {
+    pub(super) fn begin_dispatch(&self, queued: &QueuedEvent) -> bool {
+        let mut state = self.event_state.lock().unwrap();
+        if queued.generation != state.generation {
+            return false;
+        }
+        if matches!(&queued.event, AlacEvent::Wakeup) {
+            state.wakeup_pending = false;
+        }
+        true
+    }
+
+    pub(super) async fn recv_queued(&self) -> Result<QueuedEvent, smol::channel::RecvError> {
+        self.rx.recv().await
+    }
+
+    pub(super) fn try_recv_queued(&self) -> Result<QueuedEvent, smol::channel::TryRecvError> {
+        self.rx.try_recv()
+    }
+
+    pub async fn recv(&self) -> Result<AlacEvent, smol::channel::RecvError> {
+        self.rx.recv().await.map(|queued| {
+            self.begin_dispatch(&queued);
+            queued.event
+        })
+    }
+
+    pub fn try_recv(&self) -> Result<AlacEvent, smol::channel::TryRecvError> {
+        self.rx.try_recv().map(|queued| {
+            self.begin_dispatch(&queued);
+            queued.event
+        })
+    }
 }
 
 impl EventListener for EventProxy {
@@ -53,6 +109,20 @@ impl EventListener for EventProxy {
         {
             return;
         }
+        // Retirement and enqueue are serialized, while each reader keeps its
+        // immutable generation. A late old reader cannot adopt the new id.
+        let mut state = self.event_state.lock().unwrap();
+        let generation = self.generation.unwrap_or(state.generation);
+        if generation != state.generation {
+            return;
+        }
+        let wakeup = matches!(&event, AlacEvent::Wakeup);
+        if wakeup && state.wakeup_pending {
+            return;
+        }
+        if wakeup {
+            state.wakeup_pending = true;
+        }
         let trace = self
             .interaction_trace
             .as_ref()
@@ -60,10 +130,14 @@ impl EventListener for EventProxy {
         if let Some(trace) = &trace {
             trace.sent();
         }
-        if self.tx.try_send(event).is_err()
-            && let Some(trace) = &trace
-        {
-            trace.send_failed();
+        let queued = QueuedEvent { event, generation };
+        if self.tx.try_send(queued).is_err() {
+            if wakeup {
+                state.wakeup_pending = false;
+            }
+            if let Some(trace) = &trace {
+                trace.send_failed();
+            }
         }
     }
 }
@@ -578,7 +652,7 @@ fn send_loop(
 
 pub struct RemoteTerminal {
     pub term: Arc<FairMutex<Term<EventProxy>>>,
-    pub events: smol::channel::Receiver<AlacEvent>,
+    pub events: EventReceiver,
     pub(crate) interaction_trace: Option<Arc<super::interaction_trace::InteractionTrace>>,
     pub palette: [alacritty_terminal::vte::ansi::Rgb; 256],
     pub exited: bool,
@@ -932,6 +1006,15 @@ impl RemoteTerminal {
         {
             use alacritty_terminal::vte::ansi::Handler as _;
             let mut term = self.term.lock();
+            {
+                // The Term listener follows the grid's owner. Retirement
+                // takes this same grid lock, so a previous parser must finish
+                // before its successor's generation becomes visible.
+                let mut state = self.proxy.event_state.lock().unwrap();
+                state.generation += 1;
+                state.wakeup_pending = false;
+                self.proxy.generation = Some(state.generation);
+            }
             term.reset_state();
         }
         // The grid was just reset, so every image anchor now points nowhere.
@@ -1038,15 +1121,22 @@ impl RemoteTerminal {
         let (tx, rx) = smol::channel::unbounded();
         let interaction_trace = super::interaction_trace::InteractionTrace::enabled()
             .then(super::interaction_trace::InteractionTrace::new);
+        let event_state = Arc::new(Mutex::new(EventState::default()));
         let proxy = EventProxy {
             tx,
             replaying: Arc::new(AtomicBool::new(false)),
+            event_state: event_state.clone(),
+            generation: Some(0),
             interaction_trace: interaction_trace.as_ref().map(Arc::downgrade),
         };
 
         let user_config = crate::core::config::Config::load();
         let config = terminal_config_from_user(&user_config);
-        let term = Term::new(config, &size, proxy.clone());
+        let mut term_proxy = proxy.clone();
+        // Term callbacks occur under the grid lock and use the grid owner's
+        // generation. Explicit reader/writer clones retain immutable ids.
+        term_proxy.generation = None;
+        let term = Term::new(config, &size, term_proxy);
         let term = Arc::new(FairMutex::new(term));
 
         let cwd: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
@@ -1102,7 +1192,7 @@ impl RemoteTerminal {
 
         Ok(Self {
             term,
-            events: rx,
+            events: EventReceiver { rx, event_state },
             interaction_trace,
             palette: super::palette::build(),
             exited: false,
@@ -1797,6 +1887,11 @@ impl RemoteTerminal {
             .expect("spawn remote reader thread")
     }
 
+    #[cfg(test)]
+    pub(super) fn event_proxy_for_test(&self) -> EventProxy {
+        self.proxy.clone()
+    }
+
     pub fn poll_exited(&mut self) {
         if self.exited_flag.load(Ordering::SeqCst) {
             self.exited = true;
@@ -1882,8 +1977,11 @@ impl RemoteTerminal {
                     Some(term) if !grid_holds(&term, size) => {}
                     _ => return,
                 }
-            } else if grid_holds(&self.term.lock(), size) {
-                return;
+            } else {
+                match self.term.try_lock_unfair() {
+                    Some(term) if !grid_holds(&term, size) => {}
+                    _ => return,
+                }
             }
         }
         self.synced_size = true;
@@ -3225,6 +3323,268 @@ fn terminal_config_from_user(user_config: &crate::core::config::Config) -> Confi
         // the screen the first time a maximized pane draws anything.
         conpty_resize: cfg!(windows),
         ..Config::default()
+    }
+}
+
+#[cfg(test)]
+mod event_coalescing_tests {
+    use super::*;
+
+    fn channel(
+        trace: Option<&Arc<super::super::interaction_trace::InteractionTrace>>,
+    ) -> (EventProxy, EventReceiver) {
+        let (tx, rx) = smol::channel::unbounded();
+        let event_state = Arc::new(Mutex::new(EventState::default()));
+        (
+            EventProxy {
+                tx,
+                replaying: Arc::new(AtomicBool::new(false)),
+                event_state: event_state.clone(),
+                generation: Some(0),
+                interaction_trace: trace.map(Arc::downgrade),
+            },
+            EventReceiver { rx, event_state },
+        )
+    }
+
+    #[test]
+    fn a_staged_wakeup_keeps_its_lease_across_dispatch_slices() {
+        let (proxy, events) = channel(None);
+        proxy.send_event(AlacEvent::Wakeup);
+        let staged = events.try_recv_queued().unwrap();
+        for _ in 0..10_000 {
+            proxy.send_event(AlacEvent::Wakeup);
+        }
+        assert!(
+            events.try_recv_queued().is_err(),
+            "a staged, unhandled wakeup must still coalesce output"
+        );
+        assert!(events.begin_dispatch(&staged));
+        proxy.send_event(AlacEvent::Wakeup);
+        let final_update = events.try_recv_queued().unwrap();
+        assert!(
+            events.begin_dispatch(&final_update),
+            "output during handling must be able to request the last frame"
+        );
+    }
+
+    #[test]
+    fn a_relink_retires_staged_control_events_without_clearing_the_new_wakeup() {
+        crate::core::config::pin_test_config_dir();
+        let (client, _old_peer) = crate::terminal::view::test_stream_pair();
+        let mut terminal = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+        terminal.proxy.send_event(AlacEvent::Exit);
+        terminal.proxy.send_event(AlacEvent::Wakeup);
+        let stale_exit = terminal.events.try_recv_queued().unwrap();
+        let stale_wakeup = terminal.events.try_recv_queued().unwrap();
+        let (new_client, _new_peer) = crate::terminal::view::test_stream_pair();
+        terminal
+            .adopt_relink(
+                new_client,
+                Vec::new(),
+                &PaneRoute::Unroutable("test".into()),
+                TermSize::new(80, 24),
+                8,
+                17,
+            )
+            .unwrap();
+        terminal.proxy.send_event(AlacEvent::Wakeup);
+        assert!(
+            !terminal.events.begin_dispatch(&stale_exit),
+            "old Exit must not kill the new connection"
+        );
+        assert!(!terminal.events.begin_dispatch(&stale_wakeup));
+        assert!(
+            terminal.proxy.event_state.lock().unwrap().wakeup_pending,
+            "an old batch must not release the new wakeup's lease"
+        );
+        let mut saw_new_wakeup = false;
+        while let Ok(queued) = terminal.events.try_recv_queued() {
+            assert!(terminal.events.begin_dispatch(&queued));
+            saw_new_wakeup |= matches!(queued.event, AlacEvent::Wakeup);
+        }
+        assert!(saw_new_wakeup);
+    }
+
+    #[test]
+    fn the_term_listener_still_delivers_protocol_events_after_relink() {
+        crate::core::config::pin_test_config_dir();
+        let (client, _old_peer) = crate::terminal::view::test_stream_pair();
+        let mut terminal = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+        let (new_client, mut new_peer) = crate::terminal::view::test_stream_pair();
+        terminal
+            .adopt_relink(
+                new_client,
+                Vec::new(),
+                &PaneRoute::Unroutable("test".into()),
+                TermSize::new(80, 24),
+                8,
+                17,
+            )
+            .unwrap();
+        DaemonMsg::Output(b"\x1b[5n\x1b]10;?\x07\x1b]52;c;aGVsbG8=\x07".to_vec())
+            .encode(&mut new_peer)
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut reply = false;
+        let mut color = false;
+        let mut clipboard = false;
+        while std::time::Instant::now() < deadline && !(reply && color && clipboard) {
+            while let Ok(event) = terminal.events.try_recv() {
+                match event {
+                    AlacEvent::PtyWrite(text) => reply |= text == "\x1b[0n",
+                    AlacEvent::ColorRequest(..) => color = true,
+                    AlacEvent::ClipboardStore(_, text) => clipboard |= text == "hello",
+                    _ => {}
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            reply && color && clipboard,
+            "Term's own listener lost relink protocol events: reply={reply}, color={color}, clipboard={clipboard}"
+        );
+    }
+
+    #[test]
+    fn an_old_producer_resuming_after_relink_cannot_exit_or_suppress_the_new_link() {
+        crate::core::config::pin_test_config_dir();
+        let (client, _old_peer) = crate::terminal::view::test_stream_pair();
+        let mut terminal = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+        let old_proxy = terminal.proxy.clone();
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let resume = Arc::new(std::sync::Barrier::new(2));
+        let old_thread = std::thread::spawn({
+            let ready = ready.clone();
+            let resume = resume.clone();
+            move || {
+                ready.wait();
+                resume.wait();
+                old_proxy.send_event(AlacEvent::Exit);
+                for _ in 0..10_000 {
+                    old_proxy.send_event(AlacEvent::Wakeup);
+                }
+            }
+        });
+        ready.wait();
+        let (new_client, _new_peer) = crate::terminal::view::test_stream_pair();
+        terminal
+            .adopt_relink(
+                new_client,
+                Vec::new(),
+                &PaneRoute::Unroutable("test".into()),
+                TermSize::new(80, 24),
+                8,
+                17,
+            )
+            .unwrap();
+        terminal.proxy.send_event(AlacEvent::Wakeup);
+        resume.wait();
+        old_thread.join().unwrap();
+        assert!(terminal.proxy.event_state.lock().unwrap().wakeup_pending);
+        let mut wakeups = 0;
+        while let Ok(queued) = terminal.events.try_recv_queued() {
+            assert!(terminal.events.begin_dispatch(&queued));
+            assert!(
+                !matches!(&queued.event, AlacEvent::Exit),
+                "a late old producer must not exit the new pane"
+            );
+            wakeups += usize::from(matches!(&queued.event, AlacEvent::Wakeup));
+        }
+        assert_eq!(
+            wakeups, 1,
+            "the new link's final update survived late old output"
+        );
+        terminal.proxy.send_event(AlacEvent::Wakeup);
+        assert!(matches!(
+            terminal.events.try_recv().unwrap(),
+            AlacEvent::Wakeup
+        ));
+    }
+
+    #[test]
+    fn a_burst_coalesces_wakeups_without_losing_control_events() {
+        let trace = super::super::interaction_trace::InteractionTrace::new();
+        let (proxy, events) = channel(Some(&trace));
+        for _ in 0..10_000 {
+            proxy.send_event(AlacEvent::Wakeup);
+        }
+        proxy.send_event(AlacEvent::PtyWrite("reply".into()));
+        proxy.send_event(AlacEvent::Exit);
+        assert_eq!(trace.counts_for_test(), (3, 0));
+        assert!(matches!(events.try_recv().unwrap(), AlacEvent::Wakeup));
+        trace.received();
+        assert!(matches!(events.try_recv().unwrap(), AlacEvent::PtyWrite(text) if text == "reply"));
+        trace.received();
+        assert!(matches!(events.try_recv().unwrap(), AlacEvent::Exit));
+        trace.received();
+        assert!(events.try_recv().is_err());
+        assert_eq!(trace.counts_for_test(), (3, 3));
+    }
+
+    #[test]
+    fn output_after_dequeue_can_always_request_the_final_frame() {
+        let (proxy, events) = channel(None);
+        proxy.send_event(AlacEvent::Wakeup);
+        assert!(matches!(events.try_recv().unwrap(), AlacEvent::Wakeup));
+        // This is the interval before the UI has finished consulting the grid.
+        proxy.send_event(AlacEvent::PtyWrite("ordered reply".into()));
+        proxy.send_event(AlacEvent::Wakeup);
+        proxy.send_event(AlacEvent::Wakeup);
+        assert!(matches!(events.try_recv().unwrap(), AlacEvent::PtyWrite(_)));
+        assert!(matches!(events.try_recv().unwrap(), AlacEvent::Wakeup));
+        assert!(events.try_recv().is_err());
+        proxy.send_event(AlacEvent::Wakeup);
+        assert!(matches!(
+            smol::block_on(events.recv()).unwrap(),
+            AlacEvent::Wakeup
+        ));
+    }
+
+    #[test]
+    fn a_closed_receiver_does_not_leave_pending_or_phantom_trace_events() {
+        let trace = super::super::interaction_trace::InteractionTrace::new();
+        let (proxy, events) = channel(Some(&trace));
+        events.rx.close();
+        for _ in 0..3 {
+            proxy.send_event(AlacEvent::Wakeup);
+            assert!(!proxy.event_state.lock().unwrap().wakeup_pending);
+        }
+        assert_eq!(trace.counts_for_test(), (0, 0));
+    }
+
+    #[test]
+    fn relink_queue_cleanup_allows_the_new_readers_first_wakeup() {
+        crate::core::config::pin_test_config_dir();
+        let (client, _old_peer) = crate::terminal::view::test_stream_pair();
+        let mut terminal = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+        terminal.proxy.send_event(AlacEvent::Wakeup);
+        assert!(terminal.proxy.event_state.lock().unwrap().wakeup_pending);
+        let (new_client, _new_peer) = crate::terminal::view::test_stream_pair();
+        terminal
+            .adopt_relink(
+                new_client,
+                Vec::new(),
+                &PaneRoute::Unroutable("test".into()),
+                TermSize::new(80, 24),
+                8,
+                17,
+            )
+            .unwrap();
+        terminal.proxy.send_event(AlacEvent::Wakeup);
+        // Resetting the emulator legitimately queues mode/title events too.
+        // The new reader's wakeup must survive behind those control events.
+        let mut wakeups = 0;
+        while let Ok(event) = terminal.events.try_recv() {
+            wakeups += usize::from(matches!(event, AlacEvent::Wakeup));
+        }
+        assert_eq!(wakeups, 1);
+        assert!(!terminal.proxy.event_state.lock().unwrap().wakeup_pending);
+        terminal.proxy.send_event(AlacEvent::Wakeup);
+        assert!(matches!(
+            terminal.events.try_recv().unwrap(),
+            AlacEvent::Wakeup
+        ));
     }
 }
 

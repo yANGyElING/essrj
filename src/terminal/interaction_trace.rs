@@ -14,7 +14,7 @@ pub(crate) enum Metric {
     Wheel,
     SelectWait,
     Select,
-    BarWait,
+    BarTry,
     SearchWait,
     Search,
     Paint,
@@ -32,7 +32,7 @@ const LABELS: [&str; METRICS] = [
     "wheel",
     "select_wait",
     "select",
-    "bar_wait",
+    "bar_try",
     "search_wait",
     "search_scan",
     "paint",
@@ -88,6 +88,7 @@ pub(crate) struct InteractionTrace {
     last_input_ms: AtomicU64,
     search_open: AtomicU64,
     history: AtomicU64,
+    bar_deferrals: AtomicU64,
     timings: [Timing; METRICS],
 }
 
@@ -126,6 +127,7 @@ impl InteractionTrace {
             last_input_ms: AtomicU64::new(0),
             search_open: AtomicU64::new(0),
             history: AtomicU64::new(0),
+            bar_deferrals: AtomicU64::new(0),
             timings: std::array::from_fn(|_| Timing::default()),
         })
     }
@@ -176,6 +178,21 @@ impl InteractionTrace {
         if pending.received >= pending.sent {
             pending.since = None;
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn counts_for_test(&self) -> (u64, u64) {
+        let pending = self.pending.lock().unwrap();
+        (pending.sent, pending.received)
+    }
+
+    #[cfg(test)]
+    pub(super) fn summary_for_test(&self) -> String {
+        self.summary(Instant::now())
+    }
+
+    pub(crate) fn bar_deferred(&self) {
+        self.bar_deferrals.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn output_bytes(&self, bytes: usize) {
@@ -300,6 +317,10 @@ impl InteractionTrace {
             self.history.load(Ordering::Relaxed),
             self.search_open.load(Ordering::Relaxed),
         );
+        line.push_str(&format!(
+            " bar_deferred={}",
+            self.bar_deferrals.swap(0, Ordering::Relaxed)
+        ));
         for (label, timing) in LABELS.iter().zip(&self.timings) {
             let TimingWindow {
                 count,

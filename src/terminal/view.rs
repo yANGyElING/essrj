@@ -41,6 +41,11 @@ use crate::ui::i18n::{L10nKey, t, t_fmt};
 const GRID_PAD_X: f32 = 8.;
 const GRID_PAD_Y: f32 = 4.;
 
+// Bound both collection and dispatch. Awaiting an already-ready receiver alone
+// never gives mouse/paint work a turn while a pane keeps producing events.
+const EVENT_BATCH_LIMIT: usize = 64;
+const EVENT_TIME_SLICE: std::time::Duration = std::time::Duration::from_millis(2);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InputCaretPaint {
     Outline,
@@ -356,6 +361,11 @@ pub struct TerminalView {
     /// full-screen program owns the screen) still asks the terminal itself.
     frame_alt_screen: bool,
     frame_has_selection: bool,
+    frame_mouse_reporting: bool,
+    frame_cursor: Option<(usize, usize)>,
+    frame_grid: (usize, usize, usize),
+    frame_retry_pending: bool,
+    pub(super) frame_snapshot_time: std::time::Duration,
     selecting: bool,
     drag_scroll: Option<DragScroll>,
     drag_scroll_epoch: u64,
@@ -391,6 +401,7 @@ pub struct TerminalView {
     relink_inflight: bool,
     pub marked_text: String,
     last_mouse_cell: Option<(usize, usize)>,
+    reported_mouse_buttons: u8,
     last_hover_cell: Option<(usize, usize)>,
     link_modifier_down: bool,
     /// What this pane's host has said about paths printed in it, for panes
@@ -1495,22 +1506,32 @@ impl TerminalView {
         let events = terminal.events.clone();
         let event_trace = interaction_trace.clone();
         cx.spawn(async move |this, cx| {
-            let mut batch = Vec::new();
-            while let Ok(ev) = events.recv().await {
-                if let Some(trace) = &event_trace {
-                    trace.begin_drain();
-                    trace.received();
-                }
-                let drain_start = event_trace.as_ref().map(|_| std::time::Instant::now());
-                batch.push(ev);
-                while let Ok(ev) = events.try_recv() {
+            let mut batch = std::collections::VecDeque::new();
+            loop {
+                if batch.is_empty() {
+                    let Ok(ev) = events.recv_queued().await else {
+                        break;
+                    };
                     if let Some(trace) = &event_trace {
                         trace.received();
                     }
-                    batch.push(ev);
+                    batch.push_back(ev);
                 }
-                if let (Some(trace), Some(start)) = (&event_trace, drain_start) {
-                    trace.record(Metric::Drain, start.elapsed());
+                if let Some(trace) = &event_trace {
+                    trace.begin_drain();
+                }
+                let drain_start = std::time::Instant::now();
+                while batch.len() < EVENT_BATCH_LIMIT && drain_start.elapsed() < EVENT_TIME_SLICE {
+                    let Ok(ev) = events.try_recv_queued() else {
+                        break;
+                    };
+                    if let Some(trace) = &event_trace {
+                        trace.received();
+                    }
+                    batch.push_back(ev);
+                }
+                if let Some(trace) = &event_trace {
+                    trace.record(Metric::Drain, drain_start.elapsed());
                     trace.end_drain();
                 }
                 // Output reaches the screen through `handle_event`'s
@@ -1525,11 +1546,21 @@ impl TerminalView {
                 });
                 let res = this.update(cx, |view, cx| {
                     let mut woke = false;
-                    for ev in batch.drain(..) {
-                        if matches!(ev, AlacEvent::Wakeup) && std::mem::replace(&mut woke, true) {
-                            continue;
+                    let start = std::time::Instant::now();
+                    let mut dispatched = 0;
+                    while let Some(queued) = batch.pop_front() {
+                        if events.begin_dispatch(&queued) {
+                            let ev = queued.event;
+                            if !matches!(ev, AlacEvent::Wakeup)
+                                || !std::mem::replace(&mut woke, true)
+                            {
+                                view.handle_event(ev, cx);
+                            }
                         }
-                        view.handle_event(ev, cx);
+                        dispatched += 1;
+                        if dispatched >= EVENT_BATCH_LIMIT || start.elapsed() >= EVENT_TIME_SLICE {
+                            break;
+                        }
                     }
                 });
                 if let (Some(trace), Some(start)) = (&event_trace, dispatch_start) {
@@ -1539,6 +1570,7 @@ impl TerminalView {
                 if res.is_err() {
                     break;
                 }
+                smol::future::yield_now().await;
             }
         })
         .detach();
@@ -1669,6 +1701,11 @@ impl TerminalView {
             grid_snap: None,
             frame_alt_screen: false,
             frame_has_selection: false,
+            frame_mouse_reporting: false,
+            frame_cursor: None,
+            frame_grid: (24, 80, 0),
+            frame_retry_pending: false,
+            frame_snapshot_time: std::time::Duration::ZERO,
             selecting: false,
             drag_scroll: None,
             drag_scroll_epoch: 0,
@@ -1683,6 +1720,7 @@ impl TerminalView {
             relink_inflight: false,
             marked_text: String::new(),
             last_mouse_cell: None,
+            reported_mouse_buttons: 0,
             report_mouse,
             last_hover_cell: None,
             link_modifier_down: false,
@@ -2300,7 +2338,7 @@ impl TerminalView {
 
     fn handle_event(&mut self, ev: AlacEvent, cx: &mut Context<Self>) {
         self.terminal.poll_exited();
-        self.sync_typeahead_owner();
+        self.sync_typeahead_owner(cx);
         self.poll_remote_clipboard_write(cx);
         if self.terminal.has_pending_auth() {
             cx.emit(AuthPromptReady);
@@ -3071,7 +3109,8 @@ impl TerminalView {
     /// the draw off the lock; a selection that appears while the reader holds
     /// it is drawn one frame later.
     fn any_selection(&self) -> bool {
-        self.frame_has_selection || (self.input_active() && self.cmd.selected_text().is_some())
+        self.frame_has_selection
+            || (self.frame_input_active() && self.cmd.selected_text().is_some())
     }
 
     /// The keymap context this pane declares each frame.
@@ -3249,6 +3288,7 @@ impl TerminalView {
             _ => return,
         };
         self.last_mouse_cell = Some((col, row));
+        self.reported_mouse_buttons |= 1 << base;
         self.write_mouse(base, mods, col, row, true);
     }
 
@@ -3259,7 +3299,22 @@ impl TerminalView {
             MouseButton::Right => 2,
             _ => return,
         };
+        self.reported_mouse_buttons &= !(1 << base);
         self.write_mouse(base, mods, col, row, false);
+    }
+
+    pub(super) fn has_mouse_gesture(&self) -> bool {
+        self.selecting || self.editor_select_gesture || self.reported_mouse_buttons != 0
+    }
+
+    pub(super) fn end_reported_mouse_gesture(&mut self, button: MouseButton) {
+        let base = match button {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+            _ => return,
+        };
+        self.reported_mouse_buttons &= !(1 << base);
     }
 
     pub fn mouse_drag(&mut self, button: MouseButton, col: usize, row: usize, mods: &Modifiers) {
@@ -4311,7 +4366,7 @@ impl TerminalView {
         col: usize,
         cols: usize,
     ) -> Option<(usize, usize)> {
-        if !self.input_active() || self.reverse_search.is_some() {
+        if !self.frame_input_active() || self.reverse_search.is_some() {
             return None;
         }
         match input_start(col, cols.max(1)) {
@@ -4321,20 +4376,13 @@ impl TerminalView {
     }
 
     pub(super) fn input_scroll_rows(&self) -> usize {
-        if !self.input_active() || self.reverse_search.is_some() {
+        if !self.frame_input_active() || self.reverse_search.is_some() {
             return 0;
         }
-        let Some((crow, ccol)) = self.cursor_cell() else {
+        let Some((crow, ccol)) = self.frame_cursor else {
             return 0;
         };
-        let (rows, cols, offset) = {
-            let term = self.terminal.term.lock();
-            (
-                term.screen_lines(),
-                term.columns(),
-                term.grid().display_offset(),
-            )
-        };
+        let (rows, cols, offset) = self.frame_grid;
         if offset != 0 {
             return 0;
         }
@@ -4436,6 +4484,17 @@ impl TerminalView {
         self.input_inactive_reason().is_none()
     }
 
+    /// Only presentation may use a previous frame's mode. Input handlers keep
+    /// asking the live terminal through `input_active`.
+    pub(super) fn frame_input_active(&self) -> bool {
+        self.input_inactive_reason_for_mode(self.frame_alt_screen)
+            .is_none()
+    }
+
+    pub(super) fn frame_mouse_mode(&self) -> bool {
+        self.report_mouse && self.frame_mouse_reporting
+    }
+
     /// Moves this pane between tty7's inline editor and the shell's own line
     /// editor while it is live.
     ///
@@ -4458,6 +4517,10 @@ impl TerminalView {
     }
 
     fn input_inactive_reason(&self) -> Option<&'static str> {
+        self.input_inactive_reason_for_mode(self.on_alt_screen())
+    }
+
+    fn input_inactive_reason_for_mode(&self, alt_screen: bool) -> Option<&'static str> {
         // The one gate for `prompt_editor: false`. Every path that could take a
         // prompt away from the shell — keys, IME commits, paste, Tab, the
         // completion and reverse-search menus, the input bar itself — asks this
@@ -4472,13 +4535,13 @@ impl TerminalView {
         if self.search_focused {
             return Some("the search field holds the keyboard");
         }
-        if self.on_alt_screen() {
+        if alt_screen {
             return Some("the pane is on the alternate screen");
         }
-        if self.shell_vi_prompt() {
+        if self.shell_vi_prompt_for_mode(alt_screen) {
             return Some("the shell prompt is in vi mode");
         }
-        if self.handoff_active() {
+        if self.handoff_active_for_mode(alt_screen) {
             return Some("this prompt's line was already handed to the shell");
         }
         if !self.at_shell_prompt() {
@@ -4491,17 +4554,21 @@ impl TerminalView {
         (!self.accepts_input(cx)).then_some("the remote link is not attached")
     }
 
-    fn shell_vi_prompt(&self) -> bool {
-        self.terminal.shell_vi_mode() && self.terminal.at_prompt() && !self.on_alt_screen()
+    fn shell_vi_prompt_for_mode(&self, alt_screen: bool) -> bool {
+        self.terminal.shell_vi_mode() && self.terminal.at_prompt() && !alt_screen
     }
 
     fn handoff_active(&self) -> bool {
+        self.handoff_active_for_mode(self.on_alt_screen())
+    }
+
+    fn handoff_active_for_mode(&self, alt_screen: bool) -> bool {
         self.editor_handoff == Some(self.terminal.prompt_cycle())
             && self
                 .editor_handoff_interrupt_seq
                 .is_none_or(|seq| self.terminal.prompt_seq() <= seq)
             && self.terminal.at_prompt()
-            && !self.on_alt_screen()
+            && !alt_screen
     }
 
     fn shell_owns_prompt(&self) -> bool {
@@ -4509,7 +4576,9 @@ impl TerminalView {
         // is what keeps the gap hold and the typeahead record — both of which
         // exist to feed tty7's editor, and one of which erases the line with
         // ^U before doing it — away from a line only ZLE is editing.
-        !self.prompt_editor || self.shell_vi_prompt() || self.handoff_active()
+        !self.prompt_editor
+            || self.shell_vi_prompt_for_mode(self.on_alt_screen())
+            || self.handoff_active_for_mode(self.on_alt_screen())
     }
 
     pub(crate) fn on_alt_screen(&self) -> bool {
@@ -4526,8 +4595,22 @@ impl TerminalView {
             || self.terminal.agent_session().is_some()
     }
 
-    fn sync_typeahead_owner(&mut self) {
-        let blocked = self.typeahead_blocked();
+    fn sync_typeahead_owner(&mut self, cx: &mut Context<Self>) {
+        let Some(term) = self.terminal.term.try_lock_unfair() else {
+            // Maintenance is deferred, including for hidden panes which will
+            // not get a render to retry it. Never act on an old screen mode.
+            self.retry_frame(cx);
+            return;
+        };
+        let alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
+        drop(term);
+        self.sync_typeahead_owner_for_mode(alt_screen);
+    }
+
+    fn sync_typeahead_owner_for_mode(&mut self, alt_screen: bool) {
+        let blocked = alt_screen
+            || self.terminal.foreground_agent().is_some()
+            || self.terminal.agent_session().is_some();
         sync_typeahead_owner_state(
             &mut self.typeahead,
             &mut self.last_typeahead_blocked,
@@ -5966,18 +6049,29 @@ impl TerminalView {
     /// Both halves belong here rather than in the handle, so the bar — which
     /// runs from a mouse handler, with no pane to call into — never reaches
     /// into the terminal behind the pane's back.
-    fn sync_scrollbar(&mut self) {
+    fn sync_scrollbar(&mut self, cx: &mut Context<Self>) {
         if let Some(target) = self.scroll_handle.take_pending() {
             // Whatever the wheel had in flight was heading somewhere else.
             self.cancel_scroll_anim();
-            let wait_start = self
+            let attempt_start = self
                 .interaction_trace
                 .as_ref()
-                .map(|trace| trace.begin_wait(Metric::BarWait));
-            let mut term = self.terminal.term.lock();
-            if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
-                trace.end_wait(Metric::BarWait, start);
+                .map(|_| std::time::Instant::now());
+            let term = self.terminal.term.clone();
+            let attempt = term.try_lock_unfair();
+            if let (Some(trace), Some(start)) = (&self.interaction_trace, attempt_start) {
+                // Still useful as an acquisition-attempt counter; a busy grid
+                // now records a fast refusal instead of a long UI wait.
+                trace.record(Metric::BarTry, start.elapsed());
             }
+            let Some(mut term) = attempt else {
+                self.scroll_handle.restore_pending(target);
+                if let Some(trace) = &self.interaction_trace {
+                    trace.bar_deferred();
+                }
+                self.retry_frame(cx);
+                return;
+            };
             let delta = target as i32 - term.grid().display_offset() as i32;
             if delta != 0 {
                 term.scroll_display(Scroll::Delta(delta));
@@ -5990,7 +6084,9 @@ impl TerminalView {
         // Not worth a wait: the scrollbar is a picture of where the grid is,
         // and a frame that cannot have the lock keeps the picture it drew last
         // time rather than parking the whole window to refresh a thumb.
-        let Some(term) = self.terminal.term.try_lock_unfair() else {
+        let term = self.terminal.term.clone();
+        let Some(term) = term.try_lock_unfair() else {
+            self.retry_frame(cx);
             return;
         };
         let grid = GridScroll {
@@ -6012,12 +6108,103 @@ impl TerminalView {
     /// whole window's frame in hand. Failing to get it leaves the previous
     /// frame's answers in place, which is the same bargain the grid makes in
     /// [`TerminalElement::build_grid`].
-    fn sync_frame_facts(&mut self) {
+    fn sync_frame_facts(&mut self) -> bool {
         let Some(term) = self.terminal.term.try_lock_unfair() else {
-            return;
+            return false;
         };
         self.frame_alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
         self.frame_has_selection = term.selection.is_some();
+        self.frame_mouse_reporting = term.mode().intersects(TermMode::MOUSE_MODE);
+        let content = term.renderable_content();
+        let row = content.cursor.point.line.0 + content.display_offset as i32;
+        self.frame_cursor = (row >= 0).then_some((row as usize, content.cursor.point.column.0));
+        self.frame_grid = (term.screen_lines(), term.columns(), content.display_offset);
+        true
+    }
+
+    /// Prepare one coherent presentation before laying out its overlays.
+    /// Paint must not replace this with a second reading of a moving grid.
+    fn prepare_frame_grid(&mut self, cx: &App) -> bool {
+        if self.grid_snap.is_none() {
+            // First paint still owns the blocking initialization path.
+            return self.sync_frame_facts();
+        }
+        let start = (self.interaction_trace.is_some() || super::fps::enabled())
+            .then(std::time::Instant::now);
+        let size = self.terminal.size();
+        let (colors, dim, under) = TerminalElement::frame_colors(self, cx);
+        let mut buf = std::mem::take(&mut self.grid_buf);
+        let built = TerminalElement::build_grid_for_view(
+            self,
+            &colors,
+            &mut buf,
+            size.rows,
+            size.cols,
+            self.scroll_frac > 0.,
+            cx,
+            dim,
+            under,
+            false,
+        );
+        self.grid_buf = buf;
+        self.frame_snapshot_time = start.map_or(std::time::Duration::ZERO, |start| start.elapsed());
+        if let Some(snap) = built {
+            self.apply_frame_snapshot(&snap);
+            self.grid_snap = Some(snap);
+            true
+        } else {
+            // Facts and pixels fall back together, even if a maintenance
+            // callback saw newer input state between the two frames.
+            let snap = self.grid_snap.clone().expect("previous frame exists");
+            self.apply_frame_snapshot(&snap);
+            false
+        }
+    }
+
+    pub(super) fn apply_frame_snapshot(&mut self, snap: &GridSnapshot) {
+        self.frame_alt_screen = snap.mode.contains(TermMode::ALT_SCREEN);
+        self.frame_has_selection = snap.has_selection;
+        self.frame_mouse_reporting = snap.mode.intersects(TermMode::MOUSE_MODE);
+        self.frame_cursor = snap.cursor_cell;
+        self.frame_grid = (
+            snap.grid_size.0,
+            snap.grid_size.1,
+            snap.display_offset as usize,
+        );
+    }
+
+    /// One retry per pane while a reader holds the grid. A quiet pane whose
+    /// last notification arrived during a hold still catches up on release.
+    pub(super) fn retry_frame(&mut self, cx: &mut Context<Self>) {
+        if self.frame_retry_pending {
+            return;
+        }
+        self.frame_retry_pending = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(16))
+                .await;
+            this.update(cx, |view, cx| {
+                view.frame_retry_pending = false;
+                let mode = view
+                    .terminal
+                    .term
+                    .try_lock_unfair()
+                    .map(|term| *term.mode());
+                if let Some(mode) = mode {
+                    // Input maintenance uses fresh mode, without promoting it
+                    // to presentation facts ahead of the matching grid.
+                    view.sync_typeahead_owner_for_mode(mode.contains(TermMode::ALT_SCREEN));
+                    if view.displayed.load(std::sync::atomic::Ordering::Relaxed) {
+                        cx.notify();
+                    }
+                } else {
+                    view.retry_frame(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The scrollback bar, laid down the right edge of the grid.
@@ -6652,7 +6839,7 @@ impl TerminalView {
     }
 
     fn render_input_bar(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (crow, ccol) = self.cursor_cell().unwrap_or((0, 0));
+        let (crow, ccol) = self.frame_cursor.unwrap_or((0, 0));
         let cx_left = px(GRID_PAD_X) + self.cell_width * (ccol as f32);
         let shift = self.input_scroll_rows();
         let cy_top = px(GRID_PAD_Y) + self.line_height * (crow as f32 - shift as f32);
@@ -6778,7 +6965,7 @@ impl TerminalView {
         // The prompt's row, then the input's. Starting below the prompt leaves
         // that row empty — the prompt shows through it — and the input begins
         // at column 0 of the next.
-        let cols = self.terminal.term.lock().columns().max(1);
+        let cols = self.frame_grid.1.max(1);
         let (start_row, start_col) = input_start(ccol, cols);
         let mut lines: Vec<Vec<gpui::AnyElement>> = (0..start_row).map(|_| Vec::new()).collect();
         lines.push(vec![blank(cell_w * (start_col as f32)).into_any_element()]);
@@ -6897,13 +7084,10 @@ impl TerminalView {
         if items.is_empty() {
             return None;
         }
-        let (srow, scol) = self.cursor_cell()?;
+        let (srow, scol) = self.frame_cursor?;
 
         const MAX_ROWS: usize = 10;
-        let (total_rows, total_cols) = {
-            let term = self.terminal.term.lock();
-            (term.screen_lines(), term.columns())
-        };
+        let (total_rows, total_cols, _) = self.frame_grid;
         // Anchored to where the input starts, which is a row below the prompt
         // when the prompt left it too little room.
         let (start_row, scol) = input_start(scol, total_cols.max(1));
@@ -7038,13 +7222,10 @@ impl TerminalView {
         if matches.is_empty() {
             return None;
         }
-        let (srow, _) = self.cursor_cell()?;
+        let (srow, _) = self.frame_cursor?;
 
         const MAX_ROWS: usize = 10;
-        let (total_rows, total_cols) = {
-            let term = self.terminal.term.lock();
-            (term.screen_lines(), term.columns())
-        };
+        let (total_rows, total_cols, _) = self.frame_grid;
         let (place_above, visible, first) =
             menu_layout(total_rows, srow, matches.len(), rs.selected(), MAX_ROWS);
         let hidden_above = first;
@@ -7283,18 +7464,26 @@ impl Drop for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_frame_facts();
-        self.sync_typeahead_owner();
-        self.sync_scrollbar();
-        if self.shell_owns_prompt() {
-            if let Some((_net, bytes)) = self.hold.release() {
-                self.terminal.write(bytes);
-            }
-            self.typeahead.drain();
-        } else if self.input_active() {
-            self.engage_hold_into_editor();
-            if self.terminal.zle_reading() {
-                self.flush_typeahead();
+        self.sync_scrollbar(cx);
+        let fresh = self.prepare_frame_grid(cx);
+        if !fresh {
+            self.retry_frame(cx);
+        } else {
+            // Only fresh facts may change input ownership or release held text.
+            self.sync_typeahead_owner_for_mode(self.frame_alt_screen);
+            let shell_owns = !self.prompt_editor
+                || self.shell_vi_prompt_for_mode(self.frame_alt_screen)
+                || self.handoff_active_for_mode(self.frame_alt_screen);
+            if shell_owns {
+                if let Some((_net, bytes)) = self.hold.release() {
+                    self.terminal.write(bytes);
+                }
+                self.typeahead.drain();
+            } else if self.frame_input_active() {
+                self.engage_hold_into_editor();
+                if self.terminal.zle_reading() {
+                    self.flush_typeahead();
+                }
             }
         }
         let entity = cx.entity();
@@ -7305,14 +7494,14 @@ impl Render for TerminalView {
 
         let focused = self.focus_handle.is_focused(window);
         let input_bar = self
-            .input_active()
+            .frame_input_active()
             .then(|| self.render_input_bar(focused, cx));
         let completion_menu = self
-            .input_active()
+            .frame_input_active()
             .then(|| self.render_completion_menu(cx))
             .flatten();
         let reverse_search_menu = self
-            .input_active()
+            .frame_input_active()
             .then(|| self.render_reverse_search_menu(cx))
             .flatten();
         let integration_notice = self.render_integration_notice(cx);
@@ -11369,8 +11558,8 @@ mod gpui_tests {
         }
 
         window
-            .update(cx, |view, _, _| {
-                view.sync_scrollbar();
+            .update(cx, |view, _, cx| {
+                view.sync_scrollbar(cx);
                 let history = view.terminal.term.lock().grid().history_size();
                 assert!(history > 0, "the test needs a scrollback to scroll");
                 let row = view.line_height.as_f32();
@@ -11391,7 +11580,7 @@ mod gpui_tests {
                     "the bar does not reach into the terminal itself"
                 );
 
-                view.sync_scrollbar();
+                view.sync_scrollbar(cx);
                 let offset = view.terminal.term.lock().grid().display_offset();
                 assert_eq!(
                     offset,
@@ -15379,6 +15568,521 @@ mod gpui_tests {
                 });
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_busy_scrollbar_snapshot_retries_even_without_a_pending_drag(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, _daemon) = rooted_harness(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let mut held = term.lock();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *held, &b"history\r\n".repeat(200));
+        held.scroll_display(Scroll::Delta(5));
+        let history = held.grid().history_size();
+        view.update(cx, |view, cx| {
+            assert!(view.scroll_handle.take_pending().is_none());
+            view.sync_scrollbar(cx);
+            assert!(
+                view.frame_retry_pending,
+                "ordinary scrollbar reads must arrange catch-up too"
+            );
+        });
+        drop(held);
+        view.update(cx, |view, cx| assert!(view.prepare_frame_grid(cx)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        vcx.run_until_parked();
+        view.update(cx, |view, _| {
+            let bar = view.scroll_handle.snapshot();
+            assert_eq!(bar.history, history);
+            assert_eq!(bar.display_offset, 5);
+            assert!(!view.frame_retry_pending);
+        });
+    }
+
+    #[gpui::test]
+    fn a_scrollbar_refusal_still_retries_when_the_same_frames_snapshot_succeeds(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, _daemon) = rooted_harness(cx);
+        view.update(cx, |view, cx| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), &b"history\r\n".repeat(200));
+            cx.notify();
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let (term, target) = view.update(cx, |view, _| {
+            let target = view.terminal.term.lock().grid().history_size() / 2;
+            assert!(target > 0);
+            view.scroll_handle.restore_pending(target);
+            (view.terminal.term.clone(), target)
+        });
+        let trace = super::super::interaction_trace::InteractionTrace::new();
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            view.interaction_trace = Some(trace.clone());
+            view.sync_scrollbar(cx);
+            assert!(
+                view.frame_retry_pending,
+                "the scrollbar itself must arrange retry"
+            );
+        });
+        let diagnostic = trace.summary_for_test();
+        assert!(diagnostic.contains("bar_deferred=1"), "{diagnostic}");
+        assert!(!diagnostic.contains("bar_try=-"), "{diagnostic}");
+        assert!(
+            !diagnostic.contains("bar_wait="),
+            "a refusal must not be reported as lock waiting: {diagnostic}"
+        );
+        assert!(trace.summary_for_test().contains("bar_deferred=0"));
+        drop(held);
+        view.update(cx, |view, cx| {
+            assert!(
+                view.prepare_frame_grid(cx),
+                "the reader released the grid in this same frame"
+            );
+            assert!(
+                view.frame_retry_pending,
+                "a successful snapshot must not cancel pending scrolling"
+            );
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        vcx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert_eq!(view.terminal.term.lock().grid().display_offset(), target);
+            assert!(view.scroll_handle.take_pending().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn overlays_and_pixels_use_the_same_snapshot_when_output_changes_during_layout(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+        };
+
+        #[derive(Clone, Copy, Debug)]
+        struct Observed {
+            grid_cursor: Option<(usize, usize)>,
+            overlay_cursor: Option<(usize, usize)>,
+            grid_alt: bool,
+            overlay_alt: bool,
+        }
+        struct RaceHost {
+            view: Entity<TerminalView>,
+            armed: Rc<Cell<bool>>,
+            mutated: Rc<Cell<bool>>,
+            observed: Rc<Cell<Option<Observed>>>,
+        }
+        impl Render for RaceHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let pane = self.view.clone();
+                let armed = self.armed.clone();
+                let mutated = self.mutated.clone();
+                let observed = self.observed.clone();
+                let observer_pane = self.view.clone();
+                let observer_mutated = self.mutated.clone();
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        gpui::canvas(
+                            move |_, _, cx| {
+                                if armed.replace(false) {
+                                    pane.update(cx, |view, _| {
+                                        let mut parser: Processor = Processor::new();
+                                        parser.advance(
+                                            &mut *view.terminal.term.lock(),
+                                            b"\x1b[?1049h\x1b[5;11Hnew output",
+                                        );
+                                    });
+                                    mutated.set(true);
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(self.view.clone())
+                    .child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |_, _, _, cx| {
+                                if observer_mutated.get() && observed.get().is_none() {
+                                    let view = observer_pane.read(cx);
+                                    let snap = view.grid_snap.as_ref().unwrap();
+                                    observed.set(Some(Observed {
+                                        grid_cursor: snap.cursor_cell,
+                                        overlay_cursor: view.frame_cursor,
+                                        grid_alt: snap.mode.contains(TermMode::ALT_SCREEN),
+                                        overlay_alt: view.frame_alt_screen,
+                                    }));
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+            }
+        }
+        crate::core::config::pin_test_config_dir();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Config::default());
+        });
+        let (client, _daemon) = super::test_stream_pair();
+        let armed = Rc::new(Cell::new(false));
+        let mutated = Rc::new(Cell::new(false));
+        let observed = Rc::new(Cell::new(None));
+        let built = Rc::new(RefCell::new(None));
+        let out = built.clone();
+        let window = cx.add_window({
+            let armed = armed.clone();
+            let mutated = mutated.clone();
+            let observed = observed.clone();
+            move |window, cx| {
+                let terminal = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+                let pane = cx.new(|cx| TerminalView::with_terminal(terminal, 1, window, cx));
+                *out.borrow_mut() = Some(pane.clone());
+                let host = cx.new(|_| RaceHost {
+                    view: pane,
+                    armed,
+                    mutated,
+                    observed,
+                });
+                gpui_component::Root::new(host, window, cx)
+            }
+        });
+        let pane = built.borrow_mut().take().unwrap();
+        pane.update(cx, |view, cx| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[3;5H");
+            cx.notify();
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        armed.set(true);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let frame = observed
+            .get()
+            .expect("the layout race was injected and painted");
+        assert_eq!(
+            frame.grid_cursor, frame.overlay_cursor,
+            "grid and overlay read different instants: {frame:?}"
+        );
+        assert_eq!(
+            frame.grid_alt, frame.overlay_alt,
+            "screen mode and pixels mixed generations: {frame:?}"
+        );
+        assert_eq!(
+            frame.grid_cursor,
+            Some((2, 4)),
+            "the frame uses the snapshot taken before layout"
+        );
+        assert!(!frame.grid_alt);
+        assert!(
+            pane.update(cx, |view, _| view.on_alt_screen()),
+            "the actual terminal advanced during that frame"
+        );
+    }
+
+    #[gpui::test]
+    fn a_complete_fixed_size_frame_and_an_unrelated_drag_do_not_wait_for_the_reader(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        for alternate in [false, true] {
+            let (window, view, mut daemon) = rooted_harness(cx);
+            DaemonMsg::Prompt {
+                active: true,
+                at_prompt: true,
+                last_exit: None,
+            }
+            .encode(&mut daemon)
+            .unwrap();
+            for _ in 0..200 {
+                if cx.update(|cx| view.read(cx).terminal.at_prompt()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            view.update(cx, |view, cx| {
+                let mut parser: Processor = Processor::new();
+                let term = view.terminal.term.clone();
+                parser.advance(
+                    &mut *term.lock(),
+                    if alternate {
+                        b"\x1b[?1049h\x1b[?1000h"
+                    } else {
+                        b"\x1b[3;5H"
+                    },
+                );
+                view.cmd.set("echo multi\nline draft");
+                cx.notify();
+            });
+            let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            let term = view.update(cx, |view, _| {
+                assert!(view.grid_snap.is_some(), "the previous frame is painted");
+                view.typeahead
+                    .observe(RawInput::Text("pending text"), false);
+                view.scroll_handle.restore_pending(5);
+                view.terminal.term.clone()
+            });
+            let (held_tx, held_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let holding = Arc::new(AtomicBool::new(false));
+            let worker_holding = holding.clone();
+            let worker = std::thread::spawn(move || {
+                let mut grid = term.lock();
+                worker_holding.store(true, Ordering::Release);
+                held_tx.send(()).unwrap();
+                // A regression is a bounded failure, not a deadlocked test run.
+                let released_by_ui = release_rx
+                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .is_ok();
+                let mut parser: Processor = Processor::new();
+                parser.advance(&mut *grid, b"\x1b[5;11H");
+                worker_holding.store(false, Ordering::Release);
+                released_by_ui
+            });
+            held_rx.recv().unwrap();
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            vcx.simulate_mouse_move(
+                point(px(-10.), px(-10.)),
+                Some(MouseButton::Left),
+                Modifiers::none(),
+            );
+            vcx.simulate_mouse_up(
+                point(px(-10.), px(-10.)),
+                MouseButton::Left,
+                Modifiers::none(),
+            );
+            let completed_while_held = holding.load(Ordering::Acquire);
+            let (retry, pending) = view.update(cx, |view, _| {
+                assert_eq!(
+                    view.scroll_handle.take_pending(),
+                    Some(5),
+                    "a busy frame must retain the requested scrollbar target"
+                );
+                (view.frame_retry_pending, view.typeahead.drain())
+            });
+            let _ = release_tx.send(());
+            assert!(
+                worker.join().unwrap(),
+                "UI work waited for the reader's timeout"
+            );
+            assert!(
+                completed_while_held,
+                "full drawing or unrelated drag queued for the grid"
+            );
+            assert!(retry, "a frame that used old facts must arrange a catch-up");
+            assert_eq!(
+                pending.as_deref(),
+                Some("pending text"),
+                "stale drawing must not change input ownership"
+            );
+            // No new output notification or user action: the retry alone catches up.
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            vcx.run_until_parked();
+            view.update(cx, |view, _| {
+                assert_eq!(view.frame_cursor, Some((4, 10)));
+                assert!(
+                    !view.frame_retry_pending,
+                    "an idle, unlocked pane stops retrying"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn stale_presentation_does_not_route_real_input_to_the_editor(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, mut daemon) = harness(cx);
+        prompt_ready(&window, cx, &mut daemon);
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.sync_frame_facts());
+                assert!(view.frame_input_active());
+                let mut parser: Processor = Processor::new();
+                parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1049h");
+                assert!(
+                    view.frame_input_active(),
+                    "presentation still has the earlier mode"
+                );
+                view.commit_text("x", cx);
+                assert!(view.cmd.is_empty(), "real input must use the live mode");
+            })
+            .unwrap();
+        assert_eq!(next_input(&mut daemon), b"x");
+    }
+
+    #[gpui::test]
+    fn a_reported_terminal_drag_keeps_its_press_motion_and_release(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, mut daemon) = rooted_harness(cx);
+        daemon
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        view.update(cx, |view, cx| {
+            view.report_mouse = true;
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                b"\x1b[?1049h\x1b[?1002h\x1b[?1006h",
+            );
+            cx.notify();
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let (cell, line) = view.update(cx, |view, _| (view.cell_width, view.line_height));
+        let press = point(px(GRID_PAD_X) + cell * 3.25, px(GRID_PAD_Y) + line * 2.25);
+        let motion = point(press.x + cell * 2., press.y);
+        vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        let pressed = next_input(&mut daemon);
+        assert!(pressed.starts_with(b"\x1b[<0;") && pressed.ends_with(b"M"));
+        view.update(cx, |view, _| assert!(view.has_mouse_gesture()));
+        vcx.simulate_mouse_move(motion, Some(MouseButton::Left), Modifiers::none());
+        let dragged = next_input(&mut daemon);
+        assert!(dragged.starts_with(b"\x1b[<32;") && dragged.ends_with(b"M"));
+        vcx.simulate_mouse_up(motion, MouseButton::Left, Modifiers::none());
+        let released = next_input(&mut daemon);
+        assert!(released.starts_with(b"\x1b[<0;") && released.ends_with(b"m"));
+        view.update(cx, |view, _| assert!(!view.has_mouse_gesture()));
+    }
+
+    #[gpui::test]
+    fn a_hidden_pane_retries_input_ownership_without_requesting_a_visible_frame(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, _daemon) = harness(cx);
+        let term = window
+            .update(cx, |view, _, _| {
+                view.displayed
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                view.typeahead
+                    .observe(RawInput::Text("before the TUI"), false);
+                view.last_typeahead_blocked = false;
+                view.terminal.term.clone()
+            })
+            .unwrap();
+        let mut held = term.lock();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *held, b"\x1b[?1049h");
+        window
+            .update(cx, |view, _, cx| {
+                view.handle_event(AlacEvent::Wakeup, cx);
+                assert!(view.frame_retry_pending);
+                assert!(
+                    !view.last_typeahead_blocked,
+                    "deferred maintenance did not use stale facts"
+                );
+            })
+            .unwrap();
+        drop(held);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert!(
+                    view.last_typeahead_blocked,
+                    "hidden panes still observe input ownership transitions"
+                );
+                assert!(
+                    view.typeahead.drain().is_none(),
+                    "pre-TUI input cannot survive the ownership boundary"
+                );
+                assert!(!view.frame_retry_pending);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_busy_output_pump_yields_to_an_independent_ui_callback_before_draining(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::event::EventListener as _;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let (window, _daemon) = harness(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let total = EVENT_BATCH_LIMIT * 32;
+        let processed = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(AtomicUsize::new(usize::MAX));
+        let (first_tx, first_rx) = smol::channel::bounded(1);
+        window
+            .update(cx, |view, _, cx| {
+                let seen = observed.clone();
+                let count = processed.clone();
+                cx.spawn(async move |_, cx| {
+                    first_rx.recv().await.unwrap();
+                    cx.update_window(window.into(), |_, window, cx| {
+                        // Exercise an actual mouse event through GPUI's
+                        // normal dispatcher, not just an entity mutation.
+                        window.simulate_mouse_move(point(px(-10.), px(-10.)), cx);
+                        seen.store(count.load(Ordering::Acquire), Ordering::Release);
+                    })
+                    .unwrap();
+                })
+                .detach();
+                let proxy = view.terminal.event_proxy_for_test();
+                for _ in 0..total {
+                    let count = processed.clone();
+                    let first = first_tx.clone();
+                    proxy.send_event(AlacEvent::ColorRequest(
+                        0,
+                        Arc::new(move |_| {
+                            if count.fetch_add(1, Ordering::AcqRel) == 0 {
+                                first.try_send(()).unwrap();
+                            }
+                            String::new()
+                        }),
+                    ));
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let at_callback = observed.load(Ordering::Acquire);
+        assert!(
+            at_callback > 0 && at_callback < total,
+            "an independent UI callback ran only after the entire flood: {at_callback}/{total}"
+        );
+        assert_eq!(
+            processed.load(Ordering::Acquire),
+            total,
+            "budgeting must preserve all control requests"
+        );
     }
 
     /// Drawing must never queue for the grid lock.

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use alacritty_terminal::grid::Dimensions as _;
 use alacritty_terminal::index::{Column as AlacColumn, Line as AlacLine, Point as AlacPoint};
 use alacritty_terminal::selection::SelectionRange;
+use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 use gpui::{
@@ -1613,6 +1614,11 @@ fn paint_marked(
 
 #[derive(Clone)]
 pub(super) struct GridSnapshot {
+    pub(super) mode: TermMode,
+    pub(super) cursor_cell: Option<(usize, usize)>,
+    pub(super) grid_size: (usize, usize),
+    pub(super) viewport_size: (usize, usize),
+    pub(super) has_selection: bool,
     cursor: Option<GridCursor>,
     sliver: Option<Vec<RenderCell>>,
     any_selected: bool,
@@ -1621,7 +1627,7 @@ pub(super) struct GridSnapshot {
     /// Scrollback state at snapshot time, so the paint pass can map a kitty
     /// image's absolute anchor row back to a screen row: screen_row =
     /// anchor_row - history_size + display_offset.
-    display_offset: i32,
+    pub(super) display_offset: i32,
     history_size: usize,
 }
 
@@ -1640,8 +1646,47 @@ impl GridSnapshot {
 }
 
 impl TerminalElement {
+    pub(super) fn frame_colors(view: &TerminalView, cx: &App) -> (PaintColors, f32, Rgba) {
+        let colors = PaintColors::resolve(cx.theme(), cx);
+        let dim = view.dim.clamp(0., 1.);
+        if dim < 1. {
+            let under = dim_under(cx);
+            (colors.dimmed(dim, under), dim, under)
+        } else {
+            (colors, 1., Rgba::default())
+        }
+    }
+
     pub(super) fn build_grid(
         &self,
+        colors: &PaintColors,
+        buf: &mut Vec<RenderCell>,
+        rows: usize,
+        cols: usize,
+        want_sliver: bool,
+        cx: &App,
+        dim: f32,
+        under: Rgba,
+        must_block: bool,
+    ) -> Option<GridSnapshot> {
+        Self::build_grid_for_view(
+            self.view.read(cx),
+            colors,
+            buf,
+            rows,
+            cols,
+            want_sliver,
+            cx,
+            dim,
+            under,
+            must_block,
+        )
+    }
+
+    /// Capture the grid and all overlay facts together, before render builds
+    /// the input elements. Paint consumes this exact snapshot in steady state.
+    pub(super) fn build_grid_for_view(
+        view: &TerminalView,
         colors: &PaintColors,
         buf: &mut Vec<RenderCell>,
         rows: usize,
@@ -1657,12 +1702,16 @@ impl TerminalElement {
         let mut any_selected = false;
         let display_offset;
         let history_size;
+        let mode;
+        let grid_size;
+        let cursor_cell;
+        let has_selection;
         {
-            let mut palette = self.view.read(cx).terminal.palette;
+            let mut palette = view.terminal.palette;
             if let Some(active) = cx.try_global::<crate::terminal::palette::ActivePalette>() {
                 palette[..16].copy_from_slice(&active.ansi16);
             }
-            let term = self.view.read(cx).terminal.term.clone();
+            let term = view.terminal.term.clone();
             // Rendering does not queue for the grid lock. Holding it is the
             // pane's own reader, part-way through feeding a batch of output
             // into the emulator — and one UI thread draws every pane in every
@@ -1689,13 +1738,17 @@ impl TerminalElement {
             // previous frame's cells intact for the caller to paint again.
             buf.clear();
             buf.resize(rows * cols, RenderCell::default());
+            mode = *term.mode();
+            grid_size = (term.screen_lines(), term.columns());
             let content = term.renderable_content();
             display_offset = content.display_offset as i32;
             history_size = term.grid().history_size();
             let selection = content.selection;
+            has_selection = selection.is_some();
 
             let cur = content.cursor;
             let cursor_row = cur.point.line.0 + display_offset;
+            cursor_cell = (cursor_row >= 0).then_some((cursor_row as usize, cur.point.column.0));
             let cursor_hidden = matches!(cur.shape, CursorShape::Hidden);
             // TUIs that hide the hardware cursor (Kimi CLI, Ink apps) draw
             // their own caret as a reverse-video cell and park the real
@@ -1778,9 +1831,14 @@ impl TerminalElement {
         }
 
         let (any_match, any_current) =
-            self.flag_search_matches(buf, rows, cols, display_offset, cx);
-        self.flag_hovered_link(buf, rows, cols, display_offset, cx);
+            Self::flag_search_matches(view, buf, rows, cols, display_offset);
+        Self::flag_hovered_link(view, buf, rows, cols, display_offset);
         Some(GridSnapshot {
+            mode,
+            cursor_cell,
+            grid_size,
+            viewport_size: (rows, cols),
+            has_selection,
             cursor,
             sliver,
             any_selected,
@@ -1792,14 +1850,13 @@ impl TerminalElement {
     }
 
     fn flag_hovered_link(
-        &self,
+        view: &TerminalView,
         buf: &mut [RenderCell],
         rows: usize,
         cols: usize,
         display_offset: i32,
-        cx: &App,
     ) {
-        let Some(link) = self.view.read(cx).hovered_link.as_ref() else {
+        let Some(link) = view.hovered_link.as_ref() else {
             return;
         };
         let (start, end) = (link.start, link.end);
@@ -1831,14 +1888,13 @@ impl TerminalElement {
     }
 
     fn flag_search_matches(
-        &self,
+        view: &TerminalView,
         buf: &mut [RenderCell],
         rows: usize,
         cols: usize,
         display_offset: i32,
-        cx: &App,
     ) -> (bool, bool) {
-        let Some(search) = self.view.read(cx).search.as_ref() else {
+        let Some(search) = view.search.as_ref() else {
             return (false, false);
         };
         let (mut any_hit, mut any_current) = (false, false);
@@ -1971,6 +2027,12 @@ impl TerminalElement {
                 return;
             };
             view.update(cx, |v, cx| {
+                // A divider/panel drag belongs to its own handler. Checking
+                // the terminal's live mouse mode here used to block *every*
+                // pressed-pointer move in the window, even outside the pane.
+                if !v.has_mouse_gesture() {
+                    return;
+                }
                 if let Some(trace) = &v.interaction_trace {
                     trace.input();
                 }
@@ -1998,10 +2060,14 @@ impl TerminalElement {
             let mods = ev.modifiers;
             let button = ev.button;
             view.update(cx, |v, cx| {
+                if !v.has_mouse_gesture() {
+                    return;
+                }
                 if v.mouse_mode() && !mods.shift {
                     v.mouse_release(button, col, row, &mods);
                     return;
                 }
+                v.end_reported_mouse_gesture(button);
                 v.on_select_end(cx);
             });
         });
@@ -2112,6 +2178,9 @@ impl Element for TerminalElement {
         let fps_start = super::fps::enabled().then(std::time::Instant::now);
         let trace = self.view.read(cx).interaction_trace.clone();
         let paint_start = trace.as_ref().map(|_| std::time::Instant::now());
+        let snapshot_time = self
+            .view
+            .update(cx, |view, _| std::mem::take(&mut view.frame_snapshot_time));
 
         let frac = self.view.read(cx).scroll_frac.clamp(0., 1.);
         let input_shift = self.view.read(cx).input_scroll_rows();
@@ -2134,7 +2203,7 @@ impl Element for TerminalElement {
         let focused = self.view.read(cx).focus_handle.is_focused(window);
         let cursor_visible = self.view.read(cx).cursor_visible;
         let bell_flash = self.view.read(cx).bell_flash;
-        let editor_active = self.view.read(cx).input_active();
+        let editor_active = self.view.read(cx).frame_input_active();
         // The pane leaf stores its per-frame dim here (see `TerminalView::dim`).
         // Blending the palette and paint colours toward the window background is
         // what actually dims the pane; the pane no longer wraps the terminal in
@@ -2162,21 +2231,36 @@ impl Element for TerminalElement {
         // The two frames with nothing to fall back on: the first one this pane
         // ever paints, and the one after a resize, whose previous grid is the
         // wrong shape to paint into these bounds. Those wait for the lock.
-        let must_block = previous.is_none() || buf.len() != geom.rows * geom.cols;
-        let built = self.build_grid(
-            &colors,
-            &mut buf,
-            geom.rows,
-            geom.cols,
-            frac > 0.,
-            cx,
-            dim,
-            under,
-            must_block,
-        );
+        let must_block = previous
+            .as_ref()
+            .is_none_or(|snap| snap.viewport_size != (geom.rows, geom.cols))
+            || buf.len() != geom.rows * geom.cols;
+        // The stable frame was captured before its overlays were laid out.
+        // Do not take a second, newer reading underneath those overlays.
+        let built = if must_block {
+            self.build_grid(
+                &colors,
+                &mut buf,
+                geom.rows,
+                geom.cols,
+                frac > 0.,
+                cx,
+                dim,
+                under,
+                true,
+            )
+        } else {
+            None
+        };
         if let Some(snap) = &built {
             let snap = snap.clone();
-            self.view.update(cx, |view, _| view.grid_snap = Some(snap));
+            self.view.update(cx, |view, cx| {
+                view.apply_frame_snapshot(&snap);
+                view.grid_snap = Some(snap);
+                // First/resize frames keep their blocking behavior, and give
+                // render a chance to align its overlays to the new geometry.
+                view.retry_frame(cx);
+            });
         }
         // `must_block` above is exactly the condition under which `build_grid`
         // is not allowed to come back empty, so one of the two is always here.
@@ -2391,19 +2475,19 @@ impl Element for TerminalElement {
         let view = self.view.read(cx);
         if view.hovered_link.as_ref().is_some_and(|link| link.armed) {
             window.set_cursor_style(CursorStyle::PointingHand, &prepaint.hitbox);
-        } else if !view.mouse_mode() {
+        } else if !view.frame_mouse_mode() {
             window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
         }
 
         if let (Some(trace), Some(start)) = (&trace, paint_start) {
             trace.painted(
-                start.elapsed(),
+                start.elapsed() + snapshot_time,
                 snap.history_size,
                 self.view.read(cx).search.is_some(),
             );
         }
         if let Some(start) = fps_start {
-            super::fps::record(start.elapsed());
+            super::fps::record(start.elapsed() + snapshot_time);
         }
 
         // The dim is a per-frame hand-off from the pane leaf to this paint

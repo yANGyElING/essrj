@@ -216,8 +216,12 @@ show how long the UI has been draining notifications or processing an already
 collected batch; they are `-` outside those stages. `wait_active` names a lock
 the UI is still waiting for and its elapsed milliseconds, or `-` when none is
 pending. Timing fields such as `reader_advance`, `reader_wait`, `wheel_wait`, `select_wait`,
-`bar_wait`, `search_scan`, `paint`, and `input_paint` have the form
+`bar_try`, `search_scan`, `paint`, and `input_paint` have the form
 `count/average/max ms` for that second; `-` means there was no sample.
+`bar_try` measures a nonblocking scrollbar lock attempt, not time waiting for
+the lock. `bar_deferred` counts scrollbar requests deferred because the grid
+was busy during that second; a short `bar_try` does not rule out contention.
+These replace the previous blocking scrollbar `bar_wait` timing.
 `input_paint` starts when the input handler runs and stops at the CPU paint
 call, not GPU presentation. `history` is the last painted scrollback size;
 `search_open=1` means the search bar was open on that last paint.
