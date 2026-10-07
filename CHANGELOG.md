@@ -5,6 +5,21 @@ All notable changes to tty7 are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Escape keeps reaching an agent CLI after the window reopens on a long
+  session** (#1074). A program that asks for the kitty keyboard protocol does
+  so once, at startup, and a long enough session pushes that request out of the
+  8 MB the daemon keeps for replay. A window that reattached after that — a
+  restart, or reopening from the tray — rebuilt the pane without the protocol
+  and sent Escape as a bare `ESC`, which the program, still parsing the kitty
+  form, never took for a key. The daemon now tracks the kitty keyboard flag
+  stacks, one per screen, alongside the modes it already restores, and puts
+  them back as they stood where the replay begins, so the pushes and pops the
+  replay still carries land on the stack they were written against.
+
 ## [26.9.3] - 2026-09-23
 
 ### Added
