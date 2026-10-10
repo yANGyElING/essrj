@@ -328,11 +328,13 @@ impl Tty7App {
                 let ssh_dot = self.tab_ssh_dot(tab, cx);
                 let agent = tab.agent(cx);
                 let agent_status = tab.agent_status(cx);
+                let agent_live = tab.agent_session_started(cx);
                 let agent_attention = tab.agent_attention_count(cx);
                 // The row's live signal rides the icon tile's corner now (the
                 // demo pins it there), so the trailing slot is the close
                 // button's alone.
-                let status_dot = self.sidebar_row_status_dot(agent_status, agent_attention, cx);
+                let status_dot =
+                    self.sidebar_row_status_dot(agent_status, agent_live, agent_attention, cx);
                 let remote = tab
                     .pane
                     .focused_or_first(window, cx)
@@ -741,14 +743,14 @@ impl Tty7App {
                                     .and_then(|key| {
                                         crate::ui::sidebar_brand::provider_brand_mark(
                                             key,
-                                            14.,
+                                            16.,
                                             crate::ui::theme::theme_dark(cx),
                                         )
                                     })
                                     .unwrap_or_else(|| {
                                         gpui::svg()
                                             .path(agent.icon_path())
-                                            .size(px(14.))
+                                            .size(px(16.))
                                             .text_color(if is_active { accent } else { muted })
                                             .into_any_element()
                                     });
@@ -762,7 +764,7 @@ impl Tty7App {
                                         } else {
                                             "icons/terminal.svg"
                                         })
-                                        .size(px(14.))
+                                        .size(px(16.))
                                         .text_color(if is_active { accent } else { muted }),
                                 )
                             })
@@ -1496,13 +1498,23 @@ impl Tty7App {
     /// pins it, ringed against the tile and the row fill the same way the SSH
     /// dot is. The row no longer fades it on hover: the close button it used
     /// to swap with sits on the other end of the row now.
+    ///
+    /// `live` gates the dot on the tab's agent having reported a session: a
+    /// plain shell, or pi still sitting at its welcome screen, shows no dot —
+    /// the muted placeholder read as "live" when nothing was. An unread
+    /// attention count still shows its disc either way; a count only exists
+    /// once a session does.
     fn sidebar_row_status_dot(
         &self,
         status: Option<crate::core::cli_agent::AgentStatus>,
+        live: bool,
         attention: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use crate::core::cli_agent::AgentStatus;
+        if attention == 0 && !live {
+            return div().into_any_element();
+        }
         let muted = cx.theme().muted_foreground;
         let working: gpui::Hsla =
             gpui::rgb(cx.global::<crate::ui::presets::ActiveWorking>().0).into();

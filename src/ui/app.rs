@@ -685,6 +685,21 @@ impl Tab {
         self.agent_row(cx).map(|(_, status)| status)
     }
 
+    /// True once some pane in this tab has an agent that reported a session —
+    /// pi has been entered and the conversation is underway. Before that, on
+    /// a plain shell or at pi's welcome screen, the sidebar row shows no
+    /// badge at all: the muted dot it used to carry read as "live" when
+    /// nothing was.
+    pub(crate) fn agent_session_started(&self, cx: &App) -> bool {
+        self.pane
+            .terminals()
+            .into_iter()
+            .any(|l| {
+                let view = l.read(cx);
+                view.agent().is_some() && view.agent_session().is_some()
+            })
+    }
+
     pub(crate) fn agent_unread_count(&self, cx: &App) -> usize {
         use crate::core::cli_agent::AgentStatus;
         if !matches!(
