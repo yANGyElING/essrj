@@ -904,8 +904,10 @@ pub struct Tty7App {
     /// home page is otherwise perfectly still: it cost more than a live
     /// terminal did, on a window with nothing open in it.
     pub(crate) home_cursor_on: bool,
-    /// Shared 0..1 phase for working badges and visible waiting-row veils.
+    /// The top strip's original continuous working-badge phase.
     pub(crate) sidebar_activity_phase: Cell<f32>,
+    /// Independent 1.6s sidebar phase, rendered as two brightness levels.
+    pub(crate) sidebar_badge_phase: Cell<f32>,
     pub(crate) sidebar_activity_timer_armed: Cell<bool>,
     pub(crate) shells: ShellInventory,
     pub(crate) shells_host: HostId,
@@ -1576,6 +1578,7 @@ impl Tty7App {
             home_focus: cx.focus_handle(),
             home_cursor_on: true,
             sidebar_activity_phase: Cell::new(0.),
+            sidebar_badge_phase: Cell::new(0.),
             sidebar_activity_timer_armed: Cell::new(false),
             shells: ShellInventory::default(),
             shells_host: HostId::LOCAL,

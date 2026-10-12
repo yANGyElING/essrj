@@ -221,6 +221,26 @@ pub fn badge_geometry(tile: f32) -> BadgeGeometry {
     }
 }
 
+/// Sidebar-only geometry from the approved comparison demo. The top strip
+/// keeps `badge_geometry` and its original scale.
+pub const SIDEBAR_BADGE_GEOMETRY: BadgeGeometry = BadgeGeometry {
+    dot: 7.,
+    count: 12.,
+    dot_overhang: 0.,
+    count_overhang: 2.5,
+};
+pub const SIDEBAR_BADGE_RING: f32 = 1.5;
+pub const SIDEBAR_BADGE_BREATH_MS: u64 = 1600;
+
+/// Two displayed levels, each held for 800 ms. No interpolated alpha values.
+pub fn sidebar_badge_alpha(phase: f32) -> f32 {
+    if phase.rem_euclid(1.) < 0.5 {
+        1.
+    } else {
+        BADGE_WORKING_DIM_ALPHA
+    }
+}
+
 /// The green a finished row and every counted disc wear.
 pub fn badge_done() -> gpui::Hsla {
     gpui::rgb(BADGE_DONE).into()
@@ -237,8 +257,8 @@ pub fn badge_done() -> gpui::Hsla {
 ///
 pub fn badge_breath_alpha(phase: f32) -> f32 {
     const MAX: f32 = 1.0;
-    let cycles = crate::ui::tab_sidebar::BREATH_MS as f32
-        / crate::ui::tab_sidebar::BADGE_BREATH_MS as f32;
+    let cycles =
+        crate::ui::tab_sidebar::BREATH_MS as f32 / crate::ui::tab_sidebar::BADGE_BREATH_MS as f32;
     let own = (phase * cycles) % 1.;
     let toward_dim = 0.5 - 0.5 * (own * std::f32::consts::TAU).cos();
     MAX - toward_dim * (MAX - BADGE_WORKING_DIM_ALPHA)
@@ -2773,9 +2793,19 @@ ansi:
         let (second, _, _) = working(0.5);
         near(second, BADGE_WORKING, "working (bright, second cycle)");
         let (dim_rgb, dim_a, dim_over_row) = working(0.25);
-        assert_eq!(dim_rgb, BADGE_WORKING, "the breath dims, it does not re-colour");
-        assert!((dim_a - BADGE_WORKING_DIM_ALPHA).abs() < 1e-3, "dim alpha {dim_a}");
-        near_over_row(dim_over_row, BADGE_WORKING_DIM, "working (dim over the row)");
+        assert_eq!(
+            dim_rgb, BADGE_WORKING,
+            "the breath dims, it does not re-colour"
+        );
+        assert!(
+            (dim_a - BADGE_WORKING_DIM_ALPHA).abs() < 1e-3,
+            "dim alpha {dim_a}"
+        );
+        near_over_row(
+            dim_over_row,
+            BADGE_WORKING_DIM,
+            "working (dim over the row)",
+        );
         let (_, mid_a, mid_over_row) = working(0.125);
         assert_ne!(mid_over_row, bright);
         assert_ne!(mid_over_row, BADGE_WORKING_DIM);
@@ -2829,6 +2859,23 @@ ansi:
     /// look right. The overhang is the whole design — a dot tucked inside the
     /// corner is a notch, and one centred exactly on the corner is a stray
     /// pebble.
+    #[test]
+    fn sidebar_badge_matches_the_approved_demo_without_changing_strip_geometry() {
+        let g = SIDEBAR_BADGE_GEOMETRY;
+        assert_eq!((g.dot, g.count), (7., 12.));
+        assert_eq!((g.dot_overhang, g.count_overhang), (0., 2.5));
+        assert_eq!(SIDEBAR_BADGE_RING, 1.5);
+        assert_eq!(SIDEBAR_BADGE_BREATH_MS, 1600);
+        assert_eq!(sidebar_badge_alpha(0.), 1.);
+        assert_eq!(sidebar_badge_alpha(0.4999), 1.);
+        assert_eq!(sidebar_badge_alpha(0.5), 0.55);
+        assert_eq!(sidebar_badge_alpha(0.9999), 0.55);
+        assert_eq!(sidebar_badge_alpha(1.), 1.);
+        for step in 0..1600 {
+            assert!([1., 0.55].contains(&sidebar_badge_alpha(step as f32 / 1600.)));
+        }
+    }
+
     #[test]
     fn badge_geometry_is_the_reference_geometry() {
         let g = badge_geometry(22.);

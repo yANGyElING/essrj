@@ -3,7 +3,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Axis, Bounds, Context, Div, FontWeight, MouseButton,
     Pixels, SharedString, Stateful, Window, canvas, deferred, div, ease_out_quint, prelude::*, px,
-    pulsating_between, radians,
+    radians,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::Input;
@@ -46,10 +46,9 @@ pub(crate) mod row_metrics {
     pub(crate) const LIST_PAD: f32 = 8.;
     /// Horizontal padding on the row itself.
     pub(crate) const ROW_PAD: f32 = 8.;
-    /// The bordered icon tile leading every tab row — 22px, the same
-    /// column the band's fold slot occupies, so band and rows share one
-    /// left rhythm.
-    pub(super) const BOX: f32 = 22.;
+    /// Approved demo: a quiet 24px circle carrying a 15px brand mark.
+    pub(super) const BOX: f32 = 24.;
+    pub(super) const GLYPH: f32 = 15.;
     /// `gap_2` between the row's children.
     pub(crate) const GAP: f32 = 8.;
     /// What the elision budget holds back for the row's trailing content at
@@ -122,8 +121,6 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.active;
-        let phase = self.sidebar_activity_phase.get();
-        let motion = crate::ui::tab_strip::badge_motion_enabled();
         let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
         let width = self.sidebar_px(window, cx);
         // Blanked here, written again from paint: a row hidden with its
@@ -131,13 +128,13 @@ impl Tty7App {
         // dropped between.
         *self.sidebar_slots.borrow_mut() = vec![Bounds::default(); self.tabs.len()];
 
-        // The concept-07 palette. The demo fixes hexes; the sidebar fixes
-        // *roles* — every colour here is the theme token playing the demo's
-        // part, so each preset, the light ones included, gets the same design
-        // in its own palette. `raised` is the demo's `--sidebar-2`, the one
-        // neutral tier above the sidebar itself, which the theme system
-        // already names: the popover surface.
-        let raised = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().popover.base);
+        // Keep the approved demo's quiet tile blend in the active palette;
+        // selection, hover and text retain their existing theme roles.
+        let tile_fill = gpui::rgb(crate::ui::presets::mix(
+            sf.base,
+            crate::ui::presets::by_id(cx, &crate::ui::theme::effective_preset_id(cx)).foreground,
+            0.035,
+        ));
         let hover = gpui::rgb(sf.hover);
         // The active row's fill: the sidebar's own selected tier. With the
         // section bands flat, the row fill alone carries the selection —
@@ -148,9 +145,6 @@ impl Tty7App {
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.7);
-        let accent: gpui::Hsla =
-            gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0).into();
-        let accent_line = accent.opacity(0.4);
         let base_fill = crate::ui::theme::workspace_surface_color(cx);
 
         let mut list = v_flex()
@@ -340,6 +334,8 @@ impl Tty7App {
                     attention_status.or(agent_status),
                     agent_live,
                     agent_attention,
+                    i,
+                    is_active,
                     cx,
                 );
                 let remote = tab
@@ -624,6 +620,9 @@ impl Tty7App {
 
                 let row = h_flex()
                     .id(("tab-row", i))
+                    .when(cfg!(test), |row| {
+                        row.debug_selector(move || format!("sidebar-row-{i}").into())
+                    })
                     .group(SharedString::from(format!("tab-row-{i}")))
                     .cursor_pointer()
                     .on_drag(DragTab, {
@@ -672,20 +671,17 @@ impl Tty7App {
                             row.child(
                                 div()
                                     .id(("sidebar-ask-glow", i))
+                                    .when(cfg!(test), |hint| {
+                                        hint.debug_selector(move || {
+                                            format!("sidebar-waiting-{i}").into()
+                                        })
+                                    })
                                     .absolute()
                                     .inset_0()
                                     .rounded(px(6.))
-                                    // Mapped off the shared activity phase, the
-                                    // whole sidebar's — a veil that swells and
-                                    // fades on the same clock as every other
-                                    // waiting row, rather than toggling
-                                    // between two alphas.
-                                    .bg(cx.theme().warning.opacity(0.32))
-                                    .opacity(if motion {
-                                        pulsating_between(0.5625, 1.)(phase)
-                                    } else {
-                                        0.78125
-                                    }),
+                                    // Unread waiting attention only. Activation
+                                    // clears the read mark, not the agent state.
+                                    .bg(cx.theme().warning.opacity(0.1)),
                             )
                         },
                     )
@@ -720,12 +716,9 @@ impl Tty7App {
                         cx.stop_propagation();
                         this.activate(i, window, cx);
                     }))
-                    // The leading tile: the agent's brand mark, or the
-                    // terminal / remote glyph, in a bordered 22px circle — the
-                    // same column the band's fold slot occupies. The active
-                    // row retints the border with the accent. The demo pins the
-                    // row's status dot on this tile's bottom-right corner; the
-                    // SSH connection state keeps its corner dot opposite it.
+                    // Approved demo: a quiet 24px circular tile, 15px mark,
+                    // and a smaller status badge on its bottom-right corner.
+                    // SSH connection state keeps the opposite corner.
                     // The badge rides *above* the tile, not inside it. gpui
                     // paints a parent's border after its children
                     // (`Style::paint`), so a dot parented to the tile wears the
@@ -747,9 +740,13 @@ impl Tty7App {
                                     .justify_center()
                                     .size(px(row_metrics::BOX))
                                     .border_1()
-                                    .border_color(if is_active { accent_line } else { border })
+                                    .border_color(if is_active {
+                                        border.opacity(0.5)
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
                                     .rounded_full()
-                                    .bg(raised)
+                                    .bg(tile_fill)
                                     .when_some(agent, |tile, agent| {
                                         // The brand mark, matched to the theme the
                                         // way the model bar and the provider
@@ -763,19 +760,15 @@ impl Tty7App {
                                             .and_then(|key| {
                                                 crate::ui::sidebar_brand::provider_brand_mark(
                                                     key,
-                                                    16.,
+                                                    row_metrics::GLYPH,
                                                     crate::ui::theme::theme_dark(cx),
                                                 )
                                             })
                                             .unwrap_or_else(|| {
                                                 gpui::svg()
                                                     .path(agent.icon_path())
-                                                    .size(px(16.))
-                                                    .text_color(if is_active {
-                                                        accent
-                                                    } else {
-                                                        muted
-                                                    })
+                                                    .size(px(row_metrics::GLYPH))
+                                                    .text_color(muted)
                                                     .into_any_element()
                                             });
                                         tile.child(mark)
@@ -788,8 +781,8 @@ impl Tty7App {
                                                 } else {
                                                     "icons/terminal.svg"
                                                 })
-                                                .size(px(16.))
-                                                .text_color(if is_active { accent } else { muted }),
+                                                .size(px(row_metrics::GLYPH))
+                                                .text_color(muted),
                                         )
                                     }),
                             )
@@ -1497,20 +1490,9 @@ impl Tty7App {
             .into_any_element()
     }
 
-    /// The row's status dot: coloured by the agent state — the reference's own
-    /// badge palette, which breathes while an agent works — and a counted disc
-    /// while any of its attention is unseen. `badge_geometry` fixes where it
-    /// rides the icon tile's bottom-right corner.
-    ///
-    /// Every one of those is the same shape: a solid disc. A working row is the
-    /// reference's plain blue dot — the arc that briefly replaced its pulse read
-    /// as a loading spinner, which is the one thing a row that is merely busy is
-    /// not.
-    ///
-    /// No badge carries a ring. The dot sits *on* the tile's corner, so a ring
-    /// is drawn over whatever the tile has under it — the brand mark's own
-    /// edge, or the active row's fill — and reads as a white halo the reference
-    /// does not have.
+    /// Approved sidebar badge: 7px plain dot with background isolation, or a
+    /// 12px unread count with no outer ring. Idle is hollow; Working has only
+    /// two brightness levels. Reading clears attention, not the live state.
     ///
     /// `live` gates the dot on the tab's agent having reported a session: a
     /// plain shell, or pi still sitting at its welcome screen, shows no dot —
@@ -1522,21 +1504,36 @@ impl Tty7App {
         status: Option<crate::core::cli_agent::AgentStatus>,
         live: bool,
         attention: usize,
+        index: usize,
+        is_active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use crate::core::cli_agent::AgentStatus;
         if attention == 0 && !live {
             return div().into_any_element();
         }
-        let fill = crate::ui::presets::badge_fill(
-            status.unwrap_or(AgentStatus::Idle),
-            self.sidebar_activity_phase.get(),
-            cx.theme().muted_foreground,
-            *cx.global::<crate::ui::presets::ActiveFills>(),
-        );
-        let g = crate::ui::presets::badge_geometry(row_metrics::BOX);
+        let status = status.unwrap_or(AgentStatus::Idle);
+        let fill = if status == AgentStatus::Working {
+            let alpha = if crate::ui::tab_strip::badge_motion_enabled() {
+                crate::ui::presets::sidebar_badge_alpha(self.sidebar_badge_phase.get())
+            } else {
+                1.
+            };
+            gpui::Hsla::from(gpui::rgb(crate::ui::presets::BADGE_WORKING)).opacity(alpha)
+        } else {
+            crate::ui::presets::badge_fill(
+                status,
+                0.,
+                cx.theme().muted_foreground,
+                *cx.global::<crate::ui::presets::ActiveFills>(),
+            )
+        };
+        let g = crate::ui::presets::SIDEBAR_BADGE_GEOMETRY;
         if attention > 0 {
             div()
+                .when(cfg!(test), |badge| {
+                    badge.debug_selector(move || format!("sidebar-count-{index}").into())
+                })
                 .absolute()
                 .right(px(-g.count_overhang))
                 .bottom(px(-g.count_overhang))
@@ -1545,7 +1542,7 @@ impl Tty7App {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(10.))
+                .text_size(px(9.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(gpui::white())
                 .rounded_full()
@@ -1553,13 +1550,42 @@ impl Tty7App {
                 .child(attention.min(9).to_string())
                 .into_any_element()
         } else {
-            div()
+            // Same-background isolation belongs to the plain dot only. The
+            // counted disc above deliberately has no ring, border or shadow.
+            let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
+            let base = crate::ui::theme::workspace_surface_color(cx);
+            let row_bg = if is_active {
+                gpui::rgb(sf.selected).into()
+            } else {
+                base
+            };
+            let ring = crate::ui::presets::SIDEBAR_BADGE_RING;
+            let group = SharedString::from(format!("tab-row-{index}"));
+            let dot = div()
+                .when(cfg!(test), |dot| {
+                    dot.debug_selector(move || format!("sidebar-dot-{index}").into())
+                })
                 .absolute()
-                .right(px(-g.dot_overhang))
-                .bottom(px(-g.dot_overhang))
+                .top(px(ring))
+                .left(px(ring))
                 .size(px(g.dot))
                 .rounded_full()
-                .bg(fill)
+                .when(status == AgentStatus::Idle, |d| {
+                    d.border(px(ring)).border_color(fill)
+                })
+                .when(status != AgentStatus::Idle, |d| d.bg(fill.opacity(1.)));
+            div()
+                .absolute()
+                .right(px(-g.dot_overhang - ring))
+                .bottom(px(-g.dot_overhang - ring))
+                .size(px(g.dot + 2. * ring))
+                .rounded_full()
+                .bg(row_bg)
+                .opacity(fill.a)
+                .when(!is_active, |d| {
+                    d.group_hover(group, |s| s.bg(gpui::rgb(sf.hover)))
+                })
+                .child(dot)
                 .into_any_element()
         }
     }

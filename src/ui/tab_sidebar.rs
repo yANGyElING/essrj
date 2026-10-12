@@ -29,12 +29,8 @@ const GRAB_HANDLE_W: f32 = 48.;
 /// reads the same spacing the layout draws.
 pub(crate) const ROW_GAP: f32 = 0.;
 
-/// The shared activity phase's tick, and the length of one breath it ramps
-/// through. Deliberately coarse: the phase drives the veil over a waiting row
-/// and the breath of a working badge — and every tick is a full repaint of the
-/// window, so this is forty steps through a two-second ramp rather than a
-/// frame-clock animation's hundred and twenty. That reads as a lamp rising and
-/// falling; the two-repaints-a-second flip it replaces read as a loading blink.
+/// Shared timer for the unchanged strip ramp and the sidebar's two-level
+/// badge clock. Waiting rows are static and never request activity frames.
 const ACTIVITY_PHASE_MS: u64 = 50;
 
 /// One breath, up and back down, for every phase-driven indicator except the
@@ -49,26 +45,16 @@ pub(crate) const BREATH_MS: u64 = 2000;
 /// repaints a dedicated one-second clock would cost.
 pub(crate) const BADGE_BREATH_MS: u64 = 1000;
 
-/// Whether anything on screen is still moving on the phase, so the window can
-/// start the one timer that drives it. Two things move on it now: a waiting
-/// row's veil, which swells and fades, and a working row's badge, which
-/// breathes between the reference's two blues.
-///
-/// A working badge is drawn on the tab strip as well as in the sidebar, so it
-/// keeps the phase running with the sidebar shut; the veil has no such second
-/// home and only asks for frames while the sidebar that wears it is up. Both
-/// come free while an agent is mid-turn — its pane is repainting anyway — and
-/// the timer stops the moment the last one leaves.
+/// Only an uncounted working badge moves. An unread count covers the live
+/// badge, and waiting attention uses a static row hint.
 fn sidebar_phase_status(
-    row_visible: bool,
-    attention: Option<crate::core::cli_agent::AgentStatus>,
+    _row_visible: bool,
+    _attention: Option<crate::core::cli_agent::AgentStatus>,
     count: usize,
     status: Option<crate::core::cli_agent::AgentStatus>,
 ) -> Option<crate::core::cli_agent::AgentStatus> {
     use crate::core::cli_agent::AgentStatus;
-    if row_visible && attention == Some(AgentStatus::Waiting) {
-        attention
-    } else if count == 0 && status == Some(AgentStatus::Working) {
+    if count == 0 && status == Some(AgentStatus::Working) {
         status
     } else {
         None
@@ -76,18 +62,11 @@ fn sidebar_phase_status(
 }
 
 fn sidebar_activity_needed(
-    sidebar_open: bool,
+    _sidebar_open: bool,
     mut statuses: impl Iterator<Item = (bool, Option<crate::core::cli_agent::AgentStatus>)>,
 ) -> bool {
     use crate::core::cli_agent::AgentStatus;
-    statuses.any(|(visible, status)| {
-        visible
-            && match status {
-                Some(AgentStatus::Working) => true,
-                Some(AgentStatus::Waiting) => sidebar_open,
-                _ => false,
-            }
-    })
+    statuses.any(|(visible, status)| visible && status == Some(AgentStatus::Working))
 }
 
 /// One group's fold still moving on screen: which group, which way, and
@@ -138,7 +117,7 @@ impl Tty7App {
             .clamp(MIN_SIDEBAR_WIDTH, self.sidebar_max_px(window, cx))
     }
 
-    /// Shared phase for visible working badges and sidebar waiting-row veils.
+    /// Activity frames for visible working badges; waiting-row hints are static.
     /// Recent's fold transition is independently driven by sidebar_recent_area.
     fn activity_phase_needed(&self, cx: &gpui::App) -> bool {
         if !crate::ui::tab_strip::badge_motion_enabled() {
@@ -188,12 +167,17 @@ impl Tty7App {
                             // next run of indicators starts from the same
                             // point in the breath instead of resuming mid-swell.
                             this.sidebar_activity_phase.set(0.);
+                            this.sidebar_badge_phase.set(0.);
                             this.sidebar_activity_timer_armed.set(false);
                             return false;
                         }
                         let phase = this.sidebar_activity_phase.get()
                             + ACTIVITY_PHASE_MS as f32 / BREATH_MS as f32;
                         this.sidebar_activity_phase.set(phase % 1.);
+                        let badge_phase = this.sidebar_badge_phase.get()
+                            + ACTIVITY_PHASE_MS as f32
+                                / crate::ui::presets::SIDEBAR_BADGE_BREATH_MS as f32;
+                        this.sidebar_badge_phase.set(badge_phase % 1.);
                         cx.notify();
                         true
                     })
@@ -776,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn activity_phase_runs_for_a_working_badge_or_a_visible_waiting_row() {
+    fn activity_phase_runs_only_for_visible_working_badges() {
         use crate::core::cli_agent::AgentStatus;
         let needed = |open, statuses: &[AgentStatus]| {
             sidebar_activity_needed(
@@ -784,10 +768,10 @@ mod tests {
                 statuses.iter().copied().map(|status| (true, Some(status))),
             )
         };
-        // Working badges also appear on the top strip; waiting veils do not.
+        // Working badges also appear on the top strip; waiting hints are static.
         assert!(needed(false, &[AgentStatus::Working]));
         assert!(needed(true, &[AgentStatus::Working]));
-        assert!(needed(true, &[AgentStatus::Waiting]));
+        assert!(!needed(true, &[AgentStatus::Waiting]));
         assert!(!needed(false, &[AgentStatus::Waiting]));
         assert!(!needed(true, &[AgentStatus::Idle, AgentStatus::Done]));
         assert!(!needed(true, &[AgentStatus::Error]));
@@ -806,7 +790,7 @@ mod tests {
         assert_eq!(sidebar_phase_status(true, None, 0, Some(Waiting)), None);
         assert_eq!(
             sidebar_phase_status(true, Some(Waiting), 1, Some(Working)),
-            Some(Waiting)
+            None
         );
         assert_eq!(
             sidebar_phase_status(false, Some(Waiting), 1, Some(Working)),
@@ -1246,6 +1230,111 @@ mod fold_gpui_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("the close state never reached the pane");
+    }
+
+    #[gpui::test]
+    fn clicking_waiting_tab_reads_attention_without_changing_its_live_state(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::core::cli_agent::{AgentSessionState, AgentStatus, CLIAgent};
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::daemon::protocol::DaemonMsg;
+        use gpui::Modifiers;
+
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, _window, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+            cx.notify();
+            assert_eq!(app.active, 0);
+        });
+        report_close_state(
+            &app,
+            1,
+            DaemonMsg::Agent(Some(CLIAgent::Pi)),
+            &mut streams[1],
+            &mut vcx,
+            |view| view.agent() == Some(CLIAgent::Pi),
+        );
+        report_close_state(
+            &app,
+            1,
+            DaemonMsg::AgentStatus(Some(AgentSessionState {
+                status: AgentStatus::Waiting,
+                message: Some("Choose an option".into()),
+                session_id: Some("sidebar-waiting-test".into()),
+                launch_argv: None,
+                rich: true,
+                cwd: None,
+                activity: 0,
+                model: None,
+                provider: None,
+                thinking_level: None,
+                turns: 0,
+            })),
+            &mut streams[1],
+            &mut vcx,
+            |view| {
+                view.agent_session()
+                    .is_some_and(|s| s.status == AgentStatus::Waiting)
+            },
+        );
+        app.update_in(&mut vcx, |app, _window, cx| {
+            let leaf = app.tabs[1]
+                .pane
+                .first_leaf()
+                .unwrap()
+                .terminal()
+                .unwrap()
+                .clone();
+            leaf.update(cx, |view, _| view.mark_agent_auto_unread_for_test());
+            assert_eq!(app.tabs[1].agent_attention_count(cx), 1);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("sidebar-waiting-1").is_some());
+        let count = vcx.debug_bounds("sidebar-count-1").expect("unread count");
+        assert_eq!(count.size.width, gpui::px(12.));
+        assert_eq!(count.size.height, gpui::px(12.));
+        let row = vcx.debug_bounds("sidebar-row-1").expect("waiting tab");
+        vcx.simulate_click(row.center(), Modifiers::none());
+        vcx.run_until_parked();
+        app.read_with(&vcx, |app, cx| {
+            assert_eq!(app.active, 1);
+            assert_eq!(app.tabs[1].agent_attention_count(cx), 0);
+            assert_eq!(app.tabs[1].agent_attention_unread_status(cx), None);
+            assert_eq!(app.tabs[1].agent_status(cx), Some(AgentStatus::Waiting));
+        });
+        assert!(vcx.debug_bounds("sidebar-count-1").is_none());
+        assert!(vcx.debug_bounds("sidebar-waiting-1").is_none());
+        let dot = vcx
+            .debug_bounds("sidebar-dot-1")
+            .expect("ordinary waiting dot");
+        assert_eq!(dot.size.width, gpui::px(7.));
+        assert_eq!(dot.size.height, gpui::px(7.));
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.activate(0, window, cx);
+            app.activate(1, window, cx);
+            assert_eq!(app.tabs[1].agent_attention_count(cx), 0);
+            // New attention, including on the already selected tab, can be
+            // acknowledged by another click without changing Waiting.
+            let leaf = app.tabs[1]
+                .pane
+                .first_leaf()
+                .unwrap()
+                .terminal()
+                .unwrap()
+                .clone();
+            leaf.update(cx, |view, _| view.mark_agent_auto_unread_for_test());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("sidebar-waiting-1").is_some());
+        let row = vcx.debug_bounds("sidebar-row-1").unwrap();
+        vcx.simulate_click(row.center(), Modifiers::none());
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("sidebar-count-1").is_none());
+        assert!(vcx.debug_bounds("sidebar-waiting-1").is_none());
+        assert!(vcx.debug_bounds("sidebar-dot-1").is_some());
     }
 
     #[gpui::test]
