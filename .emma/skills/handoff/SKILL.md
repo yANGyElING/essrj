@@ -1,24 +1,13 @@
 ---
 name: handoff
-description: Compact the current conversation into a handoff document for another agent to pick up.
-argument-hint: "What will the next session be used for?"
-disable-model-invocation: true
+description: Save the context needed to continue work later, and pause an active Emma task.
+argument-hint: "What should the next session do?"
 ---
 
-Write a handoff document summarising the current conversation so a fresh agent can continue the work.
+Write one concise, self-contained continuation note for an agent with no conversation history. Preserve useful context, confirmed decisions and authorization, progress and verification, boundaries and things not to do, relevant user preferences, and instructions for the next work. Distinguish facts from assumptions and pending decisions from approval.
 
-Use the file path specified by the user if provided; otherwise write to `handoff.md` for the current session.
+Reference existing artifacts instead of duplicating them; use task-relative paths for task artifacts so references survive task adoption. Update the existing note, remove stale statements, and redact secrets. Include concrete next actions and suggested skills when useful.
 
-The document shall contain the following sections:
-- Current objective and precise stopping‑point of the task
-- A "suggested skills" section listing skills the follow‑up agent should invoke
-- Concrete next actions or pending decisions
-- Non‑obvious constraints, blockers, and verification results that materially affect subsequent work
+Use the user’s requested path; otherwise use the active Emma task’s `handoff.md`, or project `handoff.md` for ordinary work. Call the `handoff` tool with the note as `content`, optional `path`, and the active task directory name as `session` (omit for ordinary work). It saves the document and pauses the matching task only after a successful save. On failure, report the error and keep the task active. Never edit task state manually.
 
-Do not duplicate content already captured in other artifacts (specifications, plans, ADRs, tickets, commits, code diffs). Reference those artifacts by file path or URL instead.
-
-Redact all sensitive information such as API keys, passwords, and personally identifiable information.
-
-If arguments are passed by the user, treat them as the goal description for the next session and tailor the handoff document accordingly.
-
-If a handoff document already exists, update it in‑place instead of appending a separate entry. Remove stale statements and keep only one concise, self‑contained continuation note.
+Preserve the working files and tell the user the saved path and how to resume. Ordinary work creates no Emma session. This is a pause, not completion, a commit, or a new workflow stage.

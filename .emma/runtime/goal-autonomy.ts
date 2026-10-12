@@ -7,7 +7,6 @@ import * as path from "node:path";
 // handling; terminal events arrive after the goal transition settles.
 const GOAL_RUN_START_CHANNEL = "pi-goal:start";
 const GOAL_RUN_CANCEL_CHANNEL = "pi-goal:cancel";
-const RUN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_OBJECTIVE_CHARS = 4000;
 
 const TERMINAL_NOTICE: Record<string, string> = {
@@ -51,8 +50,8 @@ type TrackedRun = {
 };
 
 type GoalRunEvent =
-  | { type: "state"; runId: string; goalId?: string; status: string; summary?: string; reason?: string }
-  | { type: "error"; runId: string; operation: "start" | "cancel"; error: { code: string; message: string } };
+  | { type: "state"; runId: string; status: string }
+  | { type: "error"; runId: string; error: { code: string; message: string } };
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -66,15 +65,13 @@ function parseRunEvent(value: unknown): GoalRunEvent | undefined {
   if (raw.type === "error") {
     const error = record(raw.error);
     if (!error || typeof error.code !== "string" || typeof error.message !== "string") return undefined;
-    return { type: "error", runId: raw.runId, operation: "cancel", error: { code: error.code, message: error.message } };
+    return { type: "error", runId: raw.runId, error: { code: error.code, message: error.message } };
   }
   if (raw.type === "state" && typeof raw.status === "string") {
     return {
       type: "state",
       runId: raw.runId,
       status: raw.status,
-      ...(typeof raw.summary === "string" ? { summary: raw.summary } : {}),
-      ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
     };
   }
   return undefined;
@@ -98,11 +95,11 @@ export function buildObjective(projectDir: string, sessionDir: string, methodPat
     "",
     "完成定义（build METHOD 第 6 步，全部满足才算完成）：",
     "- 改动完成、必要验证通过、评审范围完整且无未关闭问题；",
-    "- 评审用 emma_review 工具（task=true）执行；用户明确跳过评审时记录该决定，仍须完成已确认的改动与必要验证；",
+    "- 评审使用 `spawn-reviewer` skill 派发；用户明确跳过评审时记录该决定，仍须完成已确认的改动与必要验证；",
     "- 问题关闭须有修复与验证结果，或经复评确认不成立。",
     "",
     "收尾顺序：满足完成定义后，先以完成证据总结调用 goal_complete，再立即按 METHOD「汇报与交接」用 gate 收尾。",
-    "若计划失效需转 plan、原因未明需转 hunt、或会话收工：先调用 goal_complete（summary 如实说明转出原因与本轮实际交付）再执行阶段转换，以释放唯一目标槽。",
+    "若计划失效需转 shape、原因未明需转 hunt、或会话收工：先调用 goal_complete（summary 如实说明转出原因与本轮实际交付）再执行阶段转换，以释放唯一目标槽。",
     "",
     "约束：需要用户决定或取舍时用 ask 或 gate 工具等待用户，不要用纯文本提问后停止。",
   ].join("\n");
@@ -171,7 +168,6 @@ export function createGoalAutonomy(deps: GoalAutonomyDeps): {
       const objective = buildObjective(input.projectDir, input.sessionDir, input.methodPath);
       if (!objective.trim() || objective.length > MAX_OBJECTIVE_CHARS) return; // degrade silently
       const runId = randomUUID();
-      if (!RUN_ID_PATTERN.test(runId)) return;
       const unsubscribers: Array<() => void> = [];
       const run: TrackedRun = {
         runId,

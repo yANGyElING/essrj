@@ -1,27 +1,51 @@
 ---
 name: review
-description: 对指定改动进行独立只读评审：核对需求覆盖，返回有证据的问题与结论，不授权修复。
+description: "Review code along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?)."
 ---
-# Review · 代码评审
+# Code Review
 
-职责：独立检查指定改动，返回有证据的问题与结论，不修改文件。
-输入：明确的改动范围；相关验收标准、约束和问题处理记录（若有）。
+Two-axis review of the supplied code:
 
-## 调用
-主 agent 明确范围后，以只读方式取得实际 diff（包括相关未跟踪文件）。`load_tools(group=subagents)` 后调用 `emma_review(scope=<范围与约束>,diff=<实际 diff>)`；执行器为正文生成临时快照，结束或失败时清理，调用方不必写文件。正文上限为 1 MiB（UTF-8）；超限时按逻辑范围分批评审并保留覆盖记录，不截断材料。关联当前任务时才传 `task=true`；已有可读快照也可在 scope 中引用。
-独立评审不创建或切换编排状态，不默认附带无关任务上下文，不自动修复。用户另行要求修复时按改动进入 Direct 或 Plan。
-以下检查与结果规则由评审员执行，不再次委派。
+- **Standards**: does the code conform to this repo's documented coding standards?
+- **Spec**: does the code faithfully implement the originating issue / spec?
 
-## 检查
-1. 读取实际 diff 及相关实现，不仅依赖调用方的总结；diff 缺失、不完整或与当前文件不一致时标记评审未完成。
-2. 核对功能、错误处理、数据与安全、兼容性和需求覆盖。只报有证据的缺陷，不把风格偏好、无关重构或纯测试缺口当作缺陷。
-3. 报告前检查反证，包括不可达路径、既有防护、前置约束和预期行为。缺少事实或用户决定时明确提出，不自行补成结论。本次造成的缺陷不得因修复需改变架构、存储或对外契约而降为遗留。
-4. 有修复记录时，核查问题是否真正关闭，并检查修复引入的回归；已修清单不免检。
+## Standards
 
-## 结果
-- 结论：通过 / 有问题 / 评审未完成；说明实际覆盖范围。
-- 问题：编号、位置、触发条件、影响、证据与建议修法。
-- 未决项：缺少的事实或决定、未覆盖的范围及其影响。
-- 复评：原问题的关闭、仍存在或待确认状态。
+On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 
-没有新问题不代表旧问题已关闭；范围未评完整或关键问题未决时，不判通过。静态评审通过不等于运行验证通过。
+- **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
+- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation.
+
+Each smell reads *what it is* → *how to fix*; match it against the supplied code:
+
+- **Mysterious Name**: a function, variable, or type whose name doesn't reveal what it does or holds. → rename it; if no honest name comes, the design's murky.
+- **Duplicated Code**: the same logic shape appears in more than one hunk or file in the change. → extract the shared shape, call it from both.
+- **Feature Envy**: a method that reaches into another object's data more than its own. → move the method onto the data it envies.
+- **Data Clumps**: the same few fields or params keep travelling together (a type wanting to be born). → bundle them into one type, pass that.
+- **Primitive Obsession**: a primitive or string standing in for a domain concept that deserves its own type. → give the concept its own small type.
+- **Repeated Switches**: the same `switch`/`if`-cascade on the same type recurs across the change. → replace with polymorphism, or one map both sites share.
+- **Shotgun Surgery**: one logical change forces scattered edits across many files in the diff. → gather what changes together into one module.
+- **Divergent Change**: one file or module is edited for several unrelated reasons. → split so each module changes for one reason.
+- **Speculative Generality**: abstraction, parameters, or hooks added for needs the spec doesn't have. → delete it; inline back until a real need shows.
+- **Message Chains**: long `a.b().c().d()` navigation the caller shouldn't depend on. → hide the walk behind one method on the first object.
+- **Middle Man**: a class or function that mostly just delegates onward. → cut it, call the real target direct.
+- **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
+
+Report, per file/hunk where relevant, (a) every place the code violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the relevant code.
+
+## Spec
+
+Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the code that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line or supplied requirement for each finding.
+
+## Why two axes
+
+A change can pass one axis and fail the other:
+
+- Code that follows every standard but implements the wrong thing → **Standards pass, Spec fail.**
+- Code that does exactly what the issue asked but breaks the project's conventions → **Spec pass, Standards fail.**
+
+Reporting them separately stops one axis from masking the other.
+
+## Evidence checks
+
+Verify the trigger conditions, impact, and existing safeguards for each finding. Distinguish confirmed violations, design suggestions, and unverified risks; necessary implementation details are not automatically scope creep.

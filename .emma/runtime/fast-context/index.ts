@@ -93,6 +93,7 @@ type ConfigTheme = {
 };
 
 type UiContext = {
+	mode: "tui" | "rpc" | "print";
 	cwd: string;
 	hasUI?: boolean;
 	ui: {
@@ -341,9 +342,10 @@ async function basicSelectConfigItem(ctx: UiContext, title: string, items: Confi
 }
 
 async function selectConfigItem(ctx: UiContext, title: string, items: ConfigSelectItem[], maxVisible = 8, options: { custom?: boolean } = {}): Promise<string | undefined> {
-	if (options.custom === false || !ctx.ui.custom) {
+	if (options.custom === false || ctx.mode === "rpc") {
 		return basicSelectConfigItem(ctx, title, items);
 	}
+	if (ctx.mode !== "tui" || !ctx.ui.custom) throw new Error("Fast Context config requires current TUI or RPC UI");
 	const customChoice = await ctx.ui.custom<string>((tui, theme, _keybindings, done) => {
 		const listItems: SelectItem[] = items.map((item) => ({ value: item.value, label: item.label, description: item.description }));
 		const list = new SelectList(listItems, Math.min(maxVisible, Math.max(1, listItems.length)), selectTheme(theme), {
@@ -377,7 +379,7 @@ async function selectConfigItem(ctx: UiContext, title: string, items: ConfigSele
 		};
 	}, { overlay: true });
 	if (customChoice === CUSTOM_CANCEL) return undefined;
-	return customChoice ?? basicSelectConfigItem(ctx, title, items);
+	return customChoice;
 }
 
 function formatStoredValue(field: ConfigField, config: StoredFastContextConfig): string {
@@ -873,10 +875,6 @@ export default function piFastContextExtension(
 	});
 
 	pi.on("session_start", (_event, ctx) => {
-		const activeTools = pi.getActiveTools();
-		if (activeTools.includes("fast_context_search")) {
-			pi.setActiveTools(activeTools.filter((name) => name !== "fast_context_search"));
-		}
 		const config = loadConfig(ctx.cwd);
 		const issues = validateConfig(config);
 		ctx.ui.setStatus("fast-context", issues.length > 0 ? "fast-context: invalid config" : undefined);

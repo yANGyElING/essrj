@@ -3,10 +3,16 @@
     "npm:@gotgenes/pi-permission-system",
     "npm:@ff-labs/pi-fff",
     "npm:pi-web-access",
-    "npm:@cortexkit/pi-magic-context",
-    "npm:pi-cc-extensions",
     "npm:@narumitw/pi-goal",
     "npm:@narumitw/pi-btw",
+    "npm:pi-compact-tools",
+    "npm:pi-mcp-adapter",
+    "npm:@tintinweb/pi-subagents",
     "..\\.emma"
-  ]
+  ],
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 65536,
+    "keepRecentTokens": 24000
+  }
 }

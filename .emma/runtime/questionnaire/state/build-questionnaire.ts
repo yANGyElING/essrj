@@ -153,7 +153,7 @@ class QuestionnaireBuilder {
 	private makeSelectTheme(): WrappingSelectTheme {
 		const t = this.theme;
 		return {
-			selectedText: (s) => t.fg("accent", t.bold(s)),
+			selectedText: (s) => t.bg("selectedBg", t.fg("accent", t.bold(s))),
 			description: (s) => t.fg("muted", s),
 			scrollInfo: (s) => t.fg("dim", s),
 		};
@@ -202,9 +202,8 @@ class QuestionnaireBuilder {
 	private injectGlobalLeftWidth(tabs: ReadonlyArray<TabComponents>): void {
 		const questions = this.questions;
 		const itemsByTab = this.itemsByTab;
-		const tabsDescriptor = questions.map((q) => ({ multiSelect: q.multiSelect }));
-		const globalLeftWidth = (paneWidth: number): number =>
-			crossTabLeftWidthWithDonation(tabsDescriptor, itemsByTab, questions, paneWidth);
+			const globalLeftWidth = (paneWidth: number): number =>
+			crossTabLeftWidthWithDonation(itemsByTab, questions, paneWidth);
 		for (const tab of tabs) {
 			tab.preview.setGlobalLeftWidth(globalLeftWidth);
 		}

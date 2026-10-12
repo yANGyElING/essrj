@@ -68,19 +68,17 @@ export function adaptiveLeftWidth(
  * Cross-tab maximum left-column width. Aggregates `adaptiveLeftWidth` over every tab
  * and returns the widest result, so the options column stays stable on tab switch.
  *
- * Pure function — `tabs.length` MUST equal `itemsByTab.length`. Numbering uses
+ * Pure function. Padding uses
  * `items.length` for every tab (the chat row slot that once added +1 on single-select
  * has been removed).
  * Floor is `MIN_LEFT` so an all-empty input still produces a usable column.
  */
 export function crossTabMaxLeftWidth(
-	tabs: ReadonlyArray<{ multiSelect?: boolean }>,
 	itemsByTab: ReadonlyArray<readonly WrappingSelectItem[]>,
 	paneWidth: number,
 ): number {
 	let max = MIN_LEFT;
-	for (let i = 0; i < tabs.length; i++) {
-		const items = itemsByTab[i] ?? [];
+	for (const items of itemsByTab) {
 		const totalForNumbering = items.length;
 		const tabWidth = adaptiveLeftWidth(items, totalForNumbering, paneWidth);
 		if (tabWidth > max) max = tabWidth;
@@ -136,7 +134,7 @@ export function crossTabPreviewBudget(questions: readonly QuestionData[], paneWi
  * (from `crossTabMaxLeftWidth`) with the slack donated by narrow previews.
  *
  * Pipeline:
- *   1. `labelDriven` = `crossTabMaxLeftWidth(tabs, itemsByTab, paneWidth)`
+ *   1. `labelDriven` = `crossTabMaxLeftWidth(itemsByTab, paneWidth)`
  *   2. `previewBudget` = `crossTabPreviewBudget(questions, paneWidth)`
  *   3. `slackDonation` = `paneWidth − GAP − previewBudget`
  *   4. Return `min(max(labelDriven, slackDonation), ceiling)` where `ceiling` is the
@@ -158,12 +156,11 @@ export function crossTabPreviewBudget(questions: readonly QuestionData[], paneWi
  * composer right-aligns narrower boxes inside the remaining column.
  */
 export function crossTabLeftWidthWithDonation(
-	tabs: ReadonlyArray<{ multiSelect?: boolean }>,
 	itemsByTab: ReadonlyArray<readonly WrappingSelectItem[]>,
 	questions: readonly QuestionData[],
 	paneWidth: number,
 ): number {
-	const labelDriven = crossTabMaxLeftWidth(tabs, itemsByTab, paneWidth);
+	const labelDriven = crossTabMaxLeftWidth(itemsByTab, paneWidth);
 	const previewBudget = crossTabPreviewBudget(questions, paneWidth);
 	const slackDonation = paneWidth - PREVIEW_COLUMN_GAP - previewBudget;
 	// At side-by-side widths the ratio ceiling is always the tighter bound

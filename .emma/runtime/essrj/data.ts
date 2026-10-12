@@ -1,7 +1,20 @@
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { EmmaData, EmmaTask, GitData, PiPayload, TaskStatus } from "./types.ts";
+import type { EmmaData, GitData, PiPayload } from "./types.ts";
+
+const ownDir = path.dirname(fileURLToPath(import.meta.url));
+const workflowFile = fs.existsSync(path.join(ownDir, "../workflow.cjs"))
+	? path.resolve(ownDir, "../workflow.cjs")
+	: path.resolve(ownDir, "../../emma/runtime/workflow.cjs");
+const workflow = createRequire(import.meta.url)(workflowFile) as {
+	hasStatusFile(dir: string): boolean;
+	readStatus(dir: string, root: string): { status: string; command: string };
+	readResumeState(dir: string, root: string): { status: string; lastCommand: string };
+};
+const commandRoot = path.resolve(path.dirname(workflowFile), "..");
 
 const EMPTY_GIT: GitData = {
 	branch: "",
@@ -54,8 +67,8 @@ export function collectCacheHitRate(transcriptPath: string): number | null {
 
 			const usage = entry.message.usage;
 			const input = tokenValue(usage.input);
-			const cacheRead = firstTokenValue(usage, ["cacheRead", "cache_read", "cache_read_input_tokens"]) ?? 0;
-			const cacheWrite = firstTokenValue(usage, ["cacheWrite", "cache_write", "cache_creation_input_tokens"]) ?? 0;
+			const cacheRead = tokenValue(usage.cacheRead);
+			const cacheWrite = tokenValue(usage.cacheWrite);
 			if (cacheRead > 0 || cacheWrite > 0) hasCacheActivity = true;
 
 			const total = input + cacheRead + cacheWrite;
@@ -68,14 +81,6 @@ export function collectCacheHitRate(transcriptPath: string): number | null {
 	const rate = hasCacheActivity ? latestRate : null;
 	cacheRateCache.set(transcriptPath, { mtimeMs: stat.mtimeMs, size: stat.size, rate });
 	return rate;
-}
-
-function firstTokenValue(record: Record<string, unknown>, keys: string[]): number | null {
-	for (const key of keys) {
-		const value = record[key];
-		if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
-	}
-	return null;
 }
 
 function tokenValue(value: unknown): number {
@@ -141,40 +146,21 @@ function parsePorcelain(porcelain: string): Pick<GitData, "staged" | "unstaged" 
 	return { staged, unstaged, untracked };
 }
 
-export function collectEmmaData(projectDir: string, stdin: PiPayload): EmmaData | null {
-	if (!projectDir) return null;
-	const emmaRoot = path.join(projectDir, ".emma");
-	if (!fs.existsSync(emmaRoot)) return null;
-
-	const noSession: EmmaData = { sessionId: "", workflowStatus: "no_session", tasks: [] };
-	const sessionsDir = path.join(emmaRoot, "sessions");
-	if (!fs.existsSync(sessionsDir)) return noSession;
-
-	const directIds = [stdin.session_id, stdin.session_name].filter(Boolean);
-	let matchedSession = "";
+export function collectEmmaData(projectDir: string, stdin: PiPayload, emmaRoot = commandRoot): EmmaData | null {
+	const projectEmmaRoot = path.join(projectDir, ".emma");
+	if (!projectDir || !fs.existsSync(projectEmmaRoot)) return null;
+	const noSession: EmmaData = { sessionId: "", workflowStatus: "no_session" };
+	const sessionsDir = path.join(projectEmmaRoot, "sessions");
+	if (!stdin.session_id || !fs.existsSync(sessionsDir)) return noSession;
+	let sessionId = "";
 	try {
-		const direct = new Set(directIds);
-		matchedSession = fs
-			.readdirSync(sessionsDir, { withFileTypes: true })
-			.filter((entry) => entry.isDirectory() && direct.has(entry.name))
-			.map((entry) => entry.name)
-			.sort()
-			.at(-1) ?? "";
-		if (!matchedSession && stdin.session_id)
-			matchedSession = latestPiSessionDirectory(sessionsDir, stdin.session_id);
-	} catch {
-		return noSession;
-	}
-	if (!matchedSession) return noSession;
-
-	const sessionDir = path.join(sessionsDir, matchedSession);
-	const status = readJsonObject(path.join(sessionDir, "status.json"));
-	if (!status) return noSession;
-	return {
-		sessionId: matchedSession,
-		workflowStatus: typeof status?.status === "string" ? status.status : "",
-		tasks: collectCurrentTasks(sessionDir, status),
-	};
+		sessionId = latestPiSessionDirectory(sessionsDir, stdin.session_id);
+		if (!sessionId) return noSession;
+		const sessionDir = path.join(sessionsDir, sessionId);
+		const active = workflow.hasStatusFile(sessionDir);
+		const state = active ? workflow.readStatus(sessionDir, emmaRoot) : workflow.readResumeState(sessionDir, emmaRoot);
+		return { sessionId, workflowStatus: state.status };
+	} catch { return { sessionId, workflowStatus: "unsupported" }; }
 }
 
 function latestPiSessionDirectory(sessionsDir: string, piSessionId: string): string {
@@ -192,57 +178,6 @@ function latestPiSessionDirectory(sessionsDir: string, piSessionId: string): str
 		.reverse()[0] ?? "";
 }
 
-function collectCurrentTasks(
-	sessionDir: string,
-	status: Record<string, unknown> | null,
-): EmmaTask[] {
-	if (typeof status?.build_run_id === "string" && status.build_run_id) {
-		const progress = readJsonObject(
-			path.join(sessionDir, "build-runs", status.build_run_id, "progress.json"),
-		);
-		if (isRecord(progress?.tasks)) {
-			return Object.entries(progress.tasks)
-				.filter(([id, task]) => Boolean(id) && isRecord(task))
-				.map(([id, task]) => ({ id, status: renderTaskStatus(task.status) }));
-		}
-	}
-	return collectLegacyTasks(path.join(sessionDir, "tasks"));
-}
-
-function collectLegacyTasks(tasksDir: string): EmmaTask[] {
-	if (!fs.existsSync(tasksDir)) return [];
-	const tasks: EmmaTask[] = [];
-	try {
-		for (const entry of fs.readdirSync(tasksDir, { withFileTypes: true })) {
-			if (!entry.isDirectory()) continue;
-			let status = "pending";
-			try {
-				status = fs.readFileSync(path.join(tasksDir, entry.name, "status"), "utf8").trim() || status;
-			} catch {
-				// Missing legacy status files are pending.
-			}
-			tasks.push({ id: entry.name, status: renderTaskStatus(status) });
-		}
-	} catch {
-		return tasks;
-	}
-	return tasks;
-}
-
-function renderTaskStatus(status: unknown): TaskStatus {
-	if (status === "completed" || status === "done") return "done";
-	if (status === "in_progress" || status === "doing") return "doing";
-	return "pending";
-}
-
-function readJsonObject(filePath: string): Record<string, unknown> | null {
-	try {
-		const value: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
-		return isRecord(value) ? value : null;
-	} catch {
-		return null;
-	}
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);

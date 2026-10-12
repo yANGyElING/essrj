@@ -1,10 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadQuestionnaireConfig } from "./config.js";
+import { loadQuestionnaireConfig, LOCALES } from "./config.js";
+export { LOCALES } from "./config.js";
 import { ROW_INTENT_META, type SentinelKind } from "./state/row-intent.js";
 
-export const LOCALES = ["de", "en", "es", "fr", "pt", "pt-BR", "ru", "uk", "zh"] as const;
 export type LocaleCode = (typeof LOCALES)[number];
 export type LocaleOption = { code: LocaleCode; label: string };
 

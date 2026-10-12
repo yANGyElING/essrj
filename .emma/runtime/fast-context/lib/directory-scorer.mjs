@@ -13,8 +13,8 @@
  * - headers: First N lines / markdown headers (weight: 2.0)
  */
 
-import { readdirSync, readFileSync, existsSync, statSync } from "fs";
-import { join, resolve, relative, extname, basename, dirname } from "path";
+import { readdirSync, readFileSync, existsSync } from "fs";
+import { join, relative, extname, basename } from "path";
 import { spawnSync } from "child_process";
 
 // ─── Constants ───────────────────────────────────────────────
@@ -810,16 +810,14 @@ function computeGitRFM(projectRoot, topDirs, options = {}) {
  *
  * @param {string[]} queryTerms
  * @param {object} profile - Directory profile with file_paths
- * @param {string} projectRoot
  * @param {object} options
  * @returns {number}
  */
-function fileAggregateScore(queryTerms, profile, projectRoot, options = {}) {
+function fileAggregateScore(queryTerms, profile, options = {}) {
   const {
     alpha = 0.5,            // Density bonus weight
     threshold = 0.3,        // Noise filter threshold (τ)
     maxFiles = 200,         // Cap files to score for performance
-    sampleHeaderLines = 5,  // Lines to read per file for scoring
   } = options;
 
   if (!profile.file_paths || profile.file_paths.length === 0) return 0;
@@ -1008,7 +1006,7 @@ export function scoreDirectories(query, projectRoot, topDirs, excludePaths = [],
   if (useFileAgg) {
     const fileAggRanking = [];
     for (const dir of topDirs) {
-      const score = fileAggregateScore(queryTerms, profiles[dir], projectRoot);
+      const score = fileAggregateScore(queryTerms, profiles[dir]);
       fileAggRanking.push({ dir, score });
     }
     fileAggRanking.sort((a, b) => b.score - a.score);

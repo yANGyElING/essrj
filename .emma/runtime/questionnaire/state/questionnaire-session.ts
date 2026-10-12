@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, type Editor, type OverlayHandle, type TUI } from "@earendil-works/pi-tui";
+import { truncateToWidth, type Editor, type TUI } from "@earendil-works/pi-tui";
 import type { QuestionData, QuestionnaireResult, QuestionParams } from "../tool/types.js";
 import type { WrappingSelectItem } from "../view/components/wrapping-select.js";
 import { COLLAPSED_HINT } from "../view/dialog-builder.js";
@@ -75,12 +75,8 @@ export class QuestionnaireSession {
 	private readonly collapseKey: string;
 	private inputEditorOpen = false;
 
-	/**
-	 * Overlay handle captured by `ctx.ui.custom`'s `onHandle` callback. Lets the session
-	 * call `setHidden(true/false)` so pi-tui's overlay stack reflects the collapsed state
-	 * and overlay-aware consumers (e.g. `pi-station`) can resume normal behaviour.
-	 */
-	private overlayHandle: OverlayHandle | undefined;
+	/** Publishes reducer-driven collapse state to the inline entry renderer. */
+	private collapseSink: ((collapsed: boolean) => void) | undefined;
 
 	private readonly tui: QuestionnaireSessionConfig["tui"];
 	private readonly done: QuestionnaireSessionConfig["done"];
@@ -113,11 +109,7 @@ export class QuestionnaireSession {
 		this.getViewport = built.getViewport;
 
 		const theme = config.theme;
-		// Collapsed render: a single dim row at the bottom of the overlay. pi-tui sizes
-		// the overlay to `min(lines.length, maxHeight)`, so returning one line shrinks
-		// the bottom-anchored overlay from full-height to one row and the transcript
-		// behind it becomes readable (#47). The overlay stays focused and in the
-		// stack, so Ctrl+] still routes here to expand.
+		// The inline renderer uses this compact row while the session is collapsed.
 		const collapsedRender = (_width: number): string[] => [
 			theme.fg("dim", ` ${t("hint.expand_line", COLLAPSED_HINT)} `),
 		];
@@ -134,14 +126,18 @@ export class QuestionnaireSession {
 		this.viewAdapter.apply(this.state);
 	}
 
-	dispatch(data: string): void {
-		if (this.inputEditorOpen) return;
+	dispatch(data: string): boolean {
+		if (this.inputEditorOpen) return false;
 		const action = routeKey(data, this.state, this.runtime());
 		if (action.kind === "ignore") {
-			this.handleIgnoreInline(data);
-			return;
+			// In inputMode the card owns the keystroke (inline text editing); outside it,
+			// `ignore` means the card does not want the key, so the caller should let it
+			// fall through to the host (e.g. typing in pi's editor).
+			const handled = this.handleIgnoreInline(data);
+			return handled;
 		}
 		this.commit(action);
+		return true;
 	}
 
 	private commit(action: QuestionnaireAction): void {
@@ -179,10 +175,8 @@ export class QuestionnaireSession {
 			case "forward_notes_keystroke":
 				this.notesInput.handleInput(effect.data);
 				return;
-			case "set_overlay_hidden":
-				// No-op until `setOverlayHandle` has been called (the handle arrives via
-				// `ctx.ui.custom`'s `onHandle` right after the overlay is shown).
-				this.overlayHandle?.setHidden(effect.hidden);
+			case "set_collapsed":
+				this.collapseSink?.(effect.collapsed);
 				return;
 			case "done":
 				this.done(effect.result);
@@ -207,10 +201,11 @@ export class QuestionnaireSession {
 		}
 	}
 
-	private handleIgnoreInline(data: string): void {
-		if (!this.state.inputMode) return;
+	private handleIgnoreInline(data: string): boolean {
+		if (!this.state.inputMode) return false;
 		this.inlineInput.handleInput(data);
 		this.viewAdapter.apply(this.state);
+		return true;
 	}
 
 	private runtime(): QuestionnaireRuntime {
@@ -242,13 +237,9 @@ export class QuestionnaireSession {
 		return this.state.optionIndex < arr.length ? arr[this.state.optionIndex] : undefined;
 	}
 
-	/**
-	 * Setter for the overlay handle, called by `ctx.ui.custom`'s `onHandle` callback once
-	 * the TUI has created the overlay. Until this is called, `set_overlay_hidden` effects
-	 * are no-ops — the session still tracks `state.collapsed` for the view layer.
-	 */
-	setOverlayHandle(handle: OverlayHandle): void {
-		this.overlayHandle = handle;
+	/** `execute()` installs this after creating the live inline entry. */
+	setCollapseSink(sink: (collapsed: boolean) => void): void {
+		this.collapseSink = sink;
 	}
 
 	/** Scroll a long question-level preview by rendered rows. Returns true when this modal owns the event. */
@@ -266,14 +257,7 @@ export class QuestionnaireSession {
 		return this.scrollPreviewBy(direction * pageSize);
 	}
 
-	/**
-	 * Public toggle used by the raw terminal input listener registered in `execute()`.
-	 * pi-tui does not route input to a hidden overlay's `component.handleInput`, so the
-	 * raw listener (which fires for terminal data regardless of overlay visibility)
-	 * reaches the session through this method instead of the dispatch path. Routed
-	 * through `commit` so the transition stays in the reducer and the overlay hide
-	 * happens via the `set_overlay_hidden` effect like every other side effect.
-	 */
+	/** Toggle collapsed state from the terminal input listener through the reducer. */
 	toggleCollapsedExternal(): void {
 		if (!this.inputEditorOpen) this.commit({ kind: "toggle_collapsed" });
 	}

@@ -1,7 +1,15 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isKeyRelease, isKeyRepeat, matchesKey } from "@earendil-works/pi-tui";
+import {
+	isKeyRelease,
+	isKeyRepeat,
+	matchesKey,
+	type Component,
+	type OverlayHandle,
+	type OverlayOptions,
+	type TUI,
+} from "@earendil-works/pi-tui";
 import { terminalScrollIntent } from "./state/key-router.js";
-import { loadQuestionnaireConfig, resolveCollapseKey } from "./config.js";
+import { loadQuestionnaireConfig, resolveCardAccent, resolveCollapseKey } from "./config.js";
 import { emitUserInputEvent } from "../user-input-events.js";
 import {
 	ASK_USER_BLOCKED_EVENT,
@@ -12,6 +20,14 @@ import {
 import { displayLabel, t } from "./i18n.js";
 import { hasDialogUI, runRpcQuestionnaire } from "./rpc.js";
 import { sentinelsToAppend } from "./state/row-intent.js";
+import { CARD_PALETTES, wrapCardTheme } from "./view/card-theme.js";
+import {
+	createActiveAskBridge,
+	createAskEntry,
+	EMMA_ASK_ENTRY_TYPE,
+	type AskEntryData,
+	type AskEntryHandle,
+} from "./inline-entry.js";
 import type {
 	MinimumOptions,
 	QuestionData,
@@ -131,9 +147,11 @@ export async function runQuestionnaire(request: QuestionnaireRequest): Promise<Q
 
 	const validation = validateQuestionnaire(params, minimumOptions);
 	if (!validation.ok) return failed(validation.error, validation.message);
+	const questionnaireConfig = loadQuestionnaireConfig();
 	emitPrompt(pi, params);
 
-	if (context.mode === "rpc" && hasDialogUI(context.ui)) {
+	if (context.mode === "rpc") {
+		if (!hasDialogUI(context.ui)) return failed("no_custom_ui", ERROR_NO_CUSTOM_UI);
 		return waitForUserInput(
 			pi,
 			sessionId,
@@ -142,7 +160,9 @@ export async function runQuestionnaire(request: QuestionnaireRequest): Promise<Q
 			() => runRpcQuestionnaire(context.ui, params, signal),
 		);
 	}
-	if (!context.ui || typeof context.ui.custom !== "function")
+	if (context.mode !== "tui" || typeof context.ui?.custom !== "function" ||
+		typeof context.ui.onTerminalInput !== "function" ||
+		typeof pi.registerEntryRenderer !== "function" || typeof pi.appendEntry !== "function")
 		return failed("no_custom_ui", ERROR_NO_CUSTOM_UI);
 
 	const itemsByTab = params.questions.map((question) => buildItemsForQuestion(question));
@@ -150,42 +170,50 @@ export async function runQuestionnaire(request: QuestionnaireRequest): Promise<Q
 	if (signal?.aborted) return { answers: [], cancelled: true };
 	if (!sessionLoad.ok) return failed(sessionLoad.error, sessionLoad.message);
 	const { QuestionnaireSession } = sessionLoad.module;
-	const collapseKey = resolveCollapseKey(loadQuestionnaireConfig());
+	const collapseKey = resolveCollapseKey(questionnaireConfig);
+	const cardAccent = resolveCardAccent(questionnaireConfig);
 	const sessionRef: { current: InstanceType<typeof QuestionnaireSession> | null } = { current: null };
-	const overlayHandleRef: {
-		current: import("@earendil-works/pi-tui").OverlayHandle | undefined;
-	} = { current: undefined };
-	let hasAnnouncedHide = false;
-	let removeOverlayInputListener: (() => void) | undefined;
+	const askEntryRef: { current: AskEntryHandle | undefined } = { current: undefined };
+	const tuiRef: { current: (TUI & { getFocusedComponent?: () => Component | null }) | undefined } = {
+		current: undefined,
+	};
+	const hostFocusRef: { current: Component | null } = { current: null };
+	const lifecycleOverlayRef: { current: OverlayHandle | undefined } = { current: undefined };
+	const lifecycleComponentRef: { current: Component | undefined } = { current: undefined };
+	const lifecycleOverlayOptions: OverlayOptions = { nonCapturing: true };
 	let removeAbortListener: (() => void) | undefined;
 
-	if (typeof context.ui.onTerminalInput === "function") {
-		removeOverlayInputListener = context.ui.onTerminalInput((data) => {
-			const handle = overlayHandleRef.current;
-			if (!handle || (!handle.isHidden() && !handle.isFocused())) return undefined;
+	const removeInputListener = context.ui.onTerminalInput((data) => {
+		const entry = askEntryRef.current;
+		const session = sessionRef.current;
+		if (!entry || entry.data.kind !== "active" || !session) return undefined;
+		const tui = tuiRef.current;
+		if (tui?.getFocusedComponent && tui.getFocusedComponent() !== hostFocusRef.current) {
+			return undefined;
+		}
 
-			const collapseRequested =
-				collapseKey !== "off" && matchesKey(data, collapseKey as Parameters<typeof matchesKey>[1]);
-			if (collapseRequested) {
-				if (isKeyRelease(data) || isKeyRepeat(data)) return { consume: true };
-				sessionRef.current?.toggleCollapsedExternal();
-				if (handle.isHidden() && !hasAnnouncedHide) {
-					hasAnnouncedHide = true;
-					context.ui.notify?.(`Emma questionnaire hidden — press ${collapseKey} to reopen`, "info");
-				}
-				return { consume: true };
-			}
+		if (matchesKey(data, "ctrl+c")) return undefined;
+		const collapseRequested =
+			collapseKey !== "off" && matchesKey(data, collapseKey as Parameters<typeof matchesKey>[1]);
+		if (collapseRequested) {
+			if (isKeyRelease(data) || isKeyRepeat(data)) return { consume: true };
+			session.toggleCollapsedExternal();
+			return { consume: true };
+		}
 
-			if (handle.isHidden() || isKeyRelease(data) || isKeyRepeat(data)) return undefined;
-			const intent = terminalScrollIntent(data);
-			if (!intent) return undefined;
-			const session = sessionRef.current;
-			const handled = intent.kind === "page"
-				? session?.scrollPreviewPage(intent.direction)
-				: session?.scrollPreviewBy(intent.lines);
+		if (isKeyRelease(data) || isKeyRepeat(data)) return undefined;
+		const intent = terminalScrollIntent(data);
+		if (!intent) {
+			// Only keys the card actually handles are consumed; other keys continue
+			// to the currently focused pi component.
+			const handled = session.dispatch(data);
 			return handled ? { consume: true } : undefined;
-		});
-	}
+		}
+		const handled = intent.kind === "page"
+			? session.scrollPreviewPage(intent.direction)
+			: session.scrollPreviewBy(intent.lines);
+		return handled ? { consume: true } : undefined;
+	});
 
 	return waitForUserInput(
 		pi,
@@ -196,12 +224,27 @@ export async function runQuestionnaire(request: QuestionnaireRequest): Promise<Q
 			try {
 				const result = await context.ui.custom<QuestionnaireResult>(
 					(tui, theme, keybindings, done) => {
+						const focusAwareTui = tui as (TUI & { getFocusedComponent?: () => Component | null }) | undefined;
+						tuiRef.current = focusAwareTui;
+						hostFocusRef.current = focusAwareTui?.getFocusedComponent?.() ?? null;
+						const finish = (result: QuestionnaireResult) => {
+							// `custom()` closes an overlay by popping the stack top. Remove this
+							// handle specifically, then push its zero-line shell so custom() pops
+							// our own entry without closing any overlay above it.
+							const handle = lifecycleOverlayRef.current;
+							const component = lifecycleComponentRef.current;
+							if (handle && component && focusAwareTui) {
+								handle.hide();
+								focusAwareTui.showOverlay(component, lifecycleOverlayOptions);
+							}
+							done(result);
+						};
 						if (signal) {
 							let abortDelivered = false;
 							const onAbort = () => {
 								if (abortDelivered) return;
 								abortDelivered = true;
-								done({ answers: [], cancelled: true });
+								finish({ answers: [], cancelled: true });
 							};
 							signal.addEventListener("abort", onAbort, { once: true });
 							removeAbortListener = () => signal.removeEventListener("abort", onAbort);
@@ -214,12 +257,14 @@ export async function runQuestionnaire(request: QuestionnaireRequest): Promise<Q
 								};
 							}
 						}
+						const cardTheme =
+							cardAccent === "off" ? theme : wrapCardTheme(theme, CARD_PALETTES[cardAccent]);
 						const session = new QuestionnaireSession({
 							tui,
-							theme,
+							theme: cardTheme,
 							params,
 							itemsByTab,
-							done,
+							done: finish,
 							keybindings,
 							...(request.previewLabel ? { previewLabel: request.previewLabel } : {}),
 							editInput: async (value) => {
@@ -242,28 +287,63 @@ export async function runQuestionnaire(request: QuestionnaireRequest): Promise<Q
 							collapseKey,
 						});
 						sessionRef.current = session;
-						return session.component;
+
+						// Render the card as an in-transcript entry. The custom UI call keeps
+						// its completion/abort lifecycle through a zero-line, non-capturing shell.
+						const bridge = createActiveAskBridge();
+						bridge.install(session.component);
+						askEntryRef.current = createAskEntry(
+							pi,
+							params.questions,
+							() => {
+								session.component.invalidate();
+								tui.requestRender();
+							},
+							bridge,
+						);
+						session.setCollapseSink((collapsed) => {
+							const entry = askEntryRef.current;
+							if (entry && entry.data.kind === "active") {
+								entry.data.collapsed = collapsed;
+								session.component.invalidate();
+								tui.requestRender();
+							}
+						});
+						const shell: Component = {
+							render: () => [],
+							invalidate() {},
+							handleInput() {},
+						};
+						lifecycleComponentRef.current = shell;
+						return shell;
 					},
 					{
 						overlay: true,
-						overlayOptions: {
-							anchor: "bottom-center",
-							width: "100%",
-							maxHeight: "100%",
-							margin: { left: 0, right: 0, bottom: 0 },
-						},
-						onHandle: (handle) => {
-							overlayHandleRef.current = handle;
-							sessionRef.current?.setOverlayHandle(handle);
-						},
+						overlayOptions: lifecycleOverlayOptions,
+						onHandle: (handle) => { lifecycleOverlayRef.current = handle; },
 					},
 				);
-				if (result !== undefined) return result;
-				if (hasDialogUI(context.ui)) return await runRpcQuestionnaire(context.ui, params, signal);
+				if (result !== undefined) {
+					const entry = askEntryRef.current;
+					if (entry) {
+						entry.update({ kind: "superseded", questions: params.questions });
+						entry.release();
+						const terminalData: AskEntryData = result.cancelled
+							? { kind: "cancelled", questions: params.questions, palette: cardAccent }
+							: {
+									kind: "answered",
+									questions: params.questions,
+									answers: result.answers,
+									palette: cardAccent,
+								};
+						pi.appendEntry(EMMA_ASK_ENTRY_TYPE, terminalData);
+					}
+					return result;
+				}
 				return failed("no_custom_ui", ERROR_NO_CUSTOM_UI);
 			} finally {
 				removeAbortListener?.();
-				removeOverlayInputListener?.();
+				removeInputListener();
 			}
 		},
 	);

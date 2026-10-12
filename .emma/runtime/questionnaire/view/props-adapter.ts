@@ -108,7 +108,6 @@ export class QuestionnairePropsAdapter {
 	invalidate(): void {
 		for (const b of this.globalBindings) b.invalidate();
 		for (const tab of this.tabsByIndex) {
-			tab.optionList.invalidate();
 			tab.preview.invalidate();
 			tab.multiSelect?.invalidate();
 		}

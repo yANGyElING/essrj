@@ -1,14 +1,6 @@
-export type TaskStatus = "pending" | "doing" | "done";
-
-export interface EmmaTask {
-	id: string;
-	status: TaskStatus;
-}
-
 export interface EmmaData {
 	sessionId: string;
 	workflowStatus: string;
-	tasks: EmmaTask[];
 }
 
 export interface GitData {

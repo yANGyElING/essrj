@@ -9,21 +9,21 @@ import type { StatefulView } from "./stateful-view.js";
 import type { TabComponents } from "./tab-components.js";
 import { QuestionTabStrategy, SubmitTabStrategy, type TabContentStrategy } from "./tab-content-strategy.js";
 
-export const HINT_PART_ENTER = "Enter to select";
-export const HINT_PART_NAV = "↑/↓ to navigate";
+export const HINT_PART_ENTER = "↵ select";
+export const HINT_PART_NAV = "↑↓ navigate";
 // The ctrl variants are the only paging keys reachable in every host: Pi's full-screen
 // renderer claims the bare keys and the wheel for the transcript viewport, and the
 // main-screen renderer never sees wheel events at all. No `hint.scroll` key exists in any
 // locale, so `t("hint.scroll", …)` falls back to this constant.
-export const HINT_PART_SCROLL = "Ctrl+PgUp/PgDn to scroll";
-export const HINT_PART_NEW_LINE = "Shift+Enter for newline";
-export const HINT_PART_CLEAR = "Ctrl+U to clear";
-export const HINT_PART_TOGGLE = "Space to toggle";
-export const HINT_PART_NOTES = "n to add notes";
-export const HINT_PART_TAB = "Tab to switch questions";
-export const HINT_PART_CANCEL = "Esc to cancel";
-export const HINT_PART_COLLAPSE = "Ctrl+] to collapse";
-export const HINT_PART_EXPAND = "Ctrl+] to expand";
+export const HINT_PART_SCROLL = "ctrl+pgup/pgdn scroll";
+export const HINT_PART_NEW_LINE = "⇧↵ newline";
+export const HINT_PART_CLEAR = "⌃u clear";
+export const HINT_PART_TOGGLE = "space toggle";
+export const HINT_PART_NOTES = "n notes";
+export const HINT_PART_TAB = "⇥ questions";
+export const HINT_PART_CANCEL = "esc cancel";
+export const HINT_PART_COLLAPSE = "⌃] collapse";
+export const HINT_PART_EXPAND = "⌃] expand";
 /**
  * `HINT_SINGLE` / `HINT_MULTI` are the resting core hint for NON-multiSelect
  * question tabs only: `buildHintText` drops `NOTES` while the notes editor is
@@ -163,17 +163,25 @@ export class DialogView implements StatefulView<DialogProps> {
 
 		// Cache heading rows (avoid double construction in render and container build).
 		const headingRowCache = strategy.headingRows(state);
-		const headingCount = headingRowCache.length;
 
 		// Closed titled box: │, space, space, │ consume 4 columns; the box also supplies
 		// the top/bottom border rows (2) that DynamicBorder used to render.
 		const interior = Math.max(4, width - 4);
 		const boxRows = 2;
+		// Pinned heading rows are counted in RENDERED lines, not components: pi-tui `Text`
+		// wraps on word boundaries, so a long question renders as 2+ lines while counting
+		// as a single component. Undercounting left the wrapped tail in the scrollable
+		// middle, where it scrolled out of view or was overwritten by the ↑ marker.
+		// `Text` caches by width, so this adds no extra layout work.
+		const headingCount = headingRowCache.reduce((count, component) => count + component.render(interior).length, 0);
 		let natural = this.buildContainerFromStrategy(strategy, headingRowCache, false).render(interior);
 
 		// Fixed region sizes (deterministic from structure). TabBar.render() returns
-		// [tabLine, ""] — always 2 rows. Border rows live outside `natural` (in the box).
-		const topFixed = (this.config.isMulti && this.config.tabBar ? 2 : 0) + 1;
+		// [tabLine, ""] — always 2 rows. The heading rows (question text) are pinned too:
+		// they used to sit inside the scrollable middle and scrolled out of view once the
+		// option list + previews exceeded the terminal height, hiding what was being asked.
+		// Border rows live outside `natural` (in the box).
+		const topFixed = (this.config.isMulti && this.config.tabBar ? 2 : 0) + 1 + headingCount;
 		const bottomFixed = strategy.footerRowCount;
 		const middleRows = natural.length - topFixed - bottomFixed;
 
@@ -203,9 +211,13 @@ export class DialogView implements StatefulView<DialogProps> {
 			this.viewport = { scrollStart: 0, pageSize: middleRows, maxScrollStart: 0 };
 			result = spacerRows > 0 ? [...natural, ...Array<string>(spacerRows).fill("")] : natural;
 		} else {
-			result = this.renderOverflowed(natural, strategy, state, headingCount, topFixed, bottomFixed, middleRows, interior, termRows, boxRows);
+			result = this.renderOverflowed(natural, strategy, state, topFixed, bottomFixed, middleRows, interior, termRows, boxRows);
 		}
-		const title = this.config.questions.find((question) => question.title)?.title;
+		const title =
+			this.config.questions.find((question) => question.title)?.title ??
+			(this.config.isMulti
+				? undefined
+				: this.config.questions.find((question) => question.header)?.header);
 		return wrapClosedBox(result, width, title, (s) => this.config.theme.fg("accent", s));
 	}
 
@@ -213,7 +225,6 @@ export class DialogView implements StatefulView<DialogProps> {
 		natural: string[],
 		strategy: TabContentStrategy,
 		state: DialogState,
-		headingCount: number,
 		topFixed: number,
 		bottomFixed: number,
 		middleRows: number,
@@ -244,7 +255,9 @@ export class DialogView implements StatefulView<DialogProps> {
 		if (hasQuestionLevelPreview(question) && state.previewScrollOffset !== null) {
 			scrollStart = Math.max(0, Math.min(state.previewScrollOffset, maxScrollStart));
 		} else if (bodyRange) {
-			const focusedRowInMiddle = headingCount + bodyRange[0];
+			// Heading rows are pinned into topFixed, so the middle starts at the body —
+			// the focused row's offset within the middle is its offset within the body.
+			const focusedRowInMiddle = bodyRange[0];
 			const focusedHeight = bodyRange[1] - bodyRange[0];
 			const idealStart = focusedRowInMiddle - Math.floor(Math.max(0, availableMiddle - focusedHeight) / 2);
 			scrollStart = Math.max(0, Math.min(idealStart, maxScrollStart));

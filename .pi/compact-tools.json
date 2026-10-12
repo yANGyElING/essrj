@@ -1,0 +1,33 @@
+{
+  "tools": [
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "grep",
+    "find",
+    "ls",
+    "powershell"
+  ],
+  "previewLines": 10,
+  "auto_compact": {
+    "read": true,
+    "write": true,
+    "edit": false,
+    "bash": true,
+    "web_search": false,
+    "source_check": false,
+    "fetch_content": false,
+    "get_search_content": false
+  },
+  "mode": "normal",
+  "custom_tools": {
+    "enabled": true,
+    "auto_compact": true,
+    "exclude": [
+      "ask",
+      "gate",
+      "search"
+    ]
+  }
+}

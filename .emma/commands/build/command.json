@@ -1,9 +1,19 @@
 {
-  "hookRule": "execute the approved plan; plan invalidation -> Plan; smallest sufficient change; risk-appropriate verification",
+  "hookRule": "execute the approved plan; before coding read and follow .emma/specs/coding/general/01_coding_style.md (reuse if in context); plan invalidation -> Shape; review closes before done; pending gate -> re-show after adjustments",
   "artifact": "implement.md",
-  "writeArtifacts": ["report.md"],
+  "writeArtifacts": [
+    "report.md"
+  ],
   "planState": "approved",
   "writeScope": "workspace",
-  "allowedFrom": ["shape", "plan", "direct", "hunt"],
-  "next": ["plan", "hunt", "stash"]
+  "allowedFrom": [
+    "shape",
+    "hunt"
+  ],
+  "next": [
+    "shape",
+    "hunt",
+    "complete",
+    "leave"
+  ]
 }

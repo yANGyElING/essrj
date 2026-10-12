@@ -169,27 +169,19 @@ export function cleanStoredConfig(config: StoredFastContextConfig): StoredFastCo
 	return cleaned;
 }
 
-function normalizeStoredConfig(raw: unknown): StoredFastContextConfig {
-	if (!raw || typeof raw !== "object") return {};
-	const value = raw as Record<string, unknown>;
-	return cleanStoredConfig({
-		apiKey: maybeString(value.apiKey) ?? maybeString(value.FAST_CONTEXT_API_KEY) ?? maybeString(value.WINDSURF_API_KEY),
-		dbPath: maybeString(value.dbPath) ?? maybeString(value.FAST_CONTEXT_DB_PATH),
-		treeDepth: maybeNonNegativeInt(value.treeDepth) ?? maybeNonNegativeInt(value.FAST_CONTEXT_TREE_DEPTH),
-		maxTurns: maybePositiveInt(value.maxTurns) ?? maybePositiveInt(value.FAST_CONTEXT_MAX_TURNS),
-		maxCommands: maybePositiveInt(value.maxCommands) ?? maybePositiveInt(value.FAST_CONTEXT_MAX_COMMANDS),
-		maxResults: maybePositiveInt(value.maxResults) ?? maybePositiveInt(value.FAST_CONTEXT_MAX_RESULTS),
-		timeoutSecs: maybePositiveInt(value.timeoutSecs) ?? maybePositiveInt(value.FAST_CONTEXT_TIMEOUT_SECS),
-		excludePaths: maybeStringArray(value.excludePaths) ?? maybeStringArray(value.FAST_CONTEXT_EXCLUDE_PATHS),
-		repoMapMode: maybeRepoMapMode(value.repoMapMode) ?? maybeRepoMapMode(value.FAST_CONTEXT_REPO_MAP_MODE),
-		bootstrapEnabled: maybeBoolean(value.bootstrapEnabled) ?? maybeBoolean(value.FAST_CONTEXT_BOOTSTRAP_ENABLED),
-		bootstrapTreeDepth: maybePositiveInt(value.bootstrapTreeDepth) ?? maybePositiveInt(value.FAST_CONTEXT_BOOTSTRAP_TREE_DEPTH),
-		hotspotTopK: maybePositiveInt(value.hotspotTopK) ?? maybePositiveInt(value.FAST_CONTEXT_HOTSPOT_TOP_K),
-		hotspotTreeDepth: maybePositiveInt(value.hotspotTreeDepth) ?? maybePositiveInt(value.FAST_CONTEXT_HOTSPOT_TREE_DEPTH),
-		hotspotMaxBytes: maybePositiveInt(value.hotspotMaxBytes) ?? maybePositiveInt(value.FAST_CONTEXT_HOTSPOT_MAX_BYTES),
-		bootstrapMaxTurns: maybePositiveInt(value.bootstrapMaxTurns) ?? maybePositiveInt(value.FAST_CONTEXT_BOOTSTRAP_MAX_TURNS),
-		bootstrapMaxCommands: maybePositiveInt(value.bootstrapMaxCommands) ?? maybePositiveInt(value.FAST_CONTEXT_BOOTSTRAP_MAX_COMMANDS),
-	});
+function validateStoredConfig(raw: unknown): StoredFastContextConfig {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw))
+		throw new Error("Unsupported Fast Context config: expected an object");
+	for (const [key, value] of Object.entries(raw)) {
+		let valid = false;
+		if (key === "apiKey" || key === "dbPath") valid = typeof value === "string";
+		else if (key === "excludePaths") valid = Array.isArray(value) && value.every(item => typeof item === "string");
+		else if (key === "repoMapMode") valid = value === "classic" || value === "bootstrap_hotspot";
+		else if (key === "bootstrapEnabled") valid = typeof value === "boolean";
+		else if (Object.hasOwn(DEFAULT_CONFIG, key)) valid = Number.isInteger(value) && (value as number) >= (key === "treeDepth" ? 0 : 1);
+		if (!valid) throw new Error("Unsupported Fast Context config field or type; use current camelCase fields");
+	}
+	return raw as StoredFastContextConfig;
 }
 
 export function getGlobalConfigPath(): string {
@@ -205,11 +197,14 @@ export function getConfigFilePath(scope: FastContextConfigScope, cwd: string): s
 }
 
 export function readStoredConfig(scope: FastContextConfigScope, cwd: string): StoredFastContextConfig {
-	try {
-		return normalizeStoredConfig(JSON.parse(readFileSync(getConfigFilePath(scope, cwd), "utf8")));
-	} catch {
-		return {};
-	}
+	const file = getConfigFilePath(scope, cwd);
+	let content: string;
+	try { content = readFileSync(file, "utf8"); }
+	catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw error; }
+	let value: unknown;
+	try { value = JSON.parse(content); }
+	catch { throw new Error("Invalid Fast Context config JSON: " + file); }
+	return validateStoredConfig(value);
 }
 
 export function readMergedStoredConfig(cwd: string): { global: StoredFastContextConfig; project: StoredFastContextConfig; merged: StoredFastContextConfig } {
@@ -219,6 +214,8 @@ export function readMergedStoredConfig(cwd: string): { global: StoredFastContext
 }
 
 export function writeStoredConfig(scope: FastContextConfigScope, cwd: string, config: StoredFastContextConfig): string {
+	readStoredConfig(scope, cwd);
+	validateStoredConfig(config);
 	const filePath = getConfigFilePath(scope, cwd);
 	mkdirSync(path.dirname(filePath), { recursive: true });
 	const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
@@ -303,16 +300,6 @@ async function extractWindsurfDbKey(dbPath?: string): Promise<ResolvedApiKey> {
 		const result = await keyModule.extractKey(dbPath);
 		if (result.api_key) {
 			return { apiKey: result.api_key, source: "windsurf-db", dbPath: result.db_path };
-		}
-		if (dbPath) {
-			const fallback = await keyModule.extractKey();
-			if (fallback.api_key) {
-				return { apiKey: fallback.api_key, source: "windsurf-db", dbPath: fallback.db_path };
-			}
-			const fallbackInfo = fallback.error && fallback.db_path !== result.db_path
-				? ` Default Windsurf DB fallback (${fallback.db_path}) also failed: ${fallback.error}`
-				: "";
-			return { source: "none", dbPath: result.db_path, error: `${result.error ?? "Configured Windsurf database did not contain an API key."}${fallbackInfo}`, hint: result.hint ?? fallback.hint };
 		}
 		return { source: "none", dbPath: result.db_path, error: result.error, hint: result.hint };
 	} catch (error) {

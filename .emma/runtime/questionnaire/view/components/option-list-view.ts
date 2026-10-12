@@ -38,10 +38,7 @@ export class OptionListView implements StatefulView<OptionListViewProps> {
 	private readonly select: WrappingSelect;
 
 	constructor(config: OptionListViewConfig) {
-		this.select = new WrappingSelect(config.items, Math.min(config.items.length, MAX_VISIBLE_OPTIONS), config.theme, {
-			numberStartOffset: 0,
-			totalItemsForNumbering: config.items.length,
-		});
+		this.select = new WrappingSelect(config.items, Math.min(config.items.length, MAX_VISIBLE_OPTIONS), config.theme);
 	}
 
 	setProps(props: OptionListViewProps): void {

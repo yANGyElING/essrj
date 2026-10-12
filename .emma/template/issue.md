@@ -20,6 +20,7 @@ Status: <confirmed | inferred | unresolved | not-a-bug>
 Fix scope: <in-repo | external | none>
 
 - Candidate: <explanation>
+  - Status: <active | rejected | accepted>
   - Check: <discriminating check>
   - Result: <observation>
   - Effect: <how the result changed the diagnosis>

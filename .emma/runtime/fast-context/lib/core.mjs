@@ -11,7 +11,7 @@
  *   → ANSWER: file paths + line ranges + suggested rg patterns
  */
 
-import { readdirSync, existsSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { resolve, join, relative, sep, isAbsolute } from "node:path";
 import { gzipSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
@@ -1225,30 +1225,6 @@ function getRepoMap(projectRoot, targetDepth = 3, excludePaths = []) {
     const treeStr = "/codebase\n(empty or inaccessible)";
     return { tree: treeStr, depth: 0, sizeBytes: treeStr.length, fellBack: true, autoDepth };
   }
-}
-
-function _tokenizeQuery(query = "") {
-  return [...new Set(
-    String(query)
-      .toLowerCase()
-      .split(/[^a-z0-9_\-]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 3)
-  )];
-}
-
-function _scoreTopLevelDir(dirName, queryTokens = []) {
-  const name = String(dirName || "").toLowerCase();
-  let score = 0;
-
-  const commonRoots = ["src", "app", "lib", "packages", "services", "server", "backend", "frontend", "api"];
-  if (commonRoots.includes(name)) score += 2;
-
-  for (const token of queryTokens) {
-    if (name.includes(token)) score += 4;
-  }
-
-  return score;
 }
 
 function _listTopLevelDirs(projectRoot, excludePaths = []) {

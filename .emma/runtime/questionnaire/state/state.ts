@@ -33,12 +33,10 @@ export interface QuestionnaireState {
 	/** Explicit plan-preview viewport. `null` restores automatic focus-following for option navigation. */
 	previewScrollOffset: number | null;
 	/**
-	 * Collapsed mode: the questionnaire shrinks to a single hint row so the agent transcript
-	 * behind the bottom-anchored overlay becomes readable. Toggled by `Ctrl+]` from any state;
-	 * while true, every keystroke except cancel is swallowed (see `routeKey`). The overlay
-	 * stays focused so the expand key never falls through to an underlying overlay (e.g.
-	 * `/btw`) — that focus-restore property is the entire reason we render a collapsed row
-	 * instead of calling `OverlayHandle.setHidden(true)`.
+	 * Collapsed mode: the active transcript entry shrinks to a single hint row so earlier
+	 * agent output is easy to read. Toggled by `Ctrl+]` from any state; while true, question
+	 * mutations are blocked except cancellation (see `routeKey`), while unhandled keys can
+	 * still reach the host for transcript scrolling or other input.
 	 */
 	collapsed: boolean;
 }

@@ -11,22 +11,30 @@
   "pi": {
     "extensions": [
       "./runtime/extension.ts",
-      "./runtime/public-tools.ts",
       "./runtime/essrj/index.ts",
       "./runtime/caveman.ts",
       "./runtime/fast-context/index.ts"
     ],
     "skills": [
-      "./skills/brainstorm",
       "./skills/commit",
       "./skills/continue",
+      "./skills/explore",
+      "./skills/finish",
+      "./skills/grilling",
       "./skills/handoff",
       "./skills/hunt",
       "./skills/memory",
+      "./skills/observer",
       "./skills/plan",
-      "./skills/research",
       "./skills/review",
-      "./skills/taste"
+      "./skills/spawn-expert",
+      "./skills/spawn-explorer",
+      "./skills/spawn-researcher",
+      "./skills/spawn-reviewer",
+      "./skills/spawn-tester",
+      "./skills/taste",
+      "./skills/unstack",
+      "./skills/web-verify"
     ],
     "prompts": []
   }

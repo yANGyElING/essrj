@@ -1,6 +1,5 @@
 "use strict";
 
-const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const workflow = require("./workflow.cjs");
@@ -22,27 +21,22 @@ function commandNames(emmaRoot) {
 }
 
 function noSessionRouteRule() {
-	return "No Emma session. Each user message carries a routing line at its end; obey it before reading or editing. METHOD files are reached only through next(), never by reading them directly.";
+	return "No Emma session. Classify requests using the routing line; clear, controlled changes run normally without next() or an Emma session. METHOD files are reached only through next(), never by reading them directly.";
 }
 
 function noSessionRouteTable() {
-	return "independent intents -> ask first; resume -> Continue; named stage (hunt/shape/plan/direct) -> it; user declines workflow -> next(c=none,p=<their words>); review-only -> Review skill; bug/symptom report (incl. why-questions, even if cause seems obvious) -> hunt; read-only current-system Q&A / run/commit/deploy -> no stage; change request (incl. wish/demo/discussion/prescribed behavior: 能否让它X / 只需…就 / 怎么改): unsettled direction/structure/flow/UI -> shape; safe one-point edit -> direct; else plan; product-change discussion with no session = missed route: enter fitting stage and port it";
+	return "independent intents -> ask scope first; review-only -> Review skill; bug/symptom report (incl. why-questions) -> hunt; read-only current-system Q&A / run/commit/deploy -> no stage; product change or change discussion, first match: unresolved key trade-off affecting goals/behavior/scope/acceptance/risk, or external contracts/persistent structure/security controls/hard-to-reverse changes or phased implementation and verification need advance coordination -> shape; otherwise clear goal and scope, deliverable and verifiable in one controlled change -> ordinary execution, no Emma session or next() (multiple files and ordinary implementation order alone do not require Shape)";
 }
 
 const NO_SESSION_MARKER_LINE =
-	"[emma · no session] Route this message before anything else: it stands alone — prior turns never make it a continuation. Product change / bug / edit → call next(c=<stage>,p=<intent>) now (stage table in next's description); user declined the workflow → next(c=none,p=<their words>); read-only Q&A, run, commit, deploy → answer directly. Writes to product files are blocked until one of these calls happens.";
-const DECLINED_MARKER_LINE =
-	"[emma · workflow declined] Write guard is off for this Pi session. If a new, unrelated task appears, route it: next(c=<stage>,p=<intent>).";
-const LEGACY_MARKER_PATTERN = /^<!-- emma routing:[^\n]*-->(?:\r?\n)?/gm;
+	"[emma · no session] Classify this request using next's stage table. Clear, controlled changes and read-only Q&A / run / commit / deploy → ordinary execution, no next() or Emma session required. Planning or independent diagnosis → next(c=shape|hunt,p=<intent>). Continue the same ordinary task in context; classify new independent intents afresh.";
 const escapePattern = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const VISIBLE_MARKER_PATTERN = new RegExp(
-	`^(?:${escapePattern(NO_SESSION_MARKER_LINE)}|${escapePattern(DECLINED_MARKER_LINE)})(?=\\r?$)(?:\\r?\\n)?`,
-	"gm",
+	"^(?:" + [NO_SESSION_MARKER_LINE].map(escapePattern).join("|") + ")(?=\\r?$)(?:\\r?\\n)?", "gm",
 );
 
 function stripRoutingMarkers(text) {
 	return text
-		.replace(LEGACY_MARKER_PATTERN, "")
 		.replace(VISIBLE_MARKER_PATTERN, "");
 }
 
@@ -50,7 +44,7 @@ function stripRoutingMarkers(text) {
 // recent instruction. Returns a new messages array, or undefined when no
 // text-bearing user message exists. Existing Emma markers are removed first
 // so repeated context transforms never stack.
-function applyNoSessionMarker(messages, declined = false) {
+function applyNoSessionMarker(messages) {
 	if (!Array.isArray(messages) || messages.length === 0) return undefined;
 	// Tool-result carriers use the user role but have no text block. Skip them
 	// so the marker stays attached to the user's actual request mid tool loop.
@@ -81,7 +75,7 @@ function applyNoSessionMarker(messages, declined = false) {
 	}
 	if (index < 0) return undefined;
 	const message = messages[index];
-	const marker = declined ? DECLINED_MARKER_LINE : NO_SESSION_MARKER_LINE;
+	const marker = NO_SESSION_MARKER_LINE;
 	const append = (text) => {
 		const clean = stripRoutingMarkers(text);
 		return `${clean}${clean && !clean.endsWith("\n") ? "\n" : ""}${marker}`;
@@ -132,60 +126,6 @@ function applyNoSessionMarker(messages, declined = false) {
 
 const ROUTING_LOG_MAX_BYTES = 128 * 1024;
 
-function optOutPath(projectDir, piSessionId) {
-	const id = String(piSessionId || "");
-	if (!id || id === "." || id === ".." || /[\\/\0<>:"|?*]/.test(id))
-		throw new Error(`Invalid Emma Pi session id: ${id || "<missing>"}`);
-	return path.join(path.resolve(projectDir), ".emma", "sessions", `${id}.optout.json`);
-}
-
-function workflowOptOut(projectDir, piSessionId) {
-	if (!piSessionId) return null;
-	let file;
-	try {
-		file = optOutPath(projectDir, piSessionId);
-		if (!fs.existsSync(file)) return null;
-		const value = JSON.parse(fs.readFileSync(file, "utf8"));
-		if (
-			!value ||
-			typeof value !== "object" ||
-			typeof value.p !== "string" ||
-			!value.p.trim() ||
-			typeof value.ts !== "string" ||
-			!value.ts
-		)
-			return null;
-		return value;
-	} catch {
-		return null;
-	}
-}
-
-function hasWorkflowOptOut(projectDir, piSessionId) {
-	return workflowOptOut(projectDir, piSessionId) !== null;
-}
-
-function writeWorkflowOptOut(projectDir, piSessionId, intent) {
-	const p = String(intent || "");
-	if (!p.trim()) throw new Error("Emma workflow opt-out requires the user's words in p");
-	const file = optOutPath(projectDir, piSessionId);
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	const value = { p, ts: new Date().toISOString() };
-	const temp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
-	try {
-		fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-		fs.renameSync(temp, file);
-	} finally {
-		fs.rmSync(temp, { force: true });
-	}
-	return value;
-}
-
-function clearWorkflowOptOut(projectDir, piSessionId) {
-	if (!piSessionId) return;
-	fs.rmSync(optOutPath(projectDir, piSessionId), { force: true });
-}
-
 function appendRoutingEvent(projectDir, piSessionId, fields) {
 	try {
 		const emmaDir = path.join(path.resolve(projectDir), ".emma");
@@ -216,9 +156,7 @@ function appendRoutingLog(projectDir, piSessionId, info) {
 	const active = Boolean(info && info.status);
 	const state = active
 		? String(info.command || info.status.status || "")
-		: hasWorkflowOptOut(projectDir, piSessionId)
-			? "declined"
-			: "no_session";
+		: "no_session";
 	appendRoutingEvent(projectDir, piSessionId, {
 		event: "inject",
 		state,
@@ -244,29 +182,26 @@ function appendRoutingNext(projectDir, piSessionId, command, intent, state) {
 	});
 }
 
-function sessionStatus(projectDir, piSessionId) {
+function sessionStatus(projectDir, piSessionId, emmaRoot = path.resolve(__dirname, "..")) {
 	if (!piSessionId)
 		return { emmaSessionId: "", sessionDir: "", status: null, command: "" };
-	const current = workflow.latestSession(projectDir, piSessionId);
-	if (!current || !fs.existsSync(path.join(current.sessionDir, "status.json")))
-		return { emmaSessionId: "", sessionDir: "", status: null, command: "" };
-	const statusFile = path.join(current.sessionDir, "status.json");
-	const status = workflow.readStatus(current.sessionDir);
-	if (typeof status.status !== "string" || !status.status)
-		throw new Error(`Invalid Emma session status: ${statusFile}`);
-	return {
-		emmaSessionId: current.sessionId,
-		sessionDir: current.sessionDir,
-		status,
-		command: typeof status.command === "string" ? status.command : "",
-	};
+	try {
+		const current = workflow.latestSession(projectDir, piSessionId, emmaRoot);
+		if (!current) return { emmaSessionId: "", sessionDir: "", status: null, command: "" };
+		if (!workflow.hasStatusFile(current.sessionDir)) {
+			return { emmaSessionId: "", sessionDir: "", status: null, command: "" };
+		}
+		const status = workflow.readStatus(current.sessionDir, emmaRoot);
+		return { emmaSessionId: current.sessionId, sessionDir: current.sessionDir, status, command: status.command };
+	} catch (error) {
+		return { emmaSessionId: "", sessionDir: "", status: { status: "unsupported" }, command: "", error: error.message };
+	}
 }
 
 function handleSessionStart(projectDir, piSessionId, reason) {
 	const normalized = String(reason || "").toLowerCase();
 	if ((normalized === "new" || normalized === "fork") && piSessionId) {
-		clearWorkflowOptOut(projectDir, piSessionId);
-		workflow.invalidateLatestSession(projectDir, piSessionId);
+		if (!sessionStatus(projectDir, piSessionId).error) workflow.invalidateLatestSession(projectDir, piSessionId);
 	}
 	return sessionStatus(projectDir, piSessionId);
 }
@@ -282,7 +217,9 @@ function workflowPrompt(info, projectDir, emmaRoot) {
 	const lines = [
 		"- Answer first: lead with the answer or recommendation, hold the detail, offer to expand. No preamble, no filler.",
 	];
-	if (!info.status) {
+	if (info.error) {
+		lines.push("- Emma session unavailable: " + info.error + "; writes are blocked. Inspect the session state; no automatic migration is supported.");
+	} else if (!info.status) {
 		lines.push(`- ${noSessionRouteRule()}`);
 	} else {
 		lines.push("- Review-only requests use the Review skill without changing stage or authorizing edits.");
@@ -291,7 +228,7 @@ function workflowPrompt(info, projectDir, emmaRoot) {
 		const session = path.relative(projectDir, info.sessionDir).replace(/\\/g, "/");
 		const reminder = contract.hookRule ? `; ${contract.hookRule}` : "";
 		lines.push(
-			`- Emma ${command}${reminder}; pending gate -> re-show after adjustments; method \`${displayPath(projectDir, contract.paths.method)}\`; session \`${session}\``,
+			`- Emma ${command}${reminder}; method \`${displayPath(projectDir, contract.paths.method)}\`; session \`${session}\``,
 		);
 	}
 	return lines.join("\n");
@@ -300,7 +237,7 @@ function workflowPrompt(info, projectDir, emmaRoot) {
 function buildBeforeAgentStartResult(systemPrompt, projectDir, piSessionId, emmaRoot) {
 	const current = String(systemPrompt || "").trimEnd();
 	const prompt = workflowPrompt(
-		sessionStatus(projectDir, piSessionId),
+		sessionStatus(projectDir, piSessionId, emmaRoot),
 		projectDir,
 		emmaRoot,
 	);
@@ -374,18 +311,51 @@ function readOnlyShellCommand(command) {
 	if (!value || hasShellOperators(value)) return false;
 	if (/^(?:rg|grep|findstr|ls|dir|pwd|type|cat|head|tail|wc|stat|tree|where|which|jq|yq)(?:\s|$)/i.test(value))
 		return true;
-	if (/^get-(?:content|childitem|item)(?:\s|$)/i.test(value)) return true;
-	if (/^git\s+(?:status|diff|log|show|rev-parse|ls-files|grep)(?:\s|$)/i.test(value))
+	if (/^get-(?:content|childitem|item|command|filehash|service|process|winevent|nettcpconnection|ciminstance|itemproperty|date)(?:\s|$)/i.test(value))
 		return true;
+	if (/^(?:select-string|test-path|test-netconnection|resolve-dnsname)(?:\s|$)/i.test(value))
+		return true;
+	if (/^git\s+(?:status|diff|log|show|rev-parse|ls-files|grep|blame|describe|merge-base|rev-list|ls-tree|cat-file|shortlog|diff-tree|for-each-ref)(?:\s|$)/i.test(value))
+		return true;
+	// Destructive subcommands share these prefixes, so match the read-only form exactly.
+	if (/^git\s+reflog(?:\s+show)?\s*$/i.test(value)) return true;
+	if (/^git\s+stash\s+(?:list|show)(?:\s|$)/i.test(value)) return true;
+	if (/^git\s+worktree\s+list(?:\s|$)/i.test(value)) return true;
+	if (/^git\s+remote(?:\s+-v)?\s*$/i.test(value)) return true;
 	return /^node(?:\.exe)?\s+--check(?:\s|$)/i.test(value);
 }
 
-function isWorkflowCli(command) {
+const DEMO_ARTIFACT = "demo.html";
+
+// A stage that declares demo.html may open that one file in a browser. The
+// target must resolve to the active session's demo, so the allowance follows
+// the stage contract instead of widening into a general shell escape.
+function isSessionDemoOpen(command, contract, projectDir, sessionDir) {
+	if (!contract.allowedWrites.includes(DEMO_ARTIFACT)) return false;
 	const value = normalizedShellCommand(command);
-	if (!value || hasShellOperators(value)) return false;
-	return /^node(?:\.exe)?\s+(?:["']?[^\s"']*[\\/])?\.emma[\\/]runtime[\\/]workflow\.cjs["']?(?:\s|$)/i.test(
-		value,
-	);
+	if (hasShellOperators(value)) return false;
+	const match = /^(?:start|open|explorer|start-process)\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/i.exec(value);
+	const raw = match && (match[1] || match[2] || match[3]);
+	if (!raw) return false;
+	const fileUrl = /^file:\/{2,3}(.+)$/i.exec(raw);
+	let decoded = raw;
+	if (fileUrl) {
+		try {
+			decoded = decodeURIComponent(fileUrl[1]);
+		} catch {
+			return false;
+		}
+	}
+	let target;
+	try {
+		target = relativeTarget(projectDir, decoded);
+	} catch {
+		return false;
+	}
+	const expected = path.join(fs.realpathSync.native(sessionDir), DEMO_ARTIFACT);
+	return process.platform === "win32"
+		? target.resolvedAbsolute.toLowerCase() === expected.toLowerCase()
+		: target.resolvedAbsolute === expected;
 }
 
 function shellTargetsEmma(command) {
@@ -402,11 +372,24 @@ function denial(status, target, rule, next, kind = "write") {
 }
 
 function guardToolCall(event, projectDir, piSessionId, emmaRoot) {
-	const info = sessionStatus(projectDir, piSessionId);
+	const info = sessionStatus(projectDir, piSessionId, emmaRoot);
 	const tool = String(
 		(event && (event.toolName || event.tool_name || event.name)) || "",
 	).toLowerCase();
 	const input = event && event.input && typeof event.input === "object" ? event.input : {};
+	if (info.error) {
+		const shell = ["bash", "shell", "powershell"].includes(tool);
+		if (shell) {
+			const command = String(input.command || input.cmd || "").trim();
+			// Git/rg may execute configured helpers even without explicit flags.
+			// Keep only single-path file inspection; read/continue list also work.
+			if (/^(?:cat|type|Get-Content|ls|Get-ChildItem) [\w./\\:-]+$/.test(command)) return undefined;
+		}
+		if (tool === "continue" && input.action === "list") return undefined;
+		if (shell || ["write", "edit", "next", "handoff", "continue"].includes(tool))
+			return denial("unsupported", targetFromInput(input) || tool, info.error, "inspect or archive unsupported state manually; no automatic migration");
+		return undefined;
+	}
 	if (!info.status) {
 		if (tool === "read") {
 			const rawTarget = targetFromInput(input);
@@ -438,25 +421,7 @@ function guardToolCall(event, projectDir, piSessionId, emmaRoot) {
 			appendRoutingDeny(projectDir, piSessionId, "no_session", tool, target.relative);
 			return result;
 		}
-		if (tool !== "write" && tool !== "edit") return undefined;
-		if (hasWorkflowOptOut(projectDir, piSessionId)) return undefined;
-		const rawTarget = targetFromInput(input);
-		let target;
-		try {
-			target = relativeTarget(projectDir, rawTarget);
-		} catch {
-			target = null;
-		}
-		if (target && isEmmaOwnedTarget(projectDir, target)) return undefined;
-		const loggedTarget = target ? target.relative : rawTarget;
-		const result = denial(
-			"no_session",
-			loggedTarget,
-			"product edits require an Emma stage or an explicit opt-out",
-			"call next(c=direct|plan|shape|hunt,p=<intent>), or next(c=none,p=<user's words>) if the user declined the workflow",
-		);
-		appendRoutingDeny(projectDir, piSessionId, "no_session", tool, loggedTarget);
-		return result;
+		return undefined;
 	}
 	if (
 		tool !== "bash" &&
@@ -479,7 +444,6 @@ function guardToolCall(event, projectDir, piSessionId, emmaRoot) {
 	}
 	if (tool === "bash" || tool === "shell" || tool === "powershell") {
 		const command = input.command || input.cmd || "";
-		if (isWorkflowCli(command)) return undefined;
 		if (contract.writeScope === "workspace") {
 			if (!shellTargetsEmma(command) || readOnlyShellCommand(command)) return undefined;
 			return deny(
@@ -489,9 +453,10 @@ function guardToolCall(event, projectDir, piSessionId, emmaRoot) {
 			);
 		}
 		if (readOnlyShellCommand(command)) return undefined;
+		if (isSessionDemoOpen(command, contract, projectDir, info.sessionDir)) return undefined;
 		return deny(
 			command,
-			"only read-only inspection or the installed Emma workflow CLI may run",
+			"only read-only inspection may run",
 			"use read-only tools or the active command artifact",
 		);
 	}
@@ -528,14 +493,11 @@ module.exports = {
 	appendRoutingNext,
 	applyNoSessionMarker,
 	buildBeforeAgentStartResult,
-	clearWorkflowOptOut,
 	commandNames,
 	displayPath,
 	guardToolCall,
 	handleSessionStart,
-	hasWorkflowOptOut,
 	noSessionRouteRule,
 	noSessionRouteTable,
 	sessionStatus,
-	writeWorkflowOptOut,
 };

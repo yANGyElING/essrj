@@ -99,10 +99,15 @@ export class QuestionTabStrategy implements TabContentStrategy {
 	headingRows(state: DialogState): Component[] {
 		const out: Component[] = [];
 		const question = this.config.questions[state.currentTab];
-		// A border title replaces the heading rows entirely (CC plan-dialog style).
-		if (question?.title) return out;
-		// In multi-question mode the tab bar already shows the header; suppress the inline badge.
-		if (!this.config.isMulti && question?.header && question.header.length > 0) {
+		// A border title replaces the heading rows only when the question-level preview
+		// carries the actual content (gate/plan dialogs). A plain `ask` has no preview, so
+		// the ≤16-char border title alone can never tell the user what is being asked —
+		// keep the question text visible in that case.
+		if (question?.title && hasQuestionLevelPreview(question)) return out;
+		// In multi-question mode the tab bar already shows the header; suppress the inline
+		// badge. For a single question the header moves into the box border title (see
+		// `dialog-builder.ts`), so it is not repeated as a row here either.
+		if (this.config.isMulti && question?.header && question.header.length > 0) {
 			out.push(new Text(this.config.theme.bg("selectedBg", ` ${question.header} `), 1, 0));
 			out.push(new Spacer(1));
 		}
@@ -182,7 +187,7 @@ export class SubmitTabStrategy implements TabContentStrategy {
 			const a = state.answers.get(i);
 			if (!a) continue;
 			const label = q.header && q.header.length > 0 ? q.header : `Q${i + 1}`;
-			const answerText = formatAnswerScalar(a, "summary");
+			const answerText = formatAnswerScalar(a);
 			c.addChild(new Text(this.config.theme.fg("muted", ` ● ${label}`), 1, 0));
 			c.addChild(
 				new Text(`   ${this.config.theme.fg("muted", "→")} ${this.config.theme.fg("text", answerText)}`, 1, 0),

@@ -18,10 +18,9 @@ const NOTES_ACTIVATE_KEY = "n";
 const SPACE_KEY = " ";
 
 /**
- * Preview paging keys. Full-screen hosts (Pi with `tuiMode: "fullscreen"`) claim the
- * bare `pageUp`/`pageDown` *and* the mouse wheel for their transcript viewport before
- * any extension input listener runs, so the card's document pages on the ctrl variants,
- * which stay with the editor role and are therefore free while the overlay holds focus.
+ * Preview paging keys. Full-screen Pi claims bare `pageUp`/`pageDown` and the mouse
+ * wheel for transcript scrolling; the questionnaire listener also checks these keys
+ * first and uses the ctrl variants for long previews while the card is active.
  */
 const PREVIEW_PAGE_UP = Key.ctrl("pageUp");
 const PREVIEW_PAGE_DOWN = Key.ctrl("pageDown");
@@ -154,7 +153,7 @@ export type TerminalScrollIntent =
 	| { kind: "page"; direction: -1 | 1 }
 	| { kind: "lines"; lines: number };
 
-/** Decode the scroll inputs pi-tui consumes before a focused overlay component sees them. */
+/** Decode page and wheel inputs so the active question preview can consume them when needed. */
 export function terminalScrollIntent(data: string): TerminalScrollIntent | undefined {
 	if (matchesKey(data, Key.pageUp) || matchesKey(data, PREVIEW_PAGE_UP)) {
 		return { kind: "page", direction: -1 };
@@ -203,19 +202,13 @@ export function previewScrollAction(
 export function routeKey(data: string, state: QuestionnaireState, runtime: QuestionnaireRuntime): QuestionnaireAction {
 	const kb = runtime.keybindings;
 
-	// Collapse/expand toggle is a UI-level affordance — intercepted at the top so it
-	// works from every inner state (notes, inputMode, submit tab, multi-select)
-	// without reaching any branch that would otherwise consume the keystroke. The
-	// questionnaire overlay is fully hidden via `OverlayHandle.setHidden(true)` while
-	// collapsed; pi-tui's overlay stack updates accordingly, so overlay-aware consumers
-	// (e.g. `pi-station`) see no visible modal and chat scroll resumes. The toggle key is
-	// also captured at the raw terminal level via `ctx.ui.onTerminalInput` so it still
-	// routes here when the overlay is hidden (pi-tui does not deliver input to a hidden
-	// overlay's `component.handleInput`).
+	// Collapse/expand is intercepted before inner questionnaire modes so it works from
+	// notes, inline input, submit review, and multi-select. The terminal input listener
+	// routes it to the active session and mirrors the reducer state into the transcript entry.
 	//
 	// The default `ctrl+]` is free in every mainstream macOS terminal (Terminal.app,
 	// iTerm2, Warp), every multiplexer (tmux, zellij, screen — none use it as a prefix),
-	// and the legacy telnet/ssh escape role doesn't apply because our overlay runs
+	// and the legacy telnet/ssh escape role doesn't apply because Emma handles the key
 	// in-process. It is, however, awkward on keyboard layouts where `]` is on the
 	// shifted layer (Latin American `es-AR`/`es-MX` require `Ctrl+Shift+}` for `Ctrl+]`)
 	// — use the `collapseKey` config field to override.
@@ -233,9 +226,8 @@ export function routeKey(data: string, state: QuestionnaireState, runtime: Quest
 		return { kind: "toggle_collapsed" };
 	}
 
-	// Collapsed-mode lockout: while collapsed, swallow every keystroke except cancel so
-	// the user can read the now-uncovered transcript without accidentally mutating
-	// answers or notes. The collapse toggle itself is already handled above.
+	// While collapsed, prevent keystrokes from mutating answers or notes. Non-cancel
+	// keys return `ignore`, allowing the host to handle transcript scrolling and other input.
 	if (state.collapsed) {
 		if (kb.matches(data, KEYBIND_CANCEL)) return { kind: "cancel" };
 		return { kind: "ignore" };

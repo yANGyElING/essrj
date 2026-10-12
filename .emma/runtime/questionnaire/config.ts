@@ -1,15 +1,19 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { CardAccent } from "./view/card-theme.js";
 
 export type CollapseKeySpec = string;
 export type QuestionnaireConfig = {
 	collapseKey?: CollapseKeySpec;
 	locale?: string;
+	cardAccent?: CardAccent;
 };
 
 export const DEFAULT_COLLAPSE_KEY: CollapseKeySpec = "ctrl+]";
 export const COLLAPSE_KEY_OFF: CollapseKeySpec = "off";
+export const DEFAULT_CARD_ACCENT: CardAccent = "slate";
+export const CARD_ACCENT_OFF: CardAccent = "off";
 
 const SPECIAL_KEYS = new Set([
 	"escape", "esc", "enter", "return", "tab", "space", "backspace", "delete",
@@ -36,47 +40,39 @@ export function questionnaireConfigPath(
 	return path.join(configHome(env, home), "vibe-emma", "questionnaire.json");
 }
 
-function readObject(file: string): Record<string, unknown> | null {
-	if (!fs.existsSync(file)) return null;
-	try {
-		const value = JSON.parse(fs.readFileSync(file, "utf8"));
-		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		console.error(`vibe-emma: invalid questionnaire config at ${file}, using defaults — ${message}`);
-		return {};
-	}
+export const LOCALES = ["de", "en", "es", "fr", "pt", "pt-BR", "ru", "uk", "zh"] as const;
+
+function validateConfig(value: unknown): QuestionnaireConfig {
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw new Error("Unsupported Emma questionnaire config: expected an object");
+	const config = value as Record<string, unknown>;
+	if (Object.keys(config).some(key => !["collapseKey", "locale", "cardAccent"].includes(key)))
+		throw new Error("Unsupported Emma questionnaire config fields");
+	if (config.collapseKey !== undefined && (typeof config.collapseKey !== "string" ||
+		(config.collapseKey !== "off" && !isValidCollapseKeySpec(config.collapseKey.toLowerCase()))))
+		throw new Error("Invalid Emma questionnaire collapseKey");
+	if (config.locale !== undefined && !LOCALES.includes(config.locale as typeof LOCALES[number]))
+		throw new Error("Unsupported Emma questionnaire locale");
+	if (config.cardAccent !== undefined && !["off", "slate", "sand"].includes(config.cardAccent as string))
+		throw new Error("Unsupported Emma questionnaire cardAccent");
+	return config as QuestionnaireConfig;
 }
 
-function normalizeConfig(value: Record<string, unknown>): QuestionnaireConfig {
-	return {
-		...(typeof value.collapseKey === "string" ? { collapseKey: value.collapseKey } : {}),
-		...(typeof value.locale === "string" ? { locale: value.locale } : {}),
-	};
+function readObject(file: string): QuestionnaireConfig {
+	let content: string;
+	try { content = fs.readFileSync(file, "utf8"); }
+	catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw error; }
+	let value: unknown;
+	try { value = JSON.parse(content); }
+	catch { throw new Error("Invalid Emma questionnaire config JSON: " + file); }
+	return validateConfig(value);
 }
 
 export function loadQuestionnaireConfig(
 	env: NodeJS.ProcessEnv = process.env,
 	home = os.homedir(),
 ): QuestionnaireConfig {
-	const canonical = questionnaireConfigPath(env, home);
-	const canonicalValue = readObject(canonical);
-	if (canonicalValue !== null) return normalizeConfig(canonicalValue);
-
-	const defaultCanonical = path.join(home, ".config", "vibe-emma", "questionnaire.json");
-	if (defaultCanonical !== canonical) {
-		const defaultValue = readObject(defaultCanonical);
-		if (defaultValue !== null) return normalizeConfig(defaultValue);
-	}
-
-	const legacyQuestionnaire = readObject(path.join(home, ".config", "rpiv-ask-user-question", "config.json"));
-	const legacyLocale = readObject(path.join(home, ".config", "rpiv-i18n", "locale.json"));
-	return {
-		...(typeof legacyQuestionnaire?.collapseKey === "string"
-			? { collapseKey: legacyQuestionnaire.collapseKey }
-			: {}),
-		...(typeof legacyLocale?.locale === "string" ? { locale: legacyLocale.locale } : {}),
-	};
+	return readObject(questionnaireConfigPath(env, home));
 }
 
 export function saveQuestionnaireConfig(
@@ -86,7 +82,7 @@ export function saveQuestionnaireConfig(
 ): string {
 	const file = questionnaireConfigPath(env, home);
 	const current = readObject(file) ?? {};
-	const next = normalizeConfig({ ...current, ...patch });
+	const next = validateConfig({ ...current, ...patch });
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const staged = `${file}.${process.pid}.${Date.now()}.tmp`;
 	fs.writeFileSync(staged, `${JSON.stringify(next, null, 2)}\n`, "utf8");
@@ -111,4 +107,11 @@ export function resolveCollapseKey(config: Pick<QuestionnaireConfig, "collapseKe
 	if (!raw) return DEFAULT_COLLAPSE_KEY;
 	if (raw === COLLAPSE_KEY_OFF) return COLLAPSE_KEY_OFF;
 	return isValidCollapseKeySpec(raw) ? raw : DEFAULT_COLLAPSE_KEY;
+}
+
+export function resolveCardAccent(config: Pick<QuestionnaireConfig, "cardAccent">): CardAccent {
+	const raw = config.cardAccent?.trim().toLowerCase();
+	if (!raw) return DEFAULT_CARD_ACCENT;
+	if (raw === CARD_ACCENT_OFF || raw === "slate" || raw === "sand") return raw;
+	return DEFAULT_CARD_ACCENT;
 }

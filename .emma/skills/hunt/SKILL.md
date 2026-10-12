@@ -1,33 +1,165 @@
 ---
 name: hunt
-description: 诊断原因未确认的技术问题，直到给出有证据支撑的结论与最小修复边界。
+description: Diagnosis loop for hard bugs and performance regressions.
 ---
-输入：症状描述；可获得的证据与环境；已做过的检查。
-输出：结论状态 + 因果链 + 被排除的最强备选；已确认时附最小修复边界（改哪个组件、哪个位置）与一个走过报告失败路径的验证。
 
-## 方法
-- 先把症状固定为失败指纹：触发条件、预期 / 实际、时间窗、观察点。能复现就先缩到最小复现。
-- 列出所有仍成立的候选解释；每轮选一个能以最低代价区分最多候选的检查；结果出来后重算候选。
-- 对照最近的正常路径，沿数据与执行追到最早有证据的错误分叉点。
-- 无法再获得能区分候选的证据 → 就现有证据定结论状态。
+# Diagnosing Bugs
 
-## 证据
-- 只有能区分候选解释的结果才算支持；环境空白不用未验证的假设填。
-- 跨请求 / 实例 / 服务的证据靠共享标识或机制关联；时间接近不构成因果。
-- 改变时间、负载等运行条件只在明确边界与受控环境内做。
+A discipline for hard bugs. Simplify steps only when explicitly justified.
 
-## 因果
-根因必须以具体机制解释每个实质症状和路径差异；把它与触发条件、贡献条件、无关观察分开。异常指标或瓶颈在因果链闭合前只是证据。
+## Phase 1: Build a feedback loop
 
-## 外部资料
-仓库外的组件、平台、服务、契约决定的行为，外部资料可用于形成或区分候选。相似报错、高票答案、成功的绕过只是线索；版本、配置、环境、触发、机制都对上才能作为支撑。
+This is the skill. Everything else is mechanical. If you have a tight pass/fail signal for the bug (one that goes red on this bug), you will find the cause; bisection, hypothesis-testing, and instrumentation all just consume it. If you don't have one, no amount of staring at code will save you.
 
-## 用户取证
-需要用户取证时，说明信息用途并给最省操作的方式；适合时给可直接运行的只读 SQL 或脚本，注明运行位置、必要参数与需返回的结果。限定查询范围、时间和返回量，说明影响并提醒脱敏。
+Spend disproportionate effort here. Be aggressive. Be creative. Refuse to give up.
 
-## 结论
-已确认与非缺陷都要求找出最强备选解释并有排除它的证据；备选仍与证据相容 → 降级。不为走流程编造备选。
-- 已确认 confirmed：证据闭合「触发 / 初态 → 机制 → 最早错误分叉 → 症状」，解释全部实质观察。
-- 推断 inferred：事实支持合理解释，但关键证据当前无法负责任地获得。写明证据、必要假设、缺失的确认、能推翻它的证据。
-- 非缺陷 not-a-bug：行为符合权威契约，且缺陷解释已被排除。复现不了或找不到缺陷不够。
-- 未定 unresolved：关键因果环节无支撑，且无法负责任地推断。
+### Start with the available evidence
+
+Pin down the trigger conditions, expected vs actual behavior, time window, and observation point. Leave unknowns unknown.
+
+Use the available evidence and code to reconstruct the execution path through static analysis, then try to build a runnable check. Do not assume production logs, complete inputs, or access to production are available.
+
+Distinguish what records prove happened, what code shows could happen, and which conditions remain unverified. Static reasoning helps construct a repro; it is not itself a reproduced failure.
+
+### Ways to construct one, in roughly this order
+
+1. Failing test at whatever seam reaches the bug: unit, integration, e2e.
+2. Curl / HTTP script against a running dev server.
+3. CLI invocation with a fixture input, diffing stdout against a known-good snapshot.
+4. Headless browser script (Playwright / Puppeteer) that drives the UI and asserts on DOM/console/network.
+5. Replay a captured trace. Save a real network request / payload / event log to disk; replay it through the code path in isolation.
+6. Throwaway harness. Spin up a minimal subset of the system (one service, mocked deps) that exercises the bug code path with a single function call.
+7. Property / fuzz loop. If the bug is "sometimes wrong output", generate batches of inputs and look for the failure mode.
+8. Bisection harness. If the bug appeared between two known states (commit, dataset, version), automate "boot at state X, check, repeat" so you can git bisect run it.
+9. Differential loop. Run the same input through old-version vs new-version (or two configs) and diff outputs.
+10. Human-in-the-loop script. Last resort. If a human must click, structure the steps and capture the results so the output feeds back into the next check.
+
+Build the right feedback loop, and the bug is 90% fixed.
+
+### Tighten the loop
+
+Treat the loop as a product. Once you have a loop, tighten it:
+
+- Can I make it faster? (Cache setup, skip unrelated init, narrow the test scope.)
+- Can I make the signal sharper? (Assert on the specific symptom, not "didn't crash".)
+- Can I make it more deterministic? (Pin time, seed RNG, isolate filesystem, freeze network.)
+
+A 30-second flaky loop is barely better than no loop; a 2-second deterministic one is tight, a debugging superpower.
+
+### Non-deterministic bugs
+
+The goal is not a clean repro but a higher reproduction rate. Repeat the trigger, parallelise, add stress, narrow timing windows, inject sleeps. A 50%-flake bug is much easier to debug than a 1%-flake bug, so work on raising the rate.
+
+Record the number of runs and failures. One passing run does not prove the bug is gone.
+
+### When you genuinely cannot build a loop
+
+Say so explicitly. List what you tried and the minimum evidence still needed: missing inputs, runtime records, environment conditions, or new observation points.
+
+When user assistance is needed, provide directly runnable commands, scripts, or SQL. State where to run them, the required parameters, and what to return. Bundle related collection into one simple pass rather than asking for scattered follow-ups.
+
+If a runnable loop remains unavailable, give each hypothesis a checkable prediction and test it against code, logs, or known-good vs failing samples. Keep hypotheses unresolved when the evidence cannot distinguish them. Static evidence can establish a cause when it proves the relevant conditions and mechanism; do not report that as a successful repro.
+
+### Check the loop
+
+For a runnable loop, name one command (a script path, a test invocation, a curl) that you have already run at least once, and retain its invocation and key output. Check that it is:
+
+- [ ] Red-capable: it drives the actual bug code path and asserts the user's exact symptom, so it can go red on this bug and green once fixed. Not "runs without erroring"; it must be able to catch this specific bug.
+- [ ] Deterministic: same verdict every run (flaky bugs: a pinned, high reproduction rate, per above).
+- [ ] Fast enough for repeated checks.
+- [ ] Runnable unattended where possible; any necessary human steps are structured and consolidated.
+
+If you catch yourself building a theory without a way to test it, stop: jumping straight to a plausible explanation is the failure this skill prevents. Either build the loop or identify the evidence that could disprove the explanation.
+
+## Phase 2: Reproduce + minimise
+
+When a runnable loop is available, run it. Watch it go red as the bug appears.
+
+Confirm:
+
+- [ ] The loop produces the failure mode the user described, not a different failure that happens to be nearby. Wrong bug = wrong fix.
+- [ ] The failure is reproducible across multiple runs (or, for non-deterministic bugs, reproducible at a high enough rate to debug against).
+- [ ] You have captured the exact symptom (error message, wrong output, slow timing) so later checks can verify the fix actually addresses it.
+
+### Minimise
+
+Once it's red, shrink the repro to the smallest scenario that still goes red. Cut inputs, callers, config, data, and steps one at a time, re-running the loop after each cut, and keep only what's load-bearing for the failure.
+
+Why bother: a minimal repro shrinks the hypothesis space in Phase 3 (fewer moving parts left to suspect) and becomes a clean regression test.
+
+Aim for a repro where every remaining element is load-bearing: removing any one of them makes the loop go green.
+
+With only recorded evidence, narrow the requests, time window, and code paths. Compare normal vs failing behavior when evidence for both is available. Missing records do not prove an event did not happen, and a reduction that was not run is not a verified minimisation.
+
+## Phase 3: Hypothesise
+
+Generate 3–5 ranked hypotheses before testing any of them for a complex bug. Do not pad the list for a simple, clear-cut problem. Single-hypothesis generation anchors on the first plausible idea.
+
+Each hypothesis must be falsifiable: state the prediction it makes.
+
+> If <X> is the cause, then <changing Y> will make the bug disappear / <changing Z> will make it worse.
+
+When only recorded evidence can be checked:
+
+> If <X> is the cause, then <Y> should be observable / normal and failing samples should differ at <Z>.
+
+If you cannot state the prediction, the hypothesis is a vibe: discard or sharpen it.
+
+Rank the hypotheses by the available evidence. Include the basis for the ranking, and revise it when new facts arrive.
+
+## Phase 4: Instrument
+
+Each probe must map to a specific prediction from Phase 3. Change one variable at a time.
+
+Choose the lowest-cost check that distinguishes the most remaining hypotheses. Reassess the candidates after each result.
+
+Tool preference:
+
+1. Debugger / REPL inspection if the env supports it. One breakpoint beats ten logs.
+2. Targeted logs at the boundaries that distinguish hypotheses.
+3. Never "log everything and grep".
+
+Tag every debug log with a unique prefix, e.g. [DEBUG-a4f2]. Cleanup at the end becomes a single grep. Untagged logs survive; tagged logs die.
+
+Perf branch. For performance regressions, logs are usually wrong. Instead: establish a baseline measurement (timing harness, performance.now(), profiler, query plan), then bisect. Measure first, fix second.
+
+### Check the experiment against the incident
+
+A failure reproduced under constructed conditions proves that the mechanism can fail; evidence is still needed that those conditions held in the actual incident.
+
+Temporal proximity is not causation. Correlating records across requests, instances, or services requires a shared identifier or a verified mechanism.
+
+Challenge the leading explanation with the strongest alternative. If it explains the same evidence, find a check that distinguishes the two.
+
+The cause must explain the material symptoms and path differences through a concrete mechanism. Separate trigger conditions, contributing conditions, and unrelated observations.
+
+## Regression verification
+
+A regression test should catch the failure before the fix and pass after it, but only if there is a correct seam for it.
+
+A correct seam is one where the test exercises the real bug pattern as it occurs at the call site. If the only available seam is too shallow (single-caller test when the bug needs multiple callers, unit test that can't replicate the chain that triggered the bug), a regression test there gives false confidence.
+
+If no correct seam exists, that itself is the finding. Note it. Identify what prevents a faithful regression test. Do not write a test that cannot catch the bug just to have a test.
+
+Reliable regression verification follows this sequence:
+
+1. Turn the minimised repro into a failing test at that seam.
+2. Watch it fail. If you forced the red by changing a test double or fixture, diff against a pristine copy to prove the mutation landed before you trust it.
+3. Once the fix is applied, watch the same test pass.
+4. Re-run the feedback loop against the original (un-minimised) scenario.
+
+Forcing a failure can check the test's sensitivity; it does not replace evidence of the original bug.
+
+## Cleanup checks
+
+When checking diagnostic artifacts and verification results:
+
+- [ ] After a fix, the original repro no longer reproduces (re-run the feedback loop).
+- [ ] After a fix, the regression test passes (or absence of a correct seam is documented).
+- [ ] Temporary [DEBUG-...] instrumentation is removed when no longer needed (grep the prefix).
+- [ ] Throwaway prototypes are deleted or moved to a clearly-marked debug location; useful repros and fixtures are retained as regression assets.
+- [ ] The hypothesis that turned out correct and its key evidence are recorded, so the next debugger learns.
+
+Keep incomplete checks explicit. Unverified does not mean passed.
+
+If several rounds do not converge, use the `unstack` skill to reassess the approach.

@@ -1,8 +1,8 @@
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { withFileMutationQueue, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { saveQuestionnaireConfig } from "./questionnaire/config.js";
 import {
@@ -10,6 +10,7 @@ import {
   prewarmQuestionnaire,
   runQuestionnaire,
 } from "./questionnaire/execute.js";
+import { registerAskEntryRenderer } from "./questionnaire/inline-entry.js";
 import {
   initializeLocale,
   localeOptions,
@@ -25,17 +26,7 @@ import {
   MAX_HEADER_LENGTH,
   MAX_LABEL_LENGTH,
 } from "./questionnaire/tool/types.js";
-import { createEmmaChildObserver } from "./child-observer.js";
 import { createGoalAutonomy } from "./goal-autonomy.js";
-import {
-  MAX_REVIEW_SCOPE,
-  MAX_REVIEW_DIFF,
-  runEmmaReview,
-  validateReviewDiff,
-} from "./review.js";
-import { startEmmaChannelNotifications } from "./channel-notify.js";
-import { emmaSubagentRosterLine } from "./subagent.js";
-
 
 const require = createRequire(import.meta.url);
 const helper = require("./helper.cjs") as {
@@ -57,7 +48,6 @@ const helper = require("./helper.cjs") as {
     piSessionId: string,
     emmaRoot: string,
   ) => { systemPrompt: string };
-  clearWorkflowOptOut: (projectDir: string, piSessionId: string) => void;
   commandNames: (emmaRoot: string) => string[];
   displayPath: (projectDir: string, file: string) => string;
   guardToolCall: (
@@ -71,26 +61,19 @@ const helper = require("./helper.cjs") as {
     piSessionId: string,
     reason: string,
   ) => SessionInfo;
-  hasWorkflowOptOut: (projectDir: string, piSessionId: string) => boolean;
   noSessionRouteRule: () => string;
   noSessionRouteTable: () => string;
   applyNoSessionMarker: (
     messages: unknown,
-    declined?: boolean,
   ) => unknown[] | undefined;
   sessionStatus: (projectDir: string, piSessionId: string) => SessionInfo;
-  writeWorkflowOptOut: (
-    projectDir: string,
-    piSessionId: string,
-    intent: string,
-  ) => { p: string; ts: string };
 };
 const workflow = require("./workflow.cjs") as {
-  CONTROL_TARGETS: readonly string[];
   adoptSession: (options: WorkflowOptions & { session: string }) => AdoptResult;
   listResumableSessions: (
     projectDir: string,
     piSessionId: string,
+    emmaRoot?: string,
   ) => ListResult;
   enterCommand: (options: {
     projectDir: string;
@@ -101,23 +84,10 @@ const workflow = require("./workflow.cjs") as {
     command: string;
     intent: string;
   }) => EntryResult;
-  enterState: (options: WorkflowOptions, target: string) => EntryResult;
-  stashSession: (options: WorkflowOptions) => EntryResult;
+  handoffSession: (options: WorkflowOptions & { session?: string; path?: string; content: string }) => { ok: true; paused: boolean; handoff: string; session?: string };
 };
 
 const extensionDir = path.dirname(fileURLToPath(import.meta.url));
-const memoryToolsSource = fs.existsSync(
-  path.join(extensionDir, "memory", "tools.cjs"),
-)
-  ? "./memory/tools.cjs"
-  : "../memory/tools.cjs";
-const memoryTools = require(memoryToolsSource) as {
-  executeMemoryTool: (
-    action: string,
-    params: Record<string, unknown>,
-    projectDir: string,
-  ) => unknown;
-};
 const emmaRoot = path.resolve(extensionDir, "..");
 const commands = helper.commandNames(emmaRoot);
 
@@ -131,7 +101,7 @@ type WorkflowOptions = {
 
 type EntryResult = {
   ok: true;
-  action: "created" | "resumed" | "transitioned" | "stashed";
+  action: "created" | "resumed" | "transitioned" | "complete" | "leave";
   command?: string;
   status: string;
   piSessionId: string;
@@ -148,14 +118,7 @@ type NextPayload =
   | { follow: string; session: string }
   | { follow: string }
   | { continue: true }
-  | { declined: true }
-  | { closed: true }
-  | {
-      closed: true;
-      follow: string;
-      session: string;
-      pending?: { intent: string; route: string };
-    };
+  | { closed: true; reason: "complete" | "leave"; session: string };
 
 type ContinueToolParameters = {
   action: "list" | "adopt";
@@ -181,6 +144,7 @@ type ResumableSession = {
   design: boolean;
   implement: boolean;
   issue: boolean;
+  handoff: string;
 };
 
 type ListResult = {
@@ -197,6 +161,7 @@ type AdoptResult = {
   sessionDir: string;
   previousSessionId: string;
   stashedPrevious: boolean;
+  handoff: string;
   status: string;
   command: string;
   next: string[];
@@ -207,6 +172,7 @@ type SessionInfo = {
   sessionDir: string;
   status: { status: string } | null;
   command: string;
+  error?: string;
 };
 
 type Context = {
@@ -249,14 +215,12 @@ type GateToolParameters = {
 /**
  * English fallbacks for the content-frame label rendered above a `gate` preview,
  * keyed by the active Emma command. The active stage owns what the preview IS
- * (shape: proposal, plan: plan, build/direct: report, hunt: findings).
+ * (shape: plan, build: report, hunt: findings).
  */
 const PREVIEW_LABEL_FALLBACKS: Readonly<Record<string, string>> = {
-  shape: "Here is Emma's proposal:",
-  plan: "Here is Emma's plan:",
+  shape: "Here is Emma's plan:",
   build: "Here is Emma's report:",
   hunt: "Here is Emma's findings:",
-  direct: "Here is Emma's report:",
 };
 
 /** Resolve the preview label for an Emma command; `undefined` for unknown or non-stage commands. */
@@ -270,50 +234,6 @@ function previewLabelFor(context: Context): string | undefined {
   return info.status ? resolvePreviewLabel(info.command || info.status.status) : undefined;
 }
 type SearchToolParameters = { q: string; root?: string };
-type ReviewToolParameters = { scope: string; task?: boolean; diff?: string };
-type LazyToolGroup = keyof typeof LAZY_TOOL_GROUPS;
-type LoadToolsParameters = { group: LazyToolGroup };
-type MemoryStatusParameters = { action: "status"; project?: string };
-type MemorySearchParameters = {
-  action: "search";
-  query: string;
-  project?: string;
-  limit?: number;
-};
-type MemoryContextParameters = {
-  action: "context";
-  query?: string;
-  session?: string;
-  project?: string;
-  window?: number;
-  maxChars?: number;
-};
-type MemoryExtractParameters = {
-  action: "extract";
-  query?: string;
-  session?: string;
-  project?: string;
-  phase?: string;
-  limit?: number;
-};
-type MemoryCardParameters = {
-  action: "card";
-  cardAction: "create" | "update" | "merge" | "remove";
-  id: string;
-  summary: string;
-  content: string;
-  expectedHash?: string;
-  mergeIds?: string[];
-  expectedHashes?: Record<string, string>;
-  project?: string;
-};
-type MemoryToolParameters =
-  | MemoryStatusParameters
-  | MemorySearchParameters
-  | MemoryContextParameters
-  | MemoryExtractParameters
-  | MemoryCardParameters;
-type LegacyEmmaToolParameters = { a?: string; c?: string; i?: string; p?: unknown };
 type TextToolContent = { type: "text"; text: string };
 type AgentToolResult = { content: TextToolContent[]; details?: unknown };
 type ToolUpdate = (result: AgentToolResult) => void;
@@ -342,14 +262,6 @@ type GateToolExecuteArgs = [
 type SearchToolExecuteArgs = [
   toolCallId: string,
   params: SearchToolParameters,
-  signal: AbortSignal | undefined,
-  onUpdate: ToolUpdate | undefined,
-  context: Context,
-];
-
-type ReviewToolExecuteArgs = [
-  toolCallId: string,
-  params: ReviewToolParameters,
   signal: AbortSignal | undefined,
   onUpdate: ToolUpdate | undefined,
   context: Context,
@@ -398,9 +310,7 @@ type PiExtensionApi = {
     flag: { description: string; type: "string" },
   ) => void;
   getFlag?: (name: string) => unknown;
-  getActiveTools: () => string[];
-  getAllTools: () => Array<{ name: string }>;
-  setActiveTools: (names: string[]) => void;
+  registerEntryRenderer?: ExtensionAPI["registerEntryRenderer"];
   events: {
     emit: (channel: string, data: unknown) => void;
     on?: (
@@ -414,19 +324,6 @@ const FAST_CONTEXT_SEARCH_SERVICE_EVENT = "fast-context:search.v1";
 const MAX_QUESTIONNAIRE_PAYLOAD = 16 * 1024;
 const MAX_SEARCH_QUERY = 8 * 1024;
 const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const LOAD_TOOLS_NAME = "load_tools";
-const REVIEW_TOOL_NAME = "emma_review";
-const LAZY_TOOL_GROUPS = {
-  web: [
-    "web_search",
-    "source_check",
-    "fetch_content",
-    "get_search_content",
-  ],
-  subagents: ["subagent", REVIEW_TOOL_NAME],
-  channels: ["channel"],
-} as const;
-const LAZY_TOOL_NAMES = new Set<string>(Object.values(LAZY_TOOL_GROUPS).flat());
 
 type CompactOption = { id: string; l: string; d?: string; p?: string };
 type CompactQuestion = {
@@ -491,20 +388,6 @@ function parseSearchPayload(payload: unknown): SearchToolParameters {
     throw new Error(`Emma search query must be at most ${MAX_SEARCH_QUERY} characters`);
   const root = value.root === undefined ? undefined : nonEmptyString(value.root, "Emma search root");
   return { q, ...(root ? { root } : {}) };
-}
-
-function parseReviewPayload(payload: unknown): ReviewToolParameters {
-  const value = objectValue(payload, "Emma review payload");
-  const unsupported = Object.keys(value).filter((key) => key !== "scope" && key !== "task" && key !== "diff");
-  if (unsupported.length > 0)
-    throw new Error(`Invalid Emma review payload fields: ${unsupported.join(", ")}`);
-  const scope = nonEmptyString(value.scope, "Emma review scope");
-  if (scope.length > MAX_REVIEW_SCOPE)
-    throw new Error(`Emma review scope must be at most ${MAX_REVIEW_SCOPE} characters`);
-  if (value.task !== undefined && typeof value.task !== "boolean")
-    throw new Error("Emma review task must be a boolean");
-  validateReviewDiff(value.diff);
-  return { scope, task: value.task === true, ...(value.diff !== undefined ? { diff: value.diff } : {}) };
 }
 
 function parseQuestionnairePayload(
@@ -724,9 +607,6 @@ function workflowOptions(context: Context): WorkflowOptions {
 
 function enterEmma(context: Context, command: string, intent: string): EntryResult {
   const options = workflowOptions(context);
-  if (command === "stash") return workflow.stashSession(options);
-  if (workflow.CONTROL_TARGETS.includes(command))
-    return workflow.enterState(options, command);
   return workflow.enterCommand({
     ...options,
     command,
@@ -743,56 +623,17 @@ function updateStatus(context: Context, info: SessionInfo): void {
   setStatus("emma", value);
 }
 
-function initializeLazyTools(pi: PiExtensionApi): void {
-  const active = pi.getActiveTools();
-  const initial = active.filter(
-    (name) => !LAZY_TOOL_NAMES.has(name) && name !== REVIEW_TOOL_NAME,
-  );
-  if (!initial.includes(LOAD_TOOLS_NAME)) initial.push(LOAD_TOOLS_NAME);
-  if (
-    active.length !== initial.length ||
-    active.some((name, index) => name !== initial[index])
-  )
-    pi.setActiveTools(initial);
-}
-
-function loadToolGroup(
-  pi: PiExtensionApi,
-  group: LazyToolGroup,
-): { added: string[]; active: string[]; missing: string[] } {
-  const requested = [...LAZY_TOOL_GROUPS[group]];
-  const available = new Set(pi.getAllTools().map((tool) => tool.name));
-  const current = pi.getActiveTools();
-  const currentSet = new Set(current);
-  const missing = requested.filter((name) => !available.has(name));
-  const added = requested.filter(
-    (name) => available.has(name) && !currentSet.has(name),
-  );
-  if (added.length > 0)
-    pi.setActiveTools([...new Set([...current, ...added])]);
-  return {
-    added,
-    active: requested.filter(
-      (name) => available.has(name) && (currentSet.has(name) || added.includes(name)),
-    ),
-    missing,
-  };
-}
-
-export default function emmaExtension(pi: PiExtensionApi): void {
-  // Match Trellis' process-level recursion boundary: child Pi processes do not
-  // install the parent workflow extension or any of its lifecycle hooks.
-  if (
-    process.env.EMMA_SUBAGENT_CHILD === "1" ||
-    process.env.EMMA_CHANNEL_WORKER === "1"
-  )
-    return;
+export default async function emmaExtension(pi: PiExtensionApi): Promise<void> {
+  const localOwner = path.join(extensionDir, "project-local-owner.ts");
+  const ownerPath = fs.existsSync(localOwner)
+    ? localOwner
+    : path.resolve(extensionDir, "../../extensions/project-local-owner.ts");
+  const { shouldYieldToProject } = await import(pathToFileURL(ownerPath).href) as typeof import("../../extensions/project-local-owner.ts");
+  if (shouldYieldToProject(import.meta.url, "./runtime/extension.ts")) return;
   if (commands.length === 0)
     throw new Error(`Emma has no valid commands under ${emmaRoot}`);
 
   const activeInteractions = new Map<string, AbortController>();
-  const activeReviews = new Map<string, AbortController>();
-  const childObserver = createEmmaChildObserver(pi.events);
   // pi-goal managed-run client: build-stage autonomy without any switch.
   // Best-effort by design — every failure path degrades to today's behavior.
   const goalAutonomy = createGoalAutonomy({
@@ -803,13 +644,20 @@ export default function emmaExtension(pi: PiExtensionApi): void {
     sessionStatus: (project, piSessionId) => helper.sessionStatus(project, piSessionId),
   });
   let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
-  let disposeChannelNotifications: (() => void) | undefined;
 
   pi.registerFlag?.("emma-locale", {
     description: "Set the Emma questionnaire locale",
     type: "string",
   });
-  initializeLocale(pi.getFlag?.("emma-locale"));
+  const initializeQuestionnaireLocale = () => {
+    try {
+      initializeLocale(pi.getFlag?.("emma-locale"));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+    }
+  };
+  initializeQuestionnaireLocale();
+  registerAskEntryRenderer(pi);
   pi.registerCommand?.("emma-language", {
     description: "Change the Emma questionnaire language",
     handler: async (_args, context) => {
@@ -820,8 +668,8 @@ export default function emmaExtension(pi: PiExtensionApi): void {
       );
       const option = options.find((candidate) => candidate.label === selected);
       if (!option) return;
-      setLocale(option.code);
       const file = saveQuestionnaireConfig({ locale: option.code });
+      setLocale(option.code);
       context.ui?.notify?.(`Emma questionnaire language: ${option.label} (${file})`, "info");
     },
   });
@@ -909,7 +757,7 @@ export default function emmaExtension(pi: PiExtensionApi): void {
     signal?: AbortSignal,
   ): Promise<AgentToolResult> {
     if (!previewLabelFor(context))
-      throw new Error("Emma gate requires an active Shape, Plan, Build, Hunt, or Direct stage");
+      throw new Error("Emma gate requires an active Shape, Build, or Hunt stage");
     return withInteraction(context, "gate", signal, async (interactionSignal) => {
       const parsed = parseGatePayload(payload);
       const result = await requestQuestionnaire(
@@ -919,8 +767,9 @@ export default function emmaExtension(pi: PiExtensionApi): void {
         interactionSignal,
         1,
       );
+      const compact = compactGateResult(parsed, result);
       return {
-        content: [{ type: "text", text: compactGateResult(parsed, result) }],
+        content: [{ type: "text", text: compact }],
         details: { action: "gate", upstream: result },
       };
     });
@@ -955,90 +804,6 @@ export default function emmaExtension(pi: PiExtensionApi): void {
     });
     return fastContextToolResult(result, "result");
   }
-
-  async function executeReview(
-    context: Context,
-    payload: unknown,
-    signal?: AbortSignal,
-  ): Promise<AgentToolResult> {
-    const params = parseReviewPayload(payload);
-    if (context.isProjectTrusted?.() === false)
-      throw new Error("EMMA_REVIEW_PROJECT_UNTRUSTED: project trust is required");
-    const session = persistentSession(context);
-    const info = params.task && session
-      ? helper.sessionStatus(projectDir(context), session.id)
-      : undefined;
-    if (params.task && !info?.status)
-      throw new Error("EMMA_REVIEW_SESSION_REQUIRED: task review requires an active Emma task");
-    const reviewKey = session?.id || projectDir(context);
-    if (activeReviews.has(reviewKey))
-      throw new Error("EMMA_REVIEW_ALREADY_RUNNING: this session already has an active review");
-
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    if (signal?.aborted) controller.abort();
-    else signal?.addEventListener("abort", abort, { once: true });
-    activeReviews.set(reviewKey, controller);
-    try {
-      const result = await runEmmaReview({
-        cwd: projectDir(context),
-        scope: params.scope,
-        diff: params.diff,
-        sessionPath: info ? helper.displayPath(projectDir(context), info.sessionDir) : undefined,
-        sessionId: params.task ? session?.id : undefined,
-        signal: controller.signal,
-        inheritedThinking: undefined,
-        inheritedModel:
-          context.model?.provider && context.model?.id
-            ? `${context.model.provider}/${context.model.id}`
-            : undefined,
-        events: pi.events,
-      });
-      return {
-        content: [{ type: "text", text: result.body }],
-        details: {
-          action: "review",
-          agent: "emma-reviewer",
-          sessionDir: info?.sessionDir,
-        },
-      };
-    } finally {
-      signal?.removeEventListener("abort", abort);
-      activeReviews.delete(reviewKey);
-    }
-  }
-
-  pi.registerTool({
-    name: LOAD_TOOLS_NAME,
-    label: "Load Tools",
-    description:
-      "Subagents/review: one-shot; channels: background, wake, send, steer, interrupt, resume.",
-    parameters: Type.Object(
-      {
-        group: Type.Union([
-          Type.Literal("web"),
-          Type.Literal("subagents"),
-          Type.Literal("channels"),
-        ]),
-      },
-      { additionalProperties: false },
-    ),
-    async execute(
-      _toolCallId: string,
-      params: LoadToolsParameters,
-    ) {
-      const result = loadToolGroup(pi, params.group);
-      const text = result.added.length > 0
-        ? `Loaded ${params.group} tools: ${result.added.join(", ")}`
-        : result.active.length > 0
-          ? `${params.group} tools are already active.`
-          : `No registered ${params.group} tools are available.`;
-      return {
-        content: [{ type: "text", text }],
-        details: { group: params.group, ...result },
-      };
-    },
-  });
 
   pi.registerTool({
     name: "ask",
@@ -1103,27 +868,9 @@ export default function emmaExtension(pi: PiExtensionApi): void {
   });
 
   pi.registerTool({
-    name: REVIEW_TOOL_NAME,
-    label: "Emma Review",
-    description: "Read-only review. Optional diff text becomes a temporary snapshot (1 MiB UTF-8 max). task=true includes active-task context.",
-    parameters: Type.Object(
-      {
-        scope: Type.String({ minLength: 1, maxLength: MAX_REVIEW_SCOPE }),
-        task: Type.Optional(Type.Boolean()),
-        diff: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_REVIEW_DIFF })),
-      },
-      { additionalProperties: false },
-    ),
-    async execute(...args: ReviewToolExecuteArgs) {
-      const [, params, signal, , context] = args;
-      return executeReview(context, params, signal);
-    },
-  });
-
-  pi.registerTool({
     name: "next",
     label: "Next",
-    description: `Route or transition Emma. No session: every product change/bug/edit request must enter a stage through this call; c=none records that the user declined the workflow and lifts the write guard for this Pi session. First match wins: ${helper.noSessionRouteTable()}`,
+    description: `Route or transition Emma. complete closes finished work; leave releases the stage for approved ordinary execution (neither pauses a task). To pause, use the handoff skill and tool instead. No session: only tasks requiring planning or independent diagnosis enter a stage; clear, controlled changes run normally without this call. First match wins: ${helper.noSessionRouteTable()}`,
     parameters: Type.Object(
       {
         c: Type.String({ minLength: 1 }),
@@ -1132,38 +879,18 @@ export default function emmaExtension(pi: PiExtensionApi): void {
       { additionalProperties: false },
     ),
     prepareArguments(args: unknown) {
-      const raw = objectValue(args, "Emma tool arguments") as LegacyEmmaToolParameters;
-      if (raw.a !== undefined && raw.a !== "start")
-        throw new Error(`Unsupported legacy Emma action: ${raw.a}`);
-      if (typeof raw.c !== "string") return raw;
-      const payload = raw.p !== undefined ? raw.p : raw.i;
-      return {
-        c: raw.c,
-        ...(payload !== undefined ? { p: payload } : {}),
-      };
+      const raw = objectValue(args, "Emma tool arguments");
+      if (Object.keys(raw).some(key => !["c", "p"].includes(key)))
+        throw new Error("Unsupported Emma next arguments; use c and p only");
+      return raw;
     },
     async execute(...args: NextToolExecuteArgs) {
       const [, params, , , context] = args;
       const project = projectDir(context);
       const piSessionId = persistentSessionId(context);
-      if (params.c === "none") {
-        if (typeof params.p !== "string" || !params.p.trim())
-          throw new Error("Emma workflow opt-out requires the user's words in p");
-        workflowOptions(context);
-        if (helper.sessionStatus(project, piSessionId).status)
-          throw new Error("Emma workflow opt-out requires no active session");
-        helper.writeWorkflowOptOut(project, piSessionId, params.p);
-        helper.appendRoutingNext(project, piSessionId, "none", params.p, "declined");
-        updateStatus(context, helper.sessionStatus(project, piSessionId));
-        return {
-          content: [{ type: "text", text: JSON.stringify({ declined: true }) }],
-        };
-      }
       const intent = params.p === undefined ? "" : nonEmptyString(params.p, "Emma transition intent");
       const beforeCommand = helper.sessionStatus(project, piSessionId).command;
       const result = enterEmma(context, params.c, intent);
-      if (result.action === "created")
-        helper.clearWorkflowOptOut(project, piSessionId);
       helper.appendRoutingNext(project, piSessionId, params.c, intent);
       const relativeSessionDir = path
         .relative(project, result.sessionDir)
@@ -1178,26 +905,8 @@ export default function emmaExtension(pi: PiExtensionApi): void {
           };
       updateStatus(context, info);
       let payload: NextPayload;
-      if (result.action === "stashed") {
-        // Stash semantics live in commands/stash/METHOD.md. The runtime has
-        // already removed the active marker, so return the retained session
-        // explicitly for Memory judgment and the final summary.
-        const stashMethod = path.join(emmaRoot, "commands", "stash", "METHOD.md");
-        payload = fs.existsSync(stashMethod)
-          ? {
-              closed: true,
-              follow: helper.displayPath(projectDir(context), stashMethod),
-              session: relativeSessionDir,
-              ...(intent
-                ? {
-                    pending: {
-                      intent,
-                      route: helper.noSessionRouteRule(),
-                    },
-                  }
-                : {}),
-            }
-          : { closed: true };
+      if (result.action === "complete" || result.action === "leave") {
+        payload = { closed: true, reason: result.action, session: relativeSessionDir };
       } else if (result.action === "resumed") {
         payload = { continue: true };
       } else {
@@ -1236,6 +945,42 @@ export default function emmaExtension(pi: PiExtensionApi): void {
   });
 
   pi.registerTool({
+    name: "handoff",
+    label: "Handoff",
+    description: "Save the handoff skill's continuation document and pause the matching active Emma task. No stage, gate or new session. Pass the current session directory name when a task is active; omit it for ordinary work. A failed save never pauses the task.",
+    parameters: Type.Object({
+      content: Type.String({ minLength: 1, maxLength: 100000 }),
+      path: Type.Optional(Type.String({ minLength: 1 })),
+      session: Type.Optional(Type.String({ minLength: 1 })),
+    }, { additionalProperties: false }),
+    async execute(_id: string, params: { content: string; path?: string; session?: string }, _signal: AbortSignal | undefined, _update: ToolUpdate | undefined, context: Context) {
+      const project = projectDir(context);
+      const piSessionId = persistentSessionId(context);
+      const before = helper.sessionStatus(project, piSessionId);
+      const target = path.resolve(project, params.path || (before.sessionDir ? path.join(before.sessionDir, "handoff.md") : "handoff.md"));
+      const result = await withFileMutationQueue(target, async () => workflow.handoffSession({
+        projectDir: project, emmaRoot, piSessionId,
+        piSessionFile: persistentSession(context)?.file ?? "",
+        piSessionPersisted: Boolean(persistentSession(context)),
+        ...params,
+      }));
+      updateStatus(context, helper.sessionStatus(project, piSessionId));
+      try {
+        if (result.paused && before.command === "build")
+          goalAutonomy.cancelBuildGoal(piSessionId, "Emma task paused after handoff");
+      } catch { /* Goal integration must not turn a saved handoff into a failure. */ }
+      const savedPath = helper.displayPath(project, result.handoff);
+      const confirmation = result.paused
+        ? `Handoff saved: ${savedPath}. Task paused. To resume, ask to continue the previous task.`
+        : `Handoff saved: ${savedPath}. To continue, ask the next agent to read this document.`;
+      try {
+        if (context.hasUI) context.ui?.notify?.(confirmation, "info");
+      } catch { /* A UI failure must not invalidate a successfully saved document. */ }
+      return { content: [{ type: "text", text: JSON.stringify({ ...result, handoff: savedPath, confirmation, next: "Briefly tell the user the saved path and how to resume, in their language. Do not ask for another closing decision." }) }], details: undefined };
+    },
+  });
+
+  pi.registerTool({
     name: "continue",
     label: "Emma Continue",
     description:
@@ -1253,6 +998,7 @@ export default function emmaExtension(pi: PiExtensionApi): void {
         const result = workflow.listResumableSessions(
           projectDir(context),
           persistentSessionId(context),
+          emmaRoot,
         );
         return {
           content: [{ type: "text", text: JSON.stringify(result) }],
@@ -1311,101 +1057,8 @@ export default function emmaExtension(pi: PiExtensionApi): void {
     },
   });
 
-  const memoryShared = {
-    project: Type.Optional(Type.String()),
-    limit: Type.Optional(Type.Integer()),
-    session: Type.Optional(Type.String()),
-  };
-
-  pi.registerTool({
-    name: "memory",
-    label: "Memory",
-    description:
-      "Read or update Emma memory: search Pi sessions, context, evidence, health, or atomic card transactions.",
-    parameters: Type.Union([
-      Type.Object(
-        { ...memoryShared, action: Type.Literal("status") },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        { ...memoryShared, action: Type.Literal("search"), query: Type.String() },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        {
-          ...memoryShared,
-          action: Type.Literal("context"),
-          query: Type.Optional(Type.String()),
-          window: Type.Optional(Type.Integer()),
-          maxChars: Type.Optional(Type.Integer()),
-        },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        {
-          ...memoryShared,
-          action: Type.Literal("extract"),
-          query: Type.Optional(Type.String()),
-          phase: Type.Optional(Type.String()),
-        },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        {
-          ...memoryShared,
-          action: Type.Literal("card"),
-          cardAction: Type.Union([
-            Type.Literal("create"),
-            Type.Literal("update"),
-            Type.Literal("merge"),
-            Type.Literal("remove"),
-          ]),
-          id: Type.String(),
-          summary: Type.String(),
-          content: Type.String(),
-          expectedHash: Type.Optional(Type.String()),
-          mergeIds: Type.Optional(Type.Array(Type.String())),
-          expectedHashes: Type.Optional(
-            Type.Record(Type.String(), Type.String()),
-          ),
-        },
-        { additionalProperties: false },
-      ),
-    ]),
-    async execute(...args: [
-      toolCallId: string,
-      params: MemoryToolParameters,
-      signal: AbortSignal | undefined,
-      onUpdate: ToolUpdate | undefined,
-      context: Context,
-    ]) {
-      const [, params, , , context] = args;
-      const resolvedProjectDir = params.project
-        ? path.resolve(projectDir(context), params.project)
-        : projectDir(context);
-      const result = memoryTools.executeMemoryTool(
-        params.action,
-        params as Record<string, unknown>,
-        resolvedProjectDir,
-      );
-      return {
-        content: [{ type: "text", text: JSON.stringify(result) }],
-      };
-    },
-  });
-
   pi.on("session_start", (event, context) => {
-    childObserver.startSession(persistentSessionId(context));
-    disposeChannelNotifications?.();
-    disposeChannelNotifications = startEmmaChannelNotifications(
-      projectDir(context),
-      (message, level) => context.ui?.notify?.(message, level),
-      pi.sendMessage
-        ? (message, options) => pi.sendMessage?.(message, options)
-        : undefined,
-    );
-    initializeLazyTools(pi);
-    initializeLocale(pi.getFlag?.("emma-locale"));
+    initializeQuestionnaireLocale();
     if (prewarmTimer) clearTimeout(prewarmTimer);
     prewarmTimer = undefined;
     if (context.hasUI) {
@@ -1428,23 +1081,17 @@ export default function emmaExtension(pi: PiExtensionApi): void {
     const info = helper.sessionStatus(projectDir(context), piSessionId);
     updateStatus(context, info);
     helper.appendRoutingLog(projectDir(context), piSessionId, info);
-    const result = helper.buildBeforeAgentStartResult(
+    return helper.buildBeforeAgentStartResult(
       event.systemPrompt ?? "",
       projectDir(context),
       piSessionId,
       emmaRoot,
     );
-    // Rebuilt every user turn, so custom roles dropped mid-session surface on
-    // the next turn; children never reach here (EMMA_SUBAGENT_CHILD guard).
-    const rosterLine = emmaSubagentRosterLine(projectDir(context));
-    if (rosterLine)
-      return { ...result, systemPrompt: `${result.systemPrompt}\n${rosterLine}` };
-    return result;
   });
 
   // Recency-position routing cue: while no Emma session is active, append a
   // visible marker to the last user message of every outgoing request. The
-  // marker changes after an explicit per-Pi-session workflow opt-out.
+  // marker remains idempotent across repeated context transforms.
   pi.on("context", (event, context) => {
     const project = projectDir(context);
     const piSessionId = persistentSessionId(context);
@@ -1456,7 +1103,6 @@ export default function emmaExtension(pi: PiExtensionApi): void {
         : null;
     const patched = helper.applyNoSessionMarker(
       messages,
-      helper.hasWorkflowOptOut(project, piSessionId),
     );
     return patched ? { messages: patched } : undefined;
   });
@@ -1476,23 +1122,11 @@ export default function emmaExtension(pi: PiExtensionApi): void {
   });
 
   pi.on("session_shutdown", (event, context) => {
-    const reason = String(event && event.reason || "").toLowerCase();
-    if ((reason === "new" || reason === "fork") && context) {
-      helper.clearWorkflowOptOut(
-        projectDir(context),
-        persistentSessionId(context),
-      );
-    }
-    disposeChannelNotifications?.();
-    disposeChannelNotifications = undefined;
-    childObserver.dispose();
     goalAutonomy.dispose();
     if (prewarmTimer) clearTimeout(prewarmTimer);
     prewarmTimer = undefined;
     for (const controller of activeInteractions.values()) controller.abort();
     activeInteractions.clear();
-    for (const controller of activeReviews.values()) controller.abort();
-    activeReviews.clear();
   });
 
   pi.on("tool_call", (event, context) =>

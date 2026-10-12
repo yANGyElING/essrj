@@ -1,7 +1,20 @@
 {
-  "hookRule": "Direction and material trade-offs only, grounded in evidence; research only decision-changing gaps; delegate only cross-file tracing. No implementation planning or product edits.",
-  "artifact": "design.md",
-  "writeArtifacts": ["design.md", "demo.html"],
-  "allowedFrom": ["no_session", "plan", "build", "direct", "hunt"],
-  "next": ["plan", "stash"]
+  "hookRule": "Research; optional Explore with HTML demo confirmation; Plan with grilling and unified PRD; confirm before Build; no product edits; pending gate -> re-show after adjustments",
+  "artifact": "prd.md",
+  "writeArtifacts": [
+    "prd.md",
+    "implement.md",
+    "demo.html"
+  ],
+  "planState": "draft",
+  "allowedFrom": [
+    "no_session",
+    "build",
+    "hunt"
+  ],
+  "next": [
+    "build",
+    "complete",
+    "leave"
+  ]
 }

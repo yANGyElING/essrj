@@ -4,7 +4,7 @@ import { renderFooter } from "./render.ts";
 import type { ThemeLike } from "./render.ts";
 import type { EmmaData, FooterSnapshot, PiPayload } from "./types.ts";
 
-const EMPTY_EMMA: EmmaData = { sessionId: "", workflowStatus: "", tasks: [] };
+const EMPTY_EMMA: EmmaData = { sessionId: "", workflowStatus: "" };
 
 export function piPayload(context: ExtensionContext): PiPayload {
 	const usage = context.getContextUsage();

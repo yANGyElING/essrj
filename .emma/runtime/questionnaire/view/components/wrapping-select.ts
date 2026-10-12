@@ -27,32 +27,18 @@ export interface WrappingSelectTheme {
 	scrollInfo: (text: string) => string;
 }
 
-/**
- * Numbering controls.
- *
- * Use `numberStartOffset` + `totalItemsForNumbering` when a list is logically a slice of a
- * larger numbered sequence — e.g. to start numbering at an offset and pad the column as
- * if the list were part of a longer continuous numbered sequence.
- */
-export interface WrappingSelectOptions {
-	/** Start numbering at this offset + 1 (default 0 → rows labeled 1, 2, 3 …). */
-	numberStartOffset?: number;
-	/** Override the total used to pad the number column (useful when items span multiple lists). */
-	totalItemsForNumbering?: number;
-}
-
 export class WrappingSelect implements Component {
 	private static readonly ACTIVE_POINTER = "❯ ";
 	private static readonly INACTIVE_POINTER = "  ";
-	private static readonly NUMBER_SEPARATOR = ". ";
 	private static readonly CONFIRMED_MARK = " ✔";
+	private static readonly SYMBOL_OPTION = "○";
+	private static readonly SYMBOL_ACTIVE = "●";
+	private static readonly SYMBOL_OTHER = "✎";
 	private static readonly MIN_CONTENT_WIDTH = 1;
 
 	private readonly items: readonly WrappingSelectItem[];
 	private readonly maxVisible: number;
 	private readonly theme: WrappingSelectTheme;
-	private numberStartOffset: number;
-	private totalItemsForNumbering: number;
 
 	private selectedIndex = 0;
 	private focused = true;
@@ -76,22 +62,10 @@ export class WrappingSelect implements Component {
 		items: readonly WrappingSelectItem[],
 		maxVisible: number,
 		theme: WrappingSelectTheme,
-		options: WrappingSelectOptions = {},
 	) {
 		this.items = items;
 		this.maxVisible = Math.max(1, maxVisible);
 		this.theme = theme;
-		this.numberStartOffset = options.numberStartOffset ?? 0;
-		this.totalItemsForNumbering = options.totalItemsForNumbering ?? items.length;
-	}
-
-	/**
-	 * Update the numbering offset + total padding width without rebuilding the component.
-	 * Lets the host realign the number column when the underlying item set changes.
-	 */
-	setNumbering(numberStartOffset: number, totalItemsForNumbering: number): void {
-		this.numberStartOffset = numberStartOffset;
-		this.totalItemsForNumbering = Math.max(1, totalItemsForNumbering);
 	}
 
 	setSelectedIndex(index: number): void {
@@ -136,7 +110,7 @@ export class WrappingSelect implements Component {
 		if (this.items.length === 0) return [];
 
 		const { startIndex, endIndex } = this.computeVisibleWindow();
-		const numberWidth = String(Math.max(1, this.totalItemsForNumbering)).length;
+		const numberWidth = String(Math.max(1, this.items.length)).length;
 		const lines: string[] = [];
 
 		for (let i = startIndex; i < endIndex; i++) {
@@ -160,7 +134,7 @@ export class WrappingSelect implements Component {
 	focusedItemRowRange(width: number): [number, number] {
 		if (this.items.length === 0) return [0, 0];
 		const { startIndex, endIndex } = this.computeVisibleWindow();
-		const numberWidth = String(Math.max(1, this.totalItemsForNumbering)).length;
+		const numberWidth = String(Math.max(1, this.items.length)).length;
 		let row = 0;
 		for (let i = startIndex; i < endIndex; i++) {
 			const item = this.items[i];
@@ -208,7 +182,7 @@ export class WrappingSelect implements Component {
 		width: number,
 		numberWidth: number,
 	): string[] {
-		const rowPrefix = this.buildRowPrefix(index, isActive, numberWidth);
+		const rowPrefix = this.buildRowPrefix(item, isActive, numberWidth);
 		const continuationPrefix = " ".repeat(visibleWidth(rowPrefix));
 		const contentWidth = Math.max(WrappingSelect.MIN_CONTENT_WIDTH, width - visibleWidth(rowPrefix));
 
@@ -238,11 +212,19 @@ export class WrappingSelect implements Component {
 		];
 	}
 
-	private buildRowPrefix(index: number, isActive: boolean, numberWidth: number): string {
+	private buildRowPrefix(item: WrappingSelectItem, isActive: boolean, numberWidth: number): string {
 		const pointer = isActive ? WrappingSelect.ACTIVE_POINTER : WrappingSelect.INACTIVE_POINTER;
-		const displayNumber = this.numberStartOffset + index + 1;
-		const paddedNumber = String(displayNumber).padStart(numberWidth, " ");
-		return `${pointer}${paddedNumber}${WrappingSelect.NUMBER_SEPARATOR}`;
+		const symbol = WrappingSelect.itemSymbol(item, isActive);
+		// Keep the visible width identical to the old number column (pointer + numberWidth
+		// digits + ". ") so wrapping, cross-tab left-width donation, and continuation
+		// prefixes stay aligned: leading pad (numberWidth-1) + symbol + two trailing spaces.
+		const symbolPad = " ".repeat(numberWidth - 1);
+		return `${pointer}${symbolPad}${symbol}  `;
+	}
+
+	private static itemSymbol(item: WrappingSelectItem, isActive: boolean): string {
+		if (item.kind === "other") return WrappingSelect.SYMBOL_OTHER;
+		return isActive ? WrappingSelect.SYMBOL_ACTIVE : WrappingSelect.SYMBOL_OPTION;
 	}
 
 	private shouldRenderAsInlineInput(item: WrappingSelectItem, isActive: boolean): boolean {

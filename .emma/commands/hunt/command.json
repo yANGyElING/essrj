@@ -1,6 +1,16 @@
 {
-  "hookRule": "Evidence-backed diagnosis only; separate confirmed causes, inference, and unknowns; repair requires explicit approval. Report repair boundaries and blockers; no product edits.",
+  "hookRule": "Diagnosis only; diagnostic tests and logs allowed; no business logic changes or repairs. Confirmed cause requires the strongest alternative ruled out; repair requires explicit approval; pending gate -> re-show after adjustments",
   "artifact": "issue.md",
-  "allowedFrom": ["no_session", "shape", "plan", "build", "direct"],
-  "next": ["direct", "plan", "build", "shape", "stash"]
+  "writeScope": "workspace",
+  "allowedFrom": [
+    "no_session",
+    "shape",
+    "build"
+  ],
+  "next": [
+    "shape",
+    "build",
+    "complete",
+    "leave"
+  ]
 }

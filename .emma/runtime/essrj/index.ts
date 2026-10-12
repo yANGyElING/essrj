@@ -1,18 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
 import { shouldYieldToProject } from "../project-local-owner.ts";
 import { collectSnapshot, renderSnapshot } from "./context.ts";
 import type { FooterSnapshot } from "./types.ts";
-
-const REFRESH_EVENTS = [
-	"before_agent_start",
-	"turn_end",
-	"tool_execution_end",
-	"model_select",
-	"thinking_level_select",
-	"session_info_changed",
-	"session_compact",
-] as const;
 
 function reportError(stage: string, error: unknown): void {
 	const message = error instanceof Error ? error.message : String(error);
@@ -55,7 +44,7 @@ export default function essrjExtension(pi: ExtensionAPI): void {
 					try {
 						const output = renderSnapshot(snapshot, width, theme);
 						return output
-							? output.split("\n").map((line) => truncateToWidth(line, width, ""))
+							? output.split("\n")
 							: [];
 					} catch (error) {
 						reportError("render", error);
@@ -85,9 +74,13 @@ export default function essrjExtension(pi: ExtensionAPI): void {
 		startupTimer.unref?.();
 	});
 
-	for (const eventName of REFRESH_EVENTS) {
-		pi.on(eventName, (_event, context) => refresh(context));
-	}
+	pi.on("before_agent_start", (_event, context) => refresh(context));
+	pi.on("turn_end", (_event, context) => refresh(context));
+	pi.on("tool_execution_end", (_event, context) => refresh(context));
+	pi.on("model_select", (_event, context) => refresh(context));
+	pi.on("thinking_level_select", (_event, context) => refresh(context));
+	pi.on("session_info_changed", (_event, context) => refresh(context));
+	pi.on("session_compact", (_event, context) => refresh(context));
 
 	pi.on("session_shutdown", (_event, context) => {
 		if (startupTimer) clearTimeout(startupTimer);

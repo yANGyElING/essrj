@@ -4,11 +4,6 @@
   "emmaVersion": "0.2.0",
   "packages": [
     {
-      "source": "npm:@cortexkit/pi-magic-context",
-      "identity": "npm:@cortexkit/pi-magic-context",
-      "entry": "npm:@cortexkit/pi-magic-context"
-    },
-    {
       "source": "npm:@ff-labs/pi-fff",
       "identity": "npm:@ff-labs/pi-fff",
       "entry": "npm:@ff-labs/pi-fff"
@@ -29,9 +24,19 @@
       "entry": "npm:@narumitw/pi-goal"
     },
     {
-      "source": "npm:pi-cc-extensions",
-      "identity": "npm:pi-cc-extensions",
-      "entry": "npm:pi-cc-extensions"
+      "source": "npm:@tintinweb/pi-subagents",
+      "identity": "npm:@tintinweb/pi-subagents",
+      "entry": "npm:@tintinweb/pi-subagents"
+    },
+    {
+      "source": "npm:pi-compact-tools",
+      "identity": "npm:pi-compact-tools",
+      "entry": "npm:pi-compact-tools"
+    },
+    {
+      "source": "npm:pi-mcp-adapter",
+      "identity": "npm:pi-mcp-adapter",
+      "entry": "npm:pi-mcp-adapter"
     },
     {
       "source": "npm:pi-web-access",
@@ -40,6 +45,34 @@
     }
   ],
   "files": [
+    {
+      "path": ".agents/agents/expert.md",
+      "fingerprint": "sha256:adbca31c0a1bc1204b2b17d01f9e8cdbfdbdb4a0331ffebc20bf0bb5c39e763e"
+    },
+    {
+      "path": ".agents/agents/explorer.md",
+      "fingerprint": "sha256:87209f55cfffad7e0ae40a209a32a661ef5cf80c3ebdfc63b3d74426390c1683"
+    },
+    {
+      "path": ".agents/agents/observer.md",
+      "fingerprint": "sha256:d02a8991eec59980a8aaf0abbe2d8468e67f603485a6134e0f08626c4772aa5e"
+    },
+    {
+      "path": ".agents/agents/researcher.md",
+      "fingerprint": "sha256:6f0a3f698699eeb0a02ef81b163974ccce4f17045472a3ca83adffdb52a08a36"
+    },
+    {
+      "path": ".agents/agents/reviewer.md",
+      "fingerprint": "sha256:a0f090a44cd1ff89ce6192c5acddcd38b4aa1992df1c1d089341d6e5610bb976"
+    },
+    {
+      "path": ".agents/agents/tester.md",
+      "fingerprint": "sha256:0ef284861316d485a90977e9bb6ea42c4ca3349881c020b848df7f1d13d49c5c"
+    },
+    {
+      "path": ".cortexkit/magic-context.jsonc",
+      "fingerprint": "sha256:1063e7fd1367e90dc50ab44e388447b336df8d8f3d422c55afbcb5c6839950d6"
+    },
     {
       "path": ".emma/agents/explorer-web.md",
       "fingerprint": "sha256:64085162a82d383d3e5e0b2b2f4e3984d0794e5fb682e62fba4619771dec3467"
@@ -65,8 +98,16 @@
       "fingerprint": "sha256:0c9ad58c6a9d77acdcd8f519f575e686d4e79f505af4ae8ff5cba25890231aa5"
     },
     {
+      "path": ".pi/compact-tools.json",
+      "fingerprint": "sha256:1cac4cf0abe2afb80d850300b716bd2873a0d960f33e98ca6779fcbb7f2b5bdf"
+    },
+    {
       "path": ".pi/extensions/pi-permission-system/config.json",
       "fingerprint": "sha256:4a4765ba8b7b64cf6c2cf9282646483b53b352eb935d6e3b8f836a92cd7fbed0"
+    },
+    {
+      "path": ".pi/subagents.json",
+      "fingerprint": "sha256:4a5571015a0f81027a8bd9a7b0b6b8acf560af51cbba54c77495386edcebd780"
     }
   ]
 }

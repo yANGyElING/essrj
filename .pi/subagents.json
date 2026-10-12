@@ -1,0 +1,5 @@
+{
+  "disableDefaultAgents": true,
+  "fallbackSubagent": "none",
+  "workflowsEnabled": false
+}

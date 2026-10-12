@@ -100,10 +100,3 @@ export function normalizeProjectPath(input: string | undefined, cwd: string): st
 
 	return resolveLocalPath(raw, baseCwd, runtimeEnv);
 }
-
-export function compactPath(value: string | undefined, maxLength = 72): string {
-	if (!value) return "current project";
-	const normalized = value.replace(/\\/g, "/");
-	if (normalized.length <= maxLength) return normalized;
-	return `…${normalized.slice(-(maxLength - 1))}`;
-}

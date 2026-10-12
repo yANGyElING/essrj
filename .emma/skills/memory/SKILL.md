@@ -1,34 +1,51 @@
 ---
 name: memory
-description: >-
-  Use after a confirmed decision, verified non-obvious bug or constraint,
-  or proven command/workflow may affect future development.
+description: Search project memories.
 ---
-# Memory
+# Memory search
 
-Project memory is a local semantic store served by the `mem0-memory` MCP server. It is retrieved on demand: nothing is injected into your context, so search whenever earlier decisions, constraints, or gotchas may bear on the task at hand.
+Input: the question to answer and its known scope. Output: relevant stored facts with their sources, no relevant matches, or an unavailable-service error.
 
-This skill owns all memory search and write operations. If any condition below fails, stop without a write.
+## Call MCP
 
-Record one current fact only when all four conditions hold:
+Use the mounted search tool. If it is not available directly, discover it through the gateway:
 
-1. It changes future behavior.
-2. It has evidence from a user decision, code, test output, or reproduced issue.
-3. It is not fully represented in code or configuration.
-4. It is still true now.
+```javascript
+mcp({ connect: "mem0-memory" })
+```
 
-Do not record temporary state, guesses, ordinary events, dialogue summaries, code-readable facts, secrets, credentials, or sensitive personal data.
+Use the returned search tool name; the usual gateway call is:
 
-Statements are stored exactly as written, and the store does not merge duplicates. Write each statement as a self-contained fact a future reader can act on, in the language the work was done in, and search before writing.
+```javascript
+mcp({
+  tool: "mem0-memory_search_memories",
+  args: {
+    query: "What constraints were agreed for updating the Emma workflow on Windows?",
+    limit: 3
+  }
+})
+```
 
-## Procedure
+The current service accepts only:
 
-1. Search first: `mem0-memory_search_memories` with a query describing scope, trigger, and behavior rather than a single keyword. Read the returned statements; an index summary is not enough to decide.
-2. If a near-duplicate exists, that statement is the fact of record. Do not add a second copy, and do not silently rewrite it: tell the user what the stored memory says and what has changed.
-3. Otherwise write one statement per call: `mem0-memory_add_memory` with `text` (the self-contained fact), `type` (`preference`, `decision`, `workflow`, `architecture`, or `bug`), and `source` (where the evidence lives).
-4. Search again with different wording to confirm the statement is retrievable.
-5. If a call reports memory unavailable, say so plainly and carry on without memory: never reconstruct memories from the conversation, and never report a write that did not happen.
+- `query`: a non-empty natural-language question describing the fact needed.
+- `limit`: a positive integer limiting the number of candidates. Start with 3; use 5 for a question that genuinely needs several related facts. More candidates do not imply better relevance.
 
-When MCP tools are not mounted directly, reach them through the `mcp` gateway: `mcp({ tool: "mem0-memory_search_memories", args: { query, limit } })`.
+Project scope comes from the service's working directory. Do not invent `project`, `user_id`, `filters`, `threshold`, or `rerank` arguments; this wrapper does not expose them.
 
-The markdown cards under `.emma/memory/cards` are frozen legacy: read them only for history, never write there.
+## Compose the query
+
+1. Ask for one decision or fact at a time. Combine the relevant component, the situation, and the information needed. Split independent questions into separate focused queries.
+2. Keep discriminating details: exact component names, error identifiers, platform/version when relevant, and whether the question concerns an agreement, rationale, or observed limitation. Avoid asserting an unverified cause in the query.
+3. Use a natural sentence, not a keyword pile, a whole transcript, or sensitive data. Examples:
+   - Vague: `memory rules`. Focused: `What was the agreed reason for disabling automatic fact extraction in Emma's mem0 integration?`
+   - Vague: `review broken`. Focused: `What verified conditions previously caused EMMA_SUBAGENTS_UNAVAILABLE in the Pi review integration?`
+4. If results miss the question because a known qualifier was omitted or terminology was ambiguous, refine that query once using the missing context or a likely synonym. Do not repeatedly rephrase a sufficiently scoped empty search just to obtain a hit.
+
+## Interpret the response
+
+A successful response contains `count` and `memories`; entries contain `memory` text and `metadata`, including `source` when supplied. The wrapper does not return similarity scores or memory IDs. A returned item is a candidate, not proof of relevance.
+
+Read the full statement, preserve its qualifications, and check its source. Discard unrelated results. Verify changeable claims against current code, configuration, or observed behavior; an unverified historical claim must not become a current constraint or diagnosis. Report material conflicts with current instructions, approved scope, or live evidence instead of silently resolving them in favor of memory.
+
+Return only relevant facts with the supplied source and any unresolved uncertainty. Do not invent missing provenance. Zero results or all-irrelevant candidates means no relevant match. A failed connection, missing server, or `error: "memory unavailable"` means retrieval failed, not that the store is empty; report that distinction to the caller.

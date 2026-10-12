@@ -1,3 +1,4 @@
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import * as path from "node:path";
 import type { EmmaData, FooterSnapshot, GitData, PiPayload } from "./types.ts";
 
@@ -6,7 +7,6 @@ function fg(r: number, g: number, b: number): string {
 }
 function dim(): string { return "\x1b[2m"; }
 function reset(): string { return "\x1b[0m"; }
-function stripAnsi(value: string): string { return value.replace(/\x1b\[[0-9;]*m/g, ""); }
 
 export type SemanticColor =
 	| "text"
@@ -118,8 +118,8 @@ const ICON = {
 
 export function renderFooter(snapshot: FooterSnapshot, maxWidth: number, theme: ThemeLike): string {
 	const C = paletteFromTheme(theme, isLightTheme(theme));
-	const line1 = truncateAnsi(buildLine1(snapshot.stdin, snapshot.extra.git, snapshot.emma, C), maxWidth);
-	const line2 = buildLine2(snapshot.emma, C);
+	const line1 = truncateToWidth(buildLine1(snapshot.stdin, snapshot.extra.git, snapshot.emma, C), maxWidth, "");
+	const line2 = truncateToWidth(buildLine2(snapshot.emma, C), maxWidth, "");
 	return line1 && line2 ? `${line1}\n${line2}` : line1;
 }
 
@@ -157,19 +157,7 @@ export function buildLine1(stdin: PiPayload, git: GitData, emma: EmmaData, C: Pa
 
 export function buildLine2(emma: EmmaData, C: Palette): string {
 	if (!emma.sessionId) return "";
-	const separator = `${C.contextInfo} · ${reset()}`;
-	let line = `${C.contextInfo}${ICON.session} ${C.cyan}${emma.sessionId}${reset()}`;
-	const shown = emma.tasks.slice(0, 3);
-	for (const task of shown) {
-		const state = task.status === "done"
-			? `${C.green} ✔`
-			: task.status === "doing"
-				? `${C.yellow} ▶`
-				: `${C.contextInfo} ○`;
-		line += `${separator}${C.magenta}${task.id}${reset()}${state}${reset()}`;
-	}
-	if (emma.tasks.length > shown.length) line += `${separator}${C.contextInfo}..${reset()}`;
-	return line;
+	return `${C.contextInfo}${ICON.session} ${C.cyan}${emma.sessionId}${reset()}`;
 }
 
 function buildContextBar(percent: number, C: Palette, width = 8): string {
@@ -213,20 +201,4 @@ function formatTokens(value: number): string {
 	if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 	if (value >= 1000) return `${(value / 1000).toFixed(value >= 10_000 ? 0 : 1).replace(/\.0$/, "")}k`;
 	return String(value);
-}
-
-function truncateAnsi(value: string, maxWidth: number): string {
-	if (stripAnsi(value).length <= maxWidth) return value;
-	let visible = 0;
-	let index = 0;
-	while (index < value.length && visible < maxWidth) {
-		if (value[index] === "\x1b") {
-			while (index < value.length && value[index] !== "m") index++;
-			index++;
-		} else {
-			visible++;
-			index++;
-		}
-	}
-	return value.slice(0, index) + reset();
 }
