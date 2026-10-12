@@ -59,6 +59,22 @@ pub(crate) const BADGE_BREATH_MS: u64 = 1000;
 /// home and only asks for frames while the sidebar that wears it is up. Both
 /// come free while an agent is mid-turn — its pane is repainting anyway — and
 /// the timer stops the moment the last one leaves.
+fn sidebar_phase_status(
+    row_visible: bool,
+    attention: Option<crate::core::cli_agent::AgentStatus>,
+    count: usize,
+    status: Option<crate::core::cli_agent::AgentStatus>,
+) -> Option<crate::core::cli_agent::AgentStatus> {
+    use crate::core::cli_agent::AgentStatus;
+    if row_visible && attention == Some(AgentStatus::Waiting) {
+        attention
+    } else if count == 0 && status == Some(AgentStatus::Working) {
+        status
+    } else {
+        None
+    }
+}
+
 fn sidebar_activity_needed(
     sidebar_open: bool,
     mut statuses: impl Iterator<Item = (bool, Option<crate::core::cli_agent::AgentStatus>)>,
@@ -143,16 +159,12 @@ impl Tty7App {
                                 .as_ref()
                                 .is_some_and(|fold| fold.key == *key)
                     });
-                let attention = tab.agent_attention_unread_status(cx);
-                let status = if row_visible
-                    && attention == Some(crate::core::cli_agent::AgentStatus::Waiting)
-                {
-                    attention
-                } else if tab.agent_attention_count(cx) == 0 {
-                    tab.agent_status(cx)
-                } else {
-                    None
-                };
+                let status = sidebar_phase_status(
+                    row_visible,
+                    tab.agent_attention_unread_status(cx),
+                    tab.agent_attention_count(cx),
+                    tab.agent_status(cx),
+                );
                 (row_visible || strip_open, status)
             }),
         )
@@ -786,6 +798,28 @@ mod tests {
                 [(false, Some(status))].into_iter(),
             ));
         }
+    }
+
+    #[test]
+    fn read_waiting_and_counted_working_do_not_drive_the_phase() {
+        use crate::core::cli_agent::AgentStatus::{Done, Waiting, Working};
+        assert_eq!(sidebar_phase_status(true, None, 0, Some(Waiting)), None);
+        assert_eq!(
+            sidebar_phase_status(true, Some(Waiting), 1, Some(Working)),
+            Some(Waiting)
+        );
+        assert_eq!(
+            sidebar_phase_status(false, Some(Waiting), 1, Some(Working)),
+            None
+        );
+        assert_eq!(
+            sidebar_phase_status(true, Some(Done), 1, Some(Working)),
+            None
+        );
+        assert_eq!(
+            sidebar_phase_status(false, None, 0, Some(Working)),
+            Some(Working)
+        );
     }
 
     #[test]

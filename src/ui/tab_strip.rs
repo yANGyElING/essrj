@@ -965,6 +965,15 @@ fn menu_row(label: SharedString, note: SharedString, cx: &gpui::App) -> impl Int
         })
 }
 
+/// Unread attention remains visible even before the live-state badge is eligible.
+fn session_badge_status(
+    live: bool,
+    status: Option<crate::core::cli_agent::AgentStatus>,
+    attention: Option<crate::core::cli_agent::AgentStatus>,
+) -> Option<crate::core::cli_agent::AgentStatus> {
+    attention.or(if live { status } else { None })
+}
+
 /// The words behind the status dot's colour.
 pub(crate) fn agent_status_label(
     status: Option<crate::core::cli_agent::AgentStatus>,
@@ -1020,9 +1029,7 @@ pub(crate) fn workspace_avatar(
                 .text_color(cx.theme().foreground.opacity(0.65))
                 .child(initial),
         )
-        .children(
-            dot.map(|rgb| Tty7App::status_dot(gpui::rgb(rgb).into(), 0, size)),
-        )
+        .children(dot.map(|rgb| Tty7App::status_dot(gpui::rgb(rgb).into(), 0, size)))
 }
 
 pub(crate) fn select_workspace_action(index: usize) -> Option<Box<dyn gpui::Action>> {
@@ -2103,9 +2110,11 @@ impl Tty7App {
             let full_title = self.tab_title_tooltip(tab, i, Some(window), cx);
             let ssh_dot = self.tab_ssh_dot(tab, cx);
             let agent = tab.agent(cx);
-            let agent_status = tab
-                .agent_attention_unread_status(cx)
-                .or(tab.agent_status(cx));
+            let agent_status = session_badge_status(
+                tab.agent_session_started(cx),
+                tab.agent_status(cx),
+                tab.agent_attention_unread_status(cx),
+            );
             let agent_unread = tab.agent_unread_count(cx);
             let zoomed = self.tab_is_zoomed(i);
 
@@ -2627,6 +2636,24 @@ mod ssh_host_row_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn badge_requires_a_session_or_unread_attention() {
+        use crate::core::cli_agent::AgentStatus::{Idle, Waiting, Working};
+        assert_eq!(super::session_badge_status(false, Some(Idle), None), None);
+        assert_eq!(
+            super::session_badge_status(true, Some(Working), None),
+            Some(Working)
+        );
+        assert_eq!(
+            super::session_badge_status(false, Some(Idle), Some(Waiting)),
+            Some(Waiting)
+        );
+        assert_eq!(
+            super::session_badge_status(true, Some(Working), Some(Waiting)),
+            Some(Waiting)
+        );
+    }
+
     use super::*;
     use gpui::TestAppContext;
     use std::path::Path;
