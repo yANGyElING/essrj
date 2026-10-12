@@ -3,7 +3,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Axis, Bounds, Context, Div, FontWeight, MouseButton,
     Pixels, SharedString, Stateful, Window, canvas, deferred, div, ease_out_quint, prelude::*, px,
-    radians,
+    pulsating_between, radians,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::Input;
@@ -122,7 +122,7 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.active;
-        let activity_on = self.sidebar_activity_on.get();
+        let phase = self.sidebar_activity_phase.get();
         let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
         let width = self.sidebar_px(window, cx);
         // Blanked here, written again from paint: a row hidden with its
@@ -333,8 +333,12 @@ impl Tty7App {
                 // The row's live signal rides the icon tile's corner now (the
                 // demo pins it there), so the trailing slot is the close
                 // button's alone.
-                let status_dot =
-                    self.sidebar_row_status_dot(agent_status, agent_live, agent_attention, cx);
+                let status_dot = self.sidebar_row_status_dot(
+                    agent_status,
+                    agent_live,
+                    agent_attention,
+                    cx,
+                );
                 let remote = tab
                     .pane
                     .focused_or_first(window, cx)
@@ -672,11 +676,13 @@ impl Tty7App {
                                     .absolute()
                                     .inset_0()
                                     .rounded(px(6.))
-                                    // One half-second phase is shared by every
-                                    // waiting and working row, so the rail can
-                                    // breathe without using the frame clock.
+                                    // Mapped off the shared activity phase, the
+                                    // whole sidebar's — a veil that swells and
+                                    // fades on the same clock as every other
+                                    // waiting row, rather than toggling
+                                    // between two alphas.
                                     .bg(cx.theme().warning.opacity(0.32))
-                                    .opacity(if activity_on { 1. } else { 0.5625 }),
+                                    .opacity(pulsating_between(0.5625, 1.)(phase)),
                             )
                         },
                     )
@@ -717,59 +723,75 @@ impl Tty7App {
                     // row retints the border with the accent. The demo pins the
                     // row's status dot on this tile's bottom-right corner; the
                     // SSH connection state keeps its corner dot opposite it.
+                    // The badge rides *above* the tile, not inside it. gpui
+                    // paints a parent's border after its children
+                    // (`Style::paint`), so a dot parented to the tile wears the
+                    // tile's hairline straight across its face — the crescent
+                    // of ring the reference does not have, and the last thing
+                    // left of "the icon's line shows through the dot". The
+                    // wrapper is the same box as the tile, so both dots hang
+                    // off exactly the corner they did before.
                     .child(
                         div()
-                            .id(("sidebar-icon", i))
                             .relative()
-                            .flex()
                             .flex_shrink_0()
-                            .items_center()
-                            .justify_center()
                             .size(px(row_metrics::BOX))
-                            .border_1()
-                            .border_color(if is_active { accent_line } else { border })
-                            .rounded_full()
-                            .bg(raised)
-                            .when_some(agent, |tile, agent| {
-                                // The brand mark, matched to the theme the
-                                // way the model bar and the provider
-                                // settings match it: mono brands tint
-                                // black on a light theme, colour brands keep
-                                // their vendor fill. A fixed white mask was
-                                // a dark-theme assumption — on a light
-                                // `raised` tile the glyph vanished.
-                                let mark = agent
-                                    .brand_key()
-                                    .and_then(|key| {
-                                        crate::ui::sidebar_brand::provider_brand_mark(
-                                            key,
-                                            16.,
-                                            crate::ui::theme::theme_dark(cx),
-                                        )
+                            .child(
+                                div()
+                                    .id(("sidebar-icon", i))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(row_metrics::BOX))
+                                    .border_1()
+                                    .border_color(if is_active { accent_line } else { border })
+                                    .rounded_full()
+                                    .bg(raised)
+                                    .when_some(agent, |tile, agent| {
+                                        // The brand mark, matched to the theme the
+                                        // way the model bar and the provider
+                                        // settings match it: mono brands tint
+                                        // black on a light theme, colour brands keep
+                                        // their vendor fill. A fixed white mask was
+                                        // a dark-theme assumption — on a light
+                                        // `raised` tile the glyph vanished.
+                                        let mark = agent
+                                            .brand_key()
+                                            .and_then(|key| {
+                                                crate::ui::sidebar_brand::provider_brand_mark(
+                                                    key,
+                                                    16.,
+                                                    crate::ui::theme::theme_dark(cx),
+                                                )
+                                            })
+                                            .unwrap_or_else(|| {
+                                                gpui::svg()
+                                                    .path(agent.icon_path())
+                                                    .size(px(16.))
+                                                    .text_color(if is_active {
+                                                        accent
+                                                    } else {
+                                                        muted
+                                                    })
+                                                    .into_any_element()
+                                            });
+                                        tile.child(mark)
                                     })
-                                    .unwrap_or_else(|| {
-                                        gpui::svg()
-                                            .path(agent.icon_path())
-                                            .size(px(16.))
-                                            .text_color(if is_active { accent } else { muted })
-                                            .into_any_element()
-                                    });
-                                tile.child(mark)
-                            })
-                            .when(agent.is_none(), |tile| {
-                                tile.child(
-                                    gpui::svg()
-                                        .path(if remote {
-                                            "icons/machine-remote.svg"
-                                        } else {
-                                            "icons/terminal.svg"
-                                        })
-                                        .size(px(16.))
-                                        .text_color(if is_active { accent } else { muted }),
-                                )
-                            })
-                            .when_some(ssh_dot, |tile, rgb| {
-                                tile.child(
+                                    .when(agent.is_none(), |tile| {
+                                        tile.child(
+                                            gpui::svg()
+                                                .path(if remote {
+                                                    "icons/machine-remote.svg"
+                                                } else {
+                                                    "icons/terminal.svg"
+                                                })
+                                                .size(px(16.))
+                                                .text_color(if is_active { accent } else { muted }),
+                                        )
+                                    }),
+                            )
+                            .when_some(ssh_dot, |wrap, rgb| {
+                                wrap.child(
                                     div()
                                         .absolute()
                                         // The status dot owns the
@@ -1052,6 +1074,9 @@ impl Tty7App {
                     .map(|confirm| self.sidebar_group_confirm_tail(group_ix, confirm, cx));
                 let band = h_flex()
                     .id(("sidebar-group", group_ix))
+                    .when(cfg!(test), |band| {
+                        band.debug_selector(move || format!("sidebar-group-{group_ix}").into())
+                    })
                     .min_h(px(38.))
                     .items_center()
                     .gap(px(7.))
@@ -1231,6 +1256,7 @@ impl Tty7App {
                                                         ),
                                                         None => this.close_sidebar_group_tabs(
                                                             group_tabs.clone(),
+                                                            false,
                                                             window,
                                                             cx,
                                                         ),
@@ -1391,6 +1417,9 @@ impl Tty7App {
         // demo's `.confirm { right: 0 }`, instead of a pair that jumps 8px
         // inboard the moment it appears.
         h_flex()
+            .when(cfg!(test), |tail| {
+                tail.debug_selector(move || format!("sidebar-group-confirm-{group_ix}").into())
+            })
             .flex_shrink_0()
             .items_center()
             .mr(px(-row_metrics::ROW_PAD))
@@ -1491,13 +1520,20 @@ impl Tty7App {
             .into_any_element()
     }
 
-    /// The row's status dot: coloured by the agent state — muted grey for a
-    /// plain terminal, the working pulse / warning ask / done / error colours
-    /// while an agent runs — and a counted disc while any of its attention is
-    /// unseen. It rides the icon tile's bottom-right corner the way the demo
-    /// pins it, ringed against the tile and the row fill the same way the SSH
-    /// dot is. The row no longer fades it on hover: the close button it used
-    /// to swap with sits on the other end of the row now.
+    /// The row's status dot: coloured by the agent state — the reference's own
+    /// badge palette, which breathes while an agent works — and a counted disc
+    /// while any of its attention is unseen. `badge_geometry` fixes where it
+    /// rides the icon tile's bottom-right corner.
+    ///
+    /// Every one of those is the same shape: a solid disc. A working row is the
+    /// reference's plain blue dot — the arc that briefly replaced its pulse read
+    /// as a loading spinner, which is the one thing a row that is merely busy is
+    /// not.
+    ///
+    /// No badge carries a ring. The dot sits *on* the tile's corner, so a ring
+    /// is drawn over whatever the tile has under it — the brand mark's own
+    /// edge, or the active row's fill — and reads as a white halo the reference
+    /// does not have.
     ///
     /// `live` gates the dot on the tab's agent having reported a session: a
     /// plain shell, or pi still sitting at its welcome screen, shows no dot —
@@ -1515,34 +1551,20 @@ impl Tty7App {
         if attention == 0 && !live {
             return div().into_any_element();
         }
-        let muted = cx.theme().muted_foreground;
-        let working: gpui::Hsla =
-            gpui::rgb(cx.global::<crate::ui::presets::ActiveWorking>().0).into();
-        let color = match status {
-            Some(AgentStatus::Working) => working,
-            Some(AgentStatus::Waiting) => cx.theme().warning,
-            Some(AgentStatus::Done) => cx.theme().success,
-            Some(AgentStatus::Error) => cx.theme().danger,
-            _ => muted.opacity(0.75),
-        };
-        let ring = crate::ui::theme::workspace_surface_color(cx);
-        // The badge rides the tile's bottom-right corner, pinned the way
-        // `demo-badge-size.html` confirmed after v11's 42% read too small: the
-        // dot at 52% of the 22px tile, overhanging by 22% of its own diameter,
-        // and the counted disc 15px wide, concentric with the dot (the same
-        // centre, 28% of the dot's diameter inside the corner) with a 10px
-        // digit.
-        let d = row_metrics::BOX * 0.52; // 11.44
-        let off = -(d * 0.22); // −2.52
-        let nd = 15.;
-        let noff = -((nd - d) / 2. + d * 0.22); // −4.30
+        let fill = crate::ui::presets::badge_fill(
+            status.unwrap_or(AgentStatus::Idle),
+            self.sidebar_activity_phase.get(),
+            cx.theme().muted_foreground,
+            *cx.global::<crate::ui::presets::ActiveFills>(),
+        );
+        let g = crate::ui::presets::badge_geometry(row_metrics::BOX);
         if attention > 0 {
             div()
                 .absolute()
-                .right(px(noff))
-                .bottom(px(noff))
-                .min_w(px(nd))
-                .h(px(nd))
+                .right(px(-g.count_overhang))
+                .bottom(px(-g.count_overhang))
+                .min_w(px(g.count))
+                .h(px(g.count))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1550,28 +1572,17 @@ impl Tty7App {
                 .font_weight(FontWeight::BOLD)
                 .text_color(gpui::white())
                 .rounded_full()
-                .border_1()
-                .border_color(ring)
-                .bg(color)
+                .bg(crate::ui::presets::badge_done())
                 .child(attention.min(9).to_string())
                 .into_any_element()
         } else {
             div()
                 .absolute()
-                .right(px(off))
-                .bottom(px(off))
-                .size(px(d))
+                .right(px(-g.dot_overhang))
+                .bottom(px(-g.dot_overhang))
+                .size(px(g.dot))
                 .rounded_full()
-                .border_2()
-                .border_color(ring)
-                .bg(color)
-                .opacity(
-                    if status == Some(AgentStatus::Working) && !self.sidebar_activity_on.get() {
-                        0.55
-                    } else {
-                        1.
-                    },
-                )
+                .bg(fill)
                 .into_any_element()
         }
     }

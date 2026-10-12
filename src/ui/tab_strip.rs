@@ -1021,7 +1021,7 @@ pub(crate) fn workspace_avatar(
                 .child(initial),
         )
         .children(
-            dot.map(|rgb| Tty7App::status_dot(rgb, 0, size, cx.theme().popover, false, false)),
+            dot.map(|rgb| Tty7App::status_dot(gpui::rgb(rgb).into(), 0, size)),
         )
 }
 
@@ -1407,50 +1407,39 @@ impl Tty7App {
             .collect()
     }
 
-    /// Working and Done differ only in hue (blue vs green), and Waiting vs Done
-    /// — the pair that actually decides whether you go and look — is amber vs
-    /// green, the pair red-green colour vision separates worst. Give Waiting a
-    /// hole so it is a different *shape*, not just a different colour.
-    fn status_dot(
-        rgb: u32,
-        unread: usize,
-        size: f32,
-        ring: gpui::Hsla,
-        hollow: bool,
-        faded: bool,
-    ) -> gpui::AnyElement {
-        let d = (size * 0.42).max(7.);
-        // The halo was the surface itself, which is only a ring while the
-        // surface is light — on a dark theme it went near-black and read as a
-        // notch bitten out of the avatar rather than a badge sitting on it.
-        // Light themes already ring the dot in white; give the dark ones the
-        // same white edge, and the hollow Waiting dot the same white hole.
-        let bg = match crate::ui::presets::surface_is_dark(ring) {
-            true => gpui::white(),
-            false => ring,
-        };
-        // The dim beat of a blink is a paler fill, still opaque: fading the
-        // whole badge let the avatar show through the dot and its ring.
-        let fill: gpui::Hsla = match faded {
-            true => bg.blend(gpui::Hsla::from(gpui::rgb(rgb)).opacity(0.4)),
-            false => gpui::rgb(rgb).into(),
-        };
+    /// The one badge the strip and the switcher hang off an icon.
+    ///
+    /// A plain filled disc. It straddles the icon's own edge, so a ring around
+    /// it is painted on top of whatever the icon has there — a white halo
+    /// across a brand mark, which is the one thing the reference does not show.
+    /// The fill is opaque in every state: a badge that fades is a badge that is
+    /// half there, and half there is not a status.
+    ///
+    /// A working tab is a disc like every other, painted from the same palette
+    /// the sidebar row uses — the two surfaces are read together, and a blue
+    /// that means "working" in one and something else in the other is worse
+    /// than no badge at all. `badge_geometry` places it, so a badge on an 18px
+    /// chip and one on the sidebar's 22px tile are the same shape at the same
+    /// angle, not two sizes someone tuned by eye twice.
+    fn status_dot(fill: gpui::Hsla, unread: usize, tile: f32) -> gpui::AnyElement {
+        let g = crate::ui::presets::badge_geometry(tile);
         if unread > 0 {
-            let nd = (size * 0.72).max(13.0);
+            // The counted disc is wider than the dot and shares its centre, so
+            // it hangs deeper — and it always wears the finished green, because
+            // what it counts is unseen attention, not the work still going on.
             let label = unread.min(9).to_string();
             div()
                 .absolute()
-                .right(px(-(nd - d) / 2.0 - d * 0.22))
-                .bottom(px(-(nd - d) / 2.0 - d * 0.22))
-                .size(px(nd))
+                .right(px(-g.count_overhang))
+                .bottom(px(-g.count_overhang))
+                .min_w(px(g.count))
+                .h(px(g.count))
                 .rounded_full()
-                .border_1()
-                .border_color(bg)
-                .bg(fill)
+                .bg(crate::ui::presets::badge_done())
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px((nd * 0.62).round()))
+                .text_size(px((g.count * 0.62).round()))
                 .font_weight(FontWeight::BOLD)
                 .text_color(gpui::white())
                 .child(label)
@@ -1458,19 +1447,11 @@ impl Tty7App {
         } else {
             div()
                 .absolute()
-                .right(px(-(d * 0.22)))
-                .bottom(px(-(d * 0.22)))
-                .size(px(d))
+                .right(px(-g.dot_overhang))
+                .bottom(px(-g.dot_overhang))
+                .size(px(g.dot))
                 .rounded_full()
-                .border_2()
-                .border_color(bg)
                 .bg(fill)
-                .when(hollow, |dot| {
-                    dot.flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().size(px((d * 0.36).max(2.5))).rounded_full().bg(bg))
-                })
                 .into_any_element()
         }
     }
@@ -1503,13 +1484,20 @@ impl Tty7App {
         };
         match agent {
             Some(agent) => {
-                let hollow = status == Some(crate::core::cli_agent::AgentStatus::Waiting);
-                let dot = status.and_then(|s| s.dot_rgb()).map(|rgb| {
-                    // A working agent's dot blinks, so a column of tabs
-                    // says at a glance which ones are still going.
-                    let faded = status == Some(crate::core::cli_agent::AgentStatus::Working)
-                        && !self.working_dot_on;
-                    Self::status_dot(rgb, unread, size, cx.theme().background, hollow, faded)
+                // Every live state gets a badge, from the shared palette: a tab
+                // and a sidebar row read the same status, so they must not
+                // disagree about what colour it is.
+                let dot = status.map(|status| {
+                    Self::status_dot(
+                        crate::ui::presets::badge_fill(
+                            status,
+                            self.sidebar_activity_phase.get(),
+                            cx.theme().muted_foreground,
+                            *cx.global::<crate::ui::presets::ActiveFills>(),
+                        ),
+                        unread,
+                        size,
+                    )
                 });
                 // Which agent this is, and what it wants, were carried entirely
                 // by a brand hue and a nine-pixel dot. Say it in words too.
@@ -1560,14 +1548,7 @@ impl Tty7App {
                     ),
                 )
                 .when_some(ssh, |b, rgb| {
-                    b.child(Self::status_dot(
-                        rgb,
-                        0,
-                        size,
-                        cx.theme().background,
-                        false,
-                        false,
-                    ))
+                    b.child(Self::status_dot(gpui::rgb(rgb).into(), 0, size))
                 })
                 .into_any_element(),
         }
@@ -1911,6 +1892,10 @@ impl Tty7App {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        // The badge on a working tab breathes on the shared phase, and the
+        // strip is drawn whatever the sidebar is doing — so this is where the
+        // phase is asked for, too. The call is a no-op once the timer is armed.
+        self.ensure_sidebar_activity_timer(cx);
         let active = self.active;
         let show_badges = self.mod_hint_badges;
         // On macOS an open detail panel draws its own chrome in the title bar,

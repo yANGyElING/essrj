@@ -625,6 +625,16 @@ pub(crate) fn apply_theme(mut window: Option<&mut Window>, cx: &mut App) {
     cx.set_global(interaction);
     cx.set_global(presets::ActiveAccent(m.accent));
     cx.set_global(presets::ActiveWorking(sem.working.ink));
+    // The same five semantics' fill tier, for shapes rather than text: a
+    // status dot has to clear its own background as a *shape*, and the ink
+    // tier's contrast bisection against the rail is what turned a light
+    // theme's status dot grey.
+    cx.set_global(presets::ActiveFills {
+        working: sem.working.fill,
+        warning: sem.warning.fill,
+        success: sem.success.fill,
+        danger: sem.danger.fill,
+    });
     cx.set_global(presets::ActiveEmmaStages(theme.emma_stages()));
     // Same treatment as `Surfaces`: derived once here rather than recomputed
     // in `render`, because the graph reads it once per visible row per frame

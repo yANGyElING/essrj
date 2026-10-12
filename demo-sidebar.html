@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>tty7 · 左侧 Sidebar 1:1 还原 Demo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,700&display=swap" rel="stylesheet">
+<style>
+/* ------------------------------------------------------------------
+   全部尺寸都是在原图上量出来的像素值，窗口按 1:1 复原。
+   基准：窗口 1684 × 1182，sidebar 340 宽，等宽字体步进 10px（16.6px），
+   行距 25px，树形缩进 line@20 / dot@44.5 / text@66。
+   --z 用来整体缩放对比（默认 1 = 原图尺寸）。
+------------------------------------------------------------------ */
+:root{
+  /* 表面 */
+  --win-bg:      #13181c;
+  --win-edge:    rgba(255,255,255,.075);
+  --content-bg:  #13181c;
+  --divider:     #48505b;
+
+  /* 侧栏文字 / 标记 */
+  --hdr:         #8b9095;   /* Projects 小标题 */
+  --accent:      #93c1da;   /* 选中项文字 + 选中项目菱形 */
+  --proj:        #c1c8cc;   /* 未选中项目文字 */
+  --child:       #9ba0a5;   /* 会话行文字 */
+  --new:         #71767c;   /* new 角标（斜体） */
+  --ring:        #7d8285;   /* 空心圆（无会话） */
+  --disc:        #8fc4e4;   /* 实心圆（有会话） */
+  --disc-dim:    #80a4bc;   /* 实心圆 · 弱 */
+  --amber:       #e3b079;   /* 未选中项目菱形 */
+  --line:        #6c7478;   /* 树形连接线 */
+
+  /* 标题栏 */
+  --ttl:         #b3b9c0;
+  --dot-ring:    #6b7175;
+  --dot-fill:    #8e9399;
+  --dot-live:    #4fc3f7;
+
+  /* 底部 */
+  --teal:        #8dbcb0;   /* [Alt+P] */
+  --hint:        #7a7a7a;   /* projects */
+  --pill-on-bg:  #aab5c2;
+  --pill-on-fg:  #14181c;
+  --pill-off-bg: #1c2024;
+  --pill-off-fg: #b5bac2;
+
+  --mono: "JetBrains Mono","Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace;
+  --fs: 16.6px;             /* 0.6em 步进 → 正好 10px/字符 */
+}
+
+*{box-sizing:border-box;margin:0;padding:0}
+
+html,body{height:100%}
+body{
+  background:#0a0d0f;
+  font-family:var(--mono);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:geometricPrecision;
+  padding:40px 40px 60px;
+  overflow:auto;
+}
+
+/* 壁纸：只为了让窗口圆角/悬浮感读得出来 */
+.stage{
+  position:relative;
+  width:max-content;
+  background:
+    radial-gradient(120% 90% at 8% 0%,  #6d8f9a 0%, #4d707c 38%, #24383e 68%, #101b1e 100%),
+    radial-gradient(80% 60% at 95% 105%, #6d7a4a 0%, #3a4227 45%, transparent 100%);
+  border-radius:6px;
+  padding:62px 49px 45px 61px;   /* 原图里窗口四周露出的壁纸宽度 */
+}
+
+/* 对比用的小工具条，不属于界面本身 */
+.tools{
+  position:fixed; top:10px; right:14px; z-index:50;
+  display:flex; align-items:center; gap:12px;
+  font:12px/1 var(--mono); color:#9aa1a8;
+  background:rgba(16,20,24,.85); border:1px solid #2a3038;
+  border-radius:8px; padding:8px 12px; backdrop-filter:blur(6px);
+}
+.tools input[type=range]{width:130px; accent-color:#62c9b0}
+.tools b{color:#e2e8ee;font-weight:500}
+.tools button{
+  font:inherit;color:#c8ced5;background:#1d232a;border:1px solid #333b44;
+  border-radius:6px;padding:4px 9px;cursor:pointer
+}
+.tools button.on{border-color:#62c9b0;color:#62c9b0}
+
+/* ================= 窗口 ================= */
+.window{
+  zoom:var(--z,1);
+  position:relative;
+  width:1684px; height:1182px;
+  background:var(--win-bg);
+  border-radius:12px;
+  box-shadow:inset 0 0 0 1px var(--win-edge), 0 28px 70px rgba(0,0,0,.55);
+  overflow:hidden;
+}
+
+/* ---------- 标题栏：empyro + 会话圆点 ---------- */
+.titlebar{
+  position:absolute; left:0; right:0; top:0; height:52px; z-index:2;
+}
+.titlebar .name{
+  position:absolute; left:35px; top:19px;
+  font-size:var(--fs); line-height:18px; color:var(--ttl);
+}
+.titlebar .dash{
+  position:absolute; left:118px; top:20px; width:8px; height:1px;
+  background:#5d636a;
+}
+.titlebar .dots{
+  position:absolute; left:125px; top:20px;
+  display:flex; gap:10px;           /* 圆点 10 + 间隙 10 = 步进 20 */
+}
+.titlebar .dots i{
+  width:10px; height:10px; border-radius:50%;
+  border:1.5px solid var(--dot-ring);
+}
+.titlebar .dots i.f{background:var(--dot-fill); border-color:var(--dot-fill)}
+.titlebar .dots i.live{background:var(--dot-live); border-color:var(--dot-live)}
+
+/* ---------- 主体：侧栏 | 内容（整窗铺满，标题栏浮在上面） ---------- */
+.body{position:absolute; inset:0; display:flex}
+
+/* 分栏线：从 y=63 起（原图里标题栏下面那段没有分栏线），到窗口底 */
+.body::before{
+  content:""; position:absolute; left:340px; top:63px; bottom:0;
+  width:1px; background:var(--divider);
+}
+
+/* ================= Sidebar ================= */
+.sidebar{
+  position:relative; width:340px; flex:none;
+  padding-top:63px;                 /* 列表从 y=63 开始 */
+}
+
+.row{position:relative; height:25px; font-size:var(--fs)}
+.row .t{position:absolute; line-height:25px; white-space:nowrap}
+
+/* "Projects" 小标题 */
+.row.hdr .t{left:16px; color:var(--hdr); font-weight:600}
+
+/* 项目行：实心菱形 + 名称 */
+.dia{
+  position:absolute; left:16px; top:9px;
+  width:7px; height:7px; border-radius:1px;
+  background:var(--amber); transform:rotate(45deg);
+}
+.row.proj .t{left:35px; color:var(--proj); font-weight:500}
+.row.proj.on .t{color:var(--accent); font-weight:700}
+.row.proj.on .dia{background:var(--accent)}
+
+/* 会话行：树形连接线 + 圆点 + 名称 */
+.tree{position:relative}
+.tree::before{                      /* 竖线：首行顶 → 末行中线 */
+  content:""; position:absolute; left:20px; top:0; bottom:12.5px;
+  width:1px; background:var(--line);
+}
+.row.child .tick{                    /* 横线：x20 → x35 */
+  position:absolute; left:20px; top:12px; width:15px; height:1px;
+  background:var(--line);
+}
+.dot{
+  position:absolute; left:44.5px; top:7.5px;
+  width:10px; height:10px; border-radius:50%;
+}
+.dot.ring{border:1.5px solid var(--ring)}
+.dot.fill{background:var(--disc)}
+.dot.fill.dim{background:var(--disc-dim)}
+.row.child .t{left:66px; color:var(--child)}
+.row.child.on .t{color:var(--accent); font-weight:700}
+
+/* new 角标：右对齐（原图为正体，不斜） */
+.row .new{
+  position:absolute; right:16px; top:0; line-height:25px;
+  color:var(--new);
+}
+
+/* ---------- 侧栏底部 ---------- */
+.foot{position:absolute; left:0; right:0; bottom:0}
+.hint{
+  position:absolute; left:16px; bottom:44px;
+  font-size:var(--fs); line-height:24px; color:var(--hint); font-weight:500;
+}
+.hint em{font-style:normal; color:var(--teal)}
+
+.pills{position:absolute; left:20px; bottom:7px; display:flex; gap:11px}
+.pill{
+  height:24px; border-radius:12px;
+  display:flex; align-items:center;
+  font-size:var(--fs); line-height:24px; white-space:nowrap;
+}
+.pill svg{flex:none}
+.pill.on{
+  background:var(--pill-on-bg); color:var(--pill-on-fg);
+  padding:0 18px 0 24px; gap:14px;
+  font-weight:700; font-style:italic;
+}
+.pill.on svg{fill:#14181c}
+.pill.off{
+  background:var(--pill-off-bg); color:var(--pill-off-fg);
+  padding:0 15px 0 19px; gap:18px;
+}
+.pill.off svg{fill:#7d828a}
+
+/* ================= 内容区（陪衬，非本次重点） ================= */
+.content{flex:1; min-width:0; position:relative; padding-top:57px}
+
+.tabs{
+  position:absolute; left:33px; top:57px; right:0;
+  display:flex; align-items:center; gap:12px; height:27px;
+}
+.tab{
+  height:27px; display:flex; align-items:center; gap:9px;
+  padding:0 10px 0 0; border-radius:3px;
+  font-size:var(--fs); line-height:27px; white-space:nowrap;
+}
+.tab .sw{width:15px;height:15px;border-radius:2px;flex:none;margin-left:0}
+.tab .x{color:#6a7076;margin-left:2px}
+.tab.g1{background:#1b2a21;color:#8fae97}
+.tab.g1 .sw{background:#4d7d57}
+.tab.g2{background:#22392c;color:#f0fbff;font-weight:700}
+.tab.g2 .sw{background:#5fa267}
+.tab.pl{background:#1a1f24;color:#9aa1a8}
+.tab.pl .sw{background:repeating-linear-gradient(45deg,#495057 0 2px,#1a1f24 2px 4px)}
+.tab.or{background:#2a1c14;color:#d18a68;font-weight:700}
+.tab.or .sw{background:repeating-linear-gradient(45deg,#495057 0 2px,#1a1f24 2px 4px)}
+.tab.or .dotr{width:11px;height:11px;border-radius:50%;background:#d2601f;flex:none}
+.more{font-size:var(--fs);color:#a9b0b7}
+
+.doc{position:absolute; left:70px; right:60px; top:96px; bottom:52px; overflow:hidden;
+  font-size:13.6px; line-height:21px; color:#b9c0c6}
+.doc p{margin-bottom:12px}
+.doc ul{margin:0 0 12px 22px}
+.doc li{margin-bottom:2px}
+.doc h4{font-size:13.6px;font-weight:700;color:#d7dde3;margin:14px 0 8px}
+.doc .dim{color:#8b9298}
+.panel{
+  border:1px solid #232a31; border-radius:6px; background:#161b20;
+  margin:14px 0; padding:8px 12px; font-size:13px; color:#a8afb5;
+}
+.panel .ph{color:#8b9298;margin-bottom:6px}
+.panel .pr{display:flex;gap:14px;padding:3px 0;color:#b9c0c6}
+.panel .pr span:first-child{width:150px;color:#cfd6dc}
+.panel .pr span:last-child{margin-left:auto;color:#8b9298}
+
+.statusbar{
+  position:absolute; left:0; right:0; bottom:0; height:42px;
+  border-top:1px solid #222930;
+  display:flex; align-items:center; gap:18px;
+  padding:0 14px; font-size:13.4px; color:#8b9298;
+}
+.statusbar .k{color:#c8ced5}
+.statusbar .sp{margin-left:auto}
+.statusbar .bar{display:inline-block;width:44px;height:7px;background:#2b323a;border-radius:1px;position:relative;top:-1px}
+.statusbar .bar i{position:absolute;left:0;top:0;bottom:0;background:#5b8cff;border-radius:1px}
+
+body.solo .content,
+body.solo .body::before{display:none}
+</style>
+</head>
+<body>
+
+<div class="tools">
+  <span>缩放</span>
+  <input id="zoom" type="range" min="50" max="150" value="100" step="5">
+  <b id="zv">100%</b>
+  <button id="solo">只看 sidebar</button>
+</div>
+
+<div class="stage">
+<div class="window" id="win">
+
+  <!-- ===== 标题栏 ===== -->
+  <div class="titlebar">
+    <div class="name">empyro</div>
+    <div class="dash"></div>
+    <div class="dots">
+      <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="f"></i>
+      <i></i><i></i><i class="f"></i><i class="f"></i><i></i><i class="live"></i>
+    </div>
+  </div>
+
+  <div class="body">
+
+    <!-- ===== Sidebar ===== -->
+    <aside class="sidebar">
+
+      <div class="row hdr"><span class="t">Projects</span></div>
+
+      <div class="row proj on"><span class="dia"></span><span class="t">empyro</span></div>
+
+      <div class="tree">
+        <div class="row child"><span class="tick"></span><span class="dot ring"></span><span class="t">Android / IOS</span></div>
+        <div class="row child on"><span class="tick"></span><span class="dot ring"></span><span class="t">Hunter Bug Hunt</span></div>
+        <div class="row child"><span class="tick"></span><span class="dot fill"></span><span class="t">Agent profile picker</span></div>
+        <div class="row child"><span class="tick"></span><span class="dot fill"></span><span class="t">Projects</span></div>
+        <div class="row child"><span class="tick"></span><span class="dot fill"></span><span class="t">OpenTUI Package Audit</span><span class="new">new</span></div>
+        <div class="row child"><span class="tick"></span><span class="dot fill dim"></span><span class="t">TUI Session Behavior</span><span class="new">new</span></div>
+      </div>
+
+      <div class="row proj"><span class="dia"></span><span class="t">Pouiro</span></div>
+      <div class="row proj"><span class="dia"></span><span class="t">SoulStack</span></div>
+
+      <div class="foot">
+        <div class="hint"><em>[Alt+P]</em> projects</div>
+        <div class="pills">
+          <div class="pill on">
+            <svg width="13" height="13" viewBox="0 0 16 16"><path d="M1.5 3.2c0-.6.5-1.1 1.1-1.1h3.1l1.3 1.6h6.4c.6 0 1.1.5 1.1 1.1v7.9c0 .6-.5 1.1-1.1 1.1H2.6c-.6 0-1.1-.5-1.1-1.1V3.2z"/></svg>
+            empyro
+          </div>
+          <div class="pill off">
+            <svg width="13" height="13" viewBox="0 0 16 16"><path d="M1.5 3.2c0-.6.5-1.1 1.1-1.1h3.1l1.3 1.6h6.4c.6 0 1.1.5 1.1 1.1v7.9c0 .6-.5 1.1-1.1 1.1H2.6c-.6 0-1.1-.5-1.1-1.1V3.2z"/></svg>
+            SoulStack
+          </div>
+        </div>
+      </div>
+
+    </aside>
+
+    <!-- ===== 内容区 ===== -->
+    <section class="content">
+
+      <div class="tabs">
+        <div class="tab g1"><span class="sw"></span>Android / IOS<span class="x">×</span></div>
+        <div class="tab g2"><span class="sw"></span>Hunter Bug Hunt<span class="x">×</span></div>
+        <div class="tab pl"><span class="sw"></span>Agent profile picker<span class="x">×</span></div>
+        <div class="tab pl"><span class="sw"></span>Projects<span class="x">×</span></div>
+        <div class="tab or"><span class="sw"></span>OpenTUI Package Audit<span class="dotr"></span><span class="x">×</span></div>
+        <div class="more">+1 ›</div>
+      </div>
+
+      <div class="doc">
+        <p>— <b>Wiring</b>: engine state a screen shows stale, never shows, or shows on the wrong tab; replies or errors
+        that get lost; the terminal, desktop and headless showing different things; state lost on reconnect; frames
+        arriving out of order.</p>
+        <p>— <b>Delay</b>: slow feedback after send, stop, a tab switch, a new tab, a setting change or boot, for example
+        work done before the app acknowledges the action, or a last update that gets held back.</p>
+        <p>— <b>Performance</b>: work per streamed word that grows as a session gets longer, wasted re-renders, background
+        polling, and memory that a closed tab never gives back.</p>
+
+        <h4>Rules for the hunters</h4>
+        <p>A delay or performance report must include a measured number: milliseconds, bytes, renders, or growth between
+        a small and a large session. Code that only runs in a launched app gets a written step-by-step trace instead of a run.</p>
+        <ul>
+          <li>They don't change any existing file.</li>
+          <li>They don't build anything or run test suites.</li>
+          <li>They run one small script at a time, under 60 seconds, and only while free memory is above 25%.</li>
+          <li>Bugs that are already filed are skipped.</li>
+        </ul>
+
+        <div class="panel">
+          <div class="ph">◈ dispatch · 1 ▾ <span style="float:right">1 queued · 47s</span></div>
+          <div class="pr"><span>Claude Opus 5.5</span><span>Queued</span></div>
+        </div>
+
+        <div class="panel">
+          <div class="ph">◈ background · 151 ▾ <span style="float:right">4m 17s · $0.96</span></div>
+          <div class="pr"><span>c14 1001 wiring</span><span>GPT-6 Luna · xhigh</span><span>104K · $0.005</span></div>
+          <div class="pr"><span>c14 1002 delay</span><span>GPT-6 Luna · xhigh</span><span>31K · $0.002</span></div>
+          <div class="pr"><span>c14 1003 perf</span><span>GPT-6 Luna · xhigh</span><span>36.9K · $0.002</span></div>
+          <div class="pr"><span>c14 1004 wiring</span><span>GPT-6 Luna · xhigh</span><span>69K · $0.004</span></div>
+          <div class="pr"><span>c14 1005 delay</span><span>GPT-6 Luna · xhigh</span><span>81.6K · $0.004</span></div>
+          <div class="pr dim">+146 more</div>
+        </div>
+      </div>
+
+      <div class="statusbar">
+        <span class="k">main*</span><span>+1 ~10</span>
+        <span>2.5b in · 8.7m out · 95% cached · $595</span>
+        <span>plan <span class="bar"><i style="width:52%"></i></span> 52% 4d</span>
+        <span>context <span class="bar"><i style="width:15%;background:#62c9b0"></i></span> 15%</span>
+        <span class="sp">🖥 98%</span><span>📅 SAT OCT 10</span><span>🕐 05:16 PM</span>
+      </div>
+
+    </section>
+
+  </div>
+</div>
+</div>
+
+<script>
+  const win = document.getElementById('win');
+  const zoom = document.getElementById('zoom');
+  const zv = document.getElementById('zv');
+  zoom.oninput = () => {
+    const v = zoom.value / 100;
+    win.style.setProperty('--z', v);
+    zv.textContent = zoom.value + '%';
+  };
+  const solo = document.getElementById('solo');
+  solo.onclick = () => {
+    document.body.classList.toggle('solo');
+    solo.classList.toggle('on');
+  };
+</script>
+</body>
+</html>

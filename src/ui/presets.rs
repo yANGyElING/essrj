@@ -145,6 +145,145 @@ pub struct ActiveWorking(pub u32);
 
 impl Global for ActiveWorking {}
 
+/// The semantic *fill* tier — the saturated surface a state colour paints a
+/// shape with, as opposed to the *ink* tier the same state tints text with.
+/// The theme already hands gpui the same values as tokens, but they are read
+/// together, by the one sidebar indicator that draws all four, and `working`
+/// has no gpui token at all: it is seeded from the ANSI palette here.
+#[derive(Debug, Clone, Copy)]
+pub struct ActiveFills {
+    pub working: u32,
+    pub warning: u32,
+    pub success: u32,
+    pub danger: u32,
+}
+
+impl Global for ActiveFills {}
+
+/// The badge palette — taken from the reference the row design was drawn
+/// against, not from the theme.
+///
+/// A status badge is the one shape whose colours the theme does not pick. The
+/// reference paints one at full strength and again at 55%, and those two read
+/// as a bright blue and a slate blue; the theme's ink tier instead darkens a
+/// state colour until it clears 4.5:1 *as text*, which turns that same blue
+/// grey-mauve on a light theme. The green is what a dot wears once its agent
+/// is done, and what a counted disc wears whatever the count stands for: a
+/// count says "unseen", not "working".
+pub const BADGE_WORKING: u32 = 0x7799CF;
+/// Where the working badge's breath lands at its dim end, as an alpha on
+/// [`BADGE_WORKING`] — the reference's own number. Kept as a constant because the
+/// tests check the breath against the render rather than against a range.
+pub const BADGE_WORKING_DIM_ALPHA: f32 = 0.55;
+/// The dim end of the breath as an opaque colour, for any surface that cannot
+/// take a see-through badge. On the reference's near-black row this is what 55%
+/// of [`BADGE_WORKING`] resolves to.
+pub const BADGE_WORKING_DIM: u32 = 0x4D6181;
+pub const BADGE_DONE: u32 = 0x639D7C;
+
+/// A status badge's geometry, measured off the reference render.
+///
+/// On the sidebar's 22px tile the rendered dot measures 11.0px across — 50% of
+/// the tile — with its centre 2.9px in from the tile's edge, so it overhangs the
+/// corner by 2.6px. That overhang is the whole point: a dot tucked *inside* the
+/// corner reads as a notch in the icon, and one centred exactly on the corner
+/// reads as a stray pebble. The counted disc is a fixed 15px on the same centre,
+/// which is why it hangs wider than the dot it replaces.
+///
+/// The demo's stylesheet asks for 11.5px (52%) and its dated comment says the
+/// same, so this is the one place the two disagree: the render is what the eye
+/// compared against, and 52% is the size that was reported as too large for the
+/// row. Every badge on every surface is derived from here, so a tab strip chip
+/// and a sidebar row wear the same shape rather than two numbers tuned by eye.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BadgeGeometry {
+    /// The status dot's diameter.
+    pub dot: f32,
+    /// The counted disc's diameter.
+    pub count: f32,
+    /// How far *outside* the tile's edge each one hangs, to be handed to
+    /// `right`/`bottom` as the negative inset it wants.
+    pub dot_overhang: f32,
+    pub count_overhang: f32,
+}
+
+pub fn badge_geometry(tile: f32) -> BadgeGeometry {
+    const DOT_RATIO: f32 = 0.50;
+    const CENTRE_INSET_RATIO: f32 = 0.13;
+    const DISC: f32 = 15.;
+    let dot = tile * DOT_RATIO;
+    let inset = tile * CENTRE_INSET_RATIO;
+    BadgeGeometry {
+        dot,
+        count: DISC,
+        dot_overhang: dot / 2. - inset,
+        count_overhang: DISC / 2. - inset,
+    }
+}
+
+/// The green a finished row and every counted disc wear.
+pub fn badge_done() -> gpui::Hsla {
+    gpui::rgb(BADGE_DONE).into()
+}
+
+/// The working badge's breath: the alpha it wears this frame, from the shared
+/// activity phase.
+///
+/// A full bright → dim → bright cycle per [`BADGE_BREATH_MS`], beginning bright,
+/// so a row that starts working lights up rather than fading in mid-breath. The
+/// ramp between the two ends is a raised cosine: the lamp eases into each end
+/// instead of snapping between them, which is the difference between a breath
+/// and the blink this badge replaced.
+///
+pub fn badge_breath_alpha(phase: f32) -> f32 {
+    const MAX: f32 = 1.0;
+    let cycles = crate::ui::tab_sidebar::BREATH_MS as f32
+        / crate::ui::tab_sidebar::BADGE_BREATH_MS as f32;
+    let own = (phase * cycles) % 1.;
+    let toward_dim = 0.5 - 0.5 * (own * std::f32::consts::TAU).cos();
+    MAX - toward_dim * (MAX - BADGE_WORKING_DIM_ALPHA)
+}
+
+/// The colour a status badge paints this frame.
+///
+/// `phase` is the shared activity phase — the one ramp every moving indicator
+/// reads — so two working rows breathe together instead of drifting apart.
+///
+/// Working is the only state that moves, and it walks the reference's two blues
+/// at the reference's own rate. The stylesheet calls its version a hard switch;
+/// this rides the same period as an eased ramp, because a one-second flip is a
+/// blink, and a lamp that blinks reads as "loading" — the word this badge exists
+/// to avoid. Every other state is a flat, fully opaque fill: a badge is a lamp,
+/// and a lamp that fades is a lamp that is off.
+pub fn badge_fill(
+    status: crate::core::cli_agent::AgentStatus,
+    phase: f32,
+    idle: gpui::Hsla,
+    fills: ActiveFills,
+) -> gpui::Hsla {
+    use crate::core::cli_agent::AgentStatus;
+    let solid = |rgb: u32| gpui::Hsla::from(gpui::rgb(rgb));
+    match status {
+        AgentStatus::Working => {
+            // The breath is an alpha on the bright blue, exactly as the
+            // reference draws it — never a swap to a second, darker blue, which
+            // would be a different colour on a light theme and would stop being
+            // "the same lamp, dimmed". This is the one badge allowed to be
+            // see-through: at 55% over the row it reads as the reference's dim
+            // blue, and what lies under it is a 1px tile edge the badge barely
+            // grazes, not a glyph.
+            solid(BADGE_WORKING).opacity(badge_breath_alpha(phase))
+        }
+        AgentStatus::Waiting => solid(fills.warning),
+        AgentStatus::Done => badge_done(),
+        AgentStatus::Error => solid(fills.danger),
+        // A session that is live but idle. Opaque like the rest: a translucent
+        // dot over a light row is a smudge, not a lamp — and the neutral is a
+        // token from a theme that is free to give it an alpha.
+        AgentStatus::Idle => idle.opacity(1.),
+    }
+}
+
 /// Inks for the sidebar's Emma session stages — the five in-progress stages
 /// seeded from the theme's ANSI palette the way the lanes are, stashed dropped
 /// to the resting text colour, completed left to the caller (it is the theme's
@@ -2532,5 +2671,183 @@ ansi:
         assert_eq!(mix(0x000000, 0xffffff, 0.0), 0x000000);
         assert_eq!(mix(0x000000, 0xffffff, 1.0), 0xffffff);
         assert_eq!(mix(0x000000, 0xffffff, 0.5), 0x808080);
+    }
+
+    /// The badge palette is the reference's, to the byte.
+    ///
+    /// Pinned because "it does not match the sample" is exactly the drift a
+    /// theme or colour-tier refactor introduces silently: the two blues and the
+    /// green are the ones an eye compared against the design, and nothing else
+    /// in the app depends on them. The tolerance is one step per channel — the
+    /// breath blends through `Hsla`, so a round trip can land a hair off.
+    #[test]
+    fn the_badge_palette_is_the_reference_palette() {
+        use crate::core::cli_agent::AgentStatus;
+        let idle: gpui::Hsla = gpui::rgb(0x808080).into();
+        let fills = ActiveFills {
+            working: 0x111111,
+            warning: 0x222222,
+            success: 0x333333,
+            danger: 0x444444,
+        };
+        let rgb_of = |fill: gpui::Hsla| (u32::from(gpui::Rgba::from(fill)) >> 8) & 0xff_ffff;
+        let alpha_of = |fill: gpui::Hsla| fill.a;
+        /// What the eye sees: the badge composited over the row it sits on.
+        /// The reference's row is `#1b1e23`, and its dim badge is the bright
+        /// blue at 55% over that row — which is where
+        /// [`BADGE_WORKING_DIM`] comes from, so the two must agree.
+        const ROW: u32 = 0x1b1e23;
+        let over_row = |fill: gpui::Hsla| {
+            let a = fill.a;
+            let f = rgb_of(fill);
+            let mix = |shift: u32| {
+                let f = ((f >> shift) & 0xff) as f32;
+                let r = ((ROW >> shift) & 0xff) as f32;
+                (f * a + r * (1. - a)).round() as u32
+            };
+            (mix(16) << 16) | (mix(8) << 8) | mix(0)
+        };
+        let near = |got: u32, want: u32, what: &str| {
+            let channels = [
+                ((got >> 16) & 0xff, (want >> 16) & 0xff, "r"),
+                ((got >> 8) & 0xff, (want >> 8) & 0xff, "g"),
+                (got & 0xff, want & 0xff, "b"),
+            ];
+            for (g, w, ch) in channels {
+                assert!(
+                    (g as i32 - w as i32).abs() <= 1,
+                    "{what} {ch}: got {g:#04x}, want {w:#04x}"
+                );
+            }
+        };
+        // The flat fallback is the breath's dim end over a near-black row, so it
+        // is allowed to be a step or two off the true composite.
+        let near_over_row = |got: u32, want: u32, what: &str| {
+            let channels = [
+                ((got >> 16) & 0xff, (want >> 16) & 0xff, "r"),
+                ((got >> 8) & 0xff, (want >> 8) & 0xff, "g"),
+                (got & 0xff, want & 0xff, "b"),
+            ];
+            for (g, w, ch) in channels {
+                assert!(
+                    (g as i32 - w as i32).abs() <= 4,
+                    "{what} {ch}: got {g:#04x}, want {w:#04x}"
+                );
+            }
+        };
+        let working = |phase: f32| {
+            let fill = badge_fill(AgentStatus::Working, phase, idle, fills);
+            (rgb_of(fill), alpha_of(fill), over_row(fill))
+        };
+        // Every badge is opaque, except the working one's deliberate breath. A
+        // dot that keeps its alpha at 1 is the difference between a lamp and a
+        // smudge over the brand mark it sits on; the breath is the one case the
+        // reference itself draws as an alpha, and it never falls below the
+        // reference's 55%.
+        for phase in [0., 0.13, 0.25, 0.5, 0.75, 0.99] {
+            for status in [
+                AgentStatus::Waiting,
+                AgentStatus::Idle,
+                AgentStatus::Done,
+                AgentStatus::Error,
+            ] {
+                let fill = badge_fill(status, phase, idle, fills);
+                assert_eq!(fill.a, 1.0, "{status:?} at phase {phase} is see-through");
+            }
+            let breath = badge_fill(AgentStatus::Working, phase, idle, fills).a;
+            assert!(
+                (BADGE_WORKING_DIM_ALPHA - 1e-3..=1.0 + 1e-3).contains(&breath),
+                "working at phase {phase} breathes outside the reference's range: {breath}"
+            );
+        }
+        // The badge takes two cycles per shared ramp, so the bright end lands at
+        // the ramp's start and its midpoint, and the dim end at the two quarters
+        // between them.
+        //
+        // The bright end is the reference blue itself, fully opaque; the dim end
+        // is that same blue at 55%, which over the reference's row is the flat
+        // `BADGE_WORKING_DIM` other surfaces use.
+        let (bright, bright_a, _) = working(0.0);
+        near(bright, BADGE_WORKING, "working (bright)");
+        assert_eq!(bright_a, 1.0);
+        let (second, _, _) = working(0.5);
+        near(second, BADGE_WORKING, "working (bright, second cycle)");
+        let (dim_rgb, dim_a, dim_over_row) = working(0.25);
+        assert_eq!(dim_rgb, BADGE_WORKING, "the breath dims, it does not re-colour");
+        assert!((dim_a - BADGE_WORKING_DIM_ALPHA).abs() < 1e-3, "dim alpha {dim_a}");
+        near_over_row(dim_over_row, BADGE_WORKING_DIM, "working (dim over the row)");
+        let (_, mid_a, mid_over_row) = working(0.125);
+        assert_ne!(mid_over_row, bright);
+        assert_ne!(mid_over_row, BADGE_WORKING_DIM);
+        assert!((BADGE_WORKING_DIM_ALPHA..1.0).contains(&mid_a));
+
+        // The breath is the reference's rate: one full bright/dim cycle a
+        // second, which is two per shared ramp — and it starts bright, so a row
+        // that begins working lights up instead of fading in from mid-breath.
+        assert_eq!(crate::ui::tab_sidebar::BADGE_BREATH_MS, 1000);
+        assert_eq!(badge_breath_alpha(0.), 1.0);
+        assert_eq!(badge_breath_alpha(0.5), badge_breath_alpha(0.));
+        assert!(
+            (badge_breath_alpha(0.25) - BADGE_WORKING_DIM_ALPHA).abs() < 1e-4,
+            "dim end {}",
+            badge_breath_alpha(0.25)
+        );
+        // Eased, not flipped: the quarter between the two ends sits strictly
+        // inside them.
+        assert!((BADGE_WORKING_DIM_ALPHA..1.0).contains(&badge_breath_alpha(0.125)));
+        near(
+            rgb_of(badge_fill(AgentStatus::Done, 0., idle, fills)),
+            BADGE_DONE,
+            "done",
+        );
+        near(rgb_of(badge_done()), BADGE_DONE, "counted disc");
+        // The remaining states are the theme's fill tier, flat.
+        near(
+            rgb_of(badge_fill(AgentStatus::Error, 0.5, idle, fills)),
+            fills.danger,
+            "error",
+        );
+        near(
+            rgb_of(badge_fill(AgentStatus::Waiting, 0.5, idle, fills)),
+            fills.warning,
+            "waiting",
+        );
+        near(
+            rgb_of(badge_fill(AgentStatus::Idle, 0.5, idle, fills)),
+            0x808080,
+            "idle",
+        );
+    }
+
+    /// The badge's place on the tile, against the numbers measured off the
+    /// reference render — a 22px sidebar tile, an 11.0px dot whose centre sits
+    /// 2.9px in from the tile's edge, so the dot hangs 2.6px past the corner; a
+    /// 15px counted disc on the same centre, hanging 4.6px.
+    ///
+    /// Pinned because every complaint about the badge has been about this: too
+    /// small to cover the corner, then too big, then a ratio that still did not
+    /// look right. The overhang is the whole design — a dot tucked inside the
+    /// corner is a notch, and one centred exactly on the corner is a stray
+    /// pebble.
+    #[test]
+    fn badge_geometry_is_the_reference_geometry() {
+        let g = badge_geometry(22.);
+        assert!((g.dot - 11.0).abs() < 0.05, "dot {}", g.dot);
+        assert!(
+            (g.dot_overhang - 2.64).abs() < 0.05,
+            "dot overhang {}",
+            g.dot_overhang
+        );
+        assert_eq!(g.count, 15.);
+        assert!(
+            (g.count_overhang - 4.64).abs() < 0.05,
+            "count overhang {}",
+            g.count_overhang
+        );
+        // The strip's 18px chip is the same shape at the same angle, not a
+        // second set of numbers someone tuned by eye.
+        let chip = badge_geometry(18.);
+        assert!((chip.dot / 18. - g.dot / 22.).abs() < 1e-6);
+        assert!((chip.dot_overhang - (chip.dot / 2. - 18. * 0.13)).abs() < 1e-4);
     }
 }

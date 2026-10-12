@@ -918,11 +918,13 @@ pub struct Tty7App {
     /// home page is otherwise perfectly still: it cost more than a live
     /// terminal did, on a window with nothing open in it.
     pub(crate) home_cursor_on: bool,
-    /// The blink phase of a working agent's status dot. Driven by the same
-    /// half-second tick as the home cursor, and only while some tab has an
-    /// agent at work — two repaints a second, not an animation's sixty.
-    pub(crate) working_dot_on: bool,
-    pub(crate) sidebar_activity_on: Cell<bool>,
+    /// The sidebar's shared activity phase: a 0..1 ramp the coarse timer
+    /// advances, read by the indicators that have to swell and fade rather
+    /// than flip — the ask veil over a waiting row. One ramp for the slot
+    /// instead of a timer each, and the audience is one state: a working row's
+    /// badge is a still disc, so it neither wants a phase nor the repaints that
+    /// ramp costs.
+    pub(crate) sidebar_activity_phase: Cell<f32>,
     pub(crate) sidebar_activity_timer_armed: Cell<bool>,
     pub(crate) shells: ShellInventory,
     pub(crate) shells_host: HostId,
@@ -1588,8 +1590,7 @@ impl Tty7App {
             record_gen: 0,
             home_focus: cx.focus_handle(),
             home_cursor_on: true,
-            working_dot_on: true,
-            sidebar_activity_on: Cell::new(true),
+            sidebar_activity_phase: Cell::new(0.),
             sidebar_activity_timer_armed: Cell::new(false),
             shells: ShellInventory::default(),
             shells_host: HostId::LOCAL,
@@ -1703,7 +1704,9 @@ impl Tty7App {
         // The home page's cursor, on the terminal's own schedule. It ticks
         // whether or not the page is up — a timer that wakes twice a second to
         // compare a `Vec`'s length against zero costs nothing — but only asks
-        // for a frame when the page is the thing on screen.
+        // for a frame when the page is the thing on screen. A working tab's
+        // badge needs none of this: it spins on the frame clock now, so nothing
+        // outside this loop has to wake to make it move.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1713,16 +1716,6 @@ impl Tty7App {
                     .update(cx, |this, cx| {
                         if this.tabs.is_empty() {
                             this.home_cursor_on = !this.home_cursor_on;
-                            cx.notify();
-                        }
-                        let working = this.tabs.iter().any(|tab| {
-                            tab.agent_status(cx)
-                                == Some(crate::core::cli_agent::AgentStatus::Working)
-                        });
-                        // Keep blinking while an agent works; once none does,
-                        // settle on "on" with one last frame and go quiet.
-                        if working || !this.working_dot_on {
-                            this.working_dot_on = !this.working_dot_on || !working;
                             cx.notify();
                         }
                     })
@@ -5507,14 +5500,17 @@ impl Tty7App {
         }
     }
 
+    /// A confirmed repo close covers every member, including warn-SSH tabs.
+    /// Scratch has no group confirmation and keeps the bulk-close protection.
     pub(crate) fn close_sidebar_group_tabs(
         &mut self,
         group_tabs: Vec<usize>,
+        confirmed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         for index in group_tabs.into_iter().rev() {
-            if index >= self.tabs.len() || self.tab_has_warn_ssh(index, cx) {
+            if index >= self.tabs.len() || (!confirmed && self.tab_has_warn_ssh(index, cx)) {
                 continue;
             }
             self.close_tab_inner(index, true, window, cx);

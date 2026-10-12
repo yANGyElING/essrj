@@ -29,16 +29,46 @@ const GRAB_HANDLE_W: f32 = 48.;
 /// reads the same spacing the layout draws.
 pub(crate) const ROW_GAP: f32 = 0.;
 
-const ACTIVITY_PHASE_MS: u64 = 500;
+/// The shared activity phase's tick, and the length of one breath it ramps
+/// through. Deliberately coarse: the phase drives the veil over a waiting row
+/// and the breath of a working badge — and every tick is a full repaint of the
+/// window, so this is forty steps through a two-second ramp rather than a
+/// frame-clock animation's hundred and twenty. That reads as a lamp rising and
+/// falling; the two-repaints-a-second flip it replaces read as a loading blink.
+const ACTIVITY_PHASE_MS: u64 = 50;
 
+/// One breath, up and back down, for every phase-driven indicator except the
+/// working badge — see [`BADGE_BREATH_MS`].
+pub(crate) const BREATH_MS: u64 = 2000;
+
+/// The working badge's own breath, and the reference's: one bright/dim cycle a
+/// second, the rate the stylesheet animates at. It rides the same shared ramp as
+/// everything else and simply takes two cycles per ramp, so the coarse
+/// [`ACTIVITY_PHASE_MS`] tick still lands twenty samples on every breath —
+/// enough that an eased ramp reads as a lamp rising and falling, and half the
+/// repaints a dedicated one-second clock would cost.
+pub(crate) const BADGE_BREATH_MS: u64 = 1000;
+
+/// Whether anything on screen is still moving on the phase, so the window can
+/// start the one timer that drives it. Two things move on it now: a waiting
+/// row's veil, which swells and fades, and a working row's badge, which
+/// breathes between the reference's two blues.
+///
+/// A working badge is drawn on the tab strip as well as in the sidebar, so it
+/// keeps the phase running with the sidebar shut; the veil has no such second
+/// home and only asks for frames while the sidebar that wears it is up. Both
+/// come free while an agent is mid-turn — its pane is repainting anyway — and
+/// the timer stops the moment the last one leaves.
 fn sidebar_activity_needed(
     sidebar_open: bool,
     mut statuses: impl Iterator<Item = Option<crate::core::cli_agent::AgentStatus>>,
 ) -> bool {
     use crate::core::cli_agent::AgentStatus;
-    sidebar_open
-        && statuses
-            .any(|status| matches!(status, Some(AgentStatus::Working | AgentStatus::Waiting)))
+    statuses.any(|status| match status {
+        Some(AgentStatus::Working) => true,
+        Some(AgentStatus::Waiting) => sidebar_open,
+        _ => false,
+    })
 }
 
 /// One group's fold still moving on screen: which group, which way, and
@@ -115,9 +145,8 @@ impl Tty7App {
         .detach();
     }
 
-    /// The coarse phase's audience: any sidebar row that is working or
-    /// waiting, or any live run breathing in the Agents panel — one timer,
-    /// one phase, for every breathing dot in the window.
+    /// The coarse phase's audience: a working row's badge (on the strip as well
+    /// as in the sidebar) and a visible waiting row's veil.
     fn activity_phase_needed(&self, cx: &gpui::App) -> bool {
         sidebar_activity_needed(
             self.sidebar_open(cx),
@@ -139,12 +168,16 @@ impl Tty7App {
                     .update(cx, |this, cx| {
                         let needed = this.activity_phase_needed(cx);
                         if !needed {
-                            this.sidebar_activity_on.set(true);
+                            // Reset rather than left where it stopped: the
+                            // next run of indicators starts from the same
+                            // point in the breath instead of resuming mid-swell.
+                            this.sidebar_activity_phase.set(0.);
                             this.sidebar_activity_timer_armed.set(false);
                             return false;
                         }
-                        this.sidebar_activity_on
-                            .set(!this.sidebar_activity_on.get());
+                        let phase = this.sidebar_activity_phase.get()
+                            + ACTIVITY_PHASE_MS as f32 / BREATH_MS as f32;
+                        this.sidebar_activity_phase.set(phase % 1.);
                         cx.notify();
                         true
                     })
@@ -402,7 +435,7 @@ impl Tty7App {
             .filter(|(_, k)| k.as_deref() == Some(key))
             .map(|(i, _)| i)
             .collect();
-        self.close_sidebar_group_tabs(group_tabs, window, cx);
+        self.close_sidebar_group_tabs(group_tabs, true, window, cx);
     }
 
     pub(crate) fn tab_sidebar(
@@ -731,15 +764,23 @@ mod tests {
     }
 
     #[test]
-    fn activity_phase_only_runs_for_visible_live_agent_rows() {
+    fn activity_phase_runs_for_a_working_badge_or_a_visible_waiting_row() {
         use crate::core::cli_agent::AgentStatus;
         let needed = |open, statuses: &[AgentStatus]| {
             sidebar_activity_needed(open, statuses.iter().copied().map(Some))
         };
-        assert!(!needed(false, &[AgentStatus::Working]));
-        assert!(!needed(true, &[AgentStatus::Idle, AgentStatus::Done]));
+        // A working badge breathes, and the strip draws it with the sidebar
+        // shut — so this one state keeps the phase alive either way.
+        assert!(needed(false, &[AgentStatus::Working]));
         assert!(needed(true, &[AgentStatus::Working]));
+        // The veil is the sidebar's own; with the sidebar down there is nothing
+        // left to draw it on.
         assert!(needed(true, &[AgentStatus::Waiting]));
+        assert!(!needed(false, &[AgentStatus::Waiting]));
+        // Nothing else moves: an idle, finished or failed row is a still disc.
+        assert!(!needed(true, &[AgentStatus::Idle, AgentStatus::Done]));
+        assert!(!needed(true, &[AgentStatus::Error]));
+        assert!(!needed(false, &[]));
     }
 
     #[test]
@@ -1132,6 +1173,182 @@ mod fold_gpui_tests {
             assert_eq!(app.tabs.len(), 1);
             assert_eq!(app.tabs[0].tree_id.get(), remaining);
         });
+    }
+
+    fn report_close_state(
+        app: &gpui::Entity<Tty7App>,
+        index: usize,
+        message: crate::daemon::protocol::DaemonMsg,
+        stream: &mut crate::daemon::transport::Stream,
+        vcx: &mut gpui::VisualTestContext,
+        ready: impl Fn(&crate::terminal::view::TerminalView) -> bool,
+    ) {
+        use std::io::Write as _;
+
+        message.encode(stream).unwrap();
+        stream.flush().unwrap();
+        for _ in 0..200 {
+            if app.read_with(vcx, |app, cx| {
+                let leaf = app.tabs[index].pane.first_leaf().unwrap();
+                ready(leaf.terminal().unwrap().read(cx))
+            }) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the close state never reached the pane");
+    }
+
+    #[gpui::test]
+    fn confirming_a_repo_closes_pi_tabs_without_child_confirmation(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::CLIAgent;
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::daemon::protocol::DaemonMsg;
+
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 3);
+        let root = std::env::temp_dir().join("tty7-sidebar-close-pi");
+        let other = std::env::temp_dir().join("tty7-sidebar-close-pi-other");
+        let survivor = app.update_in(&mut vcx, |app, _window, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+            plant_repo(app, 0, &root, cx);
+            plant_repo(app, 1, &other, cx);
+            plant_repo(app, 2, &root, cx);
+            app.tabs[1].tree_id.get()
+        });
+        for index in [0, 2] {
+            report_close_state(
+                &app,
+                index,
+                DaemonMsg::Agent(Some(CLIAgent::Pi)),
+                &mut streams[index],
+                &mut vcx,
+                |view| view.agent() == Some(CLIAgent::Pi),
+            );
+        }
+        app.update_in(&mut vcx, |app, window, cx| {
+            // These same tabs still require confirmation when closed alone.
+            app.close_tab(0, window, cx);
+            assert!(app.sidebar_close_confirm.is_some());
+            assert_eq!(app.tabs.len(), 3);
+            app.ask_before_closing_group(root.clone(), &[0, 2], cx);
+            assert!(app.sidebar_close_confirm.is_none());
+            app.confirm_sidebar_group_close(&root, window, cx);
+            assert!(app.sidebar_group_close_confirm.is_none());
+            assert!(app.sidebar_close_confirm.is_none());
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].tree_id.get(), survivor);
+        });
+        vcx.run_until_parked();
+        assert!(!vcx.has_pending_prompt());
+    }
+
+    #[gpui::test]
+    fn clicking_repo_confirmation_does_not_open_a_child_confirmation(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::CLIAgent;
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::daemon::protocol::DaemonMsg;
+        use gpui::{Modifiers, point, px};
+
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 3);
+        let root = std::env::temp_dir().join("tty7-sidebar-click-close-pi");
+        let other = std::env::temp_dir().join("tty7-sidebar-click-close-other");
+        let survivor = app.update_in(&mut vcx, |app, _window, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+            plant_repo(app, 0, &root, cx);
+            plant_repo(app, 1, &root, cx);
+            plant_repo(app, 2, &other, cx);
+            cx.notify();
+            app.tabs[2].tree_id.get()
+        });
+        for (index, stream) in streams.iter_mut().enumerate() {
+            report_close_state(
+                &app,
+                index,
+                DaemonMsg::Agent(Some(CLIAgent::Pi)),
+                stream,
+                &mut vcx,
+                |view| view.agent() == Some(CLIAgent::Pi),
+            );
+        }
+        vcx.run_until_parked();
+        let band = vcx.debug_bounds("sidebar-group-0").expect("group is rendered");
+        vcx.simulate_click(
+            point(band.right() - px(12.), band.center().y),
+            Modifiers::none(),
+        );
+        app.read_with(&vcx, |app, _| {
+            assert!(app.sidebar_group_close_confirm.is_some());
+            assert!(app.sidebar_close_confirm.is_none());
+            assert_eq!(app.tabs.len(), 3);
+        });
+        vcx.run_until_parked();
+        let confirm = vcx
+            .debug_bounds("sidebar-group-confirm-0")
+            .expect("group confirm pair is rendered");
+        vcx.simulate_click(
+            point(confirm.origin.x + px(12.), confirm.center().y),
+            Modifiers::none(),
+        );
+        vcx.run_until_parked();
+        app.read_with(&vcx, |app, _| {
+            assert!(app.sidebar_group_close_confirm.is_none());
+            assert!(app.sidebar_close_confirm.is_none());
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].tree_id.get(), survivor);
+        });
+        assert!(!vcx.has_pending_prompt());
+    }
+
+    #[gpui::test]
+    fn confirming_a_repo_closes_warn_ssh_tabs_without_child_confirmation(cx: &mut TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::daemon::protocol::{DaemonMsg, SshPhase};
+
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
+        let root = std::env::temp_dir().join("tty7-sidebar-close-ssh");
+        app.update_in(&mut vcx, |app, _window, cx| {
+            let cfg = cx.global_mut::<Config>();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.ssh_warn_on_close = true;
+            for index in 0..2 {
+                plant_repo(app, index, &root, cx);
+            }
+        });
+        for (index, stream) in streams.iter_mut().enumerate() {
+            report_close_state(
+                &app,
+                index,
+                DaemonMsg::SshStatus {
+                    phase: SshPhase::Connected,
+                },
+                stream,
+                &mut vcx,
+                |view| matches!(view.ssh_phase(), Some(SshPhase::Connected)),
+            );
+        }
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.close_tab(0, window, cx);
+            assert!(app.sidebar_close_confirm.is_some());
+            assert_eq!(app.tabs.len(), 2);
+            app.cancel_sidebar_tab_close(app.tabs[0].tree_id.get(), cx);
+            // Without group approval, Scratch's bulk close still protects SSH.
+            app.close_sidebar_group_tabs(vec![0, 1], false, window, cx);
+            assert_eq!(app.tabs.len(), 2);
+            assert!(app.sidebar_close_confirm.is_none());
+            app.ask_before_closing_group(root.clone(), &[0, 1], cx);
+            app.cancel_sidebar_group_close(&root, cx);
+            assert_eq!(app.tabs.len(), 2);
+            app.ask_before_closing_group(root.clone(), &[0, 1], cx);
+            app.confirm_sidebar_group_close(&root, window, cx);
+            assert!(app.sidebar_group_close_confirm.is_none());
+            assert!(app.sidebar_close_confirm.is_none());
+            assert!(
+                app.tabs.is_empty(),
+                "group confirmation must cover warn-SSH tabs too"
+            );
+        });
+        vcx.run_until_parked();
+        assert!(!vcx.has_pending_prompt());
     }
 
     #[gpui::test]
