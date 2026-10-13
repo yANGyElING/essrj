@@ -12,7 +12,6 @@
     "extensions": [
       "./runtime/extension.ts",
       "./runtime/essrj/index.ts",
-      "./runtime/caveman.ts",
       "./runtime/fast-context/index.ts"
     ],
     "skills": [

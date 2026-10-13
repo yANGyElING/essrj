@@ -92,6 +92,69 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsNavInput => "Keyboard & Mouse",
         L10nKey::SettingsNavSsh => "SSH",
         L10nKey::SettingsNavAgents => "Integrations",
+        L10nKey::SettingsNavProviders => "Providers",
+        L10nKey::ProvidersAgents => "Agents",
+        L10nKey::ProvidersAdd => "＋ Add provider",
+        L10nKey::ProvidersAdded => "Added",
+        L10nKey::ProvidersAddModel => "＋ Add “{model}”",
+        L10nKey::ProvidersApiAnthropicHint => {
+            "Anthropic Messages API, for tools supporting the Anthropic protocol."
+        }
+        L10nKey::ProvidersApiChatHint => {
+            "Chat Completions, compatible with tools that accept an OpenAI base URL."
+        }
+        L10nKey::ProvidersApiResponsesHint => {
+            "OpenAI Responses API, for tools supporting the Responses protocol."
+        }
+        L10nKey::ProvidersBadge => "New",
+        L10nKey::ProvidersCancel => "Cancel",
+        L10nKey::ProvidersCapacityHint => {
+            "Capacities are measured in tokens. Demonstration options only."
+        }
+        L10nKey::ProvidersChooseIcon => "Choose icon",
+        L10nKey::ProvidersCompression => "Compression",
+        L10nKey::ProvidersCopied => "Copied.",
+        L10nKey::ProvidersCount => "{count} providers",
+        L10nKey::ProvidersDefaultIcon => "Default",
+        L10nKey::ProvidersDemoNote => "Native settings preview\nAll data is demonstration data",
+        L10nKey::ProvidersDirty => "Unsaved changes.",
+        L10nKey::ProvidersDuplicateModel => "This model is already in the list.",
+        L10nKey::ProvidersEmptyCandidates => {
+            "No candidates. Type a model name and press Enter to add it."
+        }
+        L10nKey::ProvidersInvalidName => "Enter a provider name.",
+        L10nKey::ProvidersInvalidUrl => "Enter a valid http:// or https:// URL.",
+        L10nKey::ProvidersKey => "API key",
+        L10nKey::ProvidersKeyHint => {
+            "Example key, not used for requests. Always masked in the list."
+        }
+        L10nKey::ProvidersListNote => {
+            "Select a provider to configure it. Switches only control its enabled state."
+        }
+        L10nKey::ProvidersMissingKey => "No key configured",
+        L10nKey::ProvidersMissingUrl => "No URL configured",
+        L10nKey::ProvidersModelCount => "{count} models",
+        L10nKey::ProvidersModelHint => {
+            "Search and select a model; press Enter to add a name with no matches. Refresh updates demo candidates only, retaining selected models."
+        }
+        L10nKey::ProvidersModels => "Model ID",
+        L10nKey::ProvidersModelSearch => "Search or type a model name…",
+        L10nKey::ProvidersName => "Name",
+        L10nKey::ProvidersNew => "New provider",
+        L10nKey::ProvidersNewHint => "Enter connection details, then save the configuration.",
+        L10nKey::ProvidersNoMatches => "No matching providers. Try a different search.",
+        L10nKey::ProvidersNoModels => "No models yet. Add one below.",
+        L10nKey::ProvidersOutput => "Max output",
+        L10nKey::ProvidersRefresh => "↻ Refresh",
+        L10nKey::ProvidersRefreshed => {
+            "Demo candidates refreshed without an API request. Selected models are unchanged."
+        }
+        L10nKey::ProvidersSave => "Save config",
+        L10nKey::ProvidersSaved => {
+            "Saved in memory. Reopening settings restores the initial demo data."
+        }
+        L10nKey::ProvidersSearch => "Search name or domain…",
+        L10nKey::ProvidersUrlHint => "Enter the API service base URL.",
         L10nKey::SettingsNavWindowTabs => "Window & Tabs",
         L10nKey::SettingsNavKeybindings => "Keyboard shortcuts",
         L10nKey::SettingsNavAbout => "About",

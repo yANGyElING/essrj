@@ -1,4 +1,9 @@
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -65,9 +70,143 @@ pub(super) struct LinkMatch {
     pub target: LinkTarget,
 }
 
+type SearchContent = (u64, u64, u64, u64, u64);
+
+fn snapshot_search_content(snapshot: &super::published::PublishedSnapshot) -> SearchContent {
+    let mut rows = std::collections::hash_map::DefaultHasher::new();
+    for line in 0..snapshot.screen_lines as i32 {
+        if let Some(row) = snapshot.line(line) {
+            (row.identity, row.revision).hash(&mut rows);
+        }
+    }
+    (
+        snapshot.screen_identity,
+        snapshot.topology_revision,
+        snapshot.scrolled,
+        snapshot.history_revision,
+        rows.finish(),
+    )
+}
+
+pub(super) type SearchRevision = ((u64, u64), (u64, u64), Option<u64>);
+
+pub(super) fn scan_match_valid(
+    snapshot: &super::published::PublishedSnapshot,
+    screen: u64,
+    topology: u64,
+    start: Point,
+    end: Point,
+    revision: SearchRevision,
+) -> bool {
+    snapshot.screen_identity == screen
+        && snapshot.topology_revision == topology
+        && revision
+            .2
+            .is_none_or(|stamp| snapshot.span_stamp(start.line.0, end.line.0) == Some(stamp))
+        && snapshot
+            .line(start.line.0)
+            .is_some_and(|row| (row.identity, row.revision) == revision.0)
+        && snapshot
+            .line(end.line.0)
+            .is_some_and(|row| (row.identity, row.revision) == revision.1)
+}
+
+fn validated_step(
+    snapshot: &super::published::PublishedSnapshot,
+    matches: &[Match],
+    revisions: &[SearchRevision],
+    scanned: (u64, u64, u64),
+    current: Option<usize>,
+    direction: Direction,
+) -> (Option<(usize, Match)>, bool) {
+    let len = matches.len();
+    if len == 0 {
+        return (None, false);
+    }
+    let drift = snapshot.scrolled.saturating_sub(scanned.2);
+    let rebase = |point: Point| {
+        let line = i64::from(point.line.0).checked_sub(i64::try_from(drift).ok()?)?;
+        Some(Point::new(Line(i32::try_from(line).ok()?), point.column))
+    };
+    let cur = current.unwrap_or(0).min(len - 1);
+    let mut invalid = false;
+    for step in 1..=len {
+        let next = match direction {
+            Direction::Right => (cur + step) % len,
+            Direction::Left => (cur + len - step) % len,
+        };
+        let m = &matches[next];
+        if let (Some((start, end)), Some(&revision)) = (
+            rebase(*m.start()).zip(rebase(*m.end())),
+            revisions.get(next),
+        ) {
+            if scan_match_valid(snapshot, scanned.0, scanned.1, start, end, revision) {
+                return (Some((next, start..=end)), invalid);
+            }
+        }
+        invalid = true;
+    }
+    (None, invalid)
+}
+
+pub(super) struct SearchTask {
+    _task: gpui::Task<()>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for SearchTask {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+struct SearchDataset {
+    matches: Arc<Vec<Match>>,
+    revisions: Arc<Vec<SearchRevision>>,
+    scanned: (u64, u64, u64),
+    source: Arc<super::published::PublishedSnapshot>,
+}
+
+struct SearchLocation {
+    screen: u64,
+    topology: u64,
+    scrolled: u64,
+    point: Point,
+}
+
+impl SearchLocation {
+    fn point_at(&self, screen: u64, topology: u64, scrolled: u64) -> Option<Point> {
+        if self.screen != screen || self.topology != topology {
+            return None;
+        }
+        let line = i128::from(self.point.line.0) + i128::from(self.scrolled) - i128::from(scrolled);
+        Some(Point::new(
+            Line(i32::try_from(line).ok()?),
+            self.point.column,
+        ))
+    }
+}
+
+pub(super) struct SearchNavigation {
+    active: AtomicBool,
+    data: arc_swap::ArcSwapOption<SearchDataset>,
+    position: arc_swap::ArcSwapOption<SearchLocation>,
+}
+
+impl SearchNavigation {
+    fn new() -> Self {
+        Self {
+            active: AtomicBool::new(true),
+            data: arc_swap::ArcSwapOption::empty(),
+            position: arc_swap::ArcSwapOption::empty(),
+        }
+    }
+}
+
 pub struct SearchState {
     pub input: Entity<InputState>,
-    pub matches: Vec<Match>,
+    pub matches: Arc<Vec<Match>>,
+    pub(super) first_match: usize,
     pub current_index: Option<usize>,
     /// Scrollback depth the `matches` lines are counted against. Match points
     /// are grid-relative, so this is what turns one back into the absolute row
@@ -76,21 +215,62 @@ pub struct SearchState {
     /// lines and this together (see
     /// [`TerminalView::rebase_matches_after_scroll`]) so the anchors hold.
     scanned_history: usize,
+    pub(super) scanned_scrolled: u64,
+    pub(super) scanned_screen: u64,
+    pub(super) scanned_topology: u64,
+    pub(super) row_revisions: Arc<Vec<SearchRevision>>,
+    navigation: Arc<SearchNavigation>,
+    last_content: Option<SearchContent>,
     _subs: Vec<Subscription>,
+}
+
+impl Drop for SearchState {
+    fn drop(&mut self) {
+        self.navigation.active.store(false, Ordering::Release);
+    }
 }
 
 impl SearchState {
     pub fn current(&self) -> Option<&Match> {
-        self.current_index.and_then(|i| self.matches.get(i))
+        self.current_index
+            .filter(|&i| i >= self.first_match)
+            .and_then(|i| self.matches.get(i))
+    }
+
+    pub(super) fn current_in(
+        &self,
+        snapshot: &super::published::PublishedSnapshot,
+    ) -> Option<Match> {
+        let index = self.current_index.filter(|&i| i >= self.first_match)?;
+        let m = self.matches.get(index)?;
+        let drift = i32::try_from(snapshot.scrolled.checked_sub(self.scanned_scrolled)?).ok()?;
+        let start = Point::new(Line(m.start().line.0.checked_sub(drift)?), m.start().column);
+        let end = Point::new(Line(m.end().line.0.checked_sub(drift)?), m.end().column);
+        scan_match_valid(
+            snapshot,
+            self.scanned_screen,
+            self.scanned_topology,
+            start,
+            end,
+            *self.row_revisions.get(index)?,
+        )
+        .then_some(start..=end)
     }
 }
 
 /// One read of the grid: every match in it, whether the pattern compiled, and
 /// how deep the scrollback was at the time.
-struct Scan {
+pub(super) struct Scan {
     matches: Vec<Match>,
     regex_error: bool,
     history: usize,
+    scrolled: u64,
+    screen: u64,
+    topology: u64,
+    revisions: Vec<SearchRevision>,
+    navigate: bool,
+    viewport_epoch: u64,
+    content: Option<SearchContent>,
 }
 
 impl Scan {
@@ -99,6 +279,13 @@ impl Scan {
             matches: Vec::new(),
             regex_error,
             history: 0,
+            scrolled: 0,
+            screen: 0,
+            topology: 0,
+            revisions: Vec::new(),
+            navigate: false,
+            viewport_epoch: 0,
+            content: None,
         }
     }
 }
@@ -120,12 +307,8 @@ impl TerminalView {
         // *changing* the query (typing, toggles), where the old selection no
         // longer names anything; here the query IS the selection, so it is
         // put back after the scan (#584).
-        let mut seeded_selection = None;
         if fresh {
             let seed = self.selected_search_seed();
-            if seed.is_some() {
-                seeded_selection = self.terminal.term.lock().selection.clone();
-            }
             let seed = seed.unwrap_or_else(|| self.search_last_query.clone());
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -135,9 +318,16 @@ impl TerminalView {
             let subs = vec![cx.subscribe_in(&input, window, Self::on_search_event)];
             self.search = Some(SearchState {
                 input,
-                matches: Vec::new(),
+                matches: Arc::new(Vec::new()),
                 current_index: None,
                 scanned_history: 0,
+                scanned_scrolled: 0,
+                scanned_screen: 0,
+                scanned_topology: 0,
+                first_match: 0,
+                row_revisions: Arc::new(Vec::new()),
+                navigation: Arc::new(SearchNavigation::new()),
+                last_content: None,
                 _subs: subs,
             });
         }
@@ -149,16 +339,24 @@ impl TerminalView {
             crate::ui::prefill::select_all_when_drawn(&input, window, cx);
         }
         if fresh {
-            self.recompute_matches(cx);
-            if let Some(selection) = seeded_selection {
-                self.terminal.term.lock().selection = Some(selection);
+            self.queue_search_scan(false, cx);
+            if self.pending_semantic_selection() {
+                self.seed_search_after_selection(window, cx);
             }
         }
         cx.notify();
     }
 
     fn selected_search_seed(&self) -> Option<String> {
-        let text = self.terminal.term.lock().selection_to_string()?;
+        if self.pending_semantic_selection() {
+            return None;
+        }
+        let snapshot = self.terminal.published.snapshot();
+        let selection = self.presentation_selection(&snapshot)?;
+        if selection.start.line != selection.end.line {
+            return None;
+        }
+        let text = super::view::snapshot_selection_text(&snapshot, selection)?;
         let trimmed = text.trim_matches(['\n', '\r']);
         if trimmed.is_empty() || trimmed.contains('\n') {
             None
@@ -167,7 +365,94 @@ impl TerminalView {
         }
     }
 
+    fn seed_search_after_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.search.as_ref() else {
+            return;
+        };
+        let input = search.input.clone();
+        let initial = input.read(cx).value().to_string();
+        let query_epoch = self.search_query_epoch;
+        let snapshot = self.terminal.published.snapshot();
+        let generation = snapshot.generation;
+        let Some(lease) = self.reserve_model_resource(initial.capacity()) else {
+            cx.notify();
+            return;
+        };
+        let reservation = lease.retain();
+        let (tx, rx) = smol::channel::bounded(1);
+        self.submit_model_reserved(
+            super::view::ModelKind::Control,
+            0,
+            1,
+            Box::new(move |term| {
+                let seed = (|| {
+                    let grid = term.grid();
+                    if grid.identity() != snapshot.screen_identity
+                        || grid.topology_epoch() != snapshot.topology_revision
+                    {
+                        return None;
+                    }
+                    let mut selection = term.selection.as_ref()?.to_range(term)?;
+                    if selection.start.line != selection.end.line {
+                        return None;
+                    }
+                    let drift =
+                        i32::try_from(grid.history_scroll_count().checked_sub(snapshot.scrolled)?)
+                            .ok()?;
+                    for point in [&mut selection.start, &mut selection.end] {
+                        let live = (grid[point.line].identity(), grid[point.line].revision());
+                        point.line.0 = point.line.0.checked_add(drift)?;
+                        let row = snapshot.line(point.line.0)?;
+                        if (row.identity, row.revision) != live {
+                            return None;
+                        }
+                    }
+                    let text = super::view::snapshot_selection_text(&snapshot, selection)?;
+                    let text = text.trim_matches(['\r', '\n']);
+                    (!text.is_empty() && !text.contains('\n')).then(|| text.to_string())
+                })();
+                let _ = tx.try_send((seed, lease));
+                super::view::ModelReply::None
+            }),
+            Some(reservation),
+        );
+        self.retry_frame(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok((Some(seed), _lease)) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update_in(cx, |view, window, cx| {
+                if view.terminal.published.snapshot().generation != generation
+                    || view.search_query_epoch != query_epoch
+                    || view.search.as_ref().is_none_or(|search| {
+                        search.input != input || search.input.read(cx).value().as_ref() != initial
+                    })
+                {
+                    return;
+                }
+                // A fresh input preserves the opening discipline: seeding is
+                // not a user Change event, so it cannot consume the selection.
+                let seeded = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(t(L10nKey::SearchFind))
+                        .default_value(seed)
+                });
+                let subscription = cx.subscribe_in(&seeded, window, Self::on_search_event);
+                let search = view.search.as_mut().unwrap();
+                search.input = seeded.clone();
+                search._subs = vec![subscription];
+                seeded.update(cx, |state, cx| state.focus(window, cx));
+                crate::ui::prefill::select_all_when_drawn(&seeded, window, cx);
+                view.queue_search_scan(false, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_search_scan();
+        self.search_query_epoch = self.search_query_epoch.wrapping_add(1);
         if let Some(s) = self.search.as_ref() {
             self.search_last_query = s.input.read(cx).value().to_string();
         }
@@ -216,28 +501,52 @@ impl TerminalView {
     /// scrolling the grid makes every one of them name a different line —
     /// which is what [`TerminalView::rebase_matches_after_scroll`] undoes
     /// between scans. Nothing here caches, and both callers re-read the grid.
-    fn scan_matches(&self, query: &str) -> Scan {
+    #[cfg(test)]
+    fn scan_matches<T>(term: &Term<T>, pattern: &str, query_empty: bool, navigate: bool) -> Scan {
+        Self::scan_matches_cancellable(
+            term,
+            pattern,
+            query_empty,
+            navigate,
+            &AtomicBool::new(false),
+        )
+    }
+
+    #[cfg(test)]
+    fn scan_matches_cancellable<T>(
+        term: &Term<T>,
+        pattern: &str,
+        query_empty: bool,
+        navigate: bool,
+        cancelled: &AtomicBool,
+    ) -> Scan {
+        Self::scan_matches_observed(term, pattern, query_empty, navigate, cancelled, &mut || {})
+    }
+
+    fn scan_matches_observed<T>(
+        term: &Term<T>,
+        pattern: &str,
+        query_empty: bool,
+        navigate: bool,
+        cancelled: &AtomicBool,
+        on_match: &mut impl FnMut(),
+    ) -> Scan {
         let mut matches: Vec<Match> = Vec::new();
-        if query.is_empty() {
-            return Scan::empty(false);
+        if query_empty {
+            let mut scan = Scan::empty(false);
+            scan.navigate = navigate;
+            return scan;
         }
-        let pattern = self.effective_search_pattern(query);
-        let Ok(mut regex) = RegexSearch::new(&pattern) else {
-            return Scan::empty(true);
+        let Ok(mut regex) = RegexSearch::new(pattern) else {
+            let mut scan = Scan::empty(true);
+            scan.navigate = navigate;
+            return scan;
         };
-        let trace = self.interaction_trace.as_ref();
-        let scan_start = trace.map(|_| std::time::Instant::now());
-        let wait_start =
-            trace.map(|trace| trace.begin_wait(super::interaction_trace::Metric::SearchWait));
-        let term = self.terminal.term.lock();
-        if let (Some(trace), Some(start)) = (trace, wait_start) {
-            trace.end_wait(super::interaction_trace::Metric::SearchWait, start);
-        }
         let grid = term.grid();
         let history = grid.history_size();
         let mut origin = Point::new(grid.topmost_line(), Column(0));
 
-        while matches.len() < MAX_MATCHES {
+        while matches.len() < MAX_MATCHES && !cancelled.load(Ordering::Relaxed) {
             let Some(m) = term.search_next(&mut regex, origin, Direction::Right, Side::Left, None)
             else {
                 break;
@@ -248,38 +557,70 @@ impl TerminalView {
             origin = m.end().add(grid, Boundary::None, 1);
             let wrapped = origin <= *m.end();
             matches.push(m);
+            on_match();
             if wrapped {
                 break;
             }
         }
-        if let (Some(trace), Some(start)) = (trace, scan_start) {
-            trace.record(super::interaction_trace::Metric::Search, start.elapsed());
+        let mut rows = std::collections::hash_map::DefaultHasher::new();
+        for line in 0..grid.screen_lines() as i32 {
+            let row = &grid[Line(line)];
+            (row.identity(), row.revision()).hash(&mut rows);
         }
+        let content = (
+            grid.identity(),
+            grid.topology_epoch(),
+            grid.history_scroll_count(),
+            grid.dirty_history_revision(),
+            rows.finish(),
+        );
+        let revisions = matches
+            .iter()
+            .map(|m| {
+                let start = &grid[m.start().line];
+                let end = &grid[m.end().line];
+                (
+                    (start.identity(), start.revision()),
+                    (end.identity(), end.revision()),
+                    None,
+                )
+            })
+            .collect();
         Scan {
             matches,
             regex_error: false,
             history,
+            scrolled: grid.history_scroll_count(),
+            screen: grid.identity(),
+            topology: grid.topology_epoch(),
+            revisions,
+            navigate,
+            viewport_epoch: 0,
+            content: Some(content),
         }
     }
 
     /// The match a fresh query starts on: the last one at or above the bottom
     /// of what is on screen, so Enter walks forward from where the eye is.
-    fn match_nearest_the_viewport(&self, matches: &[Match]) -> Option<usize> {
+    fn match_nearest_the_viewport(
+        &self,
+        matches: &[Match],
+        scanned_scrolled: u64,
+    ) -> Option<usize> {
         if matches.is_empty() {
             return None;
         }
-        let term = self.terminal.term.lock();
-        let grid = term.grid();
-        let display_offset = grid.display_offset() as i32;
+        let snapshot = self.terminal.published.snapshot();
+        let display_offset = self.projected_offset(&snapshot) as i32;
+        let drift = i32::try_from(snapshot.scrolled.checked_sub(scanned_scrolled)?).ok()?;
         let bottom = Point::new(
-            Line(grid.screen_lines() as i32 - 1 - display_offset),
-            grid.last_column(),
+            Line((snapshot.screen_lines as i32 - 1 - display_offset).checked_add(drift)?),
+            Column(snapshot.columns.saturating_sub(1)),
         );
         Some(
             matches
-                .iter()
-                .rposition(|m| *m.start() <= bottom)
-                .unwrap_or(0),
+                .partition_point(|m| *m.start() <= bottom)
+                .saturating_sub(1),
         )
     }
 
@@ -298,9 +639,15 @@ impl TerminalView {
     /// further output while it waits pushes the deadline out, up to
     /// [`SCAN_LAG_LIMIT`] windows — a pane that never pauses still gets scanned.
     pub(super) fn note_output_under_search(&mut self, cx: &mut Context<Self>) {
-        if self.search.is_none() {
+        let snapshot = self.terminal.published.snapshot();
+        let content = snapshot_search_content(&snapshot);
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        if search.last_content == Some(content) {
             return;
         }
+        search.last_content = Some(content);
         self.rebase_matches_after_scroll(cx);
         self.search_scan_epoch = self.search_scan_epoch.wrapping_add(1);
         if self.search_scan_armed {
@@ -332,50 +679,29 @@ impl TerminalView {
         .detach();
     }
 
-    /// Slide the stored match points along with the text they name.
-    ///
-    /// A match point is a grid line, and output moves the text under it: every
-    /// line that scrolls off the top of the screen shifts the whole grid up
-    /// one. Between two scans that leaves each highlight washing the row its
-    /// text has just left — one row off per line scrolled, for as long as the
-    /// printing keeps the debounced rescan from firing, which is exactly when
-    /// someone is watching the highlight. Absolute rows (see [`anchor_row`]) do
-    /// not move, so re-deriving each line from its anchor puts the highlight
-    /// back under its text. Nothing here re-reads the grid, so it is cheap
-    /// enough for every wakeup.
-    ///
-    /// Matches carried off the top of the scrollback are dropped. A grid that
-    /// *shrank* — a cleared scrollback, a swap to the alt screen — moved every
-    /// anchor by an amount this cannot see, so that case rescans instead.
+    /// Keep coordinates in their scan epoch. Output only advances an excluded
+    /// prefix using binary search; no match vector is shifted or rewritten.
     fn rebase_matches_after_scroll(&mut self, cx: &mut Context<Self>) {
-        let history = self.terminal.term.lock().grid().history_size();
+        let snapshot = self.terminal.published.snapshot();
         let Some(s) = self.search.as_mut() else {
             return;
         };
-        let drift = history as i64 - s.scanned_history as i64;
-        if drift == 0 {
-            return;
-        }
-        if drift < 0 {
+        if s.scanned_screen != snapshot.screen_identity
+            || s.scanned_topology != snapshot.topology_revision
+            || snapshot.scrolled < s.scanned_scrolled
+        {
+            s.first_match = s.matches.len();
+            s.current_index = None;
             self.refresh_matches_after_output(cx);
             return;
         }
-
-        let drift = drift as i32;
-        let topmost = -(history as i32);
-        let moved = |p: &Point| Point::new(Line(p.line.0 - drift), p.column);
-        // The matches are in grid order, so the ones that fell off the top are
-        // a prefix — and a match whose start survived kept its end too.
-        let gone = s
-            .matches
-            .partition_point(|m| m.start().line.0 - drift < topmost);
-        s.matches.drain(..gone);
-        for m in &mut s.matches {
-            let (start, end) = (moved(m.start()), moved(m.end()));
-            *m = start..=end;
-        }
-        s.current_index = s.current_index.and_then(|i| i.checked_sub(gone));
-        s.scanned_history = history;
+        let drift = snapshot.scrolled - s.scanned_scrolled;
+        let topmost = -(snapshot.history_size as i64);
+        s.first_match = s.matches.partition_point(|m| {
+            i128::from(m.start().line.0) - i128::from(drift) < i128::from(topmost)
+        });
+        s.current_index = s.current_index.filter(|&i| i >= s.first_match);
+        s.scanned_history = snapshot.history_size;
     }
 
     /// Re-run the query against the grid as it now stands, keeping the count
@@ -386,43 +712,95 @@ impl TerminalView {
     /// selection, and it does not scroll. Output arriving under an open search
     /// bar must not yank the viewport or erase what the user was selecting.
     pub(super) fn refresh_matches_after_output(&mut self, cx: &mut Context<Self>) {
-        let Some(query) = self
-            .search
-            .as_ref()
-            .map(|s| s.input.read(cx).value().to_string())
-        else {
-            return;
-        };
-        let scan = self.scan_matches(&query);
-        // Stay on the match the user stepped to if it survived. Compare where
-        // it was by absolute row, not by line: a line is only meaningful with
-        // the scrollback depth it was counted against, and matching on the raw
-        // number would latch the selection onto whichever occurrence has taken
-        // that grid row over. When it is gone, fall back to where a fresh query
-        // would land rather than to a stale ordinal.
-        let previous = self
-            .search
-            .as_ref()
-            .and_then(|s| Some((*s.current()?.start(), s.scanned_history)))
-            .map(|(p, history)| (anchor_row(history, &p), p.column));
-        let current_index = previous
-            .and_then(|(row, column)| {
-                scan.matches.iter().position(|m| {
-                    anchor_row(scan.history, m.start()) == row && m.start().column == column
-                })
-            })
-            .or_else(|| self.match_nearest_the_viewport(&scan.matches));
-
-        if let Some(s) = self.search.as_mut() {
-            s.matches = scan.matches;
-            s.current_index = current_index;
-            s.scanned_history = scan.history;
-        }
-        self.search_regex_error = scan.regex_error;
-        cx.notify();
+        self.queue_search_scan(false, cx);
     }
 
     pub(super) fn recompute_matches(&mut self, cx: &mut Context<Self>) {
+        if self.search.is_none() {
+            return;
+        }
+        self.search_query_epoch = self.search_query_epoch.wrapping_add(1);
+        if let Some(search) = self.search.as_ref() {
+            search.navigation.active.store(false, Ordering::Release);
+        }
+        self.clear_grid_selection();
+        self.queue_search_scan(true, cx);
+    }
+
+    pub(super) fn cancel_search_scan(&mut self) {
+        if let Some(cancelled) = self.search_cancel.take() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+        self.search_active.take();
+    }
+
+    fn scan_snapshot(
+        snapshot: &super::published::PublishedSnapshot,
+        pattern: &str,
+        query_empty: bool,
+        navigate: bool,
+        cancelled: &AtomicBool,
+    ) -> Option<Scan> {
+        Self::scan_snapshot_observed(
+            snapshot,
+            pattern,
+            query_empty,
+            navigate,
+            cancelled,
+            &mut || {},
+        )
+    }
+
+    fn scan_snapshot_observed(
+        snapshot: &super::published::PublishedSnapshot,
+        pattern: &str,
+        query_empty: bool,
+        navigate: bool,
+        cancelled: &AtomicBool,
+        on_match: &mut impl FnMut(),
+    ) -> Option<Scan> {
+        let mut rows = Vec::with_capacity(snapshot.history_size + snapshot.screen_lines);
+        for line in -(snapshot.history_size as i32)..snapshot.screen_lines as i32 {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            rows.push(snapshot.line(line)?.cells.clone());
+        }
+        let term = Term::from_search_rows(
+            snapshot.columns,
+            snapshot.screen_lines,
+            rows,
+            snapshot.mode,
+            alacritty_terminal::event::VoidListener,
+        );
+        let mut scan =
+            Self::scan_matches_observed(&term, pattern, query_empty, navigate, cancelled, on_match);
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Adapter identities are fresh. Only source publication stamps can validate results.
+        scan.revisions = scan
+            .matches
+            .iter()
+            .map(|m| {
+                let start = snapshot.line(m.start().line.0).unwrap();
+                let end = snapshot.line(m.end().line.0).unwrap();
+                (
+                    (start.identity, start.revision),
+                    (end.identity, end.revision),
+                    snapshot.span_stamp(m.start().line.0, m.end().line.0),
+                )
+            })
+            .collect();
+        scan.history = snapshot.history_size;
+        scan.scrolled = snapshot.scrolled;
+        scan.screen = snapshot.screen_identity;
+        scan.topology = snapshot.topology_revision;
+        scan.content = Some(snapshot_search_content(snapshot));
+        Some(scan)
+    }
+
+    fn queue_search_scan(&mut self, navigate: bool, cx: &mut Context<Self>) {
         let Some(query) = self
             .search
             .as_ref()
@@ -430,47 +808,298 @@ impl TerminalView {
         else {
             return;
         };
+        self.search_job_epoch = self.search_job_epoch.wrapping_add(1);
+        let epoch = self.search_job_epoch;
+        let pattern = self.effective_search_pattern(&query);
+        let viewport_epoch = self.viewport_epoch();
+        self.cancel_search_scan();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.search_cancel = Some(cancelled.clone());
+        let published = self.terminal.published.clone();
+        let snapshot = published.snapshot();
+        let generation = snapshot.generation;
+        if !snapshot.ready {
+            published.request_refresh();
+        }
+        let task_cancelled = cancelled.clone();
+        let worker = self.search_worker.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let mut snapshot = snapshot;
+            while !snapshot.ready {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1))
+                    .await;
+                if cancelled.load(Ordering::Relaxed) || published.is_retired() {
+                    return;
+                }
+                snapshot = published.snapshot();
+                if snapshot.generation != generation {
+                    return;
+                }
+            }
+            let scan = cx
+                .background_executor()
+                .spawn(async move {
+                    // Only one synchronous regex traversal per pane may run. Replaced
+                    // waiters observe cancellation before acquiring their row handles.
+                    loop {
+                        if cancelled.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        let completed = {
+                            match worker.try_lock() {
+                                Ok(_guard) => Some(Self::scan_snapshot(
+                                    &snapshot,
+                                    &pattern,
+                                    query.is_empty(),
+                                    navigate,
+                                    &cancelled,
+                                )),
+                                Err(std::sync::TryLockError::WouldBlock) => None,
+                                Err(std::sync::TryLockError::Poisoned(_)) => return None,
+                            }
+                        };
+                        if let Some(scan) = completed {
+                            let mut scan = scan?;
+                            scan.viewport_epoch = viewport_epoch;
+                            return Some(scan);
+                        }
+                        smol::Timer::after(std::time::Duration::from_millis(1)).await;
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if epoch != view.search_job_epoch {
+                    return;
+                }
+                view.search_active.take();
+                view.search_cancel.take();
+                if let Some(scan) = scan {
+                    view.land_search_scan(epoch, scan, cx);
+                }
+            });
+        });
+        self.search_active = Some(SearchTask {
+            _task: task,
+            cancelled: task_cancelled,
+        });
+    }
 
-        let scan = self.scan_matches(&query);
-        let current_index = self.match_nearest_the_viewport(&scan.matches);
+    pub(super) fn land_search_scan(&mut self, epoch: u64, scan: Scan, cx: &mut Context<Self>) {
+        if epoch != self.search_job_epoch || self.search.is_none() {
+            return;
+        }
+        self.cancel_search_scan();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let task_cancelled = cancelled.clone();
+        self.search_cancel = Some(cancelled.clone());
+        let snapshot = self.terminal.published.snapshot();
+        let task = cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_executor()
+                .spawn(async move { Self::prepare_search_scan(scan, &snapshot, &cancelled) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if epoch != view.search_job_epoch {
+                    return;
+                }
+                view.search_active.take();
+                view.search_cancel.take();
+                if let Some(scan) = prepared {
+                    view.commit_search_scan(epoch, scan, cx);
+                }
+            });
+        });
+        self.search_active = Some(SearchTask {
+            _task: task,
+            cancelled: task_cancelled,
+        });
+    }
 
+    fn prepare_search_scan(
+        mut scan: Scan,
+        snapshot: &super::published::PublishedSnapshot,
+        cancelled: &AtomicBool,
+    ) -> Option<Scan> {
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        if scan.screen != snapshot.screen_identity || scan.topology != snapshot.topology_revision {
+            return Some(scan);
+        }
+        let drift = i32::try_from(snapshot.scrolled.checked_sub(scan.scrolled)?).ok()?;
+        let mut matches = Vec::with_capacity(scan.matches.len());
+        let mut revisions = Vec::with_capacity(scan.revisions.len());
+        for (m, revision) in scan.matches.into_iter().zip(scan.revisions) {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            let (Some(start), Some(end)) = (
+                m.start().line.0.checked_sub(drift),
+                m.end().line.0.checked_sub(drift),
+            ) else {
+                continue;
+            };
+            let start = Point::new(Line(start), m.start().column);
+            let end = Point::new(Line(end), m.end().column);
+            if scan_match_valid(snapshot, scan.screen, scan.topology, start, end, revision) {
+                matches.push(start..=end);
+                revisions.push(revision);
+            }
+        }
+        scan.matches = matches;
+        scan.revisions = revisions;
+        scan.scrolled = snapshot.scrolled;
+        scan.history = snapshot.history_size;
+        Some(scan)
+    }
+
+    fn commit_search_scan(&mut self, epoch: u64, scan: Scan, cx: &mut Context<Self>) {
+        if epoch != self.search_job_epoch || self.search.is_none() {
+            return;
+        }
+        let snapshot = self.terminal.published.snapshot();
+        if scan.content.is_some()
+            && (scan.screen != snapshot.screen_identity
+                || scan.topology != snapshot.topology_revision)
+        {
+            self.queue_search_scan(
+                scan.navigate && scan.viewport_epoch == self.viewport_epoch(),
+                cx,
+            );
+            return;
+        }
+        let changed_since_scan = scan
+            .content
+            .is_some_and(|content| content != snapshot_search_content(&snapshot));
+        let previous_position = self.search.as_ref().and_then(|s| {
+            s.navigation
+                .active
+                .load(Ordering::Acquire)
+                .then(|| s.navigation.position.load_full())
+                .flatten()
+        });
+        let previous = previous_position
+            .as_ref()
+            .and_then(|position| position.point_at(scan.screen, scan.topology, scan.scrolled));
+        let previous_index =
+            previous.and_then(|p| scan.matches.binary_search_by_key(&p, |m| *m.start()).ok());
+        let current_index = (!scan.navigate)
+            .then_some(previous_index)
+            .flatten()
+            .or_else(|| self.match_nearest_the_viewport(&scan.matches, scan.scrolled));
         if let Some(s) = self.search.as_mut() {
-            s.matches = scan.matches;
+            s.matches = Arc::new(scan.matches);
+            s.first_match = 0;
             s.current_index = current_index;
+            if !s.navigation.active.load(Ordering::Acquire) {
+                s.navigation = Arc::new(SearchNavigation::new());
+            }
             s.scanned_history = scan.history;
+            s.scanned_scrolled = scan.scrolled;
+            s.scanned_screen = snapshot.screen_identity;
+            s.scanned_topology = snapshot.topology_revision;
+            s.row_revisions = Arc::new(scan.revisions);
+            s.navigation.data.store(Some(Arc::new(SearchDataset {
+                matches: s.matches.clone(),
+                revisions: s.row_revisions.clone(),
+                scanned: (s.scanned_screen, s.scanned_topology, s.scanned_scrolled),
+                source: snapshot.clone(),
+            })));
+            if previous_index.is_none() {
+                if let Some(point) = s.current_in(&snapshot).map(|m| *m.start()) {
+                    let _ = s.navigation.position.compare_and_swap(
+                        &previous_position,
+                        Some(Arc::new(SearchLocation {
+                            screen: snapshot.screen_identity,
+                            topology: snapshot.topology_revision,
+                            scrolled: snapshot.scrolled,
+                            point,
+                        })),
+                    );
+                }
+            }
         }
         self.search_regex_error = scan.regex_error;
-
-        let current = self.search.as_ref().and_then(|s| s.current().cloned());
-        let hidden = self.rows_behind_the_search_bar();
-        let mut term = self.terminal.term.lock();
-        term.selection = None;
-        if let Some(m) = current {
-            scroll_match_into_view(&mut term, &m, hidden);
+        if scan.navigate && scan.viewport_epoch == self.viewport_epoch() {
+            let target = self.search.as_ref().and_then(|s| s.current_in(&snapshot));
+            let hidden = self.rows_behind_the_search_bar();
+            let lifetime = self.search.as_ref().unwrap().navigation.clone();
+            self.submit_model_owned(
+                super::view::ModelKind::Control,
+                0,
+                2,
+                Box::new(move |term| {
+                    if lifetime.active.load(Ordering::Acquire) {
+                        if let Some(target) = target {
+                            navigate_match_while_current(term, &snapshot, &target, hidden, || {
+                                lifetime.active.load(Ordering::Acquire)
+                            });
+                        }
+                    }
+                    super::view::ModelReply::None
+                }),
+            );
+            self.retry_frame(cx);
         }
-        drop(term);
+        if changed_since_scan {
+            if let Some(search) = self.search.as_mut() {
+                search.last_content = None;
+            }
+            self.note_output_under_search(cx);
+        }
         cx.notify();
     }
 
     pub(super) fn step_match(&mut self, direction: Direction, cx: &mut Context<Self>) {
-        let current = {
-            let Some(s) = self.search.as_mut() else {
-                return;
-            };
-            if s.matches.is_empty() {
-                return;
-            }
-            let len = s.matches.len();
-            let cur = s.current_index.unwrap_or(0);
-            let next = match direction {
-                Direction::Right => (cur + 1) % len,
-                Direction::Left => (cur + len - 1) % len,
-            };
-            s.current_index = Some(next);
-            s.matches[next].clone()
+        let Some(search) = self.search.as_ref() else {
+            return;
         };
+        if search.first_match == search.matches.len() {
+            return;
+        }
+        let cursor = search.navigation.clone();
         let hidden = self.rows_behind_the_search_bar();
-        scroll_match_into_view(&mut self.terminal.term.lock(), &current, hidden);
+        self.submit_model_owned(
+            super::view::ModelKind::Control,
+            0,
+            1,
+            Box::new(move |term| {
+                let (next, invalid) = navigate_ordered(term, &cursor, direction, hidden);
+                super::view::ModelReply::SearchNavigation(cursor, next, invalid)
+            }),
+        );
+        self.retry_frame(cx);
+    }
+
+    pub(super) fn land_search_navigation(
+        &mut self,
+        cursor: Arc<SearchNavigation>,
+        _index: Option<usize>,
+        invalid: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        if !Arc::ptr_eq(&search.navigation, &cursor) || !cursor.active.load(Ordering::Acquire) {
+            return;
+        }
+        search.current_index = cursor.position.load_full().and_then(|location| {
+            let point = location.point_at(
+                search.scanned_screen,
+                search.scanned_topology,
+                search.scanned_scrolled,
+            )?;
+            search
+                .matches
+                .binary_search_by_key(&point, |m| *m.start())
+                .ok()
+                .filter(|&i| i >= search.first_match)
+        });
+        if invalid {
+            self.refresh_matches_after_output(cx);
+        }
         cx.notify();
     }
 
@@ -519,9 +1148,9 @@ impl TerminalView {
         let popover = theme.popover;
         let danger = theme.red;
 
-        let total = state.matches.len();
+        let total = state.matches.len() - state.first_match;
         let has_query = !state.input.read(cx).value().is_empty();
-        let has_matches = !state.matches.is_empty();
+        let has_matches = total != 0;
         let regex_error = self.search_regex_error;
         let case_on = self.search_case_sensitive;
         let regex_on = self.search_regex;
@@ -532,7 +1161,11 @@ impl TerminalView {
 
         let count = has_query.then(|| {
             let current = if has_matches {
-                state.current_index.map(|i| i + 1).unwrap_or(0)
+                state
+                    .current_index
+                    .and_then(|i| i.checked_sub(state.first_match))
+                    .map(|i| i + 1)
+                    .unwrap_or(0)
             } else {
                 0
             };
@@ -660,6 +1293,138 @@ fn reveal(line: i32, display_offset: i32, screen_lines: i32, hidden: i32) -> Rev
     }
 }
 
+fn navigate_ordered<T: EventListener>(
+    term: &mut Term<T>,
+    cursor: &SearchNavigation,
+    direction: Direction,
+    hidden: i32,
+) -> (Option<usize>, bool) {
+    if !cursor.active.load(Ordering::Acquire) {
+        return (None, false);
+    }
+    let Some(data) = cursor.data.load_full() else {
+        return (None, false);
+    };
+    let source = &*data.source;
+    let matches = &*data.matches;
+    let revisions = &*data.revisions;
+    let scanned = data.scanned;
+    let len = matches.len();
+    if len == 0 {
+        return (None, false);
+    }
+    let current = cursor
+        .position
+        .load_full()
+        .and_then(|position| position.point_at(scanned.0, scanned.1, scanned.2))
+        .map(|point| {
+            matches
+                .partition_point(|m| *m.start() <= point)
+                .saturating_sub(1)
+        })
+        .unwrap_or(0)
+        .min(len - 1);
+    let Some(drift) = source
+        .scrolled
+        .checked_sub(scanned.2)
+        .and_then(|n| i32::try_from(n).ok())
+    else {
+        return (None, true);
+    };
+    let mut invalid = false;
+    for step in 1..=len {
+        if !cursor.active.load(Ordering::Acquire) {
+            return (None, false);
+        }
+        let next = match direction {
+            Direction::Right => (current + step) % len,
+            Direction::Left => (current + len - step) % len,
+        };
+        let m = &matches[next];
+        if let (Some(start), Some(end), Some(&revision)) = (
+            m.start().line.0.checked_sub(drift),
+            m.end().line.0.checked_sub(drift),
+            revisions.get(next),
+        ) {
+            let start = Point::new(Line(start), m.start().column);
+            let end = Point::new(Line(end), m.end().column);
+            if scan_match_valid(source, scanned.0, scanned.1, start, end, revision)
+                && navigate_match_while_current(term, source, &(start..=end), hidden, || {
+                    cursor.active.load(Ordering::Acquire)
+                })
+            {
+                cursor.position.store(Some(Arc::new(SearchLocation {
+                    screen: source.screen_identity,
+                    topology: source.topology_revision,
+                    scrolled: source.scrolled,
+                    point: start,
+                })));
+                return (Some(next), invalid);
+            }
+        }
+        invalid = true;
+    }
+    cursor.position.store(None);
+    (None, invalid)
+}
+
+fn navigate_match_if_current<T: EventListener>(
+    term: &mut Term<T>,
+    source: &super::published::PublishedSnapshot,
+    target: &Match,
+    hidden: i32,
+) -> bool {
+    navigate_match_while_current(term, source, target, hidden, || true)
+}
+
+fn navigate_match_while_current<T: EventListener>(
+    term: &mut Term<T>,
+    source: &super::published::PublishedSnapshot,
+    target: &Match,
+    hidden: i32,
+    active: impl Fn() -> bool,
+) -> bool {
+    let grid = term.grid();
+    if grid.identity() != source.screen_identity
+        || grid.topology_epoch() != source.topology_revision
+    {
+        return false;
+    }
+    let Some(drift) = grid
+        .history_scroll_count()
+        .checked_sub(source.scrolled)
+        .and_then(|n| i32::try_from(n).ok())
+    else {
+        return false;
+    };
+    let (Some(start_line), Some(end_line)) = (
+        target.start().line.0.checked_sub(drift),
+        target.end().line.0.checked_sub(drift),
+    ) else {
+        return false;
+    };
+    if start_line < grid.topmost_line().0 || end_line > grid.bottommost_line().0 {
+        return false;
+    }
+    // State worker only: validate the complete dependency at mutation time.
+    for old_line in target.start().line.0..=target.end().line.0 {
+        let Some(old) = source.line(old_line) else {
+            return false;
+        };
+        let live = &grid[Line(old_line - drift)];
+        if (old.identity, old.revision) != (live.identity(), live.revision()) {
+            return false;
+        }
+    }
+    let target = Point::new(Line(start_line), target.start().column)
+        ..=Point::new(Line(end_line), target.end().column);
+    if !active() {
+        return false;
+    }
+    scroll_match_into_view(term, &target, hidden);
+    true
+}
+
 fn scroll_match_into_view<T: EventListener>(term: &mut Term<T>, m: &Match, hidden: i32) {
     let grid = term.grid();
     let display_offset = grid.display_offset() as i32;
@@ -726,6 +1491,7 @@ pub(super) enum Probe {
 }
 
 /// Answers for paths on the machine tty7 itself is running on.
+#[cfg(test)]
 pub(super) fn local_probe(path: &Path, require_file: bool) -> Probe {
     if path.is_file() {
         return Probe::Hit { is_dir: false };
@@ -1581,6 +2347,434 @@ pub(super) fn is_url_char(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn published_history_search_completes_while_authoritative_term_is_locked() {
+        use alacritty_terminal::term::Config;
+        use alacritty_terminal::vte::ansi::Processor;
+        use alacritty_terminal::{event::VoidListener, sync::FairMutex, term::test::TermSize};
+        let term = Arc::new(FairMutex::new(Term::new(
+            Config::default(),
+            &TermSize::new(12, 3),
+            VoidListener,
+        )));
+        let mut parser: Processor = Processor::new();
+        parser.advance(
+            &mut *term.lock(),
+            "needle你🙂\tX\r\nlong wrapped needle你🙂\r\nend\r\n".as_bytes(),
+        );
+        let expected: Vec<_> = [
+            "needle",
+            "你",
+            "🙂",
+            "needle你🙂",
+            "wrapped",
+            "^",
+            "X",
+            "no-match",
+            "(",
+        ]
+        .into_iter()
+        .map(|pattern| {
+            (
+                pattern,
+                TerminalView::scan_matches(&*term.lock(), pattern, false, false),
+            )
+        })
+        .collect();
+        let published = super::super::published::PublishedTerminal::new(term.clone(), 7, || {});
+        published.request_refresh();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !published.snapshot().ready {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let snapshot = published.snapshot();
+        assert!(snapshot.history_size > 0);
+        let retained = snapshot.clone();
+        let held = term.lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            for (pattern, expected) in expected {
+                let actual = TerminalView::scan_snapshot(
+                    &snapshot,
+                    pattern,
+                    false,
+                    false,
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+                assert_eq!(actual.matches, expected.matches, "{pattern}");
+                assert_eq!(actual.regex_error, expected.regex_error);
+                assert_eq!(actual.content, Some(snapshot_search_content(&snapshot)));
+                for (m, revisions) in actual.matches.iter().zip(actual.revisions) {
+                    let row = snapshot.line(m.start().line.0).unwrap();
+                    assert_eq!(revisions.0, (row.identity, row.revision));
+                }
+            }
+            assert!(
+                TerminalView::scan_snapshot(
+                    &snapshot,
+                    "needle",
+                    false,
+                    false,
+                    &AtomicBool::new(true)
+                )
+                .is_none()
+            );
+            let cancelled = AtomicBool::new(false);
+            let mut observed = 0;
+            assert!(
+                TerminalView::scan_snapshot_observed(
+                    &snapshot,
+                    "needle",
+                    false,
+                    false,
+                    &cancelled,
+                    &mut || {
+                        observed += 1;
+                        cancelled.store(true, Ordering::Relaxed);
+                    },
+                )
+                .is_none()
+            );
+            assert_eq!(observed, 1, "a superseded query stops between matches");
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("search must finish before the live lock is released");
+        drop(held);
+        thread.join().unwrap();
+        published.retire();
+        drop(published);
+        drop(term);
+        assert!(
+            !TerminalView::scan_snapshot(
+                &retained,
+                "needle",
+                false,
+                false,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .matches
+            .is_empty(),
+            "pinned search input survives owner retirement and live Term drop"
+        );
+    }
+
+    #[test]
+    fn search_adapter_shares_every_cell_row_and_preserves_line_order() {
+        use alacritty_terminal::{event::VoidListener, term::cell::Cell};
+        let rows: Vec<_> = ['a', '你', '🙂', 'z']
+            .into_iter()
+            .map(|c| {
+                let mut cells = vec![Cell::default(); 2];
+                cells[0].c = c;
+                Arc::new(cells)
+            })
+            .collect();
+        let term =
+            Term::from_search_rows(2, 2, rows.iter().cloned(), Default::default(), VoidListener);
+        assert_eq!(term.grid().history_size(), 2);
+        for (index, original) in rows.iter().enumerate() {
+            let row = &term.grid()[Line(index as i32 - 2)];
+            assert!(
+                Arc::ptr_eq(&row.shared_cells(), original),
+                "no Cell clone during construction"
+            );
+            assert_eq!(row[Column(0)].c, original[0].c);
+        }
+    }
+
+    #[test]
+    fn paused_snapshot_scan_does_not_hold_the_publication_owner() {
+        use alacritty_terminal::selection::{Selection, SelectionType};
+        use alacritty_terminal::term::Config;
+        use alacritty_terminal::vte::ansi::Processor;
+        use alacritty_terminal::{event::VoidListener, sync::FairMutex, term::test::TermSize};
+        let term = Arc::new(FairMutex::new(Term::new(
+            Config::default(),
+            &TermSize::new(20, 3),
+            VoidListener,
+        )));
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *term.lock(), &b"needle\r\n".repeat(100));
+        let published = super::super::published::PublishedTerminal::new(term.clone(), 8, || {});
+        published.request_refresh();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !published.snapshot().ready {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let snapshot = published.snapshot();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let scan = std::thread::spawn(move || {
+            let mut first = true;
+            TerminalView::scan_snapshot_observed(
+                &snapshot,
+                "needle",
+                false,
+                false,
+                &AtomicBool::new(false),
+                &mut || {
+                    if first {
+                        first = false;
+                        started_tx.send(()).unwrap();
+                        resume_rx.recv().unwrap();
+                    }
+                },
+            )
+            .unwrap()
+        });
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let control = published
+            .enqueue_with_result(|term| {
+                term.scroll_display(Scroll::Delta(5));
+                let mut selection = Selection::new(
+                    SelectionType::Simple,
+                    Point::new(Line(0), Column(0)),
+                    Side::Left,
+                );
+                selection.update(Point::new(Line(0), Column(3)), Side::Right);
+                term.selection = Some(selection);
+                (term.grid().display_offset(), term.selection.is_some())
+            })
+            .unwrap();
+        let result = smol::block_on(async {
+            smol::future::race(async { control.recv().await.unwrap().value }, async {
+                smol::Timer::after(std::time::Duration::from_secs(5)).await;
+                panic!("ordered controls blocked behind paused search")
+            })
+            .await
+        });
+        assert_eq!(result, (5, true));
+        resume_tx.send(()).unwrap();
+        assert_eq!(scan.join().unwrap().matches.len(), 100);
+    }
+
+    #[test]
+    fn snapshot_search_rejects_rewritten_middle_of_a_wrapped_match() {
+        use alacritty_terminal::{
+            event::VoidListener,
+            sync::FairMutex,
+            term::{Config, test::TermSize},
+            vte::ansi::Processor,
+        };
+        let term = Arc::new(FairMutex::new(Term::new(
+            Config::default(),
+            &TermSize::new(4, 4),
+            VoidListener,
+        )));
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *term.lock(), b"abcdefghi");
+        let published = super::super::published::PublishedTerminal::new(term.clone(), 9, || {});
+        let await_version = |version| {
+            published.request_refresh();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let snapshot = published.snapshot();
+                if snapshot.ready && snapshot.version > version {
+                    break snapshot;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        };
+        let original = await_version(0);
+        let scan = TerminalView::scan_snapshot(
+            &original,
+            "abcdefghi",
+            false,
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(scan.matches.len(), 1);
+        let m = &scan.matches[0];
+        assert_eq!((m.start().line.0, m.end().line.0), (0, 2));
+        term.lock().grid_mut()[Line(1)][Column(1)].c = 'X';
+        let current = await_version(original.version);
+        assert!(Arc::ptr_eq(
+            original.line(0).unwrap(),
+            current.line(0).unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            original.line(2).unwrap(),
+            current.line(2).unwrap()
+        ));
+        assert!(!scan_match_valid(
+            &current,
+            scan.screen,
+            scan.topology,
+            *m.start(),
+            *m.end(),
+            scan.revisions[0]
+        ));
+        for direction in [Direction::Left, Direction::Right] {
+            let (target, stale) = validated_step(
+                &current,
+                &scan.matches,
+                &scan.revisions,
+                (scan.screen, scan.topology, scan.scrolled),
+                None,
+                direction,
+            );
+            assert!(target.is_none());
+            assert!(stale);
+        }
+        let mut live = term.lock();
+        let before = live.grid().display_offset();
+        assert!(
+            !navigate_match_if_current(&mut live, &original, m, 2),
+            "owner must revalidate a previously UI-approved match"
+        );
+        assert_eq!(live.grid().display_offset(), before);
+        drop(live);
+        assert!(
+            TerminalView::scan_snapshot(
+                &current,
+                "abcdefghi",
+                false,
+                false,
+                &AtomicBool::new(false)
+            )
+            .unwrap()
+            .matches
+            .is_empty()
+        );
+        published.retire();
+    }
+
+    #[test]
+    fn snapshot_search_endpoint_versions_reject_edits_eviction_and_geometry() {
+        use alacritty_terminal::term::Config;
+        use alacritty_terminal::vte::ansi::Processor;
+        use alacritty_terminal::{event::VoidListener, sync::FairMutex, term::test::TermSize};
+        for mutation in [0, 1, 2] {
+            let term = Arc::new(FairMutex::new(Term::new(
+                Config {
+                    scrolling_history: 2,
+                    ..Config::default()
+                },
+                &TermSize::new(12, 3),
+                VoidListener,
+            )));
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *term.lock(), b"needle\r\nnext\r\nlast\r\n");
+            let published = super::super::published::PublishedTerminal::new(term.clone(), 9, || {});
+            let await_version = |version| {
+                published.request_refresh();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                loop {
+                    let snapshot = published.snapshot();
+                    if snapshot.ready && snapshot.version > version {
+                        break snapshot;
+                    }
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+            };
+            let original = await_version(0);
+            let scan = TerminalView::scan_snapshot(
+                &original,
+                "needle",
+                false,
+                false,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert_eq!(scan.matches.len(), 1);
+            let m = &scan.matches[0];
+            assert!(scan_match_valid(
+                &original,
+                scan.screen,
+                scan.topology,
+                *m.start(),
+                *m.end(),
+                scan.revisions[0]
+            ));
+            match mutation {
+                0 => {
+                    term.lock().grid_mut()[m.start().line][Column(0)].c = 'x';
+                }
+                1 => {
+                    parser.advance(&mut *term.lock(), &b"new\r\n".repeat(8));
+                }
+                _ => {
+                    term.lock().resize(TermSize::new(8, 3));
+                }
+            }
+            let current = await_version(original.version);
+            let drift = current.scrolled.saturating_sub(scan.scrolled) as i32;
+            let shifted = |p: &Point| Point::new(Line(p.line.0 - drift), p.column);
+            assert!(!scan_match_valid(
+                &current,
+                scan.screen,
+                scan.topology,
+                shifted(m.start()),
+                shifted(m.end()),
+                scan.revisions[0]
+            ));
+            for direction in [Direction::Left, Direction::Right] {
+                let (target, stale) = validated_step(
+                    &current,
+                    &scan.matches,
+                    &scan.revisions,
+                    (scan.screen, scan.topology, scan.scrolled),
+                    Some(0),
+                    direction,
+                );
+                assert!(
+                    target.is_none(),
+                    "stale navigation must not enqueue a viewport jump"
+                );
+                assert!(stale, "navigation requests a preserving refresh");
+            }
+            parser.advance(&mut *term.lock(), b"\r\nneedle");
+            let refreshed = await_version(current.version);
+            let fresh = TerminalView::scan_snapshot(
+                &refreshed,
+                "needle",
+                false,
+                false,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert!(!fresh.matches.is_empty());
+            for direction in [Direction::Left, Direction::Right] {
+                let (target, stale) = validated_step(
+                    &refreshed,
+                    &fresh.matches,
+                    &fresh.revisions,
+                    (fresh.screen, fresh.topology, fresh.scrolled),
+                    None,
+                    direction,
+                );
+                assert!(
+                    target.is_some(),
+                    "fresh results are navigable after refresh"
+                );
+                assert!(!stale);
+            }
+            // The pinned input remains searchable after live history eviction or reflow.
+            assert_eq!(
+                TerminalView::scan_snapshot(
+                    &original,
+                    "needle",
+                    false,
+                    false,
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+                .matches,
+                scan.matches
+            );
+        }
+    }
 
     #[test]
     fn a_capped_match_count_says_it_is_capped() {

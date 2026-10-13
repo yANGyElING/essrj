@@ -519,6 +519,14 @@ fn handle_external_opens(urls: Vec<String>, cx: &mut App) {
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    #[cfg(feature = "performance-probe")]
+    if args.first().is_some_and(|arg| arg == "--performance-probe") {
+        if let Err(error) = crate::terminal::perf_native::run(&args[1..]) {
+            eprintln!("isolated performance probe failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     {
         if args.first().map(std::ffi::OsString::as_os_str)
             == Some(std::ffi::OsStr::new("agent-hook"))

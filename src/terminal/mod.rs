@@ -1,4 +1,6 @@
+mod bounded_work;
 mod boxdraw;
+mod clipboard_budget;
 mod cmd_editor;
 mod command_cursor;
 mod completion;
@@ -20,8 +22,12 @@ mod loopback;
 pub mod palette;
 pub(crate) mod pane_liveness;
 pub(crate) mod parked_cursor;
+#[cfg(feature = "performance-probe")]
+pub(crate) mod perf_native;
 mod prompt_reflow;
+pub(crate) mod published;
 mod remote;
+mod retirement;
 mod reverse_search;
 pub(crate) mod scrollbar;
 pub mod search;

@@ -25,7 +25,7 @@ const GOAL_EXISTS_NOTICE =
 
 type EventBus = {
   emit(channel: string, data: unknown): void;
-  on?: (channel: string, handler: (data: unknown) => void) => (() => void) | void;
+  on(channel: string, handler: (data: unknown) => void): () => void;
 };
 
 type GoalAutonomyDeps = {
@@ -163,23 +163,17 @@ export function createGoalAutonomy(deps: GoalAutonomyDeps): {
     startBuildGoal(input) {
       // One managed goal per Pi session; an already-tracked run is still driving.
       if (runs.has(input.piSessionId)) return;
-      // Without bus subscription Emma cannot observe or cancel the run — degrade.
-      if (typeof deps.events.on !== "function") return;
       const objective = buildObjective(input.projectDir, input.sessionDir, input.methodPath);
       if (!objective.trim() || objective.length > MAX_OBJECTIVE_CHARS) return; // degrade silently
       const runId = randomUUID();
-      const unsubscribers: Array<() => void> = [];
       const run: TrackedRun = {
         runId,
         piSessionId: input.piSessionId,
         cancelling: false,
-        dispose: () => {
-          for (const unsubscribe of unsubscribers) unsubscribe();
-        },
+        dispose: () => unsubscribe(),
       };
       const channel = `pi-goal:event:${runId}`;
       const unsubscribe = deps.events.on(channel, handleRunEvent(run, input.notify));
-      if (typeof unsubscribe === "function") unsubscribers.push(unsubscribe);
       // pi-goal publishes "active" (or a start error) synchronously while the
       // start emit is being handled, so the run must be registered first.
       runs.set(input.piSessionId, run);
@@ -192,8 +186,7 @@ export function createGoalAutonomy(deps: GoalAutonomyDeps): {
     cancelBuildGoal(piSessionId, reason) {
       const run = runs.get(piSessionId);
       if (!run) return;
-      // The paused state event (or a RUN_NOT_FOUND error) may still arrive on
-      // buses without unsubscribe support; cancelling keeps it silent.
+      // Cancel may synchronously publish a paused state; keep it silent.
       run.cancelling = true;
       try {
         deps.events.emit(GOAL_RUN_CANCEL_CHANNEL, { runId: run.runId, reason });

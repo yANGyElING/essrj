@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tty7 · 左侧 Sidebar 1:1 还原 Demo</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -261,6 +262,76 @@ body{
 
 body.solo .content,
 body.solo .body::before{display:none}
+
+/* 模型配置 demo：沿用窗口深色主题，布局参考 API 配置示例图。
+   层级：标题栏 2，模型菜单 3，配置弹层 4，演示工具条 50。 */
+.model-launcher{
+  position:absolute;left:16px;right:16px;bottom:88px;
+  display:flex;align-items:center;gap:9px;padding:10px 12px;
+  border:1px solid #343c45;border-radius:8px;background:#1c2228;
+  color:#dbe0e5;font:13px/1.5 var(--mono);cursor:pointer;text-align:left;
+}
+.model-launcher:hover{background:#252d35;border-color:#647381}
+.model-launcher .model-caption{display:block;color:#a4adb6;font:12px/1.5 "Segoe UI",sans-serif}
+.model-launcher .model-name{display:block;max-width:245px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.model-launcher .chevron{margin-left:auto;color:#a4adb6}
+.model-menu{
+  position:absolute;left:16px;right:16px;bottom:166px;z-index:3;
+  padding:6px;border:1px solid #3d4650;border-radius:9px;background:#20262d;
+  box-shadow:0 12px 32px #080b0f66;font:13px/1.5 "Segoe UI",sans-serif;
+}
+.model-menu button{display:block;width:100%;padding:10px;border:0;border-radius:5px;background:transparent;color:#dbe0e5;text-align:left;font:inherit;cursor:pointer}
+.model-menu button:hover{background:#303944}
+.model-menu .manage{border-top:1px solid #3d4650;border-radius:0;margin-top:4px;color:#93c1da}
+.model-overlay{
+  position:absolute;inset:0;z-index:4;display:flex;align-items:center;justify-content:center;
+  padding:24px;background:#080c10a8;font:16px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;color:#e2e5eb;
+}
+.model-overlay[hidden],.model-menu[hidden]{display:none}
+.model-dialog{
+  width:850px;max-width:100%;max-height:100%;overflow:auto;
+  border:1px solid #424952;border-radius:14px;background:#1b2026;
+  box-shadow:0 24px 70px #080b0f80;
+}
+.model-dialog header{display:flex;align-items:center;justify-content:space-between;padding:22px 28px;border-bottom:1px solid #343b44}
+.model-dialog h2{font-size:18px;font-weight:600}
+.model-dialog .close{width:32px;height:32px;border:0;border-radius:6px;background:transparent;color:#aeb6bf;font:25px/1 sans-serif;cursor:pointer}
+.model-dialog .close:hover{background:#303741;color:#e2e5eb}
+.model-form{padding:28px 30px 12px}
+.config-row{display:grid;grid-template-columns:92px minmax(0,1fr);column-gap:24px;margin-bottom:20px}
+.config-row>label,.config-row>.config-label{text-align:right;padding-top:9px;color:#b4bbc4;font-size:16px}
+.config-control{min-width:0}
+.api-tabs{display:flex;flex-wrap:wrap;gap:3px;width:fit-content;max-width:100%;padding:3px;border-radius:11px;background:#292e36}
+.api-tabs button{border:1px solid transparent;border-radius:8px;background:transparent;color:#b4bbc4;padding:6px 13px;font:16px/1.5 "Segoe UI",sans-serif;white-space:nowrap;cursor:pointer}
+.api-tabs button[aria-checked="true"]{background:#414852;color:#f0f2f5;border-color:#555d68;box-shadow:0 1px 3px #080b0f40}
+.api-tabs button:hover:not([aria-checked="true"]){color:#e2e5eb;background:#343b44}
+.config-help{margin-top:7px;color:#b4bbc4;font-size:14px;line-height:1.7;overflow-wrap:anywhere}
+.value-chip{display:flex;align-items:center;max-width:100%;width:fit-content;background:#292e36;border:1px solid #343b44;border-radius:10px;overflow:hidden}
+.value-chip:focus-within{border-color:#93c1da;outline:2px solid #93c1da33;outline-offset:2px}
+.value-chip input{min-width:0;max-width:100%;width:var(--field-width,320px);padding:8px 13px;border:0;outline:0;background:transparent;color:#eef0f4;font:600 17px/1.5 var(--mono)}
+.copy-value{flex:none;display:flex;align-items:center;justify-content:center;width:38px;height:40px;border:0;background:transparent;color:#b4bbc4;cursor:pointer}
+.copy-value:hover{background:#414852;color:#eef0f4}
+.copy-glyph{position:relative;width:11px;height:11px;border:1.5px solid currentColor;border-radius:1px}
+.copy-glyph::before{content:"";position:absolute;width:7px;height:7px;left:-4px;top:2px;border:1.5px solid currentColor;background:#292e36;border-radius:1px}
+.model-dialog footer{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:16px 28px 22px}
+.demo-note{margin-right:auto;color:#aeb6bf;font-size:12px}
+.form-action{border:1px solid #4b5560;border-radius:7px;background:#292e36;color:#e2e5eb;padding:7px 17px;font:14px/1.5 "Segoe UI",sans-serif;white-space:nowrap;cursor:pointer}
+.form-action.primary{background:#a9c9dc;border-color:#a9c9dc;color:#16212a;font-weight:600}
+.form-action:hover{filter:brightness(1.12)}
+.model-dialog button:focus-visible,.model-launcher:focus-visible,.model-menu button:focus-visible{outline:2px solid #93c1da;outline-offset:3px}
+.config-feedback{min-height:24px;margin-left:116px;color:#e3b079;font-size:13px}
+.model-dialog button:active,.model-launcher:active{transform:translateY(1px)}
+@media(max-width:767px){
+  .model-dialog header{padding:16px}
+  .model-form{padding:18px 16px 8px}
+  .config-row{grid-template-columns:minmax(0,1fr);gap:6px}
+  .config-row>label,.config-row>.config-label{text-align:left;padding-top:0}
+  .api-tabs button{font-size:14px;padding:6px 9px}
+  .value-chip input{font-size:14px}
+  .config-feedback{margin-left:0}
+  .model-dialog footer{padding:12px 16px 18px;flex-wrap:wrap}
+  .demo-note{width:100%}
+}
 </style>
 </head>
 <body>
@@ -270,6 +341,7 @@ body.solo .body::before{display:none}
   <input id="zoom" type="range" min="50" max="150" value="100" step="5">
   <b id="zv">100%</b>
   <button id="solo">只看 sidebar</button>
+  <a href="demo-providers.html" style="color:#93c1da;text-decoration:none">设置 · 供应商 Demo ↗</a>
 </div>
 
 <div class="stage">
@@ -307,6 +379,14 @@ body.solo .body::before{display:none}
       <div class="row proj"><span class="dia"></span><span class="t">SoulStack</span></div>
 
       <div class="foot">
+        <button class="model-launcher" id="model-launcher" aria-expanded="false" aria-controls="model-menu">
+          <span><span class="model-caption">选择模型 · OpenAI</span><span class="model-name" id="active-model">group/auto-gpt-6-astra</span></span>
+          <span class="chevron" aria-hidden="true">⌃</span>
+        </button>
+        <div class="model-menu" id="model-menu" hidden>
+          <button id="current-model">✓ group/auto-gpt-6-astra</button>
+          <button class="manage" id="manage-models">配置模型…</button>
+        </div>
         <div class="hint"><em>[Alt+P]</em> projects</div>
         <div class="pills">
           <div class="pill on">
@@ -380,6 +460,52 @@ body.solo .body::before{display:none}
     </section>
 
   </div>
+
+  <div class="model-overlay" id="model-overlay" hidden>
+    <section class="model-dialog" role="dialog" aria-modal="true" aria-labelledby="model-dialog-title">
+      <header><h2 id="model-dialog-title">模型配置</h2><button type="button" class="close" id="close-model-config" aria-label="关闭模型配置">×</button></header>
+      <form id="model-config" novalidate>
+        <div class="model-form">
+          <div class="config-row">
+            <span class="config-label" id="api-label">API</span>
+            <div class="config-control">
+              <div class="api-tabs" role="radiogroup" aria-labelledby="api-label">
+                <button type="button" role="radio" aria-checked="true" data-api="openai" tabindex="0">OpenAI</button>
+                <button type="button" role="radio" aria-checked="false" data-api="responses" tabindex="-1">Responses</button>
+                <button type="button" role="radio" aria-checked="false" data-api="anthropic" tabindex="-1">Anthropic</button>
+                <button type="button" role="radio" aria-checked="false" data-api="gemini" tabindex="-1">Gemini</button>
+                <button type="button" role="radio" aria-checked="false" data-api="system-one" tabindex="-1">System One</button>
+              </div>
+              <p class="config-help" id="api-help">Chat Completions，多数工具使用的 API。任何可设置 OpenAI base URL 的工具都能用。</p>
+            </div>
+          </div>
+          <div class="config-row">
+            <label for="config-url">Base URL</label>
+            <div class="config-control">
+              <div class="value-chip"><input id="config-url" name="base_url" value="http://127.0.0.1:3425/v1" aria-describedby="url-help" spellcheck="false" autocomplete="off" style="--field-width:340px"><button type="button" class="copy-value" data-copy="config-url" aria-label="复制 Base URL"><span class="copy-glyph" aria-hidden="true"></span></button></div>
+              <p class="config-help" id="url-help">填入 OPENAI_BASE_URL。</p>
+            </div>
+          </div>
+          <div class="config-row">
+            <label for="config-key">API 密钥</label>
+            <div class="config-control">
+              <div class="value-chip"><input id="config-key" name="api_key" value="magpie" aria-describedby="key-help" spellcheck="false" autocomplete="off" style="--field-width:108px"><button type="button" class="copy-value" data-copy="config-key" aria-label="复制 API 密钥"><span class="copy-glyph" aria-hidden="true"></span></button></div>
+              <p class="config-help" id="key-help">OPENAI_API_KEY=magpie。网关信任本机回环请求，可填任意值。</p>
+            </div>
+          </div>
+          <div class="config-row">
+            <label for="config-model">模型</label>
+            <div class="config-control">
+              <div class="value-chip"><input id="config-model" name="model" value="group/auto-gpt-6-astra" aria-describedby="model-help" spellcheck="false" autocomplete="off" style="--field-width:310px"><button type="button" class="copy-value" data-copy="config-model" aria-label="复制模型名"><span class="copy-glyph" aria-hidden="true"></span></button></div>
+              <p class="config-help" id="model-help">填写网关提供的模型 ID。</p>
+            </div>
+          </div>
+          <p class="config-feedback" id="config-feedback" role="status" aria-live="polite"></p>
+        </div>
+        <footer><span class="demo-note">仅演示交互，不连接 API，不保存密钥到磁盘。</span><button type="button" class="form-action" id="cancel-model-config">取消</button><button type="submit" class="form-action primary">应用到 Demo</button></footer>
+      </form>
+    </section>
+  </div>
 </div>
 </div>
 
@@ -397,6 +523,121 @@ body.solo .body::before{display:none}
     document.body.classList.toggle('solo');
     solo.classList.toggle('on');
   };
+
+  // Deliberately memory-only: this visual demo never sends or persists credentials.
+  const launcher = document.getElementById('model-launcher');
+  const menu = document.getElementById('model-menu');
+  const overlay = document.getElementById('model-overlay');
+  const form = document.getElementById('model-config');
+  const feedback = document.getElementById('config-feedback');
+  const fields = ['config-url', 'config-key', 'config-model'].map(id => document.getElementById(id));
+  const apiButtons = [...document.querySelectorAll('[data-api]')];
+  const apiInfo = {
+    openai: ['OpenAI', 'Chat Completions，多数工具使用的 API。任何可设置 OpenAI base URL 的工具都能用。', 'OPENAI_BASE_URL', 'OPENAI_API_KEY'],
+    responses: ['Responses', 'OpenAI Responses API，适用于支持 Responses 协议的工具。', 'OPENAI_BASE_URL', 'OPENAI_API_KEY'],
+    anthropic: ['Anthropic', 'Anthropic Messages API，适用于支持 Anthropic 协议的工具。', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY'],
+    gemini: ['Gemini', 'Gemini API，适用于支持 Google Gemini 协议的工具。', 'GOOGLE_GEMINI_BASE_URL', 'GEMINI_API_KEY'],
+    'system-one': ['System One', 'System One 网关配置预览。实际协议和环境变量请以所用工具为准。', null, null],
+  };
+  let selectedApi = 'openai';
+  let applied = { api: selectedApi, values: fields.map(input => input.value) };
+  let focusBeforeDialog = launcher;
+
+  function setMenu(open) {
+    menu.hidden = !open;
+    launcher.setAttribute('aria-expanded', String(open));
+  }
+  function selectApi(api) {
+    selectedApi = api;
+    apiButtons.forEach(button => {
+      const active = button.dataset.api === api;
+      button.setAttribute('aria-checked', String(active));
+      button.tabIndex = active ? 0 : -1;
+    });
+    const [, description, urlEnv, keyEnv] = apiInfo[api];
+    document.getElementById('api-help').textContent = description;
+    document.getElementById('url-help').textContent = urlEnv ? `填入 ${urlEnv}。` : '填入所用工具的网关地址。';
+    const local = isLoopbackUrl(fields[0].value.trim());
+    document.getElementById('key-help').textContent = (keyEnv ? `${keyEnv}。` : '填写网关提供的 API 密钥。') + (local ? '本机网关示例值为 magpie；是否允许任意值以网关配置为准。' : '请使用服务提供的有效密钥。');
+    feedback.textContent = '';
+  }
+  function isLoopbackUrl(value) {
+    try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(value).hostname); }
+    catch { return false; }
+  }
+  function openConfig() {
+    focusBeforeDialog = document.activeElement;
+    setMenu(false);
+    fields.forEach((input, index) => { input.value = applied.values[index]; input.removeAttribute('aria-invalid'); });
+    selectApi(applied.api);
+    overlay.hidden = false;
+    apiButtons.find(button => button.dataset.api === selectedApi).focus();
+  }
+  function closeConfig() {
+    overlay.hidden = true;
+    // The manage button lives in the now-hidden menu, so return to its trigger.
+    (focusBeforeDialog.closest('#model-menu') ? launcher : focusBeforeDialog).focus();
+  }
+  launcher.addEventListener('click', () => setMenu(menu.hidden));
+  document.getElementById('current-model').addEventListener('click', () => { setMenu(false); launcher.focus(); });
+  document.getElementById('manage-models').addEventListener('click', openConfig);
+  ['close-model-config', 'cancel-model-config'].forEach(id => document.getElementById(id).addEventListener('click', closeConfig));
+  overlay.addEventListener('click', event => { if (event.target === overlay) closeConfig(); });
+  document.addEventListener('click', event => { if (!menu.contains(event.target) && !launcher.contains(event.target)) setMenu(false); });
+  apiButtons.forEach((button, index) => {
+    button.addEventListener('click', () => selectApi(button.dataset.api));
+    button.addEventListener('keydown', event => {
+      let next = index;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % apiButtons.length;
+      else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index + apiButtons.length - 1) % apiButtons.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = apiButtons.length - 1;
+      else return;
+      event.preventDefault();
+      selectApi(apiButtons[next].dataset.api);
+      apiButtons[next].focus();
+    });
+  });
+  fields[0].addEventListener('input', () => selectApi(selectedApi));
+  fields.forEach(input => input.addEventListener('input', () => input.removeAttribute('aria-invalid')));
+  document.querySelectorAll('[data-copy]').forEach(button => button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(document.getElementById(button.dataset.copy).value);
+      feedback.textContent = '已复制' + button.getAttribute('aria-label').replace('复制', '') + '。';
+    } catch {
+      feedback.textContent = '剪贴板不可用，请选中字段内容后手动复制。';
+    }
+  }));
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const values = fields.map(input => input.value.trim());
+    let validUrl = false;
+    try { validUrl = ['http:', 'https:'].includes(new URL(values[0]).protocol); } catch {}
+    const invalidIndex = !validUrl ? 0 : !values[2] ? 2 : -1;
+    if (invalidIndex !== -1) {
+      feedback.textContent = invalidIndex === 0 ? '请输入以 http:// 或 https:// 开头的有效 Base URL。' : '请填写模型 ID。';
+      fields[invalidIndex].setAttribute('aria-invalid', 'true');
+      fields[invalidIndex].focus();
+      return;
+    }
+    applied = { api: selectedApi, values };
+    document.getElementById('active-model').textContent = values[2];
+    document.getElementById('current-model').textContent = '✓ ' + values[2];
+    launcher.querySelector('.model-caption').textContent = '选择模型 · ' + apiInfo[selectedApi][0];
+    closeConfig();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      if (!overlay.hidden) closeConfig();
+      else if (!menu.hidden) { setMenu(false); launcher.focus(); }
+      return;
+    }
+    if (overlay.hidden || event.key !== 'Tab') return;
+    const focusable = [...overlay.querySelectorAll('button:not([tabindex="-1"]), input')];
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
 </script>
 </body>
 </html>

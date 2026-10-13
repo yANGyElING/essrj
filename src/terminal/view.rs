@@ -1,15 +1,19 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::Arc;
+
 use alacritty_terminal::event::Event as AlacEvent;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::term::TermMode;
 use gpui::{
-    App, ClipboardEntry, ClipboardItem, Context, EntityId, ExternalPaths, FocusHandle, Focusable,
-    Font, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta,
+    App, ClipboardEntry, ClipboardItem, Context, Entity, EntityId, ExternalPaths, FocusHandle,
+    Focusable, Font, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta,
     ScrollWheelEvent, WeakEntity, Window, actions, div, prelude::*, px,
 };
 use gpui_component::kbd::Kbd;
-use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_flex};
 
@@ -317,8 +321,272 @@ fn link_path_style(
     }
 }
 
+type ModelTerm = alacritty_terminal::Term<super::remote::EventProxy>;
+type ModelJob = Box<dyn FnOnce(&mut ModelTerm) -> ModelReply + Send>;
+
+pub(super) enum DeferredInput {
+    RightClick {
+        window: gpui::AnyWindowHandle,
+        position: gpui::Point<Pixels>,
+        shift: bool,
+        guard: Option<Arc<std::sync::atomic::AtomicBool>>,
+        epoch: u64,
+    },
+    EditorKey(gpui::Keystroke),
+    AlternatePaste,
+    Paste(String),
+    Submit,
+    Handoff(Vec<u8>),
+    Tab(bool),
+    Commit(String),
+    KeyDown {
+        event: KeyDownEvent,
+        newline: bool,
+        window: gpui::AnyWindowHandle,
+    },
+}
+
+struct InputDelivery {
+    generation: u64,
+    mode: TermMode,
+    ticket: u64,
+    action: DeferredInput,
+    _lease: Option<super::bounded_work::Lease>,
+}
+
+pub(super) enum ModelReply {
+    Accounted(Box<ModelReply>, super::bounded_work::Lease),
+    None,
+    InputMode(TermMode, DeferredInput),
+    Viewport(u64),
+    Selection(u64, Option<SelectionRange>),
+    SelectionCleared(u64),
+    Copy(u64, Option<String>),
+    ExtractCopy(
+        u64,
+        Arc<super::published::PublishedSnapshot>,
+        Option<SelectionRange>,
+        bool,
+        bool,
+    ),
+    Mouse(Vec<u8>),
+    MousePress(
+        Vec<u8>,
+        u8,
+        Arc<std::sync::Mutex<MouseOwner>>,
+        Option<Arc<std::sync::atomic::AtomicBool>>,
+    ),
+    MouseCompletion(Vec<u8>),
+    Wheel(u64, Vec<u8>),
+    WheelRoute(Arc<std::sync::atomic::AtomicBool>, Vec<u8>),
+    Search(u64, super::search::Scan),
+    SearchNavigation(Arc<super::search::SearchNavigation>, Option<usize>, bool),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModelKind {
+    Input,
+    Wheel,
+    Press,
+    Release,
+    Control,
+    Copy,
+    Viewport,
+    SelectionMove,
+    MouseMove,
+    Search,
+}
+
+struct PendingModel {
+    generation: u64,
+    group: Option<u64>,
+    kind: ModelKind,
+    job: ModelJob,
+}
+
+struct PendingRoute(Option<Arc<std::sync::atomic::AtomicBool>>);
+
+impl PendingRoute {
+    fn start(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PendingRoute {
+    fn drop(&mut self) {
+        if let Some(guard) = self.0.take() {
+            // Dependent viewport work must not trust a preview route when
+            // its authoritative decision was evicted before starting.
+            guard.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+struct GestureCompletion {
+    id: u64,
+    lease: super::bounded_work::Lease,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RowAnchor {
+    generation: u64,
+    screen: u64,
+    topology: u64,
+    scrolled: u64,
+    identity: u64,
+    point: Point,
+}
+
+impl RowAnchor {
+    pub(super) fn capture(
+        snapshot: &super::published::PublishedSnapshot,
+        point: Point,
+    ) -> Option<Self> {
+        Some(Self {
+            generation: snapshot.generation,
+            screen: snapshot.screen_identity,
+            topology: snapshot.topology_revision,
+            scrolled: snapshot.scrolled,
+            identity: snapshot.line(point.line.0)?.identity,
+            point,
+        })
+    }
+
+    fn in_snapshot(self, snapshot: &super::published::PublishedSnapshot) -> Option<Point> {
+        if self.generation != snapshot.generation
+            || self.screen != snapshot.screen_identity
+            || self.topology != snapshot.topology_revision
+        {
+            return None;
+        }
+        let delta = snapshot.scrolled.checked_sub(self.scrolled)?;
+        let line = i64::from(self.point.line.0).checked_sub(i64::try_from(delta).ok()?)?;
+        let line = i32::try_from(line).ok()?;
+        let row = snapshot.line(line)?;
+        // Geometry follows the row's identity. Appending outside a selection
+        // changes its content version without changing its cell coordinates.
+        (row.identity == self.identity && self.point.column.0 < snapshot.columns)
+            .then_some(Point::new(Line(line), self.point.column))
+    }
+
+    pub(super) fn in_term(self, term: &ModelTerm) -> Option<Point> {
+        let grid = term.grid();
+        if grid.identity() != self.screen || grid.topology_epoch() != self.topology {
+            return None;
+        }
+        let delta = grid.history_scroll_count().checked_sub(self.scrolled)?;
+        let line = i32::try_from(i64::from(self.point.line.0) - i64::try_from(delta).ok()?).ok()?;
+        if line < -(grid.history_size() as i32) || line >= grid.screen_lines() as i32 {
+            return None;
+        }
+        (grid[Line(line)].identity() == self.identity && self.point.column.0 < grid.columns())
+            .then_some(Point::new(Line(line), self.point.column))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ViewportProjection {
+    generation: u64,
+    screen: u64,
+    topology: u64,
+    scrolled: u64,
+    target: usize,
+    epoch: u64,
+    acknowledged: Option<u64>,
+}
+
+#[derive(Clone)]
+struct SelectionPreview {
+    raw: Option<Selection>,
+    origin: RowAnchor,
+    end: RowAnchor,
+    origin_side: Side,
+    end_side: Side,
+    ty: SelectionType,
+    epoch: u64,
+    acknowledged: Option<u64>,
+}
+
+// A refused request has no owner-side effect. Restore the presentation that
+// preceded it, including epochs so older admitted replies can still converge.
+struct PresentationCheckpoint {
+    viewport: Option<ViewportProjection>,
+    viewport_epoch: u64,
+    selection: Option<SelectionPreview>,
+    selection_epoch: u64,
+    cleared: Option<(u64, u64, Option<u64>)>,
+    selecting: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MouseCompletion {
+    Pointer,
+    Blur,
+    FinalBlur,
+}
+
+#[derive(Default)]
+pub(super) struct MouseOwner {
+    buttons: u8,
+    press_encoding: [Option<(bool, Modifiers, (usize, usize))>; 3],
+    local_selection: bool,
+    last_cell: Option<(usize, usize)>,
+}
+
 pub struct TerminalView {
     pub terminal: RemoteTerminal,
+    model_budget: super::bounded_work::Budget,
+    dropped_requests: std::cell::Cell<u64>,
+    unaccepted_requests: std::cell::Cell<u64>,
+    canceled_inputs: std::cell::Cell<usize>,
+    mouse_completions: RefCell<[Option<GestureCompletion>; 3]>,
+    next_gesture: std::cell::Cell<u64>,
+    model_group: std::cell::Cell<Option<u64>>,
+    model_pending: RefCell<VecDeque<PendingModel>>,
+    model_results: RefCell<
+        VecDeque<(
+            u64,
+            smol::channel::Receiver<super::published::JobResult<ModelReply>>,
+            ModelKind,
+            Option<u64>,
+        )>,
+    >,
+    model_generation: u64,
+    viewport_projection: RefCell<Option<ViewportProjection>>,
+    viewport_epoch: u64,
+    selection_preview: RefCell<Option<SelectionPreview>>,
+    selection_epoch: u64,
+    copy_epoch: u64,
+    copy_unavailable: bool,
+    rejected_controls: u64,
+    last_control_rejection: Option<(alacritty_terminal::vte::OscClass, usize)>,
+    copy_task: Option<gpui::Task<()>>,
+    copy_cancel: Arc<std::sync::atomic::AtomicBool>,
+    copy_active: Option<u64>,
+    copy_clear_selection: Option<(u64, u64)>,
+    program_clipboard_active: bool,
+    program_clipboard_turn: Option<ProgramClipboardGuard>,
+    #[cfg(test)]
+    clipboard_test_preparer: Option<gpui::ClipboardPreparer>,
+    #[cfg(test)]
+    clipboard_test_background_gate: Option<Arc<ClipboardBackgroundGate>>,
+    copy_clipboard_sequence: (u64, Option<u64>),
+    selection_cleared: RefCell<Option<(u64, u64, Option<u64>)>>,
+    input_mode_override: Option<TermMode>,
+    input_owned_budget: usize,
+    input_delivery_retry: Option<InputDelivery>,
+    input_delivery_tx: smol::channel::Sender<InputDelivery>,
+    input_delivery_rx: smol::channel::Receiver<InputDelivery>,
+    native_key_consumed: bool,
+    input_window: gpui::AnyWindowHandle,
+    input_window_ready: smol::channel::Sender<()>,
+    model_input_fence: std::cell::Cell<Option<u64>>,
+    deferred_inputs: usize,
+    input_action_pending: Option<u64>,
+    next_input_delivery: u64,
+    pending_newline_action: bool,
+    mouse_owner: RefCell<Option<(u64, Arc<std::sync::Mutex<MouseOwner>>)>>,
+    pub(super) row_cache: RefCell<super::element::RowCache>,
     pub(super) interaction_trace: Option<std::sync::Arc<InteractionTrace>>,
     host_id: crate::ui::host_ops::HostId,
     workspace: Option<crate::terminal::PaneWorkspace>,
@@ -345,20 +613,13 @@ pub struct TerminalView {
     pub line_height_mul: f32,
     pub cell_width: Pixels,
     pub(super) line_height: Pixels,
-    /// The grid the last frame painted, and the snapshot that went with it.
-    /// A frame that cannot have the terminal lock repaints this rather than
-    /// waiting on the pane's reader — see [`TerminalElement::build_grid`].
-    /// Owned per pane rather than kept in one shared scratch buffer, because
-    /// what makes it reusable is that it is still the *previous frame of this
-    /// pane* when the next one starts.
+    /// Visible cells and facts captured by render from one publication.
+    /// Resize paint projects that same publication into the new bounds.
+    /// Both are owned per pane and refreshed before laying out overlays.
     pub(super) grid_buf: Vec<RenderCell>,
     pub(super) grid_snap: Option<GridSnapshot>,
-    /// Terminal mode and selection as of the last frame that got the lock.
-    /// What the *frame* declares — the keymap context it publishes, whether it
-    /// draws a selection — is read from here, so drawing never queues behind
-    /// the pane's reader for two bits it can be one frame late about.
-    /// Everything with a decision to make (a keystroke asking whether a
-    /// full-screen program owns the screen) still asks the terminal itself.
+    /// Presentation facts from the publication selected by render.
+    /// Input decisions still go through the ordered terminal owner.
     frame_alt_screen: bool,
     frame_has_selection: bool,
     frame_mouse_reporting: bool,
@@ -366,10 +627,16 @@ pub struct TerminalView {
     frame_grid: (usize, usize, usize),
     frame_retry_pending: bool,
     pub(super) frame_snapshot_time: std::time::Duration,
+    #[cfg(test)]
+    pub(super) frame_paint_input: (bool, Option<(usize, usize)>),
     selecting: bool,
+    pointer_routed_selection: bool,
+    pointer_block_selection: bool,
     drag_scroll: Option<DragScroll>,
     drag_scroll_epoch: u64,
     scroll_anim: Option<ScrollAnim>,
+    scroll_route_guard: Option<Arc<std::sync::atomic::AtomicBool>>,
+    selection_route_guard: Option<Arc<std::sync::atomic::AtomicBool>>,
     scroll_anim_epoch: u64,
     gesture_until: Option<std::time::Instant>,
     /// Whether the trackpad gesture in flight is zooming, latched at its first
@@ -418,6 +685,9 @@ pub struct TerminalView {
     /// mouse-down, latched so the menu builder — which gpui-component runs on a
     /// deferred callback, one turn after the click — can still see the
     /// modifiers the user actually held.
+    right_click_route_guard: Option<Arc<std::sync::atomic::AtomicBool>>,
+    context_menu_epoch: u64,
+    context_menu: Option<(Entity<PopupMenu>, gpui::Point<Pixels>, gpui::Subscription)>,
     context_menu_allowed: bool,
     /// The file link the most recent right mouse-down landed on, latched for
     /// the same reason [`context_menu_allowed`](Self::context_menu_allowed)
@@ -443,6 +713,12 @@ pub struct TerminalView {
     /// Bumped by every wakeup that reaches an open search bar, so the pending
     /// rescan can tell "the pane went quiet" from "more output landed".
     pub(super) search_scan_epoch: u64,
+    pub(super) search_job_epoch: u64,
+    search_geometry_seen: Option<(u64, u64, u64, usize)>,
+    pub(super) search_active: Option<super::search::SearchTask>,
+    pub(super) search_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub(super) search_worker: std::sync::Arc<std::sync::Mutex<()>>,
+    pub(super) search_query_epoch: u64,
     /// Whether a rescan is already waiting out the debounce. One task at a
     /// time, however fast the pane is printing.
     pub(super) search_scan_armed: bool,
@@ -479,6 +755,8 @@ pub struct TerminalView {
     pub(crate) prompt_editor: bool,
     typeahead: Typeahead,
     hold: GapHold,
+    held_input_cost: usize,
+    held_input_requests: usize,
     history: Vec<String>,
     history_counts: std::collections::HashMap<String, u32>,
     history_cwds: std::collections::HashMap<String, std::collections::HashSet<String>>,
@@ -563,6 +841,125 @@ enum GridLink {
     /// The logical line the cell belongs to, the grid point of every character
     /// in it, and which of those the cell is.
     Text(String, Vec<Point>, usize),
+}
+
+fn snapshot_grid_link(
+    snapshot: &super::published::PublishedSnapshot,
+    col: usize,
+    row: usize,
+    offset: usize,
+) -> Option<GridLink> {
+    use alacritty_terminal::term::cell::Flags;
+    if col >= snapshot.columns {
+        return None;
+    }
+    let click = Point::new(Line(row as i32 - offset as i32), Column(col));
+    let cell_at = |point: Point| {
+        snapshot
+            .line(point.line.0)
+            .and_then(|row| row.cells.get(point.column.0))
+    };
+    let click_cell = cell_at(click)?;
+    let top = -(snapshot.history_size as i32);
+    let bottom = snapshot.screen_lines as i32 - 1;
+    let last = snapshot.columns.saturating_sub(1);
+    let wraps = |line: i32| {
+        snapshot
+            .line(line)
+            .and_then(|row| row.cells.get(last))
+            .is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE))
+    };
+    if let Some(link) = click_cell.hyperlink() {
+        let uri = link.uri().to_string();
+        let same = |p| {
+            cell_at(p)
+                .and_then(|cell| cell.hyperlink())
+                .is_some_and(|link| link.uri() == uri)
+        };
+        let mut start = click;
+        let mut end = click;
+        for _ in 0..snapshot.columns.saturating_mul(33) {
+            let p = if start.column.0 > 0 {
+                Point::new(start.line, Column(start.column.0 - 1))
+            } else if start.line.0 > top
+                && click.line.0 - start.line.0 < 32
+                && wraps(start.line.0 - 1)
+            {
+                Point::new(Line(start.line.0 - 1), Column(last))
+            } else {
+                break;
+            };
+            if !same(p) {
+                break;
+            }
+            start = p;
+        }
+        for _ in 0..snapshot.columns.saturating_mul(33) {
+            let p = if end.column.0 < last {
+                Point::new(end.line, Column(end.column.0 + 1))
+            } else if end.line.0 < bottom && end.line.0 - click.line.0 < 32 && wraps(end.line.0) {
+                Point::new(Line(end.line.0 + 1), Column(0))
+            } else {
+                break;
+            };
+            if !same(p) {
+                break;
+            }
+            end = p;
+        }
+        return Some(GridLink::Hyperlink(uri, start, end));
+    }
+    let continues = |line: i32| {
+        wraps(line)
+            || (line < bottom
+                && cell_at(Point::new(Line(line), Column(last)))
+                    .is_some_and(|cell| super::search::is_url_char(cell.c))
+                && cell_at(Point::new(Line(line + 1), Column(0)))
+                    .is_some_and(|cell| super::search::is_url_char(cell.c) && cell.c != '@'))
+    };
+    let mut start = click.line.0;
+    let mut end = start;
+    for _ in 0..32 {
+        if start > top && continues(start - 1) {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    for _ in 0..32 {
+        if end < bottom && continues(end) {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    let mut text = String::new();
+    let mut points = Vec::new();
+    let mut click_index = None;
+    for line in start..=end {
+        for (col, cell) in snapshot.line(line)?.cells.iter().enumerate() {
+            let point = Point::new(Line(line), Column(col));
+            if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                if point == click {
+                    click_index = Some(points.len());
+                }
+                continue;
+            }
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                if point == click && !points.is_empty() {
+                    click_index = Some(points.len() - 1);
+                }
+                continue;
+            }
+            if point == click {
+                click_index = Some(points.len());
+            }
+            text.push(cell.c);
+            points.push(point);
+        }
+    }
+    let click_index = click_index.filter(|index| *index < points.len())?;
+    Some(GridLink::Text(text, points, click_index))
 }
 
 /// The outcome of asking what a cell links to.
@@ -790,7 +1187,1174 @@ fn clamp_command(cmd: &str) -> String {
     }
 }
 
+// Read only a platform ticket and the common App write epoch. Neither path
+// fetches, clones or hashes clipboard text/images on the UI thread.
+fn clipboard_sequence(cx: &App) -> (u64, Option<u64>) {
+    #[cfg(all(windows, not(test)))]
+    let platform = {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetClipboardSequenceNumber() -> u32;
+        }
+        Some(u64::from(unsafe { GetClipboardSequenceNumber() }))
+    };
+    #[cfg(all(target_os = "macos", not(test)))]
+    let platform = Some(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as u64);
+    #[cfg(all(not(any(windows, target_os = "macos")), not(test)))]
+    let platform = cx.clipboard_change_marker();
+    #[cfg(test)]
+    let platform = TEST_CLIPBOARD_MARKER_AVAILABLE.with(|available| {
+        available
+            .get()
+            .then(|| TEST_CLIPBOARD_SEQUENCE.with(std::cell::Cell::get))
+    });
+    (cx.clipboard_write_epoch(), platform)
+}
+
+#[cfg(test)]
+thread_local! {
+    // A mock external writer; production tests never touch the OS clipboard.
+    static TEST_CLIPBOARD_SEQUENCE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TEST_CLIPBOARD_MARKER_AVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+#[cfg(test)]
+thread_local! {
+    // Deterministic regression seam: the owner becomes busy immediately after
+    // a physical event captures mode, before its wrapper starts applying it.
+    static AFTER_INPUT_MODE_CAPTURE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+}
+
 impl TerminalView {
+    fn presentation_checkpoint(&self) -> PresentationCheckpoint {
+        PresentationCheckpoint {
+            viewport: *self.viewport_projection.borrow(),
+            viewport_epoch: self.viewport_epoch,
+            selection: self.selection_preview.borrow().clone(),
+            selection_epoch: self.selection_epoch,
+            cleared: *self.selection_cleared.borrow(),
+            selecting: self.selecting,
+        }
+    }
+
+    fn restore_presentation(&mut self, checkpoint: PresentationCheckpoint) {
+        *self.viewport_projection.borrow_mut() = checkpoint.viewport;
+        self.viewport_epoch = checkpoint.viewport_epoch;
+        *self.selection_preview.borrow_mut() = checkpoint.selection;
+        self.selection_epoch = checkpoint.selection_epoch;
+        *self.selection_cleared.borrow_mut() = checkpoint.cleared;
+        self.selecting = checkpoint.selecting;
+    }
+
+    fn sync_model_generation(&mut self) {
+        let generation = self.terminal.published.snapshot().generation;
+        if self.model_generation == generation {
+            return;
+        }
+        self.model_generation = generation;
+        self.program_clipboard_turn.take();
+        self.note_canceled_user_requests();
+        self.mouse_completions
+            .borrow_mut()
+            .iter_mut()
+            .for_each(|slot| *slot = None);
+        self.model_group.set(None);
+        self.model_pending
+            .borrow_mut()
+            .retain(|command| command.generation == generation);
+        self.model_results
+            .borrow_mut()
+            .retain(|(owner, _, _, _)| *owner == generation);
+        self.context_menu = None;
+        self.context_menu_epoch = self.context_menu_epoch.wrapping_add(1);
+        self.right_click_route_guard = None;
+        self.input_delivery_retry = None;
+        while self.input_delivery_rx.try_recv().is_ok() {}
+        let _ = self.input_window_ready.try_send(());
+        self.model_input_fence.set(None);
+        self.deferred_inputs = 0;
+        self.input_action_pending = None;
+        self.input_mode_override = None;
+        self.pending_newline_action = false;
+        self.selecting = false;
+        self.drag_scroll = None;
+        self.pointer_routed_selection = false;
+        self.selection_route_guard = None;
+    }
+
+    fn note_canceled_user_requests(&mut self) {
+        self.deferred_inputs = self
+            .deferred_inputs
+            .saturating_sub(self.canceled_inputs.replace(0));
+        let pending = self.model_pending.borrow();
+        let results = self.model_results.borrow();
+        let wheels = pending
+            .iter()
+            .filter(|command| command.kind == ModelKind::Wheel)
+            .count()
+            + results
+                .iter()
+                .filter(|result| result.2 == ModelKind::Wheel)
+                .count();
+        let groups: std::collections::HashSet<_> = pending
+            .iter()
+            .filter_map(|command| command.group)
+            .chain(results.iter().filter_map(|result| result.3))
+            .chain(
+                self.mouse_completions
+                    .borrow()
+                    .iter()
+                    .flatten()
+                    .map(|completion| completion.id),
+            )
+            .collect();
+        self.dropped_requests
+            .set(self.dropped_requests.get().saturating_add(
+                (self.deferred_inputs + self.held_input_requests + wheels + groups.len()) as u64,
+            ));
+        self.held_input_requests = 0;
+        self.held_input_cost = 0;
+        let _ = self.hold.engage();
+        self.deferred_inputs = 0;
+    }
+
+    fn cancel_exited_model_work(&mut self) {
+        self.note_canceled_user_requests();
+        self.model_pending.borrow_mut().clear();
+        self.model_results.borrow_mut().clear();
+        self.input_delivery_retry = None;
+        while self.input_delivery_rx.try_recv().is_ok() {}
+        self.mouse_completions
+            .borrow_mut()
+            .iter_mut()
+            .for_each(|slot| *slot = None);
+        self.model_input_fence.set(None);
+        self.input_action_pending = None;
+    }
+
+    pub(super) fn live_mode(&self) -> Option<TermMode> {
+        self.input_mode_override.or_else(|| {
+            if self.deferred_inputs != 0
+                || self.input_action_pending.is_some()
+                || !self.model_pending.borrow().is_empty()
+                || !self.model_results.borrow().is_empty()
+            {
+                return None;
+            }
+            let mode = self
+                .terminal
+                .term
+                .try_lock_unfair()
+                .map(|term| *term.mode());
+            #[cfg(test)]
+            if mode.is_some() {
+                AFTER_INPUT_MODE_CAPTURE.with(|hook| {
+                    let hook = hook.borrow_mut().take();
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                });
+            }
+            mode
+        })
+    }
+
+    fn with_live_mode(&mut self, cx: &mut Context<Self>, action: DeferredInput) -> bool {
+        self.sync_model_generation();
+        let bytes = match &action {
+            DeferredInput::Paste(text) | DeferredInput::Commit(text) => text.capacity(),
+            DeferredInput::Handoff(bytes) => bytes.capacity(),
+            DeferredInput::EditorKey(stroke) => {
+                stroke.key.len() + stroke.key_char.as_ref().map_or(0, |s| s.len())
+            }
+            DeferredInput::KeyDown { event, .. } => {
+                event.keystroke.key.len() + event.keystroke.key_char.as_ref().map_or(0, |s| s.len())
+            }
+            _ => 0,
+        };
+        // Reserve for the original ownership, normalization/wire storage and
+        // the encoded link frame during UI delivery. Scalars still consume a
+        // metadata slot. This is an upper bound, not a string length proxy.
+        let bytes = bytes.saturating_mul(3).saturating_add(64);
+        let accepted = self.submit_model_owned(
+            ModelKind::Input,
+            bytes,
+            0,
+            Box::new(move |term| ModelReply::InputMode(*term.mode(), action)),
+        );
+        if accepted {
+            self.deferred_inputs += 1;
+        }
+        self.deferred_inputs = self
+            .deferred_inputs
+            .saturating_sub(self.canceled_inputs.replace(0));
+        self.retry_frame(cx);
+        accepted
+    }
+
+    fn apply_input_delivery(
+        &mut self,
+        delivery: InputDelivery,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if delivery.generation != self.terminal.published.snapshot().generation
+            || self.input_action_pending != Some(delivery.ticket)
+        {
+            return;
+        }
+        self.deferred_inputs = self.deferred_inputs.saturating_sub(1);
+        let previous = self.input_mode_override.replace(delivery.mode);
+        let previous_budget = std::mem::replace(
+            &mut self.input_owned_budget,
+            delivery._lease.as_ref().map_or(0, |lease| lease.bytes()),
+        );
+        self.terminal.input_writer_lease(delivery._lease.clone());
+        match delivery.action {
+            DeferredInput::RightClick {
+                position,
+                shift,
+                guard,
+                epoch,
+                ..
+            } => {
+                if epoch == self.context_menu_epoch {
+                    let local = guard.map_or_else(
+                        || {
+                            should_show_context_menu(
+                                self.report_mouse && delivery.mode.intersects(TermMode::MOUSE_MODE),
+                                shift,
+                            )
+                        },
+                        |guard| guard.load(std::sync::atomic::Ordering::Acquire),
+                    );
+                    let paste = local
+                        && !shift
+                        && cx.global::<Config>().terminal_right_click == RightClickBehavior::Paste;
+                    self.context_menu_allowed = local && !paste;
+                    if paste {
+                        self.paste_from_clipboard(cx);
+                    } else if local {
+                        let window = window.expect("right click delivery has a live owned window");
+                        let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+                            build_terminal_context_menu(self, menu, window, cx)
+                        });
+                        let subscription = cx.subscribe_in(
+                            &menu,
+                            window,
+                            |view, _, _: &gpui::DismissEvent, window, cx| {
+                                view.context_menu = None;
+                                view.focus_handle.focus(window, cx);
+                                cx.notify();
+                            },
+                        );
+                        menu.focus_handle(cx).focus(window, cx);
+                        self.context_menu = Some((menu, position, subscription));
+                        cx.notify();
+                    }
+                }
+            }
+            DeferredInput::EditorKey(stroke) => self.handle_editor_key(&stroke, cx),
+            DeferredInput::AlternatePaste => {
+                if delivery.mode.contains(TermMode::ALT_SCREEN) {
+                    let stroke = gpui::Keystroke {
+                        modifiers: Modifiers::control(),
+                        key: "v".into(),
+                        key_char: None,
+                    };
+                    if let Some(bytes) = super::input::keystroke_to_bytes(&stroke, self.key_flags())
+                    {
+                        self.send_to_pty(&bytes, cx);
+                    }
+                } else {
+                    self.paste_from_clipboard(cx);
+                }
+            }
+            DeferredInput::Paste(text) => self.paste(text, cx),
+            DeferredInput::Submit => self.submit_command(cx),
+            DeferredInput::Handoff(chord) => self.handoff_line_to_shell(&chord, cx),
+            DeferredInput::Tab(forward) => self.tab_pressed(forward, cx),
+            DeferredInput::Commit(text) => self.commit_text(&text, cx),
+            DeferredInput::KeyDown { event, newline, .. } => {
+                self.pending_newline_action = newline;
+                // The platform's original event has already been consumed;
+                // returning here cannot ask Cocoa to run its input context.
+                // Dead keys and active compositions are routed there first by
+                // GPUI, before they can become deferred terminal key events.
+                let consumed = std::mem::replace(&mut self.native_key_consumed, true);
+                self.on_key_down(
+                    &event,
+                    window.expect("key delivery has a live owned UI window"),
+                    cx,
+                );
+                self.native_key_consumed = consumed;
+            }
+        }
+        self.terminal.input_writer_lease(None);
+        self.input_mode_override = previous;
+        self.input_owned_budget = previous_budget;
+        self.finish_input_delivery(delivery.ticket, cx);
+    }
+
+    fn finish_input_delivery(&mut self, ticket: u64, cx: &mut Context<Self>) {
+        // A retired connection's callback cannot acknowledge a newer delivery.
+        if self.input_action_pending == Some(ticket) {
+            self.input_action_pending = None;
+        }
+        self.flush_model_jobs();
+        self.retry_frame(cx);
+    }
+
+    // Clipboard and editor actions learn their payload only during delivery.
+    // Reserve any additional ownership before allocating/sending it. A direct
+    // input takes this same path; already budgeted string requests need no extra slot.
+    fn reserve_delivery_bytes(
+        &self,
+        cost: usize,
+    ) -> Result<Option<super::bounded_work::Lease>, ()> {
+        let extra = cost.saturating_sub(self.input_owned_budget);
+        if extra == 0 {
+            return Ok(None);
+        }
+        if cost <= super::bounded_work::MAX_INPUT_BYTES {
+            loop {
+                if let Some(lease) = self.model_budget.acquire(extra, 0) {
+                    self.terminal.retain_delivery_lease(&lease);
+                    return Ok(Some(lease));
+                }
+                if !self.evict_pending(&mut self.model_pending.borrow_mut(), false) {
+                    break;
+                }
+            }
+        }
+        self.unaccepted_requests
+            .set(self.unaccepted_requests.get().saturating_add(1));
+        Err(())
+    }
+
+    pub(super) fn submit_model(&self, kind: ModelKind, job: ModelJob) -> bool {
+        self.submit_model_owned(kind, 0, 0, job)
+    }
+
+    pub(super) fn submit_model_owned(
+        &self,
+        kind: ModelKind,
+        bytes: usize,
+        resources: usize,
+        job: ModelJob,
+    ) -> bool {
+        self.submit_model_reserved(kind, bytes, resources, job, None)
+    }
+
+    fn evict_pending(&self, pending: &mut VecDeque<PendingModel>, gestures_only: bool) -> bool {
+        // Writer requests precede still-undecided UI requests; shared leases
+        // remain owned until the complete socket write finishes.
+        if !gestures_only && self.terminal.evict_unsent_input() {
+            return true;
+        }
+        let Some(index) = pending.iter().enumerate().find_map(|(index, command)| {
+            if !gestures_only && matches!(command.kind, ModelKind::Input | ModelKind::Wheel) {
+                return Some(index);
+            }
+            if command.kind != ModelKind::Press
+                || command.group.is_none()
+                || command.group == self.model_group.get()
+                || !pending
+                    .iter()
+                    .any(|end| end.kind == ModelKind::Release && end.group == command.group)
+            {
+                return None;
+            }
+            let last = pending
+                .iter()
+                .rposition(|part| part.group == command.group)
+                .unwrap();
+            // A copy or independent control may observe this gesture's selection
+            // or protocol state. Removing the gesture across that boundary would
+            // reinterpret an already admitted request. Its release stays reserved.
+            pending
+                .iter()
+                .skip(index)
+                .take(last - index + 1)
+                .all(|part| {
+                    part.group == command.group
+                        && !matches!(
+                            part.kind,
+                            ModelKind::Copy | ModelKind::Input | ModelKind::Wheel
+                        )
+                })
+                .then_some(index)
+        }) else {
+            return false;
+        };
+        let removed = pending.remove(index).unwrap();
+        if removed.kind == ModelKind::Press {
+            // A pending press proves the entire complete gesture is unstarted.
+            pending.retain(|command| command.group != removed.group);
+        }
+        if removed.kind == ModelKind::Input {
+            self.canceled_inputs.set(self.canceled_inputs.get() + 1);
+        }
+        self.dropped_requests
+            .set(self.dropped_requests.get().saturating_add(1));
+        true
+    }
+
+    pub(super) fn reserve_model_resource(
+        &self,
+        bytes: usize,
+    ) -> Option<super::bounded_work::Lease> {
+        let lease = self.model_budget.acquire(bytes, 1);
+        if lease.is_none() {
+            self.unaccepted_requests
+                .set(self.unaccepted_requests.get().saturating_add(1));
+        }
+        lease
+    }
+
+    pub(super) fn submit_model_reserved(
+        &self,
+        kind: ModelKind,
+        bytes: usize,
+        resources: usize,
+        job: ModelJob,
+        reserved: Option<super::bounded_work::Lease>,
+    ) -> bool {
+        let mut pending = self.model_pending.borrow_mut();
+        // Retain only the latest demand of each kind inside a motion run.
+        // Pointer motion produces both MouseMove and SelectionMove; checking
+        // only the adjacent tail would leave every alternating pair queued.
+        // Controls remain ordering barriers, including press/release/copy.
+        // Superseded copies/scans have no owner-side mutation and can be
+        // discarded across barriers. Keep one pending copy version/query.
+        if matches!(kind, ModelKind::Copy | ModelKind::Search) {
+            pending.retain(|command| command.kind != kind);
+        }
+        if !matches!(
+            kind,
+            ModelKind::Control
+                | ModelKind::Press
+                | ModelKind::Release
+                | ModelKind::Wheel
+                | ModelKind::Copy
+                | ModelKind::Input
+        ) {
+            let replace = pending
+                .iter()
+                .enumerate()
+                .rev()
+                .take_while(|(_, command)| {
+                    command.group == self.model_group.get()
+                        && !matches!(
+                            command.kind,
+                            ModelKind::Control
+                                | ModelKind::Press
+                                | ModelKind::Release
+                                | ModelKind::Wheel
+                                | ModelKind::Copy
+                                | ModelKind::Input
+                        )
+                })
+                .find_map(|(index, command)| (command.kind == kind).then_some(index));
+            if let Some(index) = replace {
+                pending.remove(index);
+            }
+        }
+        // An impossible single request must not evict otherwise admissible work.
+        if bytes > super::bounded_work::MAX_INPUT_BYTES {
+            self.unaccepted_requests
+                .set(self.unaccepted_requests.get().saturating_add(1));
+            return false;
+        }
+        let lease = if let Some(lease) = reserved {
+            lease
+        } else {
+            loop {
+                if let Some(lease) = self.model_budget.acquire(bytes, resources) {
+                    break lease;
+                }
+                if !self.model_budget.resources_available(resources)
+                    || (!self.evict_pending(&mut pending, false)
+                        && !self.terminal.evict_unsent_input())
+                {
+                    self.unaccepted_requests
+                        .set(self.unaccepted_requests.get().saturating_add(1));
+                    return false;
+                }
+            }
+        };
+        let generation = self.terminal.published.snapshot().generation;
+        pending.push_back(PendingModel {
+            generation,
+            group: self.model_group.get(),
+            kind,
+            job: Box::new(move |term| ModelReply::Accounted(Box::new(job(term)), lease)),
+        });
+        drop(pending);
+        if !self.flush_model_jobs() {
+            // This new request never reached a live owner. Previously queued
+            // requests are cancellations; the current one is explicitly unaccepted.
+            if kind == ModelKind::Input {
+                self.canceled_inputs
+                    .set(self.canceled_inputs.get().saturating_sub(1));
+            }
+            if matches!(kind, ModelKind::Input | ModelKind::Wheel | ModelKind::Press) {
+                self.dropped_requests
+                    .set(self.dropped_requests.get().saturating_sub(1));
+            }
+            self.unaccepted_requests
+                .set(self.unaccepted_requests.get().saturating_add(1));
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn enqueue_control(&self, job: impl FnOnce(&mut ModelTerm) + Send + 'static) {
+        self.submit_model(
+            ModelKind::Control,
+            Box::new(move |term| {
+                job(term);
+                ModelReply::None
+            }),
+        );
+    }
+
+    fn mouse_owner_handle(&self) -> Arc<std::sync::Mutex<MouseOwner>> {
+        let generation = self.terminal.published.snapshot().generation;
+        let mut owner = self.mouse_owner.borrow_mut();
+        if owner.as_ref().is_none_or(|(old, _)| *old != generation) {
+            *owner = Some((
+                generation,
+                Arc::new(std::sync::Mutex::new(MouseOwner::default())),
+            ));
+        }
+        owner.as_ref().unwrap().1.clone()
+    }
+
+    fn flush_model_jobs(&self) -> bool {
+        // Pipeline a bounded control batch so a 64Hz wheel does not wait one
+        // rendered frame per owner command. Input mode is a delivery barrier:
+        // no later command may run until its actual UI bytes have been sent.
+        const MAX_MODEL_INFLIGHT: usize = 32;
+        let generation = self.terminal.published.snapshot().generation;
+        self.model_results
+            .borrow_mut()
+            .retain(|(owner, _, _, _)| *owner == generation);
+        if self.input_action_pending.is_some() {
+            return true;
+        }
+        if self
+            .model_input_fence
+            .get()
+            .is_some_and(|owner| owner != generation)
+            || self.model_results.borrow().is_empty()
+        {
+            self.model_input_fence.set(None);
+        }
+        if self.model_input_fence.get().is_some() {
+            return true;
+        }
+        let mut pending = self.model_pending.borrow_mut();
+        while self.model_results.borrow().len() < MAX_MODEL_INFLIGHT {
+            // Keep dense pointer positions replaceable while an accepted
+            // command is busy. Viewport/wheel controls may still batch.
+            if pending.front().is_some_and(|command| {
+                matches!(
+                    command.kind,
+                    ModelKind::MouseMove | ModelKind::SelectionMove | ModelKind::Copy
+                )
+            }) && !self.model_results.borrow().is_empty()
+            {
+                break;
+            }
+            let Some(command) = pending.pop_front() else {
+                break;
+            };
+            if command.generation != self.terminal.published.snapshot().generation {
+                continue;
+            }
+            match self.terminal.published.enqueue_with_result(command.job) {
+                Ok(result) => {
+                    self.model_results.borrow_mut().push_back((
+                        command.generation,
+                        result,
+                        command.kind,
+                        command.group,
+                    ));
+                    // A press must reach actual writer admission before the
+                    // owner may encode its motion/release or later input.
+                    if matches!(command.kind, ModelKind::Input | ModelKind::Press) {
+                        self.model_input_fence.set(Some(generation));
+                        break;
+                    }
+                }
+                Err(error) => {
+                    if error.reason == super::published::EnqueueFailure::Full {
+                        pending.push_front(PendingModel {
+                            generation: command.generation,
+                            group: command.group,
+                            kind: command.kind,
+                            job: error.job,
+                        });
+                    } else {
+                        // Account canceled pending input without stranding its
+                        // deferred counter after the owner has retired.
+                        let canceled = pending
+                            .iter()
+                            .filter(|request| request.kind == ModelKind::Input)
+                            .count()
+                            + usize::from(command.kind == ModelKind::Input);
+                        let dropped = pending
+                            .iter()
+                            .filter(|request| {
+                                matches!(
+                                    request.kind,
+                                    ModelKind::Input | ModelKind::Wheel | ModelKind::Press
+                                )
+                            })
+                            .count()
+                            + usize::from(matches!(
+                                command.kind,
+                                ModelKind::Input | ModelKind::Wheel | ModelKind::Press
+                            ));
+                        self.canceled_inputs
+                            .set(self.canceled_inputs.get() + canceled);
+                        self.dropped_requests
+                            .set(self.dropped_requests.get().saturating_add(dropped as u64));
+                        pending.clear();
+                        return false;
+                    }
+                    break;
+                }
+            }
+        }
+        true
+    }
+
+    fn collect_model_results(&mut self, cx: &mut Context<Self>) {
+        self.sync_model_generation();
+        self.deferred_inputs = self
+            .deferred_inputs
+            .saturating_sub(self.canceled_inputs.replace(0));
+        if let Some(delivery) = self.input_delivery_retry.take() {
+            if let Err(refused) = self.input_delivery_tx.try_send(delivery) {
+                self.input_delivery_retry = Some(refused.into_inner());
+                self.retry_frame(cx);
+            }
+        }
+        // A resize request can precede its actual Size/Output boundary. A scan
+        // of the old publication must not be the quiet pane's last scan.
+        let snapshot = self.terminal.published.snapshot();
+        if snapshot.ready {
+            let geometry = (
+                snapshot.generation,
+                snapshot.screen_identity,
+                snapshot.topology_revision,
+                snapshot.columns,
+            );
+            let changed = self
+                .search_geometry_seen
+                .replace(geometry)
+                .is_some_and(|old| old != geometry);
+            if changed && self.search.is_some() {
+                self.refresh_matches_after_output(cx);
+            }
+        }
+        self.flush_model_jobs();
+        loop {
+            let result = {
+                let mut results = self.model_results.borrow_mut();
+                let Some(front) = results.front() else { break };
+                match front.1.try_recv() {
+                    Ok(result) => {
+                        results.pop_front();
+                        Some(result)
+                    }
+                    Err(smol::channel::TryRecvError::Closed) => {
+                        results.pop_front();
+                        None
+                    }
+                    Err(smol::channel::TryRecvError::Empty) => break,
+                }
+            };
+            let Some(result) = result else { continue };
+            if result.generation != self.terminal.published.snapshot().generation {
+                cx.background_executor()
+                    .spawn(async move {
+                        drop(result);
+                    })
+                    .detach();
+                continue;
+            }
+            let (reply, lease) = match result.value {
+                ModelReply::Accounted(reply, lease) => (*reply, Some(lease)),
+                reply => (reply, None),
+            };
+            match reply {
+                ModelReply::Accounted(..) => unreachable!("requests are accounted once"),
+                ModelReply::None => {}
+                ModelReply::InputMode(mode, action) => {
+                    self.next_input_delivery = self.next_input_delivery.wrapping_add(1);
+                    let ticket = self.next_input_delivery;
+                    self.input_action_pending = Some(ticket);
+                    if let Err(refused) = self.input_delivery_tx.try_send(InputDelivery {
+                        generation: result.generation,
+                        mode,
+                        ticket,
+                        action,
+                        _lease: lease,
+                    }) {
+                        // Preserve an admitted input even during a handoff.
+                        // Its barrier stays closed until the sole consumer
+                        // acknowledges the actual delivery.
+                        self.input_delivery_retry = Some(refused.into_inner());
+                        self.retry_frame(cx);
+                    }
+                }
+                ModelReply::Viewport(epoch) => {
+                    if let Some(p) = self.viewport_projection.borrow_mut().as_mut()
+                        && p.epoch == epoch
+                    {
+                        p.acknowledged = Some(result.sequence);
+                    }
+                }
+                ModelReply::Selection(epoch, range) => {
+                    if epoch == self.selection_epoch {
+                        if let Some(p) = self.selection_preview.borrow_mut().as_mut() {
+                            p.acknowledged = Some(result.sequence);
+                        }
+                        // The owner has expanded semantic/line selections; publication
+                        // already includes that exact result when this message arrives.
+                        let _ = range;
+                    }
+                }
+                ModelReply::SelectionCleared(epoch) => {
+                    if let Some((_, current, acknowledged)) =
+                        self.selection_cleared.borrow_mut().as_mut()
+                        && *current == epoch
+                    {
+                        *acknowledged = Some(result.sequence);
+                    }
+                }
+                ModelReply::ExtractCopy(epoch, snapshot, selection, lines, trim) => {
+                    if epoch != self.copy_epoch {
+                        cx.background_executor()
+                            .spawn(async move {
+                                drop(snapshot);
+                                drop(lease);
+                            })
+                            .detach();
+                        continue;
+                    }
+                    let generation = result.generation;
+                    let cancel = self.copy_cancel.clone();
+                    self.copy_active = Some(epoch);
+                    let preparer = self.text_clipboard_preparer(cx);
+                    let mut payload =
+                        ClipboardPayload::new(cx.background_executor().clone(), lease);
+                    payload.snapshot = Some(snapshot);
+                    self.copy_task = Some(cx.spawn(async move |this, cx| {
+                        let mut payload = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let snapshot = payload.snapshot.as_ref().unwrap();
+                                let extracted = async {
+                                    let selection =
+                                        selection.ok_or_else(|| anyhow::anyhow!("No selection"))?;
+                                    let (bound, scratch) =
+                                        clipboard_selection_bound(&snapshot, selection, &cancel)?;
+                                    let cost = clipboard_extraction_cost(bound, scratch, trim)?;
+                                    let (acquire, _) = super::clipboard_budget::Budget::global()
+                                        .acquire_cancellable(cost, cancel.clone());
+                                    payload.lease =
+                                        Some(acquire.await.map_err(|e| {
+                                            anyhow::anyhow!("Clipboard budget: {e:?}")
+                                        })?);
+                                    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                                        anyhow::bail!("Copy cancelled");
+                                    }
+                                    let mut text =
+                                        snapshot_selection_text_if(&snapshot, selection, || {
+                                            !cancel.load(std::sync::atomic::Ordering::Acquire)
+                                        })
+                                        .ok_or_else(|| anyhow::anyhow!("Copy cancelled"))?;
+                                    if lines {
+                                        text.push('\n');
+                                    }
+                                    if trim {
+                                        text = trim_trailing_spaces(&text);
+                                    }
+                                    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                                        anyhow::bail!("Copy cancelled");
+                                    }
+                                    if !text.is_empty() {
+                                        if let Some(prepare) = preparer {
+                                            payload.prepared =
+                                                Some(prepare(ClipboardItem::new_string(text))?);
+                                            // prepare consumed and freed the UTF-8 buffer on this worker.
+                                            let native = payload
+                                                .prepared
+                                                .as_ref()
+                                                .unwrap()
+                                                .allocation_bytes();
+                                            anyhow::ensure!(
+                                                native <= cost,
+                                                "Native clipboard allocation exceeded reservation"
+                                            );
+                                            // Keep the conservative reservation through disposal,
+                                            // including native containers and allocator rounding.
+                                        } else {
+                                            payload.text = Some(text);
+                                        }
+                                    }
+                                    Ok(())
+                                }
+                                .await;
+                                payload.error = extracted.err();
+                                payload
+                            })
+                            .await;
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(2);
+                        loop {
+                            let outcome = this.update(cx, |view, cx| {
+                                if epoch != view.copy_epoch
+                                    || generation != view.terminal.published.snapshot().generation
+                                    || clipboard_sequence(cx) != view.copy_clipboard_sequence
+                                {
+                                    return Ok(gpui::ClipboardCommit::Superseded);
+                                }
+                                if let Some(error) = payload.error.take() {
+                                    return Err(error);
+                                }
+                                if let Some(prepared) = payload.prepared.as_mut() {
+                                    let marker =
+                                        view.copy_clipboard_sequence.1.ok_or_else(|| {
+                                            anyhow::anyhow!("Clipboard version unavailable")
+                                        })?;
+                                    cx.commit_prepared_clipboard(
+                                        prepared.as_mut(),
+                                        view.copy_clipboard_sequence.0,
+                                        marker,
+                                    )
+                                } else {
+                                    if let Some(text) =
+                                        payload.text.take().filter(|text| !text.is_empty())
+                                    {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    }
+                                    Ok(gpui::ClipboardCommit::Written)
+                                }
+                            });
+                            let outcome = match outcome {
+                                Ok(outcome) => outcome,
+                                Err(_) => break,
+                            };
+                            if matches!(outcome, Ok(gpui::ClipboardCommit::Busy))
+                                && std::time::Instant::now() < deadline
+                            {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(10))
+                                    .await;
+                                continue;
+                            }
+                            let _ = this.update(cx, |view, cx| {
+                                if view.copy_active == Some(epoch) {
+                                    view.copy_active = None;
+                                }
+                                if epoch != view.copy_epoch {
+                                    return;
+                                }
+                                let clear = view.copy_clear_selection.take();
+                                match outcome {
+                                    Ok(gpui::ClipboardCommit::Written) => {
+                                        if clear == Some((epoch, view.selection_epoch)) {
+                                            view.clear_grid_selection();
+                                            cx.notify();
+                                        }
+                                    }
+                                    Ok(gpui::ClipboardCommit::Superseded) => {}
+                                    Ok(gpui::ClipboardCommit::Busy) => {
+                                        view.integration_notice = Some(
+                                            "Copy failed: clipboard remained busy; retry copying"
+                                                .into(),
+                                        );
+                                        cx.notify();
+                                    }
+                                    Err(error) => {
+                                        view.integration_notice =
+                                            Some(format!("Copy failed: {error}"));
+                                        cx.notify();
+                                    }
+                                }
+                            });
+                            break;
+                        }
+                        // Drop also covers cancellation while awaiting the worker or retry timer.
+                        drop(payload);
+                    }));
+                }
+                ModelReply::Copy(epoch, text) => {
+                    if epoch == self.copy_epoch {
+                        self.copy_clear_selection = None;
+                    }
+                    if epoch == self.copy_epoch
+                        && clipboard_sequence(cx) == self.copy_clipboard_sequence
+                        && let Some(text) = text
+                    {
+                        if !text.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                    }
+                }
+                ModelReply::MousePress(bytes, base, owner, guard) => {
+                    self.terminal.input_writer_lease(lease.clone());
+                    let accepted = self.terminal.try_write_protected(bytes).is_ok();
+                    self.terminal.input_writer_lease(None);
+                    if !accepted {
+                        // The press fence excludes subsequent owner jobs here.
+                        // This tiny auxiliary state contains only three buttons;
+                        // it never waits for the authoritative Term/history lock.
+                        let mut owner = owner.lock().unwrap_or_else(|e| e.into_inner());
+                        owner.buttons &= !(1 << base);
+                        owner.press_encoding[base as usize] = None;
+                        if base == 0 {
+                            owner.local_selection = false;
+                        }
+                    }
+                    if let Some(guard) = guard {
+                        self.resolve_report_route(&guard);
+                    }
+                }
+                ModelReply::MouseCompletion(bytes) => {
+                    self.terminal.input_writer_lease(lease.clone());
+                    self.terminal.write_completion(bytes);
+                    self.terminal.input_writer_lease(None);
+                }
+                ModelReply::Mouse(bytes) => {
+                    self.terminal.input_writer_lease(lease.clone());
+                    self.terminal.write_protected(bytes);
+                    self.terminal.input_writer_lease(None);
+                }
+                ModelReply::Wheel(epoch, bytes) => {
+                    self.terminal.input_writer_lease(lease.clone());
+                    self.terminal.write(bytes);
+                    self.terminal.input_writer_lease(None);
+                    if let Some(p) = self.viewport_projection.borrow_mut().as_mut()
+                        && p.epoch == epoch
+                    {
+                        p.acknowledged = Some(result.sequence);
+                    }
+                }
+                ModelReply::WheelRoute(guard, bytes) => {
+                    self.terminal.input_writer_lease(lease.clone());
+                    self.terminal.write(bytes);
+                    self.terminal.input_writer_lease(None);
+                    self.resolve_report_route(&guard);
+                }
+                ModelReply::Search(epoch, scan) => self.land_search_scan(epoch, scan, cx),
+                ModelReply::SearchNavigation(cursor, index, invalid) => {
+                    self.land_search_navigation(cursor, index, invalid, cx)
+                }
+            }
+            cx.notify();
+        }
+        self.flush_model_jobs();
+        if !self.model_pending.borrow().is_empty() || !self.model_results.borrow().is_empty() {
+            self.retry_frame(cx);
+        }
+    }
+
+    fn resolve_report_route(&mut self, guard: &Arc<std::sync::atomic::AtomicBool>) {
+        if guard.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        if self
+            .selection_route_guard
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, guard))
+        {
+            *self.viewport_projection.borrow_mut() = None;
+            *self.selection_preview.borrow_mut() = None;
+            self.drag_scroll = None;
+        }
+        if self
+            .scroll_route_guard
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, guard))
+        {
+            *self.viewport_projection.borrow_mut() = None;
+            self.cancel_scroll_anim();
+            self.scroll_frac = 0.;
+        }
+    }
+
+    pub(super) fn projected_offset(&self, snapshot: &super::published::PublishedSnapshot) -> usize {
+        let mut projection = self.viewport_projection.borrow_mut();
+        let Some(p) = *projection else {
+            return snapshot.display_offset;
+        };
+        if p.generation != snapshot.generation
+            || p.screen != snapshot.screen_identity
+            || p.topology != snapshot.topology_revision
+            || p.acknowledged
+                .is_some_and(|sequence| snapshot.sequence >= sequence)
+        {
+            *projection = None;
+            return snapshot.display_offset;
+        }
+        let drift = snapshot.scrolled.saturating_sub(p.scrolled) as usize;
+        if p.target == 0 {
+            0
+        } else {
+            p.target.saturating_add(drift).min(snapshot.history_size)
+        }
+    }
+
+    pub(super) fn viewport_epoch(&self) -> u64 {
+        self.viewport_epoch
+    }
+
+    fn project_viewport(&mut self, target: usize) -> bool {
+        self.project_viewport_guarded(target, self.scroll_route_guard.clone())
+    }
+
+    fn project_viewport_guarded(
+        &mut self,
+        target: usize,
+        route_guard: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> bool {
+        let snapshot = self.terminal.published.snapshot();
+        if !snapshot.ready {
+            self.terminal.published.request_refresh();
+            return false;
+        }
+        let checkpoint = self.presentation_checkpoint();
+        self.viewport_epoch = self.viewport_epoch.wrapping_add(1);
+        let epoch = self.viewport_epoch;
+        let target = target.min(snapshot.history_size);
+        let preview_allowed = route_guard
+            .as_ref()
+            .is_none_or(|guard| guard.load(std::sync::atomic::Ordering::Acquire));
+        if preview_allowed {
+            #[cfg(feature = "performance-probe")]
+            super::perf_native::viewport_target(
+                self.pane_id,
+                snapshot
+                    .line(-(target as i32))
+                    .map(|row| (snapshot.generation, snapshot.screen_identity, row.identity)),
+            );
+            *self.viewport_projection.borrow_mut() = Some(ViewportProjection {
+                generation: snapshot.generation,
+                screen: snapshot.screen_identity,
+                topology: snapshot.topology_revision,
+                scrolled: snapshot.scrolled,
+                target,
+                epoch,
+                acknowledged: None,
+            });
+        }
+        let anchor = RowAnchor::capture(&snapshot, Point::new(Line(-(target as i32)), Column(0)));
+        let accepted = self.submit_model(
+            ModelKind::Viewport,
+            Box::new(move |term| {
+                if route_guard
+                    .is_some_and(|guard| !guard.load(std::sync::atomic::Ordering::Acquire))
+                {
+                    return ModelReply::Viewport(epoch);
+                }
+                let offset = if target == 0 {
+                    Some(0)
+                } else {
+                    anchor
+                        .and_then(|anchor| anchor.in_term(term))
+                        .map(|point| (-point.line.0).max(0) as usize)
+                };
+                if let Some(offset) = offset {
+                    let delta = offset as i32 - term.grid().display_offset() as i32;
+                    term.scroll_display(Scroll::Delta(delta));
+                }
+                ModelReply::Viewport(epoch)
+            }),
+        );
+        if !accepted {
+            self.restore_presentation(checkpoint);
+        }
+        accepted
+    }
+
+    pub(super) fn pending_semantic_selection(&self) -> bool {
+        self.selection_preview
+            .borrow()
+            .as_ref()
+            .is_some_and(|preview| {
+                preview.acknowledged.is_none()
+                    && matches!(preview.ty, SelectionType::Semantic | SelectionType::Lines)
+            })
+    }
+
+    pub(super) fn presentation_selection(
+        &self,
+        snapshot: &super::published::PublishedSnapshot,
+    ) -> Option<SelectionRange> {
+        if self.pointer_routed_selection
+            && self
+                .selection_route_guard
+                .as_ref()
+                .is_some_and(|guard| !guard.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return snapshot.selection;
+        }
+        let mut cleared = self.selection_cleared.borrow_mut();
+        if let Some((generation, _, acknowledged)) = *cleared {
+            if generation != snapshot.generation
+                || acknowledged.is_some_and(|sequence| snapshot.sequence >= sequence)
+            {
+                *cleared = None;
+            } else {
+                return None;
+            }
+        }
+        drop(cleared);
+        let mut preview = self.selection_preview.borrow_mut();
+        let Some(p) = preview.as_ref() else {
+            return snapshot.selection;
+        };
+        if p.acknowledged
+            .is_some_and(|sequence| snapshot.sequence >= sequence)
+        {
+            if !self.selecting {
+                *preview = None;
+            }
+            return snapshot.selection;
+        }
+        let (Some(a), Some(b)) = (p.origin.in_snapshot(snapshot), p.end.in_snapshot(snapshot))
+        else {
+            *preview = None;
+            return snapshot.selection;
+        };
+        let mut selection = p
+            .raw
+            .clone()
+            .unwrap_or_else(|| Selection::new(p.ty, a, p.origin_side));
+        selection.rebase_start(snapshot, a);
+        selection.update(b, p.end_side);
+        if matches!(selection.ty, SelectionType::Simple | SelectionType::Block) {
+            return selection.to_range_dimensions(snapshot);
+        }
+        let ((a, _), (b, _)) = selection.anchors();
+        let (mut start, mut end) = if a <= b { (a, b) } else { (b, a) };
+        if matches!(p.ty, SelectionType::Lines) {
+            start.column = Column(0);
+            end.column = Column(snapshot.columns.saturating_sub(1));
+        }
+        Some(SelectionRange::new(
+            start,
+            end,
+            matches!(p.ty, SelectionType::Block),
+        ))
+    }
+
     fn notify_command_finished(
         &self,
         label: &str,
@@ -873,15 +2437,33 @@ fn ring_system_bell() -> bool {
 }
 
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    // One owned wire buffer with a known upper bound; do not retain multiple
+    // normalized copies or grow the bracketed payload geometrically.
+    let mut bytes = Vec::with_capacity(text.len().saturating_add(12));
     if bracketed {
-        let text = text.replace("\r\n", "\n");
-        let mut bytes = b"\x1b[200~".to_vec();
-        bytes.extend(text.bytes().filter(|&b| b != 0x1b));
-        bytes.extend_from_slice(b"\x1b[201~");
-        bytes
-    } else {
-        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+        bytes.extend_from_slice(b"\x1b[200~");
     }
+    let mut source = text.bytes().peekable();
+    while let Some(byte) = source.next() {
+        if byte == b'\r' && source.peek() == Some(&b'\n') {
+            if bracketed {
+                continue;
+            }
+            source.next();
+        }
+        if bracketed && byte == 0x1b {
+            continue;
+        }
+        bytes.push(if !bracketed && byte == b'\n' {
+            b'\r'
+        } else {
+            byte
+        });
+    }
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[201~");
+    }
+    bytes
 }
 
 /// A line the shell can be handed byte for byte, as if it had been typed at its
@@ -958,11 +2540,309 @@ fn submit_bytes(line: &str, bracketed: bool, pasted: bool) -> Vec<u8> {
     bytes
 }
 
+// Every exit (including a dropped task receiver) transfers allocations and both
+// reservations to a background disposer. Field ordering alone is insufficient:
+// a UI future can be cancelled while it owns the prepared native allocation.
+#[cfg(test)]
+#[derive(Default)]
+struct ClipboardBackgroundGate {
+    paused: std::sync::atomic::AtomicBool,
+    entered: std::sync::atomic::AtomicBool,
+    wake: std::sync::Mutex<Option<std::task::Waker>>,
+}
+#[cfg(test)]
+impl ClipboardBackgroundGate {
+    fn pause(&self) {
+        self.entered
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.paused.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn release(&self) {
+        self.paused
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(wake) = self.wake.lock().unwrap().take() {
+            wake.wake();
+        }
+    }
+    async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            let mut wake = self.wake.lock().unwrap();
+            self.entered
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if self.paused.load(std::sync::atomic::Ordering::SeqCst) {
+                *wake = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        })
+        .await;
+    }
+}
+
+// Pending effects remain charged to their source receivers, including staged
+// batches. Only one App-wide effect may leave its source for preparation/commit;
+// newer panes therefore cannot advance the epoch of an effect already admitted.
+#[derive(Default)]
+struct ProgramClipboardGate(Arc<std::sync::atomic::AtomicBool>);
+impl gpui::Global for ProgramClipboardGate {}
+struct ProgramClipboardGuard(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for ProgramClipboardGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+fn program_clipboard_busy(cx: &App) -> bool {
+    cx.try_global::<ProgramClipboardGate>()
+        .is_some_and(|gate| gate.0.load(std::sync::atomic::Ordering::Acquire))
+}
+fn acquire_program_clipboard(cx: &mut App) -> ProgramClipboardGuard {
+    if cx.try_global::<ProgramClipboardGate>().is_none() {
+        cx.set_global(ProgramClipboardGate::default());
+    }
+    let gate = cx.global::<ProgramClipboardGate>().0.clone();
+    assert!(!gate.swap(true, std::sync::atomic::Ordering::AcqRel));
+    ProgramClipboardGuard(gate)
+}
+
+struct ClipboardPayload {
+    executor: gpui::BackgroundExecutor,
+    text: Option<String>,
+    encoded: Option<(Arc<Vec<u8>>, std::ops::Range<usize>)>,
+    snapshot: Option<Arc<super::published::PublishedSnapshot>>,
+    prepared: Option<Box<dyn gpui::PreparedClipboardWrite>>,
+    image: Option<gpui::Image>,
+    lease: Option<super::clipboard_budget::Lease>,
+    model_lease: Option<super::bounded_work::Lease>,
+    error: Option<anyhow::Error>,
+}
+impl ClipboardPayload {
+    fn new(
+        executor: gpui::BackgroundExecutor,
+        model_lease: Option<super::bounded_work::Lease>,
+    ) -> Self {
+        Self {
+            executor,
+            text: None,
+            encoded: None,
+            snapshot: None,
+            prepared: None,
+            image: None,
+            lease: None,
+            model_lease,
+            error: None,
+        }
+    }
+}
+impl Drop for ClipboardPayload {
+    fn drop(&mut self) {
+        let text = self.text.take();
+        let encoded = self.encoded.take();
+        let snapshot = self.snapshot.take();
+        let prepared = self.prepared.take();
+        let image = self.image.take();
+        let lease = self.lease.take();
+        let model_lease = self.model_lease.take();
+        self.executor
+            .spawn(async move {
+                drop(text);
+                drop(encoded);
+                drop(prepared);
+                drop(image);
+                drop(snapshot);
+                drop(lease);
+                drop(model_lease);
+            })
+            .detach();
+    }
+}
+
+fn clipboard_selection_bound(
+    snapshot: &super::published::PublishedSnapshot,
+    selection: SelectionRange,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<(usize, usize)> {
+    let mut total = 8usize; // final line suffix and cross-row wide character
+    let mut scratch = 0;
+    for line in selection.start.line.0..=selection.end.line.0 {
+        anyhow::ensure!(
+            !cancel.load(std::sync::atomic::Ordering::Acquire),
+            "Copy cancelled"
+        );
+        let row = snapshot
+            .line(line)
+            .ok_or_else(|| anyhow::anyhow!("Selection is unavailable"))?;
+        let start = if selection.is_block || line == selection.start.line.0 {
+            selection.start.column.0.saturating_sub(1)
+        } else {
+            0
+        };
+        let end = if selection.is_block || line == selection.end.line.0 {
+            selection.end.column.0
+        } else {
+            snapshot.columns.saturating_sub(1)
+        };
+        let mut bytes = 1usize;
+        for cell in row.cells.iter().take(end.saturating_add(1)).skip(start) {
+            bytes = bytes
+                .checked_add(cell.c.len_utf8())
+                .ok_or_else(|| anyhow::anyhow!("Clipboard length overflow"))?;
+            for mark in cell.zerowidth().into_iter().flatten() {
+                bytes = bytes
+                    .checked_add(mark.len_utf8())
+                    .ok_or_else(|| anyhow::anyhow!("Clipboard length overflow"))?;
+            }
+        }
+        total = total
+            .checked_add(bytes)
+            .ok_or_else(|| anyhow::anyhow!("Clipboard length overflow"))?;
+        scratch = scratch.max(bytes);
+    }
+    Ok((total, scratch))
+}
+
+fn remote_program_clipboard_cost(bytes: usize) -> usize {
+    // Image validation is limited to 256 MiB; retain room for decoder scratch,
+    // native image storage and the encoded source/container during transfer.
+    3 * (256 << 20) + 3 * bytes + 8192
+}
+
+fn encoded_program_clipboard_cost(raw: &Vec<u8>, data: &std::ops::Range<usize>) -> usize {
+    raw.capacity() + (data.len() / 4 + 1) * 9 + 8192
+}
+
+fn program_clipboard_cost(text: &String) -> usize {
+    text.len()
+        .checked_add(1)
+        .and_then(|n| n.checked_mul(2))
+        .and_then(|native| native.checked_add(text.capacity()))
+        .and_then(|n| n.checked_add(4096))
+        .unwrap_or(usize::MAX)
+}
+
+fn clipboard_extraction_cost(bound: usize, row: usize, _trim: bool) -> anyhow::Result<usize> {
+    use super::clipboard_budget::{allocation_cost, utf16_cost};
+    // Include old and new buffers during geometric reallocations, row scratch,
+    // and the temporary exact-capacity trimmed String before freeing the old one.
+    let utf8 = bound.checked_mul(4).and_then(|n| n.checked_add(16));
+    let scratch = row.checked_mul(3).and_then(|n| n.checked_add(8));
+    let native = utf16_cost(bound)
+        .map_err(|e| anyhow::anyhow!("Clipboard budget: {e:?}"))?
+        .checked_add(4096); // native allocation rounding and small payload containers
+    allocation_cost(
+        utf8.ok_or_else(|| anyhow::anyhow!("Clipboard length overflow"))?,
+        native.ok_or_else(|| anyhow::anyhow!("Clipboard length overflow"))?,
+        scratch.ok_or_else(|| anyhow::anyhow!("Clipboard length overflow"))?,
+    )
+    .map_err(|e| anyhow::anyhow!("Clipboard budget: {e:?}"))
+}
+
+pub(super) fn snapshot_selection_text(
+    snapshot: &super::published::PublishedSnapshot,
+    selection: SelectionRange,
+) -> Option<String> {
+    snapshot_selection_text_if(snapshot, selection, || true)
+}
+
+fn snapshot_selection_text_if(
+    snapshot: &super::published::PublishedSnapshot,
+    selection: SelectionRange,
+    keep_going: impl Fn() -> bool,
+) -> Option<String> {
+    use alacritty_terminal::term::cell::Flags;
+    let mut text = String::new();
+    for line in selection.start.line.0..=selection.end.line.0 {
+        if !keep_going() {
+            return None;
+        }
+        let row = &snapshot.line(line)?.cells;
+        let mut start = if selection.is_block || line == selection.start.line.0 {
+            selection.start.column.0
+        } else {
+            0
+        };
+        let end = if selection.is_block || line == selection.end.line.0 {
+            selection.end.column.0
+        } else {
+            snapshot.columns.saturating_sub(1)
+        };
+        if start >= row.len() {
+            return None;
+        }
+        if row[start].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            start = start.saturating_sub(1);
+        }
+        let length = if row
+            .last()
+            .is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE))
+        {
+            row.len()
+        } else {
+            row.iter()
+                .rposition(|cell| {
+                    cell.c != ' ' || cell.zerowidth().is_some_and(|marks| !marks.is_empty())
+                })
+                .map_or(0, |col| col + 1)
+        };
+        let mut row_text = String::new();
+        let mut tab = false;
+        for (col, cell) in row.iter().enumerate().take(length.min(end + 1)).skip(start) {
+            if tab {
+                if snapshot.tab_stops.get(col).copied().unwrap_or(false) || cell.c != ' ' {
+                    tab = false;
+                } else {
+                    continue;
+                }
+            }
+            tab |= cell.c == '\t';
+            if !cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                row_text.push(cell.c);
+                row_text.extend(cell.zerowidth().into_iter().flatten());
+            }
+        }
+        if selection.is_block {
+            text.push_str(row_text.trim_end());
+            if line != selection.end.line.0 {
+                text.push('\n');
+            }
+        } else {
+            text.push_str(&row_text);
+            if end >= snapshot.columns.saturating_sub(1)
+                && (length == 0 || !row[length - 1].flags.contains(Flags::WRAPLINE))
+            {
+                text.push('\n');
+            }
+            if length == snapshot.columns
+                && length >= 2
+                && row[length - 1]
+                    .flags
+                    .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+                && line == selection.end.line.0
+            {
+                if let Some(next) = snapshot.line(line + 1).and_then(|row| row.cells.first()) {
+                    text.push(next.c);
+                }
+            }
+        }
+    }
+    if !selection.is_block && text.ends_with('\n') {
+        text.pop();
+    }
+    Some(text)
+}
+
 fn trim_trailing_spaces(text: &str) -> String {
-    text.split('\n')
-        .map(|line| line.trim_end_matches([' ', '\t']))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut trimmed = String::with_capacity(text.len());
+    for (index, line) in text.split('\n').enumerate() {
+        if index != 0 {
+            trimmed.push('\n');
+        }
+        trimmed.push_str(line.trim_end_matches([' ', '\t']));
+    }
+    trimmed
 }
 
 fn clipboard_paste_text(item: &ClipboardItem, shell: Option<&str>) -> Option<String> {
@@ -1458,6 +3338,16 @@ impl TerminalView {
         view
     }
 
+    #[cfg(feature = "performance-probe")]
+    pub(super) fn performance_terminal(
+        terminal: RemoteTerminal,
+        pane_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_terminal(terminal, pane_id, window, cx)
+    }
+
     fn with_terminal(
         terminal: RemoteTerminal,
         pane_id: u64,
@@ -1508,6 +3398,22 @@ impl TerminalView {
         cx.spawn(async move |this, cx| {
             let mut batch = std::collections::VecDeque::new();
             loop {
+                let blocked = this.update(cx, |view, _cx| {
+                    let blocked = view.terminal.retry_protocol();
+                    blocked
+                        || view.program_clipboard_active
+                        || view.remote_clipboard_write_in_flight.is_some()
+                });
+                match blocked {
+                    Err(_) => break,
+                    Ok(true) => {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(2))
+                            .await;
+                        continue;
+                    }
+                    Ok(false) => {}
+                }
                 if batch.is_empty() {
                     let Ok(ev) = events.recv_queued().await else {
                         break;
@@ -1548,29 +3454,99 @@ impl TerminalView {
                     let mut woke = false;
                     let start = std::time::Instant::now();
                     let mut dispatched = 0;
+                    let mut clipboard_budget_blocked = false;
                     while let Some(queued) = batch.pop_front() {
+                        if !events.is_current(&queued) {
+                            view.program_clipboard_turn.take();
+                            continue;
+                        }
+                        let effect = matches!(
+                            &queued.event,
+                            AlacEvent::ClipboardStore(..)
+                                | AlacEvent::ClipboardStoreEncoded(..)
+                                | AlacEvent::ClipboardProtocol(..)
+                        );
+                        if effect && view.program_clipboard_turn.is_none() {
+                            if program_clipboard_busy(cx) {
+                                clipboard_budget_blocked = true;
+                                batch.push_front(queued);
+                                break;
+                            }
+                            // Hold the App turn even while its source waits for byte
+                            // capacity, so a later smaller effect cannot overtake it.
+                            view.program_clipboard_turn = Some(acquire_program_clipboard(cx));
+                        }
+                        let cost = match &queued.event {
+                            AlacEvent::ClipboardStore(_, text) => {
+                                Some(program_clipboard_cost(text))
+                            }
+                            AlacEvent::ClipboardStoreEncoded(_, raw, data) => {
+                                Some(encoded_program_clipboard_cost(raw, data))
+                            }
+                            AlacEvent::ClipboardProtocol(_, bytes) => {
+                                Some(remote_program_clipboard_cost(*bytes))
+                            }
+                            _ => None,
+                        };
+                        let clipboard_lease = if let Some(cost) = cost {
+                            // Preserve source accounting until the payload reservation fits.
+                            match super::clipboard_budget::Budget::global().try_acquire(cost) {
+                                Ok(Some(lease)) => Some(lease),
+                                _ => {
+                                    clipboard_budget_blocked = true;
+                                    batch.push_front(queued);
+                                    break;
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         if events.begin_dispatch(&queued) {
                             let ev = queued.event;
-                            if !matches!(ev, AlacEvent::Wakeup)
+                            if let AlacEvent::ClipboardStore(_, text) = ev {
+                                view.start_program_clipboard(text, clipboard_lease, cx);
+                            } else if let AlacEvent::ClipboardStoreEncoded(_, raw, data) = ev {
+                                view.start_program_clipboard_payload(
+                                    None,
+                                    Some((raw, data)),
+                                    clipboard_lease,
+                                    cx,
+                                );
+                            } else if let AlacEvent::ClipboardProtocol(payload, _) = ev {
+                                view.start_protocol_clipboard(payload, clipboard_lease, cx);
+                            } else if !matches!(ev, AlacEvent::Wakeup)
                                 || !std::mem::replace(&mut woke, true)
                             {
                                 view.handle_event(ev, cx);
                             }
+                        } else {
+                            view.program_clipboard_turn.take();
                         }
                         dispatched += 1;
-                        if dispatched >= EVENT_BATCH_LIMIT || start.elapsed() >= EVENT_TIME_SLICE {
+                        if view.terminal.protocol_pending()
+                            || view.program_clipboard_active
+                            || view.remote_clipboard_write_in_flight.is_some()
+                            || dispatched >= EVENT_BATCH_LIMIT
+                            || start.elapsed() >= EVENT_TIME_SLICE
+                        {
                             break;
                         }
                     }
+                    clipboard_budget_blocked
                 });
                 if let (Some(trace), Some(start)) = (&event_trace, dispatch_start) {
                     trace.record(Metric::Dispatch, start.elapsed());
                     trace.end_dispatch();
                 }
-                if res.is_err() {
-                    break;
+                match res {
+                    Err(_) => break,
+                    Ok(true) => {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(2))
+                            .await
+                    }
+                    Ok(false) => smol::future::yield_now().await,
                 }
-                smol::future::yield_now().await;
             }
         })
         .detach();
@@ -1590,6 +3566,12 @@ impl TerminalView {
             }),
             cx.on_blur(&focus_handle, window, |view, _window, cx| {
                 view.report_focus_change(false);
+                view.selecting = false;
+                view.editor_selecting = false;
+                view.editor_select_gesture = false;
+                view.reported_mouse_buttons = 0;
+                view.drag_scroll = None;
+                view.retry_frame(cx);
                 cx.notify();
             }),
         ];
@@ -1674,8 +3656,106 @@ impl TerminalView {
         let history_frecency =
             super::history::frecency_scores(&history.entries, &history.counts, &history.cwds, None);
 
+        let model_generation = terminal.published.snapshot().generation;
+        let (input_delivery_tx, input_delivery_rx) = smol::channel::bounded::<InputDelivery>(1);
+        let input_delivery_cancel = input_delivery_rx.clone();
+        let (input_window_ready, input_window_events) = smol::channel::bounded::<()>(1);
+        cx.spawn(async move |this, cx| {
+            'deliveries: while let Ok(delivery) = input_delivery_rx.recv().await {
+                let source_window = match &delivery.action {
+                    DeferredInput::KeyDown { window, .. }
+                    | DeferredInput::RightClick { window, .. } => Some(*window),
+                    _ => None,
+                };
+                let mut pending = Some(delivery);
+                while pending.is_some() {
+                    let Ok((generation, fallback)) = this.update(cx, |view, _| {
+                        (
+                            view.terminal.published.snapshot().generation,
+                            view.input_window,
+                        )
+                    }) else {
+                        break 'deliveries;
+                    };
+                    if pending.as_ref().unwrap().generation != generation {
+                        break;
+                    }
+                    if let Some(source) = source_window {
+                        let targets = [Some(source), (fallback != source).then_some(fallback)];
+                        for target in targets.into_iter().flatten() {
+                            let _ = cx.update_window(target, |_, window, cx| {
+                                this.update(cx, |view, cx| {
+                                    view.apply_input_delivery(
+                                        pending.take().unwrap(),
+                                        Some(window),
+                                        cx,
+                                    )
+                                })
+                            });
+                            if pending.is_none() {
+                                break;
+                            }
+                        }
+                    } else {
+                        let _ = this.update(cx, |view, cx| {
+                            view.apply_input_delivery(pending.take().unwrap(), None, cx)
+                        });
+                    }
+                    if pending.is_some() && input_window_events.recv().await.is_err() {
+                        break 'deliveries;
+                    }
+                }
+            }
+        })
+        .detach();
+        let model_budget = terminal.input_budget.clone();
         Self {
             terminal,
+            model_budget,
+            dropped_requests: std::cell::Cell::new(0),
+            unaccepted_requests: std::cell::Cell::new(0),
+            canceled_inputs: std::cell::Cell::new(0),
+            mouse_completions: RefCell::new(std::array::from_fn(|_| None)),
+            next_gesture: std::cell::Cell::new(0),
+            model_group: std::cell::Cell::new(None),
+            model_pending: RefCell::new(VecDeque::new()),
+            model_results: RefCell::new(VecDeque::new()),
+            model_generation,
+            viewport_projection: RefCell::new(None),
+            viewport_epoch: 0,
+            selection_preview: RefCell::new(None),
+            selection_epoch: 0,
+            copy_epoch: 0,
+            copy_unavailable: false,
+            rejected_controls: 0,
+            last_control_rejection: None,
+            copy_task: None,
+            copy_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            copy_active: None,
+            copy_clear_selection: None,
+            program_clipboard_active: false,
+            program_clipboard_turn: None,
+            #[cfg(test)]
+            clipboard_test_preparer: None,
+            #[cfg(test)]
+            clipboard_test_background_gate: None,
+            copy_clipboard_sequence: (0, None),
+            selection_cleared: RefCell::new(None),
+            input_mode_override: None,
+            input_owned_budget: 0,
+            input_delivery_retry: None,
+            input_delivery_tx,
+            input_delivery_rx: input_delivery_cancel,
+            native_key_consumed: false,
+            input_window: window.window_handle(),
+            input_window_ready,
+            model_input_fence: std::cell::Cell::new(None),
+            deferred_inputs: 0,
+            input_action_pending: None,
+            next_input_delivery: 0,
+            pending_newline_action: false,
+            mouse_owner: RefCell::new(None),
+            row_cache: RefCell::new(super::element::RowCache::default()),
             interaction_trace,
             host_id: crate::ui::host_ops::HostId::LOCAL,
             workspace: None,
@@ -1706,10 +3786,16 @@ impl TerminalView {
             frame_grid: (24, 80, 0),
             frame_retry_pending: false,
             frame_snapshot_time: std::time::Duration::ZERO,
+            #[cfg(test)]
+            frame_paint_input: (false, None),
             selecting: false,
+            pointer_routed_selection: false,
+            pointer_block_selection: false,
             drag_scroll: None,
             drag_scroll_epoch: 0,
             scroll_anim: None,
+            scroll_route_guard: None,
+            selection_route_guard: None,
             scroll_anim_epoch: 0,
             gesture_until: None,
             gesture_zoom: None,
@@ -1727,6 +3813,9 @@ impl TerminalView {
             link_probes: Default::default(),
             link_repo_root: None,
             link_repo_root_pending: false,
+            right_click_route_guard: None,
+            context_menu_epoch: 0,
+            context_menu: None,
             context_menu_allowed: true,
             menu_link: None,
             scroll_debt: 0.,
@@ -1742,6 +3831,12 @@ impl TerminalView {
             search_regex_error: false,
             search_last_query: String::new(),
             search_scan_epoch: 0,
+            search_job_epoch: 0,
+            search_geometry_seen: None,
+            search_active: None,
+            search_cancel: None,
+            search_worker: std::sync::Arc::new(std::sync::Mutex::new(())),
+            search_query_epoch: 0,
             search_scan_armed: false,
             bell_flash: false,
             bell_epoch: 0,
@@ -1766,6 +3861,8 @@ impl TerminalView {
             prompt_editor,
             typeahead: Typeahead::new(),
             hold: GapHold::new(),
+            held_input_cost: 0,
+            held_input_requests: 0,
             history: history.entries,
             history_counts: history.counts,
             history_cwds: history.cwds,
@@ -1966,6 +4063,10 @@ impl TerminalView {
         self.remote_clipboard_write_in_flight = None;
         self.terminal
             .adopt_relink(stream, buffered, route, size, cell_w, cell_h)?;
+        self.sync_model_generation();
+        self.link_probes
+            .retarget_connection(self.host_id, self.terminal.published.snapshot().generation);
+        self.clear_hovered_link(cx);
         self.relink_abandoned = false;
         self.relink_inflight = false;
         self.title = self.default_title.clone();
@@ -2284,52 +4385,321 @@ impl TerminalView {
         }
     }
 
-    fn poll_remote_clipboard_write(&mut self, cx: &mut Context<Self>) {
-        if self.remote_clipboard_write_in_flight.is_some() {
+    fn text_clipboard_preparer(&self, cx: &App) -> Option<gpui::ClipboardPreparer> {
+        #[cfg(test)]
+        if let Some(prepare) = self.clipboard_test_preparer {
+            return Some(prepare);
+        }
+        cx.clipboard_preparer()
+    }
+
+    fn start_program_clipboard(
+        &mut self,
+        text: String,
+        reservation: Option<super::clipboard_budget::Lease>,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_program_clipboard_payload(Some(text), None, reservation, cx);
+    }
+
+    fn start_program_clipboard_payload(
+        &mut self,
+        text: Option<String>,
+        encoded: Option<(Arc<Vec<u8>>, std::ops::Range<usize>)>,
+        reservation: Option<super::clipboard_budget::Lease>,
+        cx: &mut Context<Self>,
+    ) {
+        let guard = self
+            .program_clipboard_turn
+            .take()
+            .unwrap_or_else(|| acquire_program_clipboard(cx));
+        self.program_clipboard_active = true;
+        // Encoded requests have no clipboard effect until validation succeeds.
+        // In particular, malformed OSC52 must not cancel an interactive copy.
+        let needs_validation = encoded.is_some();
+        if !needs_validation {
+            cx.invalidate_clipboard_writes();
+        }
+        let ticket = clipboard_sequence(cx);
+        let generation = self.terminal.published.snapshot().generation;
+        let quit = self.terminal.clipboard_quit_token();
+        let preparer = self.text_clipboard_preparer(cx);
+        #[cfg(test)]
+        let background_gate = self.clipboard_test_background_gate.clone();
+        let published = self.terminal.published.clone();
+        let mut payload = ClipboardPayload::new(cx.background_executor().clone(), None);
+        let cost = if let Some((raw, data)) = &encoded {
+            encoded_program_clipboard_cost(raw, data)
+        } else {
+            program_clipboard_cost(text.as_ref().unwrap())
+        };
+        payload.text = text;
+        payload.encoded = encoded;
+        payload.lease = reservation;
+        cx.spawn(async move |this, cx| {
+            let _guard = guard;
+            let mut payload = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = async {
+                        #[cfg(test)]
+                        if let Some(gate) = background_gate {
+                            gate.wait().await;
+                        }
+                        anyhow::ensure!(
+                            published.snapshot().generation == generation,
+                            "Clipboard connection retired"
+                        );
+                        if payload.lease.is_none() {
+                            payload.lease = Some(
+                                super::clipboard_budget::Budget::global()
+                                    .acquire(cost)
+                                    .await
+                                    .map_err(|e| anyhow::anyhow!("Clipboard budget: {e:?}"))?,
+                            );
+                        }
+                        anyhow::ensure!(
+                            !quit.load(std::sync::atomic::Ordering::Acquire),
+                            "Clipboard connection quit"
+                        );
+                        anyhow::ensure!(
+                            published.snapshot().generation == generation,
+                            "Clipboard connection retired"
+                        );
+                        if let Some((raw, data)) = &payload.encoded {
+                            payload.text = alacritty_terminal::event::decode_clipboard_store(
+                                &raw[data.clone()],
+                            );
+                        }
+                        anyhow::ensure!(
+                            !quit.load(std::sync::atomic::Ordering::Acquire),
+                            "Clipboard connection quit"
+                        );
+                        anyhow::ensure!(
+                            published.snapshot().generation == generation,
+                            "Clipboard connection retired"
+                        );
+                        if let Some(prepare) = preparer.filter(|_| payload.text.is_some()) {
+                            let text = payload.text.take().unwrap();
+                            payload.prepared = Some(prepare(ClipboardItem::new_string(text))?);
+                            let native = payload.prepared.as_ref().unwrap().allocation_bytes();
+                            anyhow::ensure!(
+                                native <= cost,
+                                "Native clipboard allocation exceeded reservation"
+                            );
+                            // Retain source/native/container capacity until background disposal.
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    }
+                    .await;
+                    payload.error = result.err();
+                    payload
+                })
+                .await;
+            let ticket = if needs_validation {
+                let ticket = this
+                    .update(cx, |view, cx| {
+                        let no_effect = payload.error.is_none()
+                            && payload.prepared.is_none()
+                            && payload.text.is_none();
+                        if no_effect
+                            || generation != view.terminal.published.snapshot().generation
+                            || clipboard_sequence(cx) != ticket
+                        {
+                            view.program_clipboard_active = false;
+                            return None;
+                        }
+                        if payload.error.is_none() {
+                            cx.invalidate_clipboard_writes();
+                        }
+                        Some(clipboard_sequence(cx))
+                    })
+                    .ok()
+                    .flatten();
+                let Some(ticket) = ticket else {
+                    return;
+                };
+                ticket
+            } else {
+                ticket
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let outcome = this.update(cx, |view, cx| {
+                    if generation != view.terminal.published.snapshot().generation
+                        || clipboard_sequence(cx) != ticket
+                    {
+                        return Ok(gpui::ClipboardCommit::Superseded);
+                    }
+                    if let Some(error) = payload.error.take() {
+                        return Err(error);
+                    }
+                    if let Some(prepared) = payload.prepared.as_mut() {
+                        let marker = ticket
+                            .1
+                            .ok_or_else(|| anyhow::anyhow!("Clipboard version unavailable"))?;
+                        cx.commit_prepared_clipboard(prepared.as_mut(), ticket.0, marker)
+                    } else {
+                        if let Some(text) = payload.text.take() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                        Ok(gpui::ClipboardCommit::Written)
+                    }
+                });
+                let outcome = match outcome {
+                    Ok(outcome) => outcome,
+                    Err(_) => break,
+                };
+                if matches!(outcome, Ok(gpui::ClipboardCommit::Busy))
+                    && std::time::Instant::now() < deadline
+                {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(10))
+                        .await;
+                    continue;
+                }
+                let _ = this.update(cx, |view, cx| {
+                    view.program_clipboard_active = false;
+                    match outcome {
+                        Err(error) => {
+                            view.integration_notice =
+                                Some(format!("Program clipboard failed: {error}"));
+                            cx.notify();
+                        }
+                        Ok(gpui::ClipboardCommit::Busy) => {
+                            view.integration_notice =
+                                Some("Program clipboard failed: clipboard remained busy".into());
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                });
+                break;
+            }
+            drop(payload);
+        })
+        .detach();
+    }
+
+    fn start_protocol_clipboard(
+        &mut self,
+        payload: Arc<dyn std::any::Any + Send + Sync>,
+        reservation: Option<super::clipboard_budget::Lease>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(payload) = payload
+            .downcast::<std::sync::Mutex<Option<tty7_core::core::clipboard::ClipboardWrite>>>()
+        {
+            let write = payload.lock().unwrap().take();
+            if let Some(write) = write {
+                self.start_remote_clipboard_write(write, reservation, cx);
+            }
+        }
+    }
+
+    fn start_remote_clipboard_write(
+        &mut self,
+        write: tty7_core::core::clipboard::ClipboardWrite,
+        reservation: Option<super::clipboard_budget::Lease>,
+        cx: &mut Context<Self>,
+    ) {
+        let guard = self
+            .program_clipboard_turn
+            .take()
+            .unwrap_or_else(|| acquire_program_clipboard(cx));
+        if !allows_remote_clipboard_write(self.workspace.as_ref(), self.ssh_spec.as_deref()) {
+            self.terminal.finish_clipboard_write();
+            self.terminal
+                .write_protocol(tty7_core::core::clipboard::response(
+                    write.id.as_deref(),
+                    "EPERM",
+                ));
+            let mut discarded = ClipboardPayload::new(cx.background_executor().clone(), None);
+            discarded.lease = reservation;
+            discarded.encoded = Some((Arc::new(write.data), 0..0));
             return;
         }
-        let write = loop {
-            let Some(write) = self.terminal.pop_clipboard_write() else {
-                return;
-            };
-            if allows_remote_clipboard_write(self.workspace.as_ref(), self.ssh_spec.as_deref()) {
-                break write;
-            }
-            self.terminal.finish_clipboard_write();
-            self.terminal.write(tty7_core::core::clipboard::response(
-                write.id.as_deref(),
-                "EPERM",
-            ));
-        };
-
+        cx.invalidate_clipboard_writes();
+        let ticket = clipboard_sequence(cx);
         let generation = self.remote_clipboard_write_generation;
+        let connection_generation = self.terminal.published.snapshot().generation;
+        let quit = self.terminal.clipboard_quit_token();
+        let published = self.terminal.published.clone();
         self.remote_clipboard_write_in_flight = Some(generation);
         let request_id = write.id.clone();
+        let cost = remote_program_clipboard_cost(
+            write.data.capacity()
+                + write.mime.capacity()
+                + write.id.as_ref().map_or(0, String::capacity),
+        );
+        let mut payload = ClipboardPayload::new(cx.background_executor().clone(), None);
+        payload.lease = reservation;
         cx.spawn(async move |view, cx| {
-            let validated = cx
-                .background_spawn(async move { validate_remote_clipboard_image(write) })
+            let _guard = guard;
+            let mut payload = cx
+                .background_spawn(async move {
+                    let result = async {
+                        if payload.lease.is_none() {
+                            payload.lease = Some(
+                                super::clipboard_budget::Budget::global()
+                                    .acquire(cost)
+                                    .await
+                                    .map_err(|e| anyhow::anyhow!("Clipboard budget: {e:?}"))?,
+                            );
+                        }
+                        anyhow::ensure!(
+                            !quit.load(std::sync::atomic::Ordering::Acquire),
+                            "Clipboard connection quit"
+                        );
+                        anyhow::ensure!(
+                            published.snapshot().generation == connection_generation,
+                            "Clipboard connection retired"
+                        );
+                        let (image, _) =
+                            validate_remote_clipboard_image(write).map_err(anyhow::Error::msg)?;
+                        payload.image = Some(image);
+                        Ok::<_, anyhow::Error>(())
+                    }
+                    .await;
+                    payload.error = result.err();
+                    payload
+                })
                 .await;
             view.update(cx, |view, cx| {
-                if view.remote_clipboard_write_in_flight != Some(generation) {
+                if view.remote_clipboard_write_in_flight != Some(generation)
+                    || view.terminal.published.snapshot().generation != connection_generation
+                {
                     return;
                 }
                 view.remote_clipboard_write_in_flight = None;
                 view.terminal.finish_clipboard_write();
-                match validated {
-                    Ok((image, id)) => {
-                        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                match payload.image.as_ref() {
+                    Some(image) => {
+                        if clipboard_sequence(cx) != ticket {
+                            view.terminal
+                                .write_protocol(tty7_core::core::clipboard::response(
+                                    request_id.as_deref(),
+                                    "EBUSY",
+                                ));
+                            return;
+                        }
+                        cx.write_to_clipboard(ClipboardItem::new_image(image));
                         view.terminal
-                            .write(tty7_core::core::clipboard::response(id.as_deref(), "DONE"));
+                            .write_protocol(tty7_core::core::clipboard::response(
+                                request_id.as_deref(),
+                                "DONE",
+                            ));
                     }
-                    Err(reason) => {
-                        log::warn!("refusing remote clipboard image: {reason}");
-                        view.terminal.write(tty7_core::core::clipboard::response(
-                            request_id.as_deref(),
-                            "EINVAL",
-                        ));
+                    None => {
+                        let reason = payload.error.take();
+                        log::warn!("refusing remote clipboard image: {reason:?}");
+                        view.terminal
+                            .write_protocol(tty7_core::core::clipboard::response(
+                                request_id.as_deref(),
+                                "EINVAL",
+                            ));
                     }
                 }
-                view.poll_remote_clipboard_write(cx);
             })
             .ok();
         })
@@ -2337,14 +4707,18 @@ impl TerminalView {
     }
 
     fn handle_event(&mut self, ev: AlacEvent, cx: &mut Context<Self>) {
+        self.collect_model_results(cx);
         self.terminal.poll_exited();
         self.sync_typeahead_owner(cx);
-        self.poll_remote_clipboard_write(cx);
         if self.terminal.has_pending_auth() {
             cx.emit(AuthPromptReady);
         }
         match ev {
             AlacEvent::Wakeup => {
+                // Completed control/input decisions are not limited to the
+                // display rate. Drain their bounded FIFO on the publication
+                // event while actual painting remains frame scheduled.
+                self.collect_model_results(cx);
                 // The grid moved under whatever the search bar last measured.
                 self.note_output_under_search(cx);
                 // Only a pane that is on screen repaints on output. The
@@ -2357,9 +4731,10 @@ impl TerminalView {
             }
             AlacEvent::Title(title) => self.set_title_when_settled(title, cx),
             AlacEvent::ResetTitle => self.set_title_when_settled(self.default_title.clone(), cx),
-            AlacEvent::PtyWrite(text) => self.terminal.write(text.into_bytes()),
+            AlacEvent::PtyWrite(text) => self.terminal.write_protocol(text.into_bytes()),
             AlacEvent::ChildExit(_) | AlacEvent::Exit => {
                 self.terminal.exited = true;
+                self.cancel_exited_model_work();
                 // Nothing is left to settle, and a title still waiting its turn
                 // would land on top of the state below a moment from now.
                 self.pending_title = None;
@@ -2382,11 +4757,17 @@ impl TerminalView {
                 cx.notify();
             }
             AlacEvent::ClipboardStore(_, text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.start_program_clipboard(text, None, cx);
+            }
+            AlacEvent::ClipboardStoreEncoded(_, raw, data) => {
+                self.start_program_clipboard_payload(None, Some((raw, data)), None, cx);
+            }
+            AlacEvent::ClipboardProtocol(payload, _) => {
+                self.start_protocol_clipboard(payload, None, cx);
             }
             AlacEvent::ClipboardLoad(_, fmt) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.terminal.write(fmt(&text).into_bytes());
+                    self.terminal.write_protocol(fmt(&text).into_bytes());
                 }
             }
             AlacEvent::ColorRequest(idx, fmt) => {
@@ -2397,7 +4778,12 @@ impl TerminalView {
                     258 => super::palette::hsla_to_rgb(theme.caret),
                     i => self.terminal.palette[i.min(255)],
                 };
-                self.terminal.write(fmt(rgb).into_bytes());
+                self.terminal.write_protocol(fmt(rgb).into_bytes());
+            }
+            AlacEvent::ControlRejected(class, limit) => {
+                self.rejected_controls = self.rejected_controls.saturating_add(1);
+                self.last_control_rejection = Some((class, limit));
+                cx.notify();
             }
             AlacEvent::Bell => match cx.global::<Config>().bell {
                 BellMode::None => {}
@@ -2420,20 +4806,140 @@ impl TerminalView {
                     cell_width: self.cell_width.as_f32().round() as u16,
                     cell_height: self.line_height.as_f32().round() as u16,
                 });
-                self.terminal.write(reply.into_bytes());
+                self.terminal.write_protocol(reply.into_bytes());
             }
             _ => {}
         }
     }
 
     fn report_focus_change(&self, focused: bool) {
-        let mode = *self.terminal.term.lock().mode();
-        if let Some(bytes) = focus_report_bytes(mode, focused) {
-            self.terminal.write(bytes);
+        if !focused {
+            let buttons: Vec<_> = (0..3)
+                .filter(|&base| self.mouse_completions.borrow()[base].is_some())
+                .collect();
+            let (col, row) = self.last_mouse_cell.unwrap_or((0, 0));
+            for (ordinal, &base) in buttons.iter().enumerate() {
+                self.queue_reported_mouse(
+                    base as u8,
+                    col,
+                    row,
+                    Modifiers::none(),
+                    false,
+                    false,
+                    if ordinal + 1 == buttons.len() {
+                        MouseCompletion::FinalBlur
+                    } else {
+                        MouseCompletion::Blur
+                    },
+                );
+            }
+            if !buttons.is_empty() {
+                return;
+            }
         }
+        let owner = self.mouse_owner_handle();
+        self.submit_model(
+            ModelKind::Control,
+            Box::new(move |term| {
+                let mode = *term.mode();
+                let mut bytes = Vec::new();
+                let mut owner = owner.lock().unwrap_or_else(|e| e.into_inner());
+                if !focused {
+                    let (col, row) = owner.last_cell.unwrap_or((0, 0));
+                    for button in 0..3 {
+                        if let Some((sgr, mods, fallback)) = owner.press_encoding[button].take() {
+                            let (col, row) = if !sgr && (col >= 223 || row >= 223) {
+                                fallback
+                            } else {
+                                (col, row)
+                            };
+                            let col = col.min(term.columns().saturating_sub(1));
+                            let row = row.min(term.screen_lines().saturating_sub(1));
+                            if let Some(report) =
+                                encode_mouse(sgr, button as u8, &mods, col, row, false)
+                            {
+                                bytes.extend(report);
+                            }
+                        }
+                    }
+                    owner.buttons = 0;
+                    owner.local_selection = false;
+                }
+                if let Some(report) = focus_report_bytes(mode, focused) {
+                    bytes.extend(report);
+                }
+                ModelReply::Mouse(bytes)
+            }),
+        );
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.input_window = window.window_handle();
+        let _ = self.input_window_ready.try_send(());
+        self.sync_model_generation();
+        let modifiers = &ev.keystroke.modifiers;
+        if cfg!(not(target_os = "macos"))
+            && self.deferred_inputs == 0
+            && (!self.terminal.exited
+                || (self.workspace().is_some() && !self.terminal.child_exited()))
+            && !(self.search.is_some() && self.search_focused)
+            && modifiers.control
+            && !modifiers.platform
+            && !modifiers.alt
+            && !modifiers.shift
+            && ev.keystroke.key == "c"
+            && self.cmd.selection().is_none()
+            && self.has_selection()
+        {
+            // Keep the visible selection until commit. Repeated Ctrl+C while
+            // the copy is pending consumes the key without queuing another copy.
+            self.integration_notice = None;
+            self.remote_completion_notice = None;
+            self.copy_contextual(true, cx);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        let Some(mode) = self.live_mode() else {
+            let newline = std::mem::take(&mut self.pending_newline_action);
+            let accepted = self.with_live_mode(
+                cx,
+                DeferredInput::KeyDown {
+                    event: ev.clone(),
+                    newline,
+                    window: window.window_handle(),
+                },
+            );
+            // Once admitted, an interrupt retires the old typeahead record
+            // immediately. A prompt callback can otherwise synthesize Ctrl-U
+            // while the real Ctrl-C is still waiting behind the owner fence.
+            if accepted
+                && let Some(boundary) =
+                    typeahead_boundary(&ev.keystroke.key, &ev.keystroke.modifiers)
+            {
+                self.observe_typeahead(boundary);
+            }
+            cx.stop_propagation();
+            return;
+        };
+        let previous = self.input_mode_override;
+        self.input_mode_override = Some(mode);
+        self.on_key_down_with_mode(ev, window, cx);
+        self.input_mode_override = previous;
+    }
+
+    fn on_key_down_with_mode(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let newline = std::mem::take(&mut self.pending_newline_action);
+        if newline && self.input_active() {
+            self.insert_newline_action(cx);
+            cx.stop_propagation();
+            return;
+        }
         let link_dropped_on_a_remote_pane =
             self.workspace().is_some() && !self.terminal.child_exited();
         if self.terminal.exited && !link_dropped_on_a_remote_pane {
@@ -2506,7 +5012,10 @@ impl TerminalView {
         }
 
         #[cfg(target_os = "macos")]
-        if !window.has_pending_keystrokes() && super::input::defer_to_ime(ks, self.key_flags()) {
+        if !self.native_key_consumed
+            && !window.has_pending_keystrokes()
+            && super::input::defer_to_ime(ks, self.key_flags())
+        {
             return;
         }
 
@@ -2548,8 +5057,11 @@ impl TerminalView {
                 && ks.key == "backspace"
                 && !shell_owns_prompt
                 && self.gap_holdable()
+                && self.prepare_gap_hold(0, bytes.len())
                 && match self.hold.hold_backspace(&bytes) {
                     Verdict::Held(arm) => {
+                        self.held_input_cost += bytes.len().saturating_mul(2);
+                        self.held_input_requests += 1;
                         if let Some(epoch) = arm {
                             self.arm_hold_timer(epoch, cx);
                         }
@@ -2677,6 +5189,18 @@ impl TerminalView {
     }
 
     fn handle_editor_key(&mut self, ks: &gpui::Keystroke, cx: &mut Context<Self>) {
+        let Some(mode) = self.live_mode() else {
+            let stroke = ks.clone();
+            self.with_live_mode(cx, DeferredInput::EditorKey(stroke));
+            return;
+        };
+        let previous = self.input_mode_override;
+        self.input_mode_override = Some(mode);
+        self.handle_editor_key_with_mode(ks, cx);
+        self.input_mode_override = previous;
+    }
+
+    fn handle_editor_key_with_mode(&mut self, ks: &gpui::Keystroke, cx: &mut Context<Self>) {
         let m = &ks.modifiers;
         let key = ks.key.as_str();
         self.cursor_visible = true;
@@ -2990,6 +5514,8 @@ impl TerminalView {
                 self.history_nav = None;
                 let _ = self.typeahead.drain();
                 let _ = self.hold.engage();
+                self.held_input_cost = 0;
+                self.held_input_requests = 0;
                 self.terminal.write(vec![0x03]);
             }
             "d" => {
@@ -3038,7 +5564,7 @@ impl TerminalView {
         let Some((_, scol)) = self.cursor_cell() else {
             return false;
         };
-        let cols = self.terminal.term.lock().columns().max(1);
+        let cols = self.terminal.published.snapshot().columns.max(1);
         let chars: Vec<char> = self.cmd.text().chars().collect();
         let len = chars.len();
         let start = input_start(scol, cols);
@@ -3101,7 +5627,8 @@ impl TerminalView {
     }
 
     fn has_selection(&self) -> bool {
-        self.terminal.term.lock().selection.is_some()
+        self.presentation_selection(&self.terminal.published.snapshot())
+            .is_some()
     }
 
     /// Whether *this frame* draws a selection. The grid half comes from
@@ -3147,30 +5674,64 @@ impl TerminalView {
     /// frame. Propagating hands the chord on to `on_key_down`, which encodes it
     /// as the SYN the program is waiting for.
     fn alternate_paste(&mut self, cx: &mut Context<Self>) {
+        let Some(mode) = self.live_mode() else {
+            self.with_live_mode(cx, DeferredInput::AlternatePaste);
+            return;
+        };
+        let previous = self.input_mode_override;
+        self.input_mode_override = Some(mode);
         if self.on_alt_screen() {
+            self.input_mode_override = previous;
             cx.propagate();
             return;
         }
         self.paste_from_clipboard(cx);
+        self.input_mode_override = previous;
     }
 
     pub(super) fn key_flags(&self) -> super::input::KeyFlags {
-        super::input::KeyFlags::from_mode_with_local_conpty(
-            self.terminal.term.lock().mode(),
-            self.terminal.is_local_conpty(),
-        )
+        let Some(mode) = self.live_mode() else {
+            // The IME preference hook may ask while the owner is busy. Keep
+            // the physical key in on_key_down, which awaits live mode before
+            // encoding; do not commit plain text using stale Kitty flags.
+            return super::input::KeyFlags::from_mode(&TermMode::REPORT_ALL_KEYS_AS_ESC);
+        };
+        super::input::KeyFlags::from_mode_with_local_conpty(&mode, self.terminal.is_local_conpty())
     }
 
     fn tab_bytes(&self, shift: bool) -> Vec<u8> {
         super::input::tab_bytes(shift, self.key_flags())
     }
 
+    pub(super) fn clear_grid_selection(&mut self) {
+        let checkpoint = self.presentation_checkpoint();
+        self.selection_epoch = self.selection_epoch.wrapping_add(1);
+        let epoch = self.selection_epoch;
+        let generation = self.terminal.published.snapshot().generation;
+        *self.selection_cleared.borrow_mut() = Some((generation, epoch, None));
+        *self.selection_preview.borrow_mut() = None;
+        let accepted = self.submit_model(
+            ModelKind::Control,
+            Box::new(move |term| {
+                term.selection = None;
+                ModelReply::SelectionCleared(epoch)
+            }),
+        );
+        if !accepted {
+            self.restore_presentation(checkpoint);
+        }
+    }
+
     fn jump_to_prompt(&mut self) {
         self.cancel_scroll_anim();
-        let mut term = self.terminal.term.lock();
-        term.selection = None;
-        term.scroll_display(Scroll::Bottom);
-        drop(term);
+        self.scroll_route_guard = None;
+        let snapshot = self.terminal.published.snapshot();
+        if self.presentation_selection(&snapshot).is_some() {
+            self.clear_grid_selection();
+        }
+        if self.projected_offset(&snapshot) != 0 {
+            self.project_viewport(0);
+        }
         self.scroll_frac = 0.;
     }
 
@@ -3185,14 +5746,54 @@ impl TerminalView {
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        let mut term = self.terminal.term.lock();
-        let grid = term.grid();
-        let start = Point::new(grid.topmost_line(), Column(0));
-        let end = Point::new(grid.bottommost_line(), grid.last_column());
-        let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
-        sel.update(end, Side::Right);
-        term.selection = Some(sel);
-        drop(term);
+        let checkpoint = self.presentation_checkpoint();
+        *self.selection_cleared.borrow_mut() = None;
+        let snapshot = self.terminal.published.snapshot();
+        self.selection_epoch = self.selection_epoch.wrapping_add(1);
+        let epoch = self.selection_epoch;
+        if let (Some(origin), Some(end)) = (
+            RowAnchor::capture(
+                &snapshot,
+                Point::new(Line(-(snapshot.history_size as i32)), Column(0)),
+            ),
+            RowAnchor::capture(
+                &snapshot,
+                Point::new(
+                    Line(snapshot.screen_lines.saturating_sub(1) as i32),
+                    Column(snapshot.columns.saturating_sub(1)),
+                ),
+            ),
+        ) {
+            *self.selection_preview.borrow_mut() = Some(SelectionPreview {
+                origin,
+                end,
+                raw: None,
+                origin_side: Side::Left,
+                end_side: Side::Right,
+                ty: SelectionType::Simple,
+                epoch,
+                acknowledged: None,
+            });
+        }
+        let accepted = self.submit_model(
+            ModelKind::Control,
+            Box::new(move |term| {
+                let grid = term.grid();
+                let start = Point::new(grid.topmost_line(), Column(0));
+                let end = Point::new(grid.bottommost_line(), grid.last_column());
+                let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
+                sel.update(end, Side::Right);
+                term.selection = Some(sel);
+                ModelReply::Selection(
+                    epoch,
+                    term.selection.as_ref().and_then(|s| s.to_range(term)),
+                )
+            }),
+        );
+        if !accepted {
+            self.restore_presentation(checkpoint);
+        }
+        self.retry_frame(cx);
         cx.notify();
     }
 
@@ -3206,6 +5807,37 @@ impl TerminalView {
     }
 
     pub fn paste(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.capacity().saturating_mul(3).saturating_add(64)
+            > super::bounded_work::MAX_INPUT_BYTES
+        {
+            self.unaccepted_requests
+                .set(self.unaccepted_requests.get().saturating_add(1));
+            cx.notify();
+            return;
+        }
+        let mode = self.live_mode();
+        // Retire the visible selection at invocation, even when routing must
+        // await the live owner. A second copy cannot use it in that interval.
+        if self.accepts_input(cx) {
+            self.jump_to_prompt();
+        }
+        let Some(mode) = mode else {
+            self.with_live_mode(cx, DeferredInput::Paste(text));
+            return;
+        };
+        let Ok(_delivery) =
+            self.reserve_delivery_bytes(text.capacity().saturating_mul(3).saturating_add(64))
+        else {
+            cx.notify();
+            return;
+        };
+        let previous = self.input_mode_override;
+        self.input_mode_override = Some(mode);
+        self.paste_with_mode(text, cx);
+        self.input_mode_override = previous;
+    }
+
+    fn paste_with_mode(&mut self, text: String, cx: &mut Context<Self>) {
         if !self.accepts_input(cx) {
             return;
         }
@@ -3226,11 +5858,8 @@ impl TerminalView {
             return;
         }
         let bracketed = self
-            .terminal
-            .term
-            .lock()
-            .mode()
-            .contains(TermMode::BRACKETED_PASTE);
+            .live_mode()
+            .is_some_and(|mode| mode.contains(TermMode::BRACKETED_PASTE));
         self.write_gap_text(&text, paste_bytes(&text, bracketed), true, cx);
         cx.notify();
     }
@@ -3262,25 +5891,26 @@ impl TerminalView {
         self.report_mouse
             && self
                 .terminal
-                .term
-                .lock()
-                .mode()
+                .published
+                .snapshot()
+                .mode
                 .intersects(TermMode::MOUSE_MODE)
     }
 
     fn write_mouse(&self, base: u8, mods: &Modifiers, col: usize, row: usize, pressed: bool) {
-        let sgr = self
-            .terminal
-            .term
-            .lock()
-            .mode()
-            .contains(TermMode::SGR_MOUSE);
-        if let Some(msg) = encode_mouse(sgr, base, mods, col, row, pressed) {
-            self.terminal.write(msg);
-        }
+        self.queue_reported_mouse(
+            base,
+            col,
+            row,
+            *mods,
+            pressed,
+            false,
+            MouseCompletion::Pointer,
+        );
     }
 
     pub fn mouse_press(&mut self, button: MouseButton, col: usize, row: usize, mods: &Modifiers) {
+        self.sync_model_generation();
         let base = match button {
             MouseButton::Left => 0,
             MouseButton::Middle => 1,
@@ -3303,6 +5933,116 @@ impl TerminalView {
         self.write_mouse(base, mods, col, row, false);
     }
 
+    fn gesture_id(&self, button: MouseButton) -> Option<u64> {
+        let index = match button {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+            _ => return None,
+        };
+        self.mouse_completions.borrow()[index]
+            .as_ref()
+            .map(|completion| completion.id)
+    }
+
+    pub(super) fn pointer_press(
+        &mut self,
+        button: MouseButton,
+        col: usize,
+        row: usize,
+        left: bool,
+        clicks: usize,
+        mods: &Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_model_generation();
+        if button == MouseButton::Left {
+            self.pointer_routed_selection = true;
+            self.pointer_block_selection = mods.alt;
+            let local = mods.shift || !self.mouse_mode();
+            self.selection_route_guard = Some(Arc::new(std::sync::atomic::AtomicBool::new(local)));
+        }
+        if button == MouseButton::Right {
+            self.right_click_route_guard = Some(Arc::new(std::sync::atomic::AtomicBool::new(
+                mods.shift || !self.mouse_mode(),
+            )));
+        }
+        self.mouse_press(button, col, row, mods);
+        let group = self.gesture_id(button);
+        let previous_group = self.model_group.replace(group);
+        if button == MouseButton::Left && group.is_some() {
+            self.on_select_start(col, row, left, clicks, mods.shift, cx);
+        }
+        self.model_group.set(previous_group);
+        self.retry_frame(cx);
+    }
+
+    pub(super) fn selecting_editor_instead(&mut self, cx: &mut Context<Self>) {
+        self.selecting = false;
+        self.clear_grid_selection();
+        self.retry_frame(cx);
+    }
+
+    pub(super) fn pointer_move(
+        &mut self,
+        button: MouseButton,
+        col: usize,
+        row: usize,
+        left: bool,
+        mods: &Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let previous_group = self.model_group.replace(self.gesture_id(button));
+        self.mouse_drag(button, col, row, mods);
+        if button == MouseButton::Left {
+            self.on_select_update(col, row, left, cx);
+        }
+        self.model_group.set(previous_group);
+        self.retry_frame(cx);
+    }
+
+    pub(super) fn pointer_release(
+        &mut self,
+        button: MouseButton,
+        col: usize,
+        row: usize,
+        mods: &Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let group = self.gesture_id(button);
+        let cleanup = if button == MouseButton::Left {
+            self.mouse_completions.borrow()[0]
+                .as_ref()
+                .map(|completion| completion.lease.retain())
+        } else {
+            None
+        };
+        self.mouse_release(button, col, row, mods);
+        let previous_group = self.model_group.replace(group);
+        if button == MouseButton::Left {
+            self.on_select_end(cx);
+            let owner = self.mouse_owner_handle();
+            // The completion reservation also covers this one bounded cleanup.
+            if let Some(cleanup) = cleanup {
+                self.submit_model_reserved(
+                    ModelKind::Control,
+                    0,
+                    0,
+                    Box::new(move |_| {
+                        owner
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .local_selection = false;
+                        ModelReply::None
+                    }),
+                    Some(cleanup),
+                );
+            }
+        }
+        self.model_group.set(previous_group);
+        self.retry_frame(cx);
+    }
+
     pub(super) fn has_mouse_gesture(&self) -> bool {
         self.selecting || self.editor_select_gesture || self.reported_mouse_buttons != 0
     }
@@ -3318,109 +6058,400 @@ impl TerminalView {
     }
 
     pub fn mouse_drag(&mut self, button: MouseButton, col: usize, row: usize, mods: &Modifiers) {
-        if self.last_mouse_cell == Some((col, row)) {
-            return;
-        }
-        let wants = self.report_mouse
-            && self
-                .terminal
-                .term
-                .lock()
-                .mode()
-                .intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION);
-        if !wants {
-            return;
-        }
-        self.last_mouse_cell = Some((col, row));
         let base = match button {
             MouseButton::Left => 32,
             MouseButton::Middle => 33,
             MouseButton::Right => 34,
             _ => return,
         };
-        self.write_mouse(base, mods, col, row, true);
+        self.last_mouse_cell = Some((col, row));
+        self.queue_reported_mouse(base, col, row, *mods, true, true, MouseCompletion::Pointer);
     }
 
     pub fn mouse_motion(&mut self, col: usize, row: usize, mods: &Modifiers) {
-        if self.last_mouse_cell == Some((col, row)) {
-            return;
-        }
-        if !self.report_mouse
-            || !self
-                .terminal
-                .term
-                .lock()
-                .mode()
-                .contains(TermMode::MOUSE_MOTION)
-        {
-            return;
-        }
         self.last_mouse_cell = Some((col, row));
-        self.write_mouse(35, mods, col, row, true);
+        self.queue_reported_mouse(35, col, row, *mods, true, true, MouseCompletion::Pointer);
+    }
+
+    fn queue_reported_mouse(
+        &self,
+        base: u8,
+        col: usize,
+        row: usize,
+        mods: Modifiers,
+        pressed: bool,
+        motion: bool,
+        completion: MouseCompletion,
+    ) {
+        let enabled = self.report_mouse;
+        let route_guard = if !motion && pressed {
+            match base {
+                0 => self.selection_route_guard.clone(),
+                2 => self.right_click_route_guard.clone(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let owner = self.mouse_owner_handle();
+        let mut canceled_route = PendingRoute(route_guard.clone());
+        // Reserve the release before accepting a press, independently of normal work.
+        let previous_group = self.model_group.get();
+        if motion && (32..35).contains(&base) {
+            self.model_group.set(
+                self.mouse_completions.borrow()[(base - 32) as usize]
+                    .as_ref()
+                    .map(|completion| completion.id),
+            );
+        }
+        let reserved = if !motion && base < 3 {
+            if pressed {
+                if self.mouse_completions.borrow()[base as usize].is_some() {
+                    self.unaccepted_requests
+                        .set(self.unaccepted_requests.get().saturating_add(1));
+                    return;
+                }
+                let lease = loop {
+                    if let Some(lease) = self.model_budget.completion() {
+                        break lease;
+                    }
+                    if !self.evict_pending(&mut self.model_pending.borrow_mut(), true) {
+                        self.unaccepted_requests
+                            .set(self.unaccepted_requests.get().saturating_add(1));
+                        return;
+                    }
+                };
+                let id = self.next_gesture.get().wrapping_add(1);
+                self.next_gesture.set(id);
+                self.model_group.set(Some(id));
+                self.mouse_completions.borrow_mut()[base as usize] =
+                    Some(GestureCompletion { id, lease });
+                None
+            } else {
+                let Some(completion) = self.mouse_completions.borrow_mut()[base as usize].take()
+                else {
+                    return;
+                };
+                self.model_group.set(Some(completion.id));
+                Some(completion.lease)
+            }
+        } else {
+            None
+        };
+        let accepted = self.submit_model_reserved(
+            if motion {
+                ModelKind::MouseMove
+            } else if pressed {
+                ModelKind::Press
+            } else {
+                ModelKind::Release
+            },
+            0,
+            0,
+            Box::new(move |term| {
+                canceled_route.start();
+                let col = col.min(term.columns().saturating_sub(1));
+                let row = row.min(term.screen_lines().saturating_sub(1));
+                let mode = *term.mode();
+                let reply_owner = owner.clone();
+                let mut owner = owner.lock().unwrap_or_else(|e| e.into_inner());
+                let bit = if base < 3 { 1 << base } else { 0 };
+                let reporting = enabled && !mods.shift && mode.intersects(TermMode::MOUSE_MODE);
+                let release = if !motion && !pressed && base < 3 {
+                    owner.press_encoding[base as usize]
+                } else {
+                    None
+                };
+                let drag_owned =
+                    (32..35).contains(&base) && owner.buttons & (1 << (base - 32)) != 0;
+                let wanted = if motion {
+                    owner.last_cell != Some((col, row))
+                        && reporting
+                        && (mode.contains(TermMode::MOUSE_MOTION)
+                            || (mode.contains(TermMode::MOUSE_DRAG) && drag_owned))
+                } else if pressed {
+                    reporting
+                } else {
+                    release.is_some()
+                };
+                owner.last_cell = Some((col, row));
+                let sgr = release.map_or(mode.contains(TermMode::SGR_MOUSE), |encoding| encoding.0);
+                let encoding_mods = if completion != MouseCompletion::Pointer {
+                    release.map_or(mods, |encoding| encoding.1)
+                } else {
+                    mods
+                };
+                let (wire_col, wire_row) = if !sgr && (col >= 223 || row >= 223) {
+                    release.map_or((col, row), |encoding| encoding.2)
+                } else {
+                    (col, row)
+                };
+                let wire_col = wire_col.min(term.columns().saturating_sub(1));
+                let wire_row = wire_row.min(term.screen_lines().saturating_sub(1));
+                let wire_base = if motion && !drag_owned { 35 } else { base };
+                let mut bytes = if wanted {
+                    encode_mouse(sgr, wire_base, &encoding_mods, wire_col, wire_row, pressed)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                if completion != MouseCompletion::Pointer {
+                    owner.local_selection = false;
+                }
+                if completion == MouseCompletion::FinalBlur {
+                    if let Some(report) = focus_report_bytes(mode, false) {
+                        bytes.extend(report);
+                    }
+                }
+                if motion && wanted && !bytes.is_empty() {
+                    for encoding in owner.press_encoding.iter_mut().flatten() {
+                        if encoding.0 || (col < 223 && row < 223) {
+                            encoding.2 = (col, row);
+                        }
+                    }
+                }
+                if !motion {
+                    if pressed {
+                        if let Some(guard) = route_guard.as_ref() {
+                            guard.store(!reporting, std::sync::atomic::Ordering::Release);
+                        }
+                        if base == 0 {
+                            owner.local_selection = !reporting;
+                        }
+                        // Ownership starts only if the protocol can encode this cell.
+                        if !bytes.is_empty() && base < 3 {
+                            owner.buttons |= bit;
+                            owner.press_encoding[base as usize] =
+                                Some((sgr, encoding_mods, (col, row)));
+                        }
+                    } else if !bytes.is_empty() {
+                        owner.buttons &= !bit;
+                        owner.press_encoding[base as usize] = None;
+                    }
+                }
+                if !motion && !pressed {
+                    ModelReply::MouseCompletion(bytes)
+                } else if !motion && pressed && base < 3 {
+                    ModelReply::MousePress(bytes, base, reply_owner, route_guard)
+                } else if let Some(guard) = route_guard.filter(|_| base == 0) {
+                    ModelReply::WheelRoute(guard, bytes)
+                } else {
+                    ModelReply::Mouse(bytes)
+                }
+            }),
+            reserved,
+        );
+        self.model_group.set(previous_group);
+        if !accepted && !motion && pressed && base < 3 {
+            self.mouse_completions.borrow_mut()[base as usize] = None;
+        }
     }
 
     pub fn scroll(&mut self, lines: i32, mods: &Modifiers, cx: &mut Context<Self>) {
+        self.sync_model_generation();
         if lines == 0 {
             return;
         }
+        let checkpoint = self.presentation_checkpoint();
         self.cancel_scroll_anim();
-        let wait_start = self
-            .interaction_trace
-            .as_ref()
-            .map(|trace| trace.begin_wait(Metric::WheelWait));
-        let mut mode = *self.terminal.term.lock().mode();
-        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
-            trace.end_wait(Metric::WheelWait, start);
-        }
-        if !self.report_mouse {
-            mode.remove(TermMode::MOUSE_MODE);
-        }
-        match wheel_route(mode, mods.shift, lines > 0) {
-            WheelRoute::Report { base } => {
-                let (col, row) = self.last_mouse_cell.unwrap_or((0, 0));
-                for _ in 0..lines.unsigned_abs() {
-                    self.write_mouse(base, mods, col, row, true);
+        let snapshot = self.terminal.published.snapshot();
+        let offset = self.projected_offset(&snapshot);
+        let target =
+            (offset as i64 + i64::from(lines)).clamp(0, snapshot.history_size as i64) as usize;
+        self.viewport_epoch = self.viewport_epoch.wrapping_add(1);
+        let epoch = self.viewport_epoch;
+        *self.viewport_projection.borrow_mut() = Some(ViewportProjection {
+            generation: snapshot.generation,
+            screen: snapshot.screen_identity,
+            topology: snapshot.topology_revision,
+            scrolled: snapshot.scrolled,
+            target,
+            epoch,
+            acknowledged: None,
+        });
+        let anchor = RowAnchor::capture(&snapshot, Point::new(Line(-(target as i32)), Column(0)));
+        let mods = *mods;
+        let reporting = self.report_mouse;
+        let (col, row) = self.last_mouse_cell.unwrap_or((0, 0));
+        let accepted = self.submit_model_owned(
+            ModelKind::Wheel,
+            (lines.unsigned_abs() as usize).saturating_mul(64),
+            0,
+            Box::new(move |term| {
+                let col = col.min(term.columns().saturating_sub(1));
+                let row = row.min(term.screen_lines().saturating_sub(1));
+                let mut mode = *term.mode();
+                if !reporting {
+                    mode.remove(TermMode::MOUSE_MODE);
                 }
-            }
-            WheelRoute::Arrows { seq } => {
-                let mut out = Vec::with_capacity(seq.len() * lines.unsigned_abs() as usize);
-                for _ in 0..lines.unsigned_abs() {
-                    out.extend_from_slice(seq);
+                match wheel_route(mode, mods.shift, lines > 0) {
+                    WheelRoute::Report { base } => {
+                        let mut out =
+                            Vec::with_capacity((lines.unsigned_abs() as usize).saturating_mul(64));
+                        for _ in 0..lines.unsigned_abs() {
+                            if let Some(msg) = encode_mouse(
+                                mode.contains(TermMode::SGR_MOUSE),
+                                base,
+                                &mods,
+                                col,
+                                row,
+                                true,
+                            ) {
+                                out.extend(msg);
+                            }
+                        }
+                        ModelReply::Wheel(epoch, out)
+                    }
+                    WheelRoute::Arrows { seq } => {
+                        let mut out =
+                            Vec::with_capacity((lines.unsigned_abs() as usize).saturating_mul(64));
+                        for _ in 0..lines.unsigned_abs() {
+                            out.extend_from_slice(seq);
+                        }
+                        ModelReply::Wheel(epoch, out)
+                    }
+                    WheelRoute::Scrollback => {
+                        let offset = if target == 0 {
+                            Some(0)
+                        } else {
+                            anchor
+                                .and_then(|anchor| anchor.in_term(term))
+                                .map(|point| (-point.line.0).max(0) as usize)
+                        };
+                        if let Some(offset) = offset {
+                            term.scroll_display(Scroll::Delta(
+                                offset as i32 - term.grid().display_offset() as i32,
+                            ));
+                        }
+                        ModelReply::Viewport(epoch)
+                    }
                 }
-                self.terminal.write(out);
-            }
-            WheelRoute::Scrollback => {
-                self.scroll_frac = 0.;
-                let wait_start = self
-                    .interaction_trace
-                    .as_ref()
-                    .map(|trace| trace.begin_wait(Metric::WheelWait));
-                let mut term = self.terminal.term.lock();
-                if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
-                    trace.end_wait(Metric::WheelWait, start);
-                }
-                term.scroll_display(Scroll::Delta(lines));
-                drop(term);
-                cx.notify();
-            }
+            }),
+        );
+        if accepted {
+            self.scroll_frac = 0.;
+        } else {
+            self.restore_presentation(checkpoint);
         }
+        self.retry_frame(cx);
+        cx.notify();
     }
 
-    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        let text = self.terminal.term.lock().selection_to_string();
-        if let Some(mut text) = text {
-            if cx.global::<Config>().clipboard_trim_trailing_spaces {
-                text = trim_trailing_spaces(&text);
-            }
-            if !text.is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let epoch = self.copy_epoch.wrapping_add(1);
+        let clipboard_ticket = clipboard_sequence(cx);
+        if clipboard_ticket.1.is_none() {
+            // Absence is not a stable version. Refuse before mutating the
+            // selection or scheduling extraction, instead of allowing two
+            // unknown markers to compare equal and overwrite an external copy.
+            self.copy_unavailable = true;
+            self.unaccepted_requests
+                .set(self.unaccepted_requests.get().saturating_add(1));
+            cx.notify();
+            return false;
         }
+        self.copy_unavailable = false;
+        let snapshot = self.terminal.published.snapshot();
+        let selection = self.presentation_selection(&snapshot);
+        let (pending_semantic, lines) = {
+            let preview = self.selection_preview.borrow();
+            let pending = preview.as_ref().filter(|p| {
+                p.acknowledged
+                    .is_none_or(|sequence| sequence > snapshot.sequence)
+            });
+            let ty = pending
+                .map(|p| p.ty)
+                .or_else(|| snapshot.raw_selection.as_ref().map(|s| s.ty));
+            (
+                pending.is_some()
+                    && ty.is_some_and(|ty| {
+                        matches!(ty, SelectionType::Semantic | SelectionType::Lines)
+                    }),
+                ty == Some(SelectionType::Lines),
+            )
+        };
+        let trim = cx.global::<Config>().clipboard_trim_trailing_spaces;
+        let routed = self.pointer_routed_selection;
+        let owner = self.mouse_owner_handle();
+        let accepted = self.submit_model_owned(
+            ModelKind::Copy,
+            0,
+            1,
+            Box::new(move |term| {
+                if routed
+                    && !owner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .local_selection
+                {
+                    return ModelReply::Copy(epoch, None);
+                }
+                let selection = if pending_semantic {
+                    // Expansion is ordered after the gesture. Extraction still
+                    // reads the immutable version held when Copy was invoked.
+                    // Reflow/screen changes cannot reinterpret it as new text.
+                    if term.grid().identity() != snapshot.screen_identity
+                        || term.grid().topology_epoch() != snapshot.topology_revision
+                    {
+                        return ModelReply::Copy(epoch, None);
+                    }
+                    let drift = term
+                        .grid()
+                        .history_scroll_count()
+                        .saturating_sub(snapshot.scrolled);
+                    let Ok(drift) = i32::try_from(drift) else {
+                        return ModelReply::Copy(epoch, None);
+                    };
+                    term.selection
+                        .as_ref()
+                        .and_then(|s| s.to_range(term))
+                        .and_then(|mut range| {
+                            for point in [&mut range.start, &mut range.end] {
+                                let live_identity = term.grid()[point.line].identity();
+                                point.line.0 = point.line.0.checked_add(drift)?;
+                                let row = snapshot.line(point.line.0)?;
+                                if row.identity != live_identity {
+                                    return None;
+                                }
+                            }
+                            Some(range)
+                        })
+                } else {
+                    selection
+                };
+                // The ordered state decision is complete. Extract immutable
+                // text on the background executor after releasing Term, so a
+                // maximal copy cannot monopolize parsing or gesture decisions.
+                ModelReply::ExtractCopy(epoch, snapshot, selection, lines, trim)
+            }),
+        );
+        if accepted {
+            self.cancel_copy_extraction();
+            self.copy_epoch = epoch;
+            // The common ticket also orders accepted async copies from
+            // different panes, before either one reaches its final writer.
+            cx.invalidate_clipboard_writes();
+            self.copy_clipboard_sequence = (cx.clipboard_write_epoch(), clipboard_ticket.1);
+        }
+        self.retry_frame(cx);
+        accepted
+    }
+
+    fn cancel_copy_extraction(&mut self) {
+        self.copy_cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        super::clipboard_budget::Budget::global().wake_waiters();
+        self.copy_task = None;
+        self.copy_clear_selection = None;
+        self.copy_active = None;
+        self.copy_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     }
 
     pub fn copy_contextual(&mut self, clear_on_copy: bool, cx: &mut Context<Self>) -> bool {
         if self.input_active() {
             if let Some(text) = self.cmd.selected_text() {
+                self.cancel_copy_extraction();
+                self.copy_epoch = self.copy_epoch.wrapping_add(1);
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 if clear_on_copy {
                     self.cmd.clear_selection();
@@ -3430,10 +6461,12 @@ impl TerminalView {
             }
         }
         if self.has_selection() {
-            self.copy_selection(cx);
-            if clear_on_copy {
-                self.terminal.term.lock().selection = None;
-                cx.notify();
+            if clear_on_copy && self.copy_clear_selection.is_some() {
+                return true;
+            }
+            let accepted = self.copy_selection(cx);
+            if accepted && clear_on_copy {
+                self.copy_clear_selection = Some((self.copy_epoch, self.selection_epoch));
             }
             return true;
         }
@@ -3467,6 +6500,8 @@ impl TerminalView {
             return false;
         }
         if let Some(text) = self.cmd.selected_text() {
+            self.cancel_copy_extraction();
+            self.copy_epoch = self.copy_epoch.wrapping_add(1);
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.cmd.delete_selection();
             self.close_completion();
@@ -3514,7 +6549,8 @@ impl TerminalView {
             return;
         }
         self.terminal.write(vec![0x16]);
-        self.terminal.term.lock().selection = None;
+        self.clear_grid_selection();
+        self.retry_frame(cx);
         cx.notify();
     }
 
@@ -3758,12 +6794,20 @@ impl TerminalView {
         use alacritty_terminal::vte::ansi::{ClearMode, Handler as _};
 
         self.cancel_scroll_anim();
+        let snapshot = self.terminal.published.snapshot();
+        if self
+            .presentation_selection(&snapshot)
+            .is_some_and(|selection| selection.start.line.0 < 0)
+        {
+            self.clear_grid_selection();
+        }
         // Go through `clear_screen` rather than `grid_mut().clear_history()`:
         // it drops a selection anchored in the rows we are about to discard and
         // clamps the vi cursor back into the grid, which purging the history
         // behind the term's back would leave pointing at rows that no longer
         // exist.
-        self.terminal.term.lock().clear_screen(ClearMode::Saved);
+        self.enqueue_control(|term| term.clear_screen(ClearMode::Saved));
+        self.retry_frame(cx);
         // Image placements are anchored in absolute scrollback rows, so the
         // rows we just discarded moved every anchor. Drop them; the daemon does
         // not replay out-of-band image frames, so a browser redraws on its next
@@ -4348,10 +7392,9 @@ impl TerminalView {
     }
 
     fn cursor_cell(&self) -> Option<(usize, usize)> {
-        let term = self.terminal.term.lock();
-        let content = term.renderable_content();
-        let row = content.cursor.point.line.0 + content.display_offset as i32;
-        let col = content.cursor.point.column.0;
+        let snapshot = self.terminal.published.snapshot();
+        let row = snapshot.cursor.point.line.0 + self.projected_offset(&snapshot) as i32;
+        let col = snapshot.cursor.point.column.0;
         (row >= 0).then_some((row as usize, col))
     }
 
@@ -4398,14 +7441,26 @@ impl TerminalView {
     }
 
     fn editor_char_index(&self, col: usize, row: usize, clamp: bool) -> Option<usize> {
-        if !self.input_active() {
+        let term = self.terminal.term.try_lock_unfair()?;
+        if self
+            .input_inactive_reason_for_mode(term.mode().contains(TermMode::ALT_SCREEN))
+            .is_some()
+            || (self.report_mouse && term.mode().intersects(TermMode::MOUSE_MODE))
+        {
             return None;
         }
-        let (srow, scol) = self.cursor_cell()?;
+        let content = term.renderable_content();
+        let srow = content.cursor.point.line.0 + content.display_offset as i32;
+        if srow < 0 {
+            return None;
+        }
+        let srow = srow as usize;
+        let scol = content.cursor.point.column.0;
+        let cols = term.columns().max(1);
+        drop(term);
         if row < srow {
             return clamp.then_some(0);
         }
-        let cols = self.terminal.term.lock().columns().max(1);
         let chars: Vec<char> = self.cmd.text().chars().collect();
         wrapped_click_index(
             &chars,
@@ -4582,11 +7637,8 @@ impl TerminalView {
     }
 
     pub(crate) fn on_alt_screen(&self) -> bool {
-        self.terminal
-            .term
-            .lock()
-            .mode()
-            .contains(TermMode::ALT_SCREEN)
+        self.live_mode()
+            .is_none_or(|mode| mode.contains(TermMode::ALT_SCREEN))
     }
 
     fn typeahead_blocked(&self) -> bool {
@@ -4675,13 +7727,29 @@ impl TerminalView {
 
     /// `pasted` says the text came off the clipboard rather than the keyboard,
     /// so that a paste the hold keeps for the editor still reaches it marked.
+    fn prepare_gap_hold(&mut self, text_bytes: usize, wire_bytes: usize) -> bool {
+        let cost = text_bytes.saturating_add(wire_bytes).saturating_mul(2);
+        if self.held_input_requests >= super::bounded_work::MAX_REQUESTS
+            || cost > super::bounded_work::MAX_HELD_INPUT_COST.saturating_sub(self.held_input_cost)
+        {
+            // These requests already started delivery. Complete their whole
+            // wire buffer before accepting more; never pause input or truncate it.
+            self.release_hold();
+            return false;
+        }
+        true
+    }
+
     fn write_gap_text(&mut self, text: &str, bytes: Vec<u8>, pasted: bool, cx: &mut Context<Self>) {
         if self.shell_owns_prompt() {
             self.release_hold();
             self.terminal.write(bytes);
             return;
         }
-        if self.gap_holdable() && !text.chars().any(char::is_control) {
+        if self.gap_holdable()
+            && !text.chars().any(char::is_control)
+            && self.prepare_gap_hold(text.len(), bytes.capacity())
+        {
             let held = if pasted {
                 self.hold.hold_pasted_text(text, &bytes)
             } else {
@@ -4689,6 +7757,11 @@ impl TerminalView {
             };
             match held {
                 Verdict::Held(arm) => {
+                    self.held_input_cost += text
+                        .len()
+                        .saturating_add(bytes.capacity())
+                        .saturating_mul(2);
+                    self.held_input_requests += 1;
                     if let Some(epoch) = arm {
                         self.arm_hold_timer(epoch, cx);
                     }
@@ -4713,6 +7786,8 @@ impl TerminalView {
     /// [`CmdEditor::prepend_pasted`].
     fn engage_hold_into_editor(&mut self) {
         let pasted = self.hold.pasted();
+        self.held_input_cost = 0;
+        self.held_input_requests = 0;
         let Some(net) = self.hold.engage() else {
             return;
         };
@@ -4742,6 +7817,8 @@ impl TerminalView {
     }
 
     fn release_hold(&mut self) {
+        self.held_input_cost = 0;
+        self.held_input_requests = 0;
         let pasted = self.hold.pasted();
         if let Some((net, bytes)) = self.hold.release() {
             self.terminal.write(bytes);
@@ -4759,11 +7836,16 @@ impl TerminalView {
 
     fn dump_hold(&mut self, epoch: u64, cx: &mut Context<Self>) {
         if !self.accepts_input(cx) {
-            let _ = self.hold.timeout(epoch);
+            if self.hold.timeout(epoch).is_some() {
+                self.held_input_cost = 0;
+                self.held_input_requests = 0;
+            }
             return;
         }
         let pasted = self.hold.pasted();
         if let Some((net, bytes)) = self.hold.timeout(epoch) {
+            self.held_input_cost = 0;
+            self.held_input_requests = 0;
             self.terminal.write(bytes);
             self.observe_gap_text(&net, pasted);
             cx.notify();
@@ -4771,6 +7853,20 @@ impl TerminalView {
     }
 
     fn insert_newline_action(&mut self, cx: &mut Context<Self>) {
+        let Some(mode) = self.live_mode() else {
+            // Carry the binding's intent into the actual key event. The owner
+            // then chooses editor insertion or encodes that exact chord.
+            self.pending_newline_action = true;
+            cx.propagate();
+            return;
+        };
+        let previous = self.input_mode_override;
+        self.input_mode_override = Some(mode);
+        self.insert_newline_with_mode(cx);
+        self.input_mode_override = previous;
+    }
+
+    fn insert_newline_with_mode(&mut self, cx: &mut Context<Self>) {
         if !self.input_active() || self.reverse_search.is_some() {
             cx.propagate();
             return;
@@ -4786,6 +7882,17 @@ impl TerminalView {
     }
 
     fn insert_newline_fallback_action(&mut self, cx: &mut Context<Self>) {
+        let Some(mode) = self.live_mode() else {
+            cx.propagate();
+            return;
+        };
+        let previous = self.input_mode_override;
+        self.input_mode_override = Some(mode);
+        self.insert_newline_fallback_with_mode(cx);
+        self.input_mode_override = previous;
+    }
+
+    fn insert_newline_fallback_with_mode(&mut self, cx: &mut Context<Self>) {
         if self.input_active() {
             self.insert_newline_action(cx);
         } else if (self.search.is_some() && self.search_focused)
@@ -4812,9 +7919,42 @@ impl TerminalView {
     }
 
     fn submit_command(&mut self, cx: &mut Context<Self>) {
+        let Some(mode) = self.live_mode() else {
+            self.with_live_mode(cx, DeferredInput::Submit);
+            return;
+        };
+        let previous = self.input_mode_override;
+        self.input_mode_override = Some(mode);
+        self.submit_command_with_mode(cx);
+        self.input_mode_override = previous;
+    }
+
+    fn reserve_editor_delivery(
+        &self,
+        chord: usize,
+        handoff: bool,
+    ) -> Result<Option<super::bounded_work::Lease>, ()> {
+        // Char storage provides a constant-time UTF-8 upper bound. Include
+        // the possible typeahead/held prefix and cursor positioning sequence.
+        let chars = if handoff { 7 } else { 4 };
+        let payload = self
+            .cmd
+            .len()
+            .saturating_mul(chars)
+            .saturating_add(self.held_input_cost / 2)
+            .saturating_add(4096)
+            .saturating_add(chord);
+        self.reserve_delivery_bytes(payload.saturating_mul(3).saturating_add(64))
+    }
+
+    fn submit_command_with_mode(&mut self, cx: &mut Context<Self>) {
         if self.terminal.exited || !self.accepts_input(cx) {
             return;
         }
+        let Ok(_delivery) = self.reserve_editor_delivery(0, false) else {
+            cx.notify();
+            return;
+        };
         self.engage_hold_into_editor();
         // The shell is still holding the recorded text on its own line, and the
         // ^U that erases it has not gone out yet: `at_prompt` comes back on the
@@ -4862,11 +8002,8 @@ impl TerminalView {
         self.close_completion();
 
         let bracketed = self
-            .terminal
-            .term
-            .lock()
-            .mode()
-            .contains(TermMode::BRACKETED_PASTE);
+            .live_mode()
+            .is_some_and(|mode| mode.contains(TermMode::BRACKETED_PASTE));
         let pasted = self.cmd.pasted();
         self.terminal.write(submit_bytes(&line, bracketed, pasted));
         self.cmd.clear();
@@ -5092,9 +8229,25 @@ impl TerminalView {
     }
 
     fn handoff_line_to_shell(&mut self, chord: &[u8], cx: &mut Context<Self>) {
+        let Some(mode) = self.live_mode() else {
+            let chord = chord.to_vec();
+            self.with_live_mode(cx, DeferredInput::Handoff(chord));
+            return;
+        };
+        let previous = self.input_mode_override;
+        self.input_mode_override = Some(mode);
+        self.handoff_line_with_mode(chord, cx);
+        self.input_mode_override = previous;
+    }
+
+    fn handoff_line_with_mode(&mut self, chord: &[u8], cx: &mut Context<Self>) {
         if !self.accepts_input(cx) {
             return;
         }
+        let Ok(_delivery) = self.reserve_editor_delivery(chord.len(), true) else {
+            cx.notify();
+            return;
+        };
         self.engage_hold_into_editor();
         // Same reason as `submit_command`: what the record holds is on the
         // shell's own line, so it belongs in front of the line handed back.
@@ -5127,6 +8280,17 @@ impl TerminalView {
     }
 
     fn tab_pressed(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(mode) = self.live_mode() else {
+            self.with_live_mode(cx, DeferredInput::Tab(forward));
+            return;
+        };
+        let previous = self.input_mode_override;
+        self.input_mode_override = Some(mode);
+        self.tab_pressed_with_mode(forward, cx);
+        self.input_mode_override = previous;
+    }
+
+    fn tab_pressed_with_mode(&mut self, forward: bool, cx: &mut Context<Self>) {
         if self.search_focused {
             cx.propagate();
             return;
@@ -5564,6 +8728,30 @@ impl TerminalView {
     }
 
     pub fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.len().saturating_mul(3).saturating_add(64) > super::bounded_work::MAX_INPUT_BYTES {
+            self.unaccepted_requests
+                .set(self.unaccepted_requests.get().saturating_add(1));
+            cx.notify();
+            return;
+        }
+        self.sync_model_generation();
+        let Some(mode) = self.live_mode() else {
+            let text = text.to_string();
+            self.with_live_mode(cx, DeferredInput::Commit(text));
+            return;
+        };
+        let Ok(_delivery) =
+            self.reserve_delivery_bytes(text.len().saturating_mul(3).saturating_add(64))
+        else {
+            cx.notify();
+            return;
+        };
+        let previous = self.input_mode_override.replace(mode);
+        self.commit_text_with_mode(text, cx);
+        self.input_mode_override = previous;
+    }
+
+    fn commit_text_with_mode(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.terminal.exited || text.is_empty() || !self.accepts_input(cx) {
             return;
         }
@@ -5618,55 +8806,116 @@ impl TerminalView {
         shift: bool,
         cx: &mut Context<Self>,
     ) {
+        self.sync_model_generation();
+        let checkpoint = self.presentation_checkpoint();
+        *self.selection_cleared.borrow_mut() = None;
         let smart = cx.global::<Config>().smart_select;
         let select_start = self
             .interaction_trace
             .as_ref()
             .map(|_| std::time::Instant::now());
-        let wait_start = self
-            .interaction_trace
-            .as_ref()
-            .map(|trace| trace.begin_wait(Metric::SelectWait));
-        let mut term = self.terminal.term.lock();
-        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
-            trace.end_wait(Metric::SelectWait, start);
-        }
-        let display_offset = term.grid().display_offset() as i32;
-        let point = Point::new(Line(row as i32 - display_offset), Column(col));
-        let side = if left { Side::Left } else { Side::Right };
-        if shift && clicks == 1 && term.selection.is_some() {
-            if let Some(sel) = term.selection.as_mut() {
-                sel.update(point, side);
-            }
-            drop(term);
-            self.selecting = true;
-            cx.notify();
-            if let (Some(trace), Some(start)) = (&self.interaction_trace, select_start) {
-                trace.record(Metric::Select, start.elapsed());
-            }
+        let snapshot = self.terminal.published.snapshot();
+        let point = Point::new(
+            Line(row as i32 - self.projected_offset(&snapshot) as i32),
+            Column(col),
+        );
+        let Some(anchor) = RowAnchor::capture(&snapshot, point) else {
+            self.restore_presentation(checkpoint);
             return;
-        }
+        };
+        let side = if left { Side::Left } else { Side::Right };
+        self.selection_epoch = self.selection_epoch.wrapping_add(1);
+        let epoch = self.selection_epoch;
         let ty = match clicks {
             2 => SelectionType::Semantic,
             n if n >= 3 => SelectionType::Lines,
+            _ if self.pointer_routed_selection && self.pointer_block_selection => {
+                SelectionType::Block
+            }
             _ => SelectionType::Simple,
         };
-        let mut selection = Selection::new(ty, point, side);
-        if clicks == 2
-            && smart
-            && let Some(r) = super::smart_select::grid_smart_range(&term, point)
-        {
-            let ty = if r.exact {
-                SelectionType::Simple
-            } else {
-                SelectionType::Semantic
-            };
-            selection = Selection::new(ty, r.start, Side::Left);
-            selection.update(r.end, Side::Right);
+        let raw = (shift && clicks == 1)
+            .then(|| {
+                let preview = self.selection_preview.borrow();
+                let pending = preview.as_ref().filter(|p| {
+                    p.acknowledged
+                        .is_none_or(|sequence| sequence > snapshot.sequence)
+                });
+                let pending_raw = pending.and_then(|p| {
+                    let origin = p.origin.in_snapshot(&snapshot)?;
+                    let end = p.end.in_snapshot(&snapshot)?;
+                    let mut selection = p
+                        .raw
+                        .clone()
+                        .unwrap_or_else(|| Selection::new(p.ty, origin, p.origin_side));
+                    selection.rebase_start(&*snapshot, origin);
+                    selection.update(end, p.end_side);
+                    Some(selection)
+                });
+                pending_raw.or_else(|| snapshot.raw_selection.clone())
+            })
+            .flatten();
+        let ty = raw.as_ref().map_or(ty, |selection| selection.ty);
+        let (origin, origin_side) = raw
+            .as_ref()
+            .and_then(|selection| {
+                let ((point, side), _) = selection.anchors();
+                RowAnchor::capture(&snapshot, point).map(|anchor| (anchor, side))
+            })
+            .unwrap_or((anchor, side));
+        *self.selection_preview.borrow_mut() = Some(SelectionPreview {
+            raw,
+            origin,
+            end: anchor,
+            origin_side,
+            end_side: side,
+            ty,
+            epoch,
+            acknowledged: None,
+        });
+        let routed = self.pointer_routed_selection;
+        let owner = self.mouse_owner_handle();
+        let accepted = self.submit_model(
+            ModelKind::Control,
+            Box::new(move |term| {
+                if routed
+                    && !owner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .local_selection
+                {
+                    return ModelReply::Selection(epoch, term.renderable_content().selection);
+                }
+                let Some(point) = anchor.in_term(term) else {
+                    return ModelReply::Selection(epoch, None);
+                };
+                if shift && clicks == 1 && term.selection.is_some() {
+                    term.selection.as_mut().unwrap().update(point, side);
+                } else {
+                    let mut selection = Selection::new(ty, point, side);
+                    if clicks == 2
+                        && smart
+                        && let Some(r) = super::smart_select::grid_smart_range(term, point)
+                    {
+                        let ty = if r.exact {
+                            SelectionType::Simple
+                        } else {
+                            SelectionType::Semantic
+                        };
+                        selection = Selection::new(ty, r.start, Side::Left);
+                        selection.update(r.end, Side::Right);
+                    }
+                    term.selection = Some(selection);
+                }
+                ModelReply::Selection(epoch, term.renderable_content().selection)
+            }),
+        );
+        if accepted {
+            self.selecting = true;
+        } else {
+            self.restore_presentation(checkpoint);
         }
-        term.selection = Some(selection);
-        drop(term);
-        self.selecting = true;
+        self.retry_frame(cx);
         cx.notify();
         if let (Some(trace), Some(start)) = (&self.interaction_trace, select_start) {
             trace.record(Metric::Select, start.elapsed());
@@ -5677,25 +8926,76 @@ impl TerminalView {
         if !self.selecting {
             return;
         }
+        let checkpoint = self.presentation_checkpoint();
         let select_start = self
             .interaction_trace
             .as_ref()
             .map(|_| std::time::Instant::now());
-        let wait_start = self
-            .interaction_trace
-            .as_ref()
-            .map(|trace| trace.begin_wait(Metric::SelectWait));
-        let mut term = self.terminal.term.lock();
-        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
-            trace.end_wait(Metric::SelectWait, start);
-        }
-        let display_offset = term.grid().display_offset() as i32;
-        let point = Point::new(Line(row as i32 - display_offset), Column(col));
+        let snapshot = self.terminal.published.snapshot();
+        let point = Point::new(
+            Line(row as i32 - self.projected_offset(&snapshot) as i32),
+            Column(col),
+        );
+        let Some(anchor) = RowAnchor::capture(&snapshot, point) else {
+            return;
+        };
         let side = if left { Side::Left } else { Side::Right };
-        if let Some(sel) = term.selection.as_mut() {
-            sel.update(point, side);
+        self.selection_epoch = self.selection_epoch.wrapping_add(1);
+        let epoch = self.selection_epoch;
+        let mut preview_slot = self.selection_preview.borrow_mut();
+        if let Some(preview) = preview_slot.as_mut() {
+            preview.end = anchor;
+            preview.end_side = side;
+            preview.epoch = epoch;
+            preview.acknowledged = None;
+        } else if let Some(selection) = snapshot.raw_selection.as_ref() {
+            let ((point, origin_side), _) = selection.anchors();
+            if let Some(origin) = RowAnchor::capture(&snapshot, point) {
+                *preview_slot = Some(SelectionPreview {
+                    raw: Some(selection.clone()),
+                    origin,
+                    end: anchor,
+                    origin_side,
+                    end_side: side,
+                    ty: selection.ty,
+                    epoch,
+                    acknowledged: None,
+                });
+            }
         }
-        drop(term);
+        drop(preview_slot);
+        let routed = self.pointer_routed_selection;
+        let owner = self.mouse_owner_handle();
+        let previous_group = self.model_group.get();
+        if routed && previous_group.is_none() {
+            self.model_group.set(self.gesture_id(MouseButton::Left));
+        }
+        let accepted = self.submit_model(
+            ModelKind::SelectionMove,
+            Box::new(move |term| {
+                if routed
+                    && !owner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .local_selection
+                {
+                    return ModelReply::Selection(epoch, term.renderable_content().selection);
+                }
+                if let Some(point) = anchor.in_term(term) {
+                    if let Some(selection) = term.selection.as_mut() {
+                        selection.update(point, side);
+                    }
+                } else {
+                    term.selection = None;
+                }
+                ModelReply::Selection(epoch, term.renderable_content().selection)
+            }),
+        );
+        self.model_group.set(previous_group);
+        if !accepted {
+            self.restore_presentation(checkpoint);
+        }
+        self.retry_frame(cx);
         cx.notify();
         if let (Some(trace), Some(start)) = (&self.interaction_trace, select_start) {
             trace.record(Metric::Select, start.elapsed());
@@ -5752,28 +9052,29 @@ impl TerminalView {
         let Some(ds) = self.drag_scroll else {
             return false;
         };
-        self.cancel_scroll_anim();
-        let wait_start = self
-            .interaction_trace
+        if self
+            .selection_route_guard
             .as_ref()
-            .map(|trace| trace.begin_wait(Metric::SelectWait));
-        let mut term = self.terminal.term.lock();
-        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
-            trace.end_wait(Metric::SelectWait, start);
+            .is_some_and(|guard| !guard.load(std::sync::atomic::Ordering::Acquire))
+        {
+            self.drag_scroll = None;
+            return false;
         }
-        let before = term.grid().display_offset();
-        term.scroll_display(Scroll::Delta(drag_scroll_step(ds.overshoot)));
-        let offset = term.grid().display_offset();
+        self.cancel_scroll_anim();
+        let snapshot = self.terminal.published.snapshot();
+        let before = self.projected_offset(&snapshot);
+        let offset = (before as i64 + i64::from(drag_scroll_step(ds.overshoot)))
+            .clamp(0, snapshot.history_size as i64) as usize;
+        if !self.project_viewport_guarded(offset, self.selection_route_guard.clone()) {
+            self.drag_scroll = None;
+            return false;
+        }
         let row = if ds.overshoot > 0. {
             0
         } else {
-            term.screen_lines().saturating_sub(1)
+            snapshot.screen_lines.saturating_sub(1)
         };
-        let point = Point::new(Line(row as i32 - offset as i32), Column(ds.col));
-        if let Some(sel) = term.selection.as_mut() {
-            sel.update(point, ds.side);
-        }
-        drop(term);
+        self.on_select_update(ds.col, row, ds.side == Side::Left, cx);
         if offset != before {
             self.scroll_frac = 0.;
             cx.notify();
@@ -5794,13 +9095,16 @@ impl TerminalView {
         self.drag_scroll = None;
         match copy {
             SelectEndCopy::None => {}
-            SelectEndCopy::Grid => self.copy_selection(cx),
+            SelectEndCopy::Grid => {
+                self.copy_selection(cx);
+            }
             SelectEndCopy::Editor => {
                 if let Some(text) = self.cmd.selected_text() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
         }
+        self.pointer_routed_selection = false;
     }
 
     fn on_scroll(&mut self, ev: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -5851,16 +9155,86 @@ impl TerminalView {
             ScrollDelta::Pixels(p) => p.y.as_f32() / self.line_height.as_f32(),
         };
         let delta = raw * mult;
+        // Route the physical event exactly once with the owner's current mode.
+        // Animation commands behind it may move local history only when this
+        // decision accepted scrollback. Old presentation never sends input.
+        let old_debt = self.scroll_debt;
+        let total = self.scroll_debt + delta;
+        let lines = total.trunc() as i32;
+        self.scroll_debt = total - lines as f32;
+        let mut preview_mode = self.terminal.published.snapshot().mode;
+        if !self.report_mouse {
+            preview_mode.remove(TermMode::MOUSE_MODE);
+        }
+        let local = matches!(
+            wheel_route(preview_mode, ev.modifiers.shift, delta > 0.),
+            WheelRoute::Scrollback
+        );
+        let guard = Arc::new(std::sync::atomic::AtomicBool::new(local));
+        let mut canceled_route = PendingRoute(Some(guard.clone()));
+        let old_route_guard = self.scroll_route_guard.replace(guard.clone());
+        let report = self.report_mouse;
+        let mods = ev.modifiers;
+        let (col, row) = self.last_mouse_cell.unwrap_or((0, 0));
+        let accepted = self.submit_model_owned(
+            ModelKind::Wheel,
+            (lines.unsigned_abs() as usize).saturating_mul(64),
+            0,
+            Box::new(move |term| {
+                canceled_route.start();
+                let col = col.min(term.columns().saturating_sub(1));
+                let row = row.min(term.screen_lines().saturating_sub(1));
+                let mut mode = *term.mode();
+                if !report {
+                    mode.remove(TermMode::MOUSE_MODE);
+                }
+                let mut bytes =
+                    Vec::with_capacity((lines.unsigned_abs() as usize).saturating_mul(64));
+                let route = wheel_route(mode, mods.shift, delta > 0.);
+                guard.store(
+                    matches!(route, WheelRoute::Scrollback),
+                    std::sync::atomic::Ordering::Release,
+                );
+                match route {
+                    WheelRoute::Scrollback => {
+                        if !local {
+                            term.scroll_display(Scroll::Delta(lines));
+                        }
+                    }
+                    WheelRoute::Report { base } => {
+                        for _ in 0..lines.unsigned_abs() {
+                            if let Some(msg) = encode_mouse(
+                                mode.contains(TermMode::SGR_MOUSE),
+                                base,
+                                &mods,
+                                col,
+                                row,
+                                true,
+                            ) {
+                                bytes.extend(msg);
+                            }
+                        }
+                    }
+                    WheelRoute::Arrows { seq } => {
+                        for _ in 0..lines.unsigned_abs() {
+                            bytes.extend_from_slice(seq);
+                        }
+                    }
+                }
+                ModelReply::WheelRoute(guard, bytes)
+            }),
+        );
+        if !accepted {
+            self.scroll_debt = old_debt;
+            self.scroll_route_guard = old_route_guard;
+            self.retry_frame(cx);
+            cx.notify();
+            return;
+        }
+        self.retry_frame(cx);
 
         let quantized = !ev.modifiers.shift && {
-            let wait_start = self
-                .interaction_trace
-                .as_ref()
-                .map(|trace| trace.begin_wait(Metric::WheelWait));
-            let mode = *self.terminal.term.lock().mode();
-            if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
-                trace.end_wait(Metric::WheelWait, start);
-            }
+            let mode = self.terminal.published.snapshot().mode;
             mode.intersects(TermMode::MOUSE_MODE)
                 || mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
         };
@@ -5868,11 +9242,8 @@ impl TerminalView {
             // Whole lines are what the application gets told about, so this path
             // cannot be spread over frames.
             self.cancel_scroll_anim();
-            let total = self.scroll_debt + delta;
-            let lines = total.trunc() as i32;
-            self.scroll_debt = total - lines as f32;
-            if lines != 0 {
-                self.scroll(lines, &ev.modifiers, cx);
+            if local && lines != 0 {
+                self.smooth_scroll(lines as f32, cx);
             }
             if let (Some(trace), Some(start)) = (&self.interaction_trace, scroll_start) {
                 trace.record(Metric::Wheel, start.elapsed());
@@ -6020,21 +9391,16 @@ impl TerminalView {
 
     /// Apply `delta` lines right now. Returns whether anything actually moved.
     fn smooth_scroll(&mut self, delta: f32, cx: &mut Context<Self>) -> bool {
-        let wait_start = self
-            .interaction_trace
-            .as_ref()
-            .map(|trace| trace.begin_wait(Metric::WheelWait));
-        let mut term = self.terminal.term.lock();
-        if let (Some(trace), Some(start)) = (&self.interaction_trace, wait_start) {
-            trace.end_wait(Metric::WheelWait, start);
-        }
-        let offset = term.grid().display_offset();
-        let max = term.grid().history_size();
-        let (jump, frac) = smooth_scroll_step(offset, self.scroll_frac, delta, max);
+        let snapshot = self.terminal.published.snapshot();
+        let offset = self.projected_offset(&snapshot);
+        let (jump, frac) =
+            smooth_scroll_step(offset, self.scroll_frac, delta, snapshot.history_size);
         if jump != 0 {
-            term.scroll_display(Scroll::Delta(jump));
+            if !self.project_viewport((offset as i64 + i64::from(jump)).max(0) as usize) {
+                return false;
+            }
+            self.retry_frame(cx);
         }
-        drop(term);
         if jump != 0 || frac != self.scroll_frac {
             self.scroll_frac = frac;
             cx.notify();
@@ -6051,84 +9417,42 @@ impl TerminalView {
     /// into the terminal behind the pane's back.
     fn sync_scrollbar(&mut self, cx: &mut Context<Self>) {
         if let Some(target) = self.scroll_handle.take_pending() {
-            // Whatever the wheel had in flight was heading somewhere else.
             self.cancel_scroll_anim();
-            let attempt_start = self
-                .interaction_trace
-                .as_ref()
-                .map(|_| std::time::Instant::now());
-            let term = self.terminal.term.clone();
-            let attempt = term.try_lock_unfair();
-            if let (Some(trace), Some(start)) = (&self.interaction_trace, attempt_start) {
-                // Still useful as an acquisition-attempt counter; a busy grid
-                // now records a fast refusal instead of a long UI wait.
-                trace.record(Metric::BarTry, start.elapsed());
+            self.scroll_route_guard = None;
+            if self.project_viewport(target) {
+                self.scroll_frac = 0.;
             }
-            let Some(mut term) = attempt else {
-                self.scroll_handle.restore_pending(target);
-                if let Some(trace) = &self.interaction_trace {
-                    trace.bar_deferred();
-                }
-                self.retry_frame(cx);
-                return;
-            };
-            let delta = target as i32 - term.grid().display_offset() as i32;
-            if delta != 0 {
-                term.scroll_display(Scroll::Delta(delta));
-            }
-            drop(term);
-            // A sub-line remainder left over from a smooth wheel scroll would
-            // paint the grid shifted off the row the thumb just picked.
-            self.scroll_frac = 0.;
-        }
-        // Not worth a wait: the scrollbar is a picture of where the grid is,
-        // and a frame that cannot have the lock keeps the picture it drew last
-        // time rather than parking the whole window to refresh a thumb.
-        let term = self.terminal.term.clone();
-        let Some(term) = term.try_lock_unfair() else {
             self.retry_frame(cx);
-            return;
-        };
-        let grid = GridScroll {
-            history: term.grid().history_size(),
-            display_offset: term.grid().display_offset(),
-            screen_lines: term.screen_lines(),
+        }
+        let snapshot = self.terminal.published.snapshot();
+        self.scroll_handle.sync(GridScroll {
+            history: snapshot.history_size,
+            display_offset: self.projected_offset(&snapshot),
+            screen_lines: snapshot.screen_lines,
             line_height: self.line_height.as_f32(),
-        };
-        drop(term);
-        self.scroll_handle.sync(grid);
+        });
     }
 
-    /// Re-read the two things the frame itself declares — the terminal mode its
-    /// keymap context is built from, and whether there is a selection to draw.
-    ///
-    /// One `try_lock` at the top of the frame, not one per reader: every
-    /// caller inside `render` would otherwise take the lock separately, and
-    /// each of those is another chance to sit behind the pane's reader with the
-    /// whole window's frame in hand. Failing to get it leaves the previous
-    /// frame's answers in place, which is the same bargain the grid makes in
-    /// [`TerminalElement::build_grid`].
+    /// Refresh presentation facts from the latest immutable publication.
+    /// Render normally captures these together with cells in prepare_frame_grid.
     fn sync_frame_facts(&mut self) -> bool {
-        let Some(term) = self.terminal.term.try_lock_unfair() else {
-            return false;
-        };
-        self.frame_alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
-        self.frame_has_selection = term.selection.is_some();
-        self.frame_mouse_reporting = term.mode().intersects(TermMode::MOUSE_MODE);
-        let content = term.renderable_content();
-        let row = content.cursor.point.line.0 + content.display_offset as i32;
-        self.frame_cursor = (row >= 0).then_some((row as usize, content.cursor.point.column.0));
-        self.frame_grid = (term.screen_lines(), term.columns(), content.display_offset);
-        true
+        let snapshot = self.terminal.published.snapshot();
+        if !snapshot.ready {
+            self.terminal.published.request_refresh();
+        }
+        self.frame_alt_screen = snapshot.mode.contains(TermMode::ALT_SCREEN);
+        self.frame_has_selection = self.presentation_selection(&snapshot).is_some();
+        self.frame_mouse_reporting = snapshot.mode.intersects(TermMode::MOUSE_MODE);
+        let offset = self.projected_offset(&snapshot);
+        let row = snapshot.cursor.point.line.0 + offset as i32;
+        self.frame_cursor = (row >= 0).then_some((row as usize, snapshot.cursor.point.column.0));
+        self.frame_grid = (snapshot.screen_lines, snapshot.columns, offset);
+        snapshot.ready
     }
 
     /// Prepare one coherent presentation before laying out its overlays.
     /// Paint must not replace this with a second reading of a moving grid.
     fn prepare_frame_grid(&mut self, cx: &App) -> bool {
-        if self.grid_snap.is_none() {
-            // First paint still owns the blocking initialization path.
-            return self.sync_frame_facts();
-        }
         let start = (self.interaction_trace.is_some() || super::fps::enabled())
             .then(std::time::Instant::now);
         let size = self.terminal.size();
@@ -6173,8 +9497,8 @@ impl TerminalView {
         );
     }
 
-    /// One retry per pane while a reader holds the grid. A quiet pane whose
-    /// last notification arrived during a hold still catches up on release.
+    /// Coalesce catch-up frames while owner work or new geometry is pending.
+    /// A quiet pane still converges without another output or input event.
     pub(super) fn retry_frame(&mut self, cx: &mut Context<Self>) {
         if self.frame_retry_pending {
             return;
@@ -6186,20 +9510,10 @@ impl TerminalView {
                 .await;
             this.update(cx, |view, cx| {
                 view.frame_retry_pending = false;
-                let mode = view
-                    .terminal
-                    .term
-                    .try_lock_unfair()
-                    .map(|term| *term.mode());
-                if let Some(mode) = mode {
-                    // Input maintenance uses fresh mode, without promoting it
-                    // to presentation facts ahead of the matching grid.
-                    view.sync_typeahead_owner_for_mode(mode.contains(TermMode::ALT_SCREEN));
-                    if view.displayed.load(std::sync::atomic::Ordering::Relaxed) {
-                        cx.notify();
-                    }
-                } else {
-                    view.retry_frame(cx);
+                view.collect_model_results(cx);
+                view.terminal.published.request_refresh();
+                if view.displayed.load(std::sync::atomic::Ordering::Relaxed) {
+                    cx.notify();
                 }
             })
             .ok();
@@ -6527,7 +9841,7 @@ impl TerminalView {
         // the mouse itself, so pointing things out inside it is tty7 drawing
         // on somebody else's window. Holding the modifier says the user wants
         // tty7's reading of the screen anyway, and then it is theirs to have.
-        if !armed && self.on_alt_screen() {
+        if !armed && self.frame_alt_screen {
             if self.hovered_link.take().is_some() {
                 cx.notify();
             }
@@ -6555,14 +9869,11 @@ impl TerminalView {
     fn cell_is_blank(&self, col: usize, row: usize) -> bool {
         use alacritty_terminal::term::cell::Flags;
 
-        let term = self.terminal.term.lock();
-        let Some(line) = Self::grid_line(&term, row) else {
+        let snapshot = self.terminal.published.snapshot();
+        let line = row as i32 - self.projected_offset(&snapshot) as i32;
+        let Some(cell) = snapshot.line(line).and_then(|row| row.cells.get(col)) else {
             return true;
         };
-        if col >= term.columns() {
-            return true;
-        }
-        let cell = &term.grid()[line][Column(col)];
         // The second column of a wide glyph is written as a space, and the
         // logical line hands a click there back to the character that owns it.
         // Reading it as empty would drop the underline on every other column
@@ -6646,18 +9957,15 @@ impl TerminalView {
             true => self.link_roots(cx),
             false => super::search::LinkRoots::default(),
         };
-        let local = self.host_id.is_local();
-        // Before the first probe, not after: `retarget` empties the cache when
+        // `retarget` empties the cache when
         // the host has changed, and doing that between recording a wanted path
         // and draining it would throw the question away unasked.
-        self.link_probes.retarget(self.host_id);
+        self.link_probes
+            .retarget_connection(self.host_id, self.terminal.published.snapshot().generation);
         let probes = &mut self.link_probes;
         let mut pending = false;
         let mut probe = |path: &std::path::Path, require_file: bool| {
-            let answer = match local {
-                true => super::search::local_probe(path, require_file),
-                false => probes.probe(path, require_file),
-            };
+            let answer = probes.probe(path, require_file);
             pending |= matches!(answer, super::search::Probe::Unknown);
             answer
         };
@@ -6694,22 +10002,8 @@ impl TerminalView {
     /// The logical line under a cell, or the OSC 8 hyperlink that cell
     /// declares — which wins outright, because the emitter said what it meant.
     fn link_line_at(&self, col: usize, row: usize) -> Option<GridLink> {
-        let term = self.terminal.term.lock();
-        let line = Self::grid_line(&term, row)?;
-        if col >= term.columns() {
-            return None;
-        }
-        let click = Point::new(line, Column(col));
-
-        if let Some(hl) = term.grid()[line][Column(col)].hyperlink() {
-            let uri = hl.uri().to_string();
-            if let Some((start, end)) = super::smart_select::hyperlink_run(&term, click) {
-                return Some(GridLink::Hyperlink(uri, start, end));
-            }
-        }
-
-        let (text, points, click_idx) = super::smart_select::logical_line_at(&term, click, true)?;
-        Some(GridLink::Text(text, points, click_idx))
+        let snapshot = self.terminal.published.snapshot();
+        snapshot_grid_link(&snapshot, col, row, self.projected_offset(&snapshot))
     }
 
     /// The directories a relative path in this pane is measured from, best
@@ -6797,9 +10091,8 @@ impl TerminalView {
     /// call, and re-runs the hover once the replies are in — the mouse may
     /// have been resting on the link the whole time it took.
     fn flush_link_probes(&mut self, cx: &mut Context<Self>) {
-        if self.host_id.is_local() {
-            return;
-        }
+        let asked_host = self.host_id;
+        let asked_generation = self.terminal.published.snapshot().generation;
         // The host comes first: `take_wanted` moves the paths into the
         // in-flight set on the promise that a call is about to carry them, and
         // a host that has gone away between the hover and here would break
@@ -6830,8 +10123,13 @@ impl TerminalView {
                     })
                     .collect::<Vec<_>>()
             },
-            |view, answers, cx| {
-                if view.link_probes.land(answers) {
+            move |view, answers, cx| {
+                if view.host_id == asked_host
+                    && view.terminal.published.snapshot().generation == asked_generation
+                    && view
+                        .link_probes
+                        .land_reply(asked_host, asked_generation, answers)
+                {
                     view.recompute_link_hover(cx);
                 }
             },
@@ -7347,7 +10645,32 @@ impl TerminalView {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let text = self.integration_notice.clone()?;
+        let writer_counts = self.terminal.writer_counts();
+        let dropped = self.dropped_requests.get().saturating_add(writer_counts.0);
+        let refused = self
+            .unaccepted_requests
+            .get()
+            .saturating_add(writer_counts.1);
+        let text = if let Some((class, limit)) = self.last_control_rejection {
+            let kind = if class == alacritty_terminal::vte::OscClass::Clipboard {
+                "Clipboard"
+            } else {
+                "Title/link"
+            };
+            format!(
+                "{} control over {} bytes not accepted · {} rejected controls · {} dropped / {} not accepted requests",
+                kind, limit, self.rejected_controls, dropped, refused
+            )
+        } else if self.copy_unavailable {
+            format!(
+                "Copy not accepted; selection kept. Dropped requests: {} · Not accepted: {}",
+                dropped, refused
+            )
+        } else if dropped != 0 || refused != 0 {
+            format!("Dropped requests: {} · Not accepted: {}", dropped, refused)
+        } else {
+            self.integration_notice.clone()?
+        };
         Some(Self::notice_pill(text, cx))
     }
 
@@ -7464,6 +10787,9 @@ impl Drop for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.input_window = window.window_handle();
+        let _ = self.input_window_ready.try_send(());
+        self.collect_model_results(cx);
         self.sync_scrollbar(cx);
         let fresh = self.prepare_frame_grid(cx);
         if !fresh {
@@ -7507,10 +10833,6 @@ impl Render for TerminalView {
         let integration_notice = self.render_integration_notice(cx);
         let remote_completion_notice = self.render_remote_completion_notice(cx);
 
-        let menu_focus = self.focus_handle.clone();
-        let has_selection = self.any_selection();
-        let menu_view = cx.entity();
-
         div()
             .id("terminal-surface")
             // The surface, not the grid inside it, is what carries the role:
@@ -7537,30 +10859,25 @@ impl Render for TerminalView {
                     window.focus(&this.focus_handle, cx);
                 }),
             )
-            // Latch the context-menu verdict for this click. gpui-component's
-            // `ContextMenu` element owns the right mouse-down that opens the
-            // popup and hands the builder no event to inspect, so the modifiers
-            // have to be recorded here. That element wraps this one, so its
-            // listener actually fires *before* this one — harmless, because it
-            // only builds the menu from a `window.defer` callback that runs
-            // once the whole mouse dispatch has unwound.
+            // Right-click routing is resolved after the same ordered owner
+            // decision as its program report. The menu is built only once
+            // that decision accepts a local interaction.
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
-                    let owns_click =
-                        should_show_context_menu(this.mouse_mode(), ev.modifiers.shift);
-                    // A configured right-click paste only ever claims a click
-                    // tty7 owns — inside a mouse-reporting program the click is
-                    // the application's and no setting changes that (#251).
-                    // Shift is exempt too: it is the documented escape hatch
-                    // that reaches tty7's own menu, so it always does.
-                    let paste_instead = owns_click
-                        && !ev.modifiers.shift
-                        && cx.global::<Config>().terminal_right_click == RightClickBehavior::Paste;
-                    this.context_menu_allowed = owns_click && !paste_instead;
-                    if paste_instead {
-                        this.paste_from_clipboard(cx);
-                    }
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.context_menu = None;
+                    this.context_menu_epoch = this.context_menu_epoch.wrapping_add(1);
+                    this.context_menu_allowed = false;
+                    this.with_live_mode(
+                        cx,
+                        DeferredInput::RightClick {
+                            window: window.window_handle(),
+                            position: ev.position,
+                            shift: ev.modifiers.shift,
+                            guard: this.right_click_route_guard.clone(),
+                            epoch: this.context_menu_epoch,
+                        },
+                    );
                 }),
             )
             .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().drag_border.opacity(0.12)))
@@ -7632,123 +10949,124 @@ impl Render for TerminalView {
             .children(reverse_search_menu)
             .children(integration_notice)
             .children(remote_completion_notice)
-            .context_menu(move |menu, window, cx| {
-                // Suppressing the popup means handing back an item-less menu:
-                // gpui-component's `ContextMenu` element skips rendering the
-                // anchored overlay entirely when the built menu `is_empty()`,
-                // and its right mouse-down listener is registered after ours
-                // (it wraps this element), so we cannot out-order it or veto it
-                // any earlier. See `should_show_context_menu` for the rule.
-                if !menu_view.read(cx).context_menu_allowed {
-                    return menu;
-                }
-                let view = menu_view.read(cx);
-                // A path is the most specific thing the pointer can be on, so
-                // what it can do goes above what the pane can do.
-                let menu = match view.menu_link_path() {
-                    Some(path) => {
-                        let local = view.host_id.is_local();
-                        let reveal = match cfg!(target_os = "macos") {
-                            true => L10nKey::AppMenuRevealInFinder,
-                            false => L10nKey::AppMenuRevealInFolder,
-                        };
-                        let label = link_menu_label(path);
-                        menu.min_w(px(220.))
-                            .action_context(menu_focus.clone())
-                            .label(label)
-                            .menu(t(L10nKey::AppMenuOpenLink), Box::new(OpenLinkUnderPointer))
-                            // A file on another machine has no folder here to
-                            // show it in, and naming this one's would show
-                            // whatever it happens to keep at that path.
-                            .menu_element_with_disabled(
-                                Box::new(RevealLinkUnderPointer),
-                                !local,
-                                menu_row_with_hint(t(reveal), None),
-                            )
-                            .menu(
-                                t(L10nKey::AppMenuCopyLinkPath),
-                                Box::new(CopyLinkPathUnderPointer),
-                            )
-                            .separator()
-                    }
-                    None => menu,
-                };
-                let menu = menu
-                    .min_w(px(240.))
-                    .action_context(menu_focus.clone())
-                    .menu_element_with_disabled(
-                        Box::new(CopyText),
-                        !has_selection,
-                        menu_row_with_hint(t(L10nKey::AppMenuCopy), mac_only("secondary-c")),
-                    )
-                    .menu_element_with_disabled(
-                        Box::new(CutText),
-                        !has_selection,
-                        menu_row_with_hint(t(L10nKey::AppMenuCut), mac_only("secondary-x")),
-                    )
-                    .menu_element(
-                        Box::new(PasteText),
-                        menu_row_with_hint(t(L10nKey::AppMenuPaste), mac_only("secondary-v")),
-                    )
-                    .menu_element(
-                        Box::new(SelectAll),
-                        menu_row_with_hint(t(L10nKey::AppMenuSelectAll), mac_only("secondary-a")),
-                    )
-                    .separator()
-                    .menu(t(L10nKey::AppMenuFind), Box::new(FindInTerminal))
-                    .menu(
-                        t(L10nKey::AppMenuClearScrollback),
-                        Box::new(ClearScrollback),
-                    );
-
-                // `fork_label` is tty7-core's capability probe, and core has no
-                // locale table — take the answer, not its English wording.
-                let can_fork = view.agent().and_then(|a| a.fork_label()).is_some();
-                let fork_ready = can_fork
-                    && view.remote_context().is_none()
-                    && view.agent_session().is_some_and(|s| s.session_id.is_some());
-
-                let menu = match (can_fork, fork_ready) {
-                    (true, true) => {
-                        let focus = menu_focus.clone();
-                        menu.separator().submenu(
-                            t(L10nKey::AppMenuForkSession),
-                            window,
-                            cx,
-                            move |submenu, _window, _cx| {
-                                submenu
-                                    .action_context(focus.clone())
-                                    .menu(
-                                        t(L10nKey::AppMenuSplitRight),
-                                        Box::new(ForkAgentSessionRight),
-                                    )
-                                    .menu(
-                                        t(L10nKey::AppMenuSplitLeft),
-                                        Box::new(ForkAgentSessionLeft),
-                                    )
-                                    .menu(
-                                        t(L10nKey::AppMenuSplitDown),
-                                        Box::new(ForkAgentSessionDown),
-                                    )
-                                    .menu(t(L10nKey::AppMenuSplitUp), Box::new(ForkAgentSessionUp))
-                            },
-                        )
-                    }
-                    (true, false) => menu
-                        .separator()
-                        .item(PopupMenuItem::new(t(L10nKey::AppMenuForkSession)).disabled(true)),
-                    (false, _) => menu,
-                };
-
-                menu.separator()
-                    .menu(t(L10nKey::AppMenuSplitRight), Box::new(SplitRight))
-                    .menu(t(L10nKey::AppMenuSplitDown), Box::new(SplitDown))
-                    .menu(t(L10nKey::AppMenuZoomPane), Box::new(ToggleMaximizePane))
-                    .separator()
-                    .menu(t(L10nKey::AppMenuNewTab), Box::new(NewTab))
-                    .menu(t(L10nKey::AppMenuClosePaneTab), Box::new(CloseActiveTab))
-            })
+            .children(self.context_menu.as_ref().map(|(menu, position, _)| {
+                gpui::deferred(
+                    gpui::anchored()
+                        .position(*position)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(menu.clone()),
+                )
+                .with_priority(1)
+            }))
     }
+}
+
+fn build_terminal_context_menu(
+    view: &TerminalView,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let menu_focus = view.focus_handle.clone();
+    let has_selection = view.any_selection();
+    // A path is the most specific thing the pointer can be on, so
+    // what it can do goes above what the pane can do.
+    let menu = match view.menu_link_path() {
+        Some(path) => {
+            let local = view.host_id.is_local();
+            let reveal = match cfg!(target_os = "macos") {
+                true => L10nKey::AppMenuRevealInFinder,
+                false => L10nKey::AppMenuRevealInFolder,
+            };
+            let label = link_menu_label(path);
+            menu.min_w(px(220.))
+                .action_context(menu_focus.clone())
+                .label(label)
+                .menu(t(L10nKey::AppMenuOpenLink), Box::new(OpenLinkUnderPointer))
+                // A file on another machine has no folder here to
+                // show it in, and naming this one's would show
+                // whatever it happens to keep at that path.
+                .menu_element_with_disabled(
+                    Box::new(RevealLinkUnderPointer),
+                    !local,
+                    menu_row_with_hint(t(reveal), None),
+                )
+                .menu(
+                    t(L10nKey::AppMenuCopyLinkPath),
+                    Box::new(CopyLinkPathUnderPointer),
+                )
+                .separator()
+        }
+        None => menu,
+    };
+    let menu = menu
+        .min_w(px(240.))
+        .action_context(menu_focus.clone())
+        .menu_element_with_disabled(
+            Box::new(CopyText),
+            !has_selection,
+            menu_row_with_hint(t(L10nKey::AppMenuCopy), mac_only("secondary-c")),
+        )
+        .menu_element_with_disabled(
+            Box::new(CutText),
+            !has_selection,
+            menu_row_with_hint(t(L10nKey::AppMenuCut), mac_only("secondary-x")),
+        )
+        .menu_element(
+            Box::new(PasteText),
+            menu_row_with_hint(t(L10nKey::AppMenuPaste), mac_only("secondary-v")),
+        )
+        .menu_element(
+            Box::new(SelectAll),
+            menu_row_with_hint(t(L10nKey::AppMenuSelectAll), mac_only("secondary-a")),
+        )
+        .separator()
+        .menu(t(L10nKey::AppMenuFind), Box::new(FindInTerminal))
+        .menu(
+            t(L10nKey::AppMenuClearScrollback),
+            Box::new(ClearScrollback),
+        );
+
+    // `fork_label` is tty7-core's capability probe, and core has no
+    // locale table — take the answer, not its English wording.
+    let can_fork = view.agent().and_then(|a| a.fork_label()).is_some();
+    let fork_ready = can_fork
+        && view.remote_context().is_none()
+        && view.agent_session().is_some_and(|s| s.session_id.is_some());
+
+    let menu = match (can_fork, fork_ready) {
+        (true, true) => {
+            let focus = menu_focus.clone();
+            menu.separator().submenu(
+                t(L10nKey::AppMenuForkSession),
+                window,
+                cx,
+                move |submenu, _window, _cx| {
+                    submenu
+                        .action_context(focus.clone())
+                        .menu(
+                            t(L10nKey::AppMenuSplitRight),
+                            Box::new(ForkAgentSessionRight),
+                        )
+                        .menu(t(L10nKey::AppMenuSplitLeft), Box::new(ForkAgentSessionLeft))
+                        .menu(t(L10nKey::AppMenuSplitDown), Box::new(ForkAgentSessionDown))
+                        .menu(t(L10nKey::AppMenuSplitUp), Box::new(ForkAgentSessionUp))
+                },
+            )
+        }
+        (true, false) => menu
+            .separator()
+            .item(PopupMenuItem::new(t(L10nKey::AppMenuForkSession)).disabled(true)),
+        (false, _) => menu,
+    };
+
+    menu.separator()
+        .menu(t(L10nKey::AppMenuSplitRight), Box::new(SplitRight))
+        .menu(t(L10nKey::AppMenuSplitDown), Box::new(SplitDown))
+        .menu(t(L10nKey::AppMenuZoomPane), Box::new(ToggleMaximizePane))
+        .separator()
+        .menu(t(L10nKey::AppMenuNewTab), Box::new(NewTab))
+        .menu(t(L10nKey::AppMenuClosePaneTab), Box::new(CloseActiveTab))
 }
 
 /// The header the link section of the context menu wears: the file's own
@@ -10632,6 +13950,3241 @@ mod gpui_tests {
     use crate::terminal::remote::PtySource;
     use gpui::{Entity, TestAppContext, point};
 
+    fn publish_test_mutation(view: &TerminalView) {
+        let version = view.terminal.published.snapshot().version;
+        view.terminal.published.request_refresh();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let barrier = loop {
+            match view.terminal.published.enqueue_with_result(|_| ()) {
+                Ok(result) => break result,
+                Err(error) => {
+                    assert_eq!(error.reason, super::super::published::EnqueueFailure::Full);
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "publication barrier was not accepted"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        };
+        // A greater version alone can be an older capture whose publication
+        // raced the direct mutation. This completion proves a worker turn
+        // after the mutation and its actual published sequence.
+        loop {
+            match barrier.try_recv() {
+                Ok(result) => {
+                    let snapshot = view.terminal.published.snapshot();
+                    assert_eq!(snapshot.generation, result.generation);
+                    assert!(snapshot.sequence >= result.sequence);
+                    assert!(snapshot.version > version);
+                    return;
+                }
+                Err(smol::channel::TryRecvError::Closed) => {
+                    panic!("publication barrier was cancelled")
+                }
+                Err(smol::channel::TryRecvError::Empty) => {}
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "mutation was not published"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn window_view(
+        window: &gpui::WindowHandle<TerminalView>,
+        cx: &mut TestAppContext,
+    ) -> Entity<TerminalView> {
+        window.update(cx, |_, _, cx| cx.entity()).unwrap()
+    }
+
+    fn wait_for_window_model(window: &gpui::WindowHandle<TerminalView>, cx: &mut TestAppContext) {
+        let view = window_view(window, cx);
+        wait_for_model(cx, &view);
+    }
+
+    fn wait_for_hover(
+        window: &gpui::WindowHandle<TerminalView>,
+        cx: &mut TestAppContext,
+        col: usize,
+        row: usize,
+        armed: bool,
+    ) {
+        let view = window_view(window, cx);
+        wait_for_hover_entity(&view, cx, col, row, armed);
+    }
+
+    fn wait_for_hover_entity(
+        view: &Entity<TerminalView>,
+        cx: &mut TestAppContext,
+        col: usize,
+        row: usize,
+        armed: bool,
+    ) {
+        view.update(cx, |view, cx| {
+            publish_test_mutation(view);
+            view.hover_link_at(col, row, armed, cx);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if view.update(cx, |view, _| view.hovered_link.is_some()) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "async probe never refreshed the resting hover"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn wait_for_publication(
+        cx: &mut TestAppContext,
+        view: &Entity<TerminalView>,
+        predicate: impl Fn(&super::super::published::PublishedSnapshot) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let ready = view.update(cx, |view, cx| {
+                view.collect_model_results(cx);
+                predicate(&view.terminal.published.snapshot())
+            });
+            if ready {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "publication did not complete"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn wait_for_model(cx: &mut TestAppContext, view: &Entity<TerminalView>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let done = view.update(cx, |view, cx| {
+                view.collect_model_results(cx);
+                view.model_pending.borrow().is_empty()
+                    && view.model_results.borrow().is_empty()
+                    && view.input_action_pending.is_none()
+                    && view.deferred_inputs == 0
+                    && view.copy_active.is_none()
+                    && !view.program_clipboard_active
+                    && view.search_active.is_none()
+            });
+            if done {
+                cx.run_until_parked();
+                if view.update(cx, |view, cx| {
+                    view.collect_model_results(cx);
+                    view.model_pending.borrow().is_empty()
+                        && view.model_results.borrow().is_empty()
+                        && view.input_action_pending.is_none()
+                        && view.deferred_inputs == 0
+                        && view.copy_active.is_none()
+                        && !view.program_clipboard_active
+                        && view.search_active.is_none()
+                }) {
+                    return;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "ordered commands did not complete"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[gpui::test]
+    fn snapshot_preview_matches_core_selection_in_all_drag_directions(cx: &mut TestAppContext) {
+        let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            {
+                let mut term = view.terminal.term.lock();
+                for line in 0..4 {
+                    for col in 0..12 {
+                        term.grid_mut()[Line(line)][Column(col)].c = (b'a' + col as u8) as char;
+                    }
+                }
+            }
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let mut held = term.lock();
+        for ty in [SelectionType::Simple, SelectionType::Block] {
+            for (a, b) in [(0, 3), (3, 0)] {
+                for (left, right) in [(3, 10), (10, 3)] {
+                    for origin_side in [Side::Left, Side::Right] {
+                        for end_side in [Side::Left, Side::Right] {
+                            let origin = Point::new(Line(a), Column(left));
+                            let end = Point::new(Line(b), Column(right));
+                            let mut selection = Selection::new(ty, origin, origin_side);
+                            selection.update(end, end_side);
+                            let expected = selection.to_range(&held);
+                            held.selection = Some(selection);
+                            let expected_text = held.selection_to_string();
+                            view.update(cx, |view, cx| {
+                                let snapshot = view.terminal.published.snapshot();
+                                *view.selection_preview.borrow_mut() = Some(SelectionPreview {
+                                    origin: RowAnchor::capture(&snapshot, origin).unwrap(),
+                                    raw: None,
+                                    end: RowAnchor::capture(&snapshot, end).unwrap(),
+                                    origin_side,
+                                    end_side,
+                                    ty,
+                                    epoch: 0,
+                                    acknowledged: None,
+                                });
+                                assert_eq!(view.presentation_selection(&snapshot), expected);
+                                assert_eq!(
+                                    expected.and_then(|r| snapshot_selection_text(&snapshot, r)),
+                                    expected_text
+                                );
+                                assert!(view.prepare_frame_grid(cx));
+                                assert_eq!(
+                                    view.grid_snap.as_ref().unwrap().has_selection,
+                                    expected.is_some()
+                                );
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        view.update(cx, |view, _| {
+            let snapshot = view.terminal.published.snapshot();
+            let point = Point::new(Line(0), Column(3));
+            *view.selection_preview.borrow_mut() = Some(SelectionPreview {
+                origin: RowAnchor::capture(&snapshot, point).unwrap(),
+                raw: None,
+                end: RowAnchor::capture(&snapshot, point).unwrap(),
+                origin_side: Side::Right,
+                end_side: Side::Left,
+                ty: SelectionType::Simple,
+                epoch: 0,
+                acknowledged: None,
+            });
+            let range = view.presentation_selection(&snapshot).unwrap();
+            assert_eq!(range.start, point);
+            assert_eq!(range.end, point);
+            assert_eq!(
+                snapshot_selection_text(&snapshot, range).as_deref(),
+                Some("d")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn snapshot_copy_preserves_custom_tab_stops_and_pinned_version(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                b"\x1b[3g\x1b[5G\x1bH\r \t   X",
+            );
+            publish_test_mutation(view);
+            let snapshot = view.terminal.published.snapshot();
+            assert!(snapshot.tab_stops[4]);
+            let mut term = view.terminal.term.lock();
+            for start in 0..=7 {
+                let mut selection = Selection::new(
+                    SelectionType::Simple,
+                    Point::new(Line(0), Column(start)),
+                    Side::Left,
+                );
+                selection.update(Point::new(Line(0), Column(7)), Side::Right);
+                let range = selection.to_range(&term).unwrap();
+                term.selection = Some(selection);
+                assert_eq!(
+                    snapshot_selection_text(&snapshot, range),
+                    term.selection_to_string()
+                );
+            }
+            let range = SelectionRange::new(
+                Point::new(Line(0), Column(1)),
+                Point::new(Line(0), Column(7)),
+                false,
+            );
+            assert_eq!(
+                snapshot_selection_text(&snapshot, range).as_deref(),
+                Some("\t   X")
+            );
+            parser.advance(&mut *term, b"\x1b[3g");
+            assert!(!term.tab_stops()[4]);
+            assert_eq!(
+                snapshot_selection_text(&snapshot, range).as_deref(),
+                Some("\t   X")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn published_history_scroll_and_selection_progress_while_owner_is_held(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, _daemon) = rooted_harness(cx);
+        let term = view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                &b"immutable history row\r\n".repeat(220),
+            );
+            view.terminal.published.request_refresh();
+            view.terminal.term.clone()
+        });
+        wait_for_publication(cx, &view, |snapshot| snapshot.history_size > 150);
+        let held = term.lock();
+        let started = std::time::Instant::now();
+        view.update(cx, |view, cx| {
+            assert!(view.smooth_scroll(60., cx));
+            assert!(view.prepare_frame_grid(cx));
+            assert_eq!(view.grid_snap.as_ref().unwrap().display_offset, 60);
+            view.on_select_start(0, 1, true, 1, false, cx);
+            view.on_select_update(5, 4, false, cx);
+            assert!(view.prepare_frame_grid(cx));
+            assert!(view.grid_snap.as_ref().unwrap().has_selection);
+            let snapshot = view.terminal.published.snapshot();
+            let range = view.presentation_selection(&snapshot).unwrap();
+            assert_eq!(range.start, Point::new(Line(-59), Column(0)));
+            assert_eq!(range.end, Point::new(Line(-56), Column(5)));
+            assert!(view.smooth_scroll(20., cx));
+            assert_eq!(view.projected_offset(&snapshot), 80);
+        });
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
+        drop(held);
+        wait_for_model(cx, &view);
+        view.update(cx, |view, cx| {
+            view.prepare_frame_grid(cx);
+            assert_eq!(view.terminal.published.snapshot().display_offset, 80);
+            assert_eq!(view.grid_snap.as_ref().unwrap().display_offset, 80);
+        });
+    }
+
+    #[gpui::test]
+    fn bounded_input_flood_keeps_started_and_newest_complete_requests(cx: &mut TestAppContext) {
+        use super::super::bounded_work::{MAX_INPUT_BYTES, MAX_REQUESTS};
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1049h");
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let held = term.lock();
+        let total = MAX_REQUESTS + 73;
+        view.update(cx, |view, cx| {
+            for ordinal in 0..total {
+                view.commit_text(&format!("{ordinal}:界🙂;"), cx);
+                let usage = view.model_budget.usage();
+                assert!(usage.requests <= MAX_REQUESTS);
+                assert!(usage.bytes <= MAX_INPUT_BYTES);
+            }
+            assert_eq!(view.dropped_requests.get(), 73);
+            assert_eq!(view.unaccepted_requests.get(), 0);
+            assert_eq!(view.deferred_inputs, MAX_REQUESTS);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), "0:界🙂;".as_bytes());
+        for ordinal in 74..total {
+            assert_eq!(
+                next_input(&mut daemon),
+                format!("{ordinal}:界🙂;").as_bytes()
+            );
+        }
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.model_budget.usage(),
+                super::super::bounded_work::Usage::default()
+            );
+            assert_eq!(view.dropped_requests.get(), 73);
+        });
+    }
+
+    #[gpui::test]
+    fn bounded_physical_keyboard_flood_delivers_newest_actual_key_bytes(cx: &mut TestAppContext) {
+        use super::super::bounded_work::MAX_REQUESTS;
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, mut daemon) = rooted_harness(cx);
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.focus_handle.focus(window, cx));
+            })
+            .unwrap();
+        let term = view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1049h");
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        wait_for_model(cx, &view);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let held = term.lock();
+        let keys = ["left", "right", "up", "down"];
+        let wire: [&[u8]; 4] = [b"\x1b[D", b"\x1b[C", b"\x1b[A", b"\x1b[B"];
+        let total = MAX_REQUESTS + 17;
+        for ordinal in 0..total {
+            vcx.simulate_keystrokes(keys[ordinal % keys.len()]);
+        }
+        view.update(cx, |view, _| {
+            assert_eq!(view.dropped_requests.get(), 17);
+            assert_eq!(view.unaccepted_requests.get(), 0);
+            assert_eq!(view.deferred_inputs, MAX_REQUESTS);
+            assert!(view.model_budget.usage().requests <= MAX_REQUESTS);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), wire[0]);
+        for ordinal in 18..total {
+            assert_eq!(next_input(&mut daemon), wire[ordinal % keys.len()]);
+        }
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn bounded_evicted_wheel_invalidates_its_dependent_preview_route(cx: &mut TestAppContext) {
+        use super::super::bounded_work::MAX_REQUESTS;
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), &b"history\r\n".repeat(80));
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        wait_for_model(cx, &view);
+        let mut held = term.lock();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *held, b"\x1b[?1000h\x1b[?1006h");
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.report_mouse = true;
+                    view.commit_text("fence", cx);
+                    view.on_scroll(
+                        &ScrollWheelEvent {
+                            delta: ScrollDelta::Lines(gpui::point(0., 1.)),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                    let guard = view.scroll_route_guard.clone().unwrap();
+                    assert!(guard.load(std::sync::atomic::Ordering::Acquire));
+                    for _ in 0..MAX_REQUESTS {
+                        view.commit_text("newest", cx);
+                    }
+                    assert!(
+                        !guard.load(std::sync::atomic::Ordering::Acquire),
+                        "a dropped decision cannot leave a trusted local preview"
+                    );
+                    assert!(view.dropped_requests.get() > 0);
+                });
+            })
+            .unwrap();
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"fence");
+        let mut received = 1;
+        while let Some(bytes) = next_input_until_timeout(&mut daemon) {
+            assert_eq!(
+                bytes, b"newest",
+                "the evicted physical wheel must not send mouse bytes"
+            );
+            received += 1;
+        }
+        view.update(cx, |view, _| {
+            assert_eq!(
+                received + view.dropped_requests.get() as usize,
+                MAX_REQUESTS + 2
+            );
+            assert_eq!(view.terminal.published.snapshot().display_offset, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn bounded_paste_bytes_evict_whole_utf8_and_bracketed_requests(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1049h\x1b[?2004h");
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let payload = |ordinal: usize| {
+            let mut text = String::with_capacity(1024 * 1024);
+            text.push_str(&format!("{ordinal}:"));
+            for _ in 0..((1024 * 1024 - 2) / 7) {
+                text.push_str("界🙂");
+            }
+            text
+        };
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            for ordinal in 0..7 {
+                view.paste(payload(ordinal), cx);
+                assert!(
+                    view.model_budget.usage().bytes <= super::super::bounded_work::MAX_INPUT_BYTES
+                );
+            }
+            assert_eq!(view.dropped_requests.get(), 5);
+            assert_eq!(view.unaccepted_requests.get(), 0);
+            assert_eq!(view.deferred_inputs, 2);
+        });
+        // Drain the mock peer concurrently: this checks pending-owner overflow,
+        // not the separate link writer backlog policy.
+        let received = std::thread::spawn(move || {
+            let mut inputs = Vec::new();
+            daemon
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            while inputs.len() < 2 {
+                if let ClientMsg::Input(bytes) = ClientMsg::read(&mut daemon).unwrap() {
+                    inputs.push(bytes);
+                }
+            }
+            inputs
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        let received = received.join().unwrap();
+        for (bytes, ordinal) in received.iter().zip([0, 6]) {
+            let expected = format!("\x1b[200~{}\x1b[201~", payload(ordinal));
+            assert_eq!(bytes, expected.as_bytes());
+        }
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.model_budget.usage(),
+                super::super::bounded_work::Usage::default()
+            )
+        });
+    }
+
+    #[gpui::test]
+    fn bounded_complete_gesture_eviction_never_leaves_a_half_report(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                b"\x1b[?1049h\x1b[?1002h\x1b[?1006h",
+            );
+            view.report_mouse = true;
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            view.commit_text("fence", cx);
+            for col in 0..9 {
+                view.mouse_press(MouseButton::Left, col, 2, &Modifiers::none());
+                view.mouse_drag(MouseButton::Left, col + 1, 2, &Modifiers::none());
+                view.mouse_release(MouseButton::Left, col + 1, 2, &Modifiers::none());
+            }
+            assert_eq!(view.dropped_requests.get(), 1);
+            assert_eq!(view.unaccepted_requests.get(), 0);
+            assert_eq!(view.model_budget.usage().completions, 8);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"fence");
+        for col in 1..9 {
+            assert_eq!(
+                next_input(&mut daemon),
+                format!("\x1b[<0;{};3M", col + 1).as_bytes()
+            );
+            assert_eq!(
+                next_input(&mut daemon),
+                format!("\x1b[<32;{};3M", col + 2).as_bytes()
+            );
+            assert_eq!(
+                next_input(&mut daemon),
+                format!("\x1b[<0;{};3m", col + 2).as_bytes()
+            );
+        }
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.model_budget.usage(),
+                super::super::bounded_work::Usage::default()
+            )
+        });
+    }
+
+    #[gpui::test]
+    fn bounded_motion_coalescing_does_not_cross_simultaneous_gestures(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1002h\x1b[?1006h");
+            view.report_mouse = true;
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            view.commit_text("fence", cx);
+            view.mouse_press(MouseButton::Left, 0, 0, &Modifiers::none());
+            view.mouse_press(MouseButton::Middle, 1, 1, &Modifiers::none());
+            view.mouse_drag(MouseButton::Left, 2, 2, &Modifiers::none());
+            view.mouse_drag(MouseButton::Middle, 3, 3, &Modifiers::none());
+            view.mouse_drag(MouseButton::Left, 4, 4, &Modifiers::none());
+            view.mouse_release(MouseButton::Left, 4, 4, &Modifiers::none());
+            view.mouse_release(MouseButton::Middle, 3, 3, &Modifiers::none());
+            assert_eq!(view.dropped_requests.get(), 0);
+            assert_eq!(view.unaccepted_requests.get(), 0);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        for expected in [
+            b"fence".as_slice(),
+            b"\x1b[<0;1;1M",
+            b"\x1b[<1;2;2M",
+            b"\x1b[<32;3;3M",
+            b"\x1b[<33;4;4M",
+            b"\x1b[<32;5;5M",
+            b"\x1b[<0;5;5m",
+            b"\x1b[<1;4;4m",
+        ] {
+            assert_eq!(next_input(&mut daemon), expected);
+        }
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.model_budget.usage(),
+                super::super::bounded_work::Usage::default()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn bounded_gesture_eviction_preserves_copy_and_independent_control_boundaries(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1000h\x1b[?1006h");
+            view.report_mouse = true;
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let held = term.lock();
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        view.update(cx, |view, cx| {
+            view.commit_text("fence", cx);
+            for col in 0..8 {
+                view.mouse_press(MouseButton::Left, col, 2, &Modifiers::none());
+                let observed = observed.clone();
+                // Copy-on-select belongs to the gesture; explicit copy and
+                // navigation/control requests can be independent boundaries.
+                let kind = if col == 7 {
+                    ModelKind::Copy
+                } else {
+                    ModelKind::Control
+                };
+                let previous = view.model_group.replace(
+                    (kind == ModelKind::Copy).then(|| view.gesture_id(MouseButton::Left).unwrap()),
+                );
+                assert!(view.submit_model(
+                    kind,
+                    Box::new(move |_| {
+                        observed.lock().unwrap().push(col);
+                        ModelReply::None
+                    })
+                ));
+                view.model_group.set(previous);
+                view.mouse_release(MouseButton::Left, col, 2, &Modifiers::none());
+            }
+            view.mouse_press(MouseButton::Left, 9, 2, &Modifiers::none());
+            assert_eq!(view.dropped_requests.get(), 0);
+            assert_eq!(view.unaccepted_requests.get(), 1);
+            assert_eq!(view.model_budget.usage().completions, 8);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"fence");
+        for col in 0..8 {
+            assert_eq!(
+                next_input(&mut daemon),
+                format!("\x1b[<0;{};3M", col + 1).as_bytes()
+            );
+            assert_eq!(
+                next_input(&mut daemon),
+                format!("\x1b[<0;{};3m", col + 1).as_bytes()
+            );
+        }
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+        assert_eq!(*observed.lock().unwrap(), (0..8).collect::<Vec<_>>());
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.model_budget.usage(),
+                super::super::bounded_work::Usage::default()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn bounded_started_gesture_release_survives_full_non_evictable_controls(
+        cx: &mut TestAppContext,
+    ) {
+        use super::super::bounded_work::MAX_REQUESTS;
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1000h\x1b[?1006h");
+            view.report_mouse = true;
+            publish_test_mutation(view);
+            view.mouse_press(MouseButton::Left, 2, 3, &Modifiers::none());
+        });
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;3;4M");
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            for _ in 0..MAX_REQUESTS {
+                view.enqueue_control(|_| {});
+            }
+            view.commit_text("refused", cx);
+            assert_eq!(view.unaccepted_requests.get(), 1);
+            assert_eq!(view.dropped_requests.get(), 0);
+            assert_eq!(view.deferred_inputs, 0);
+            view.mouse_release(MouseButton::Left, 2, 3, &Modifiers::none());
+            assert_eq!(view.model_budget.usage().requests, MAX_REQUESTS);
+            assert_eq!(view.model_budget.usage().completions, 1);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;3;4m");
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn bounded_focus_loss_uses_reserved_release_and_focus_report_capacity(cx: &mut TestAppContext) {
+        use super::super::bounded_work::MAX_REQUESTS;
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                b"\x1b[?1000h\x1b[?1004h\x1b[?1006h",
+            );
+            view.report_mouse = true;
+            publish_test_mutation(view);
+            view.mouse_press(MouseButton::Left, 2, 3, &Modifiers::control());
+        });
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<16;3;4M");
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        view.update(cx, |view, _| {
+            for _ in 0..MAX_REQUESTS {
+                view.enqueue_control(|_| {});
+            }
+            view.report_focus_change(false);
+            assert_eq!(view.unaccepted_requests.get(), 0);
+            assert_eq!(view.dropped_requests.get(), 0);
+            assert_eq!(view.model_budget.usage().requests, MAX_REQUESTS);
+            assert_eq!(view.model_budget.usage().completions, 1);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<16;3;4m\x1b[O");
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.model_budget.usage(),
+                super::super::bounded_work::Usage::default()
+            )
+        });
+    }
+
+    #[gpui::test]
+    fn bounded_oversize_input_is_unaccepted_without_evicting_old_input(cx: &mut TestAppContext) {
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| publish_test_mutation(view));
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            view.commit_text("kept", cx);
+            view.paste(
+                "x".repeat(super::super::bounded_work::MAX_INPUT_BYTES + 1),
+                cx,
+            );
+            assert_eq!(view.unaccepted_requests.get(), 1);
+            assert_eq!(view.dropped_requests.get(), 0);
+            assert_eq!(view.deferred_inputs, 1);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"kept");
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn bounded_copy_snapshots_do_not_accumulate_while_owner_is_paused(cx: &mut TestAppContext) {
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| publish_test_mutation(view));
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            for _ in 0..1000 {
+                view.copy_selection(cx);
+                assert!(view.model_budget.usage().resources <= 2);
+                assert!(view.model_pending.borrow().len() <= 1);
+            }
+            assert_eq!(view.model_budget.usage().resources, 2);
+            assert_eq!(view.dropped_requests.get(), 0);
+            assert_eq!(view.unaccepted_requests.get(), 0);
+            for _ in 0..2 {
+                let snapshot = view.terminal.published.snapshot();
+                assert!(view.submit_model_owned(
+                    ModelKind::Control,
+                    0,
+                    1,
+                    Box::new(move |_| {
+                        drop(snapshot);
+                        ModelReply::None
+                    })
+                ));
+            }
+            let snapshot = view.terminal.published.snapshot();
+            assert!(!view.submit_model_owned(
+                ModelKind::Control,
+                0,
+                1,
+                Box::new(move |_| {
+                    drop(snapshot);
+                    ModelReply::None
+                })
+            ));
+            assert_eq!(view.model_budget.usage().resources, 4);
+            assert_eq!(view.unaccepted_requests.get(), 1);
+            view.commit_text("admitted despite snapshot capacity", cx);
+            assert_eq!(view.deferred_inputs, 1);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(
+            next_input(&mut daemon),
+            b"admitted despite snapshot capacity"
+        );
+        // The input lease now ends at socket completion, after UI delivery.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while view.read_with(cx, |view, _| view.model_budget.usage().requests) != 0 {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.model_budget.usage(),
+                super::super::bounded_work::Usage::default()
+            )
+        });
+    }
+
+    #[gpui::test]
+    fn bounded_exit_counts_unsent_requests_without_replaying_them(cx: &mut TestAppContext) {
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| publish_test_mutation(view));
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            for _ in 0..4 {
+                view.commit_text("canceled", cx);
+            }
+            view.handle_event(AlacEvent::Exit, cx);
+            assert_eq!(view.dropped_requests.get(), 4);
+            assert_eq!(view.deferred_inputs, 0);
+            assert!(view.model_pending.borrow().is_empty());
+            assert!(view.model_results.borrow().is_empty());
+            view.handle_event(AlacEvent::Exit, cx);
+            assert_eq!(view.dropped_requests.get(), 4);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn bounded_retired_owner_explicitly_refuses_new_input_without_a_ghost_counter(
+        cx: &mut TestAppContext,
+    ) {
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| publish_test_mutation(view));
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            view.terminal.published.retire();
+            view.commit_text("unaccepted", cx);
+            assert_eq!(view.unaccepted_requests.get(), 1);
+            assert_eq!(view.dropped_requests.get(), 0);
+            assert_eq!(view.deferred_inputs, 0);
+            assert!(view.model_pending.borrow().is_empty());
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn bounded_gap_hold_completes_whole_started_input_before_its_budget_fills(
+        cx: &mut TestAppContext,
+    ) {
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        DaemonMsg::Prompt {
+            active: true,
+            at_prompt: false,
+            last_exit: None,
+        }
+        .encode(&mut daemon)
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            cx.run_until_parked();
+            if view.update(cx, |view, _| view.terminal.shell_active()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let payload = "界🙂".repeat((512 * 1024) / 7);
+        view.update(cx, |view, cx| {
+            view.prompt_editor = true;
+            assert!(view.gap_holdable());
+            view.write_gap_text(&payload, paste_bytes(&payload, false), true, cx);
+            assert_eq!(view.held_input_requests, 1);
+            assert!(view.held_input_cost <= super::super::bounded_work::MAX_HELD_INPUT_COST);
+            view.write_gap_text(&payload, paste_bytes(&payload, false), true, cx);
+            assert_eq!(view.held_input_requests, 0);
+            assert_eq!(view.held_input_cost, 0);
+            assert_eq!(view.dropped_requests.get(), 0);
+            assert_eq!(view.unaccepted_requests.get(), 0);
+        });
+        assert_eq!(next_input(&mut daemon), payload.as_bytes());
+        assert_eq!(next_input(&mut daemon), payload.as_bytes());
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn bounded_editor_submission_refuses_an_oversize_payload_without_clearing_the_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let draft = "x".repeat(super::super::bounded_work::MAX_INPUT_BYTES / 12 + 1);
+        view.update(cx, |view, cx| {
+            view.cmd.set(&draft);
+            view.submit_command(cx);
+        });
+        wait_for_model(cx, &view);
+        view.update(cx, |view, _| {
+            assert_eq!(view.unaccepted_requests.get(), 1);
+            assert_eq!(view.dropped_requests.get(), 0);
+            assert_eq!(view.cmd.text(), draft);
+        });
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn control_pipeline_runs_a_bounded_batch_without_waiting_one_frame_per_command(
+        cx: &mut TestAppContext,
+    ) {
+        let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| publish_test_mutation(view));
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        view.update(cx, |view, _| {
+            for ordinal in 0..512 {
+                let completed = completed.clone();
+                view.enqueue_control(move |_| {
+                    assert_eq!(
+                        completed.fetch_add(1, std::sync::atomic::Ordering::AcqRel),
+                        ordinal,
+                        "controls execute in admission order"
+                    );
+                });
+            }
+            assert_eq!(view.model_results.borrow().len(), 32);
+            assert_eq!(view.model_pending.borrow().len(), 480);
+        });
+        drop(held);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while completed.load(std::sync::atomic::Ordering::Acquire) != 32 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the accepted batch must execute without another UI/render frame"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        wait_for_model(cx, &view);
+        assert_eq!(completed.load(std::sync::atomic::Ordering::Acquire), 512);
+    }
+
+    #[gpui::test]
+    fn busy_owner_coalesces_motion_without_crossing_control_barriers(cx: &mut TestAppContext) {
+        let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| publish_test_mutation(view));
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        view.update(cx, |view, _| {
+            view.enqueue_control(|_| {});
+            for ordinal in 0..1000 {
+                for kind in [ModelKind::MouseMove, ModelKind::SelectionMove] {
+                    let observed = observed.clone();
+                    view.submit_model(
+                        kind,
+                        Box::new(move |_| {
+                            observed.lock().unwrap().push(ordinal);
+                            ModelReply::None
+                        }),
+                    );
+                }
+            }
+            let barrier = observed.clone();
+            view.enqueue_control(move |_| barrier.lock().unwrap().push(1000));
+            let after = observed.clone();
+            view.submit_model(
+                ModelKind::MouseMove,
+                Box::new(move |_| {
+                    after.lock().unwrap().push(1001);
+                    ModelReply::None
+                }),
+            );
+            assert_eq!(view.model_results.borrow().len(), 1);
+            assert_eq!(view.model_pending.borrow().len(), 4);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(*observed.lock().unwrap(), vec![999, 999, 1000, 1001]);
+    }
+
+    #[gpui::test]
+    fn rv22_same_row_append_preserves_queued_selection_and_immutable_copy(cx: &mut TestAppContext) {
+        type Processor = alacritty_terminal::vte::ansi::Processor;
+        for (existing, semantic) in [(false, false), (true, false), (false, true)] {
+            let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+            let term = view.update(cx, |view, cx| {
+                Processor::new().advance(&mut *view.terminal.term.lock(), b"hello");
+                publish_test_mutation(view);
+                if existing {
+                    view.on_select_start(0, 0, true, 1, false, cx);
+                    view.on_select_update(3, 0, false, cx);
+                }
+                view.terminal.term.clone()
+            });
+            wait_for_model(cx, &view);
+            let mut held = term.lock();
+            view.update(cx, |view, cx| {
+                if !existing {
+                    view.on_select_start(
+                        if semantic { 2 } else { 0 },
+                        0,
+                        true,
+                        if semantic { 2 } else { 1 },
+                        false,
+                        cx,
+                    );
+                }
+                if !semantic {
+                    view.on_select_update(4, 0, false, cx);
+                }
+                view.copy_selection(cx);
+            });
+            Processor::new().advance(&mut *held, b" world");
+            drop(held);
+            wait_for_model(cx, &view);
+            assert_eq!(term.lock().selection_to_string().as_deref(), Some("hello"));
+            view.update(cx, |view, _| {
+                let snapshot = view.terminal.published.snapshot();
+                let range = view.presentation_selection(&snapshot).unwrap();
+                assert_eq!(
+                    snapshot_selection_text(&snapshot, range).as_deref(),
+                    Some("hello")
+                );
+            });
+            assert_eq!(
+                cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                    .as_deref(),
+                Some("hello")
+            );
+        }
+    }
+
+    struct PreparedCopyStats {
+        prepares: std::sync::atomic::AtomicUsize,
+        commits: std::sync::atomic::AtomicUsize,
+        drops: std::sync::atomic::AtomicUsize,
+        writes: std::sync::Mutex<Vec<String>>,
+        mode: usize,
+    }
+    static PREPARED_COPY_STATS: std::sync::Mutex<Option<Arc<PreparedCopyStats>>> =
+        std::sync::Mutex::new(None);
+    struct FakePreparedCopy {
+        text: String,
+        stats: Arc<PreparedCopyStats>,
+        attempts: usize,
+    }
+    impl gpui::PreparedClipboardWrite for FakePreparedCopy {
+        fn allocation_bytes(&self) -> usize {
+            self.text.capacity()
+        }
+        fn commit(&mut self, marker: u64) -> anyhow::Result<gpui::ClipboardCommit> {
+            self.stats
+                .commits
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.attempts += 1;
+            if self.attempts == 1 {
+                return Ok(gpui::ClipboardCommit::Busy);
+            }
+            match self.stats.mode {
+                1 => Ok(gpui::ClipboardCommit::Superseded),
+                2 => anyhow::bail!("fake native failure"),
+                _ => {
+                    assert_eq!(
+                        marker,
+                        super::TEST_CLIPBOARD_SEQUENCE.with(std::cell::Cell::get)
+                    );
+                    self.stats.writes.lock().unwrap().push(self.text.clone());
+                    Ok(gpui::ClipboardCommit::Written)
+                }
+            }
+        }
+    }
+    impl Drop for FakePreparedCopy {
+        fn drop(&mut self) {
+            self.stats
+                .drops
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    fn fake_prepare_copy(
+        item: ClipboardItem,
+    ) -> anyhow::Result<Box<dyn gpui::PreparedClipboardWrite>> {
+        let stats = PREPARED_COPY_STATS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .clone();
+        stats
+            .prepares
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let text = item
+            .entries
+            .into_iter()
+            .find_map(|entry| match entry {
+                ClipboardEntry::String(string) => Some(string.text),
+                _ => None,
+            })
+            .unwrap();
+        Ok(Box::new(FakePreparedCopy {
+            text,
+            stats,
+            attempts: 0,
+        }))
+    }
+
+    #[gpui::test]
+    fn clipboard_prepared_copy_retries_and_recycles_without_repreparing(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        for mode in 0..7 {
+            let stats = Arc::new(PreparedCopyStats {
+                prepares: Default::default(),
+                commits: Default::default(),
+                drops: Default::default(),
+                writes: Default::default(),
+                mode,
+            });
+            *PREPARED_COPY_STATS.lock().unwrap() = Some(stats.clone());
+            let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+            view.update(cx, |view, cx| {
+                let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+                parser.advance(&mut *view.terminal.term.lock(), b"hello");
+                publish_test_mutation(view);
+                view.on_select_start(0, 0, true, 1, false, cx);
+                view.on_select_update(4, 0, false, cx);
+                view.clipboard_test_preparer = Some(fake_prepare_copy);
+            });
+            wait_for_model(cx, &view);
+            view.update(cx, |view, cx| {
+                assert!(view.copy_contextual(true, cx));
+                assert!(view.has_selection(), "clear only after native commit");
+                assert!(view.copy_contextual(true, cx), "pending Ctrl+C is consumed");
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                view.update(cx, |view, cx| view.collect_model_results(cx));
+                if stats.commits.load(SeqCst) != 0 {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            match mode {
+                3 => cx.update(|cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string("new writer".into()))
+                }),
+                4 => super::TEST_CLIPBOARD_SEQUENCE
+                    .with(|marker| marker.set(marker.get().wrapping_add(1))),
+                5 => view.update(cx, |view, _| view.cancel_copy_extraction()),
+                6 => view.update(cx, |view, cx| view.on_select_update(2, 0, false, cx)),
+                _ => {}
+            }
+            loop {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(10));
+                cx.run_until_parked();
+                if view.read_with(cx, |view, _| view.copy_active.is_none())
+                    && stats.drops.load(SeqCst) != 0
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "copy did not finish/recycle"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(stats.prepares.load(SeqCst), 1);
+            assert_eq!(
+                stats.commits.load(SeqCst),
+                if (3..=5).contains(&mode) { 1 } else { 2 }
+            );
+            assert_eq!(stats.drops.load(SeqCst), 1);
+            view.update(cx, |view, _| {
+                assert_eq!(view.has_selection(), mode != 0);
+                assert_eq!(view.integration_notice.is_some(), mode == 2);
+            });
+        }
+        // Exercise the actual parser -> event receiver -> prepared commit path.
+        // The second OSC must wait for the first Busy retry and successful write.
+        let stats = Arc::new(PreparedCopyStats {
+            prepares: Default::default(),
+            commits: Default::default(),
+            drops: Default::default(),
+            writes: Default::default(),
+            mode: 0,
+        });
+        *PREPARED_COPY_STATS.lock().unwrap() = Some(stats.clone());
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| {
+            view.clipboard_test_preparer = Some(fake_prepare_copy)
+        });
+        DaemonMsg::Output(b"\x1b]52;c;Zmlyc3Q=\x07\x1b]52;c;c2Vjb25k\x07".to_vec())
+            .encode(&mut daemon)
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            if stats.drops.load(SeqCst) == 2 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "OSC pipeline did not drain"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(*stats.writes.lock().unwrap(), vec!["first", "second"]);
+        assert_eq!(stats.prepares.load(SeqCst), 2);
+        assert_eq!(stats.commits.load(SeqCst), 4);
+
+        // Both actual receivers admit OSC52 before A can prepare. B retains its
+        // source owner instead of invalidating A's App epoch.
+        stats.writes.lock().unwrap().clear();
+        let gate = Arc::new(super::ClipboardBackgroundGate::default());
+        gate.pause();
+        let (_wa, a, mut da) = rooted_harness_mounted(cx, false);
+        let (_wb, b, mut db) = rooted_harness_mounted(cx, false);
+        a.update(cx, |view, _| {
+            view.clipboard_test_preparer = Some(fake_prepare_copy);
+            view.clipboard_test_background_gate = Some(gate.clone());
+        });
+        b.update(cx, |view, _| {
+            view.clipboard_test_preparer = Some(fake_prepare_copy)
+        });
+        DaemonMsg::Output(b"\x1b]52;c;Zmlyc3Q=\x07".to_vec())
+            .encode(&mut da)
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !gate.entered.load(SeqCst) {
+            cx.run_until_parked();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let epoch = cx.update(|cx| cx.clipboard_write_epoch());
+        DaemonMsg::Output(b"\x1b]52;c;c2Vjb25k\x07B".to_vec())
+            .encode(&mut db)
+            .unwrap();
+        let term_b = b.update(cx, |view, _| view.terminal.term.clone());
+        while term_b.lock().grid()[Line(0)][Column(0)].c != 'B' {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.clipboard_write_epoch()), epoch);
+        assert!(stats.writes.lock().unwrap().is_empty());
+        gate.release();
+        while stats.drops.load(SeqCst) < 4 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(*stats.writes.lock().unwrap(), vec!["first", "second"]);
+
+        // Retiring a source while it waits for the app gate cannot strand the
+        // next connection or replay the retired effect.
+        stats.writes.lock().unwrap().clear();
+        gate.pause();
+        DaemonMsg::Output(b"\x1b]52;c;Zmlyc3Q=\x07".to_vec())
+            .encode(&mut da)
+            .unwrap();
+        while !gate.entered.load(SeqCst) {
+            cx.run_until_parked();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        DaemonMsg::Output(b"\x1b]52;c;c2Vjb25k\x07\rC".to_vec())
+            .encode(&mut db)
+            .unwrap();
+        while term_b.lock().grid()[Line(0)][Column(0)].c != 'C' {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        cx.run_until_parked();
+        let (client, mut replacement) = test_stream_pair();
+        b.update(cx, |view, _| {
+            let route = super::super::remote::PaneRoute::Unroutable("rv32 replacement".into());
+            view.terminal
+                .adopt_relink(client, Vec::new(), &route, TermSize::new(80, 24), 8, 17)
+                .unwrap();
+        });
+        DaemonMsg::Output(b"\x1b]52;c;ZnJlc2g=\x07N".to_vec())
+            .encode(&mut replacement)
+            .unwrap();
+        gate.release();
+        while stats.drops.load(SeqCst) < 6 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(*stats.writes.lock().unwrap(), vec!["first", "fresh"]);
+
+        // Byte pressure cannot let a later, smaller pane effect overtake the
+        // App turn already held by the older source.
+        stats.writes.lock().unwrap().clear();
+        a.update(cx, |view, _| view.clipboard_test_background_gate = None);
+        let pressure_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let pressure = loop {
+            if let Some(lease) = super::super::clipboard_budget::Budget::global()
+                .try_acquire(super::super::clipboard_budget::CAPACITY - (16 << 10))
+                .unwrap()
+            {
+                break lease;
+            }
+            cx.run_until_parked();
+            assert!(
+                std::time::Instant::now() < pressure_deadline,
+                "other clipboard owners did not recycle"
+            );
+            std::thread::yield_now();
+        };
+        let mut encoded = b"\x1b]52;c;".to_vec();
+        encoded.extend_from_slice(&b"QUFB".repeat(8192));
+        encoded.push(7);
+        DaemonMsg::Output(encoded).encode(&mut da).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !a.read_with(cx, |view, _| view.program_clipboard_turn.is_some()) {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(2));
+            cx.run_until_parked();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        DaemonMsg::Output(b"\x1b]52;c;c2Vjb25k\x07\rD".to_vec())
+            .encode(&mut replacement)
+            .unwrap();
+        let term_b = b.update(cx, |view, _| view.terminal.term.clone());
+        while term_b.lock().grid()[Line(0)][Column(0)].c != 'D' {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(2));
+        cx.run_until_parked();
+        assert!(stats.writes.lock().unwrap().is_empty());
+        assert!(a.read_with(cx, |view, _| view.program_clipboard_turn.is_some()));
+        drop(pressure);
+        while stats.drops.load(SeqCst) < 8 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            *stats.writes.lock().unwrap(),
+            vec!["A".repeat(24_576), "second".into()]
+        );
+        *PREPARED_COPY_STATS.lock().unwrap() = None;
+    }
+
+    #[gpui::test]
+    fn rv33_invalid_osc52_preserves_busy_selection_copy(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        for same_pane in [true, false] {
+            for encoded in ["!!!!", "/w=="] {
+                let stats = Arc::new(PreparedCopyStats {
+                    prepares: Default::default(),
+                    commits: Default::default(),
+                    drops: Default::default(),
+                    writes: Default::default(),
+                    mode: 0,
+                });
+                *PREPARED_COPY_STATS.lock().unwrap() = Some(stats.clone());
+                let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+                let (_other_window, other, mut other_daemon) = rooted_harness_mounted(cx, false);
+                view.update(cx, |view, cx| {
+                    let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+                    parser.advance(&mut *view.terminal.term.lock(), b"hello");
+                    publish_test_mutation(view);
+                    view.on_select_start(0, 0, true, 1, false, cx);
+                    view.on_select_update(4, 0, false, cx);
+                    view.clipboard_test_preparer = Some(fake_prepare_copy);
+                });
+                wait_for_model(cx, &view);
+                view.update(cx, |view, cx| {
+                    assert!(view.copy_contextual(true, cx));
+                });
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while stats.commits.load(SeqCst) == 0 {
+                    cx.run_until_parked();
+                    view.update(cx, |view, cx| view.collect_model_results(cx));
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "copy did not reach Busy"
+                    );
+                    std::thread::yield_now();
+                }
+                let before = cx.update(|cx| super::clipboard_sequence(cx));
+                let gate = Arc::new(super::ClipboardBackgroundGate::default());
+                gate.pause();
+                let target = if same_pane {
+                    view.clone()
+                } else {
+                    other.clone()
+                };
+                target.update(cx, |view, _| {
+                    view.clipboard_test_preparer = Some(fake_prepare_copy);
+                    view.clipboard_test_background_gate = Some(gate.clone());
+                });
+                let message = format!("\x1b]52;c;{encoded}\x07");
+                DaemonMsg::Output(message.into_bytes())
+                    .encode(if same_pane {
+                        &mut daemon
+                    } else {
+                        &mut other_daemon
+                    })
+                    .unwrap();
+                while !gate.entered.load(SeqCst) {
+                    cx.run_until_parked();
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "reader did not deliver OSC52"
+                    );
+                    std::thread::yield_now();
+                }
+                assert_eq!(
+                    cx.update(|cx| super::clipboard_sequence(cx)),
+                    before,
+                    "unvalidated OSC52 changed clipboard ticket"
+                );
+                gate.release();
+                while target.read_with(cx, |view, _| view.program_clipboard_active) {
+                    cx.run_until_parked();
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                assert_eq!(
+                    cx.update(|cx| super::clipboard_sequence(cx)),
+                    before,
+                    "malformed OSC52 changed clipboard ticket"
+                );
+                while stats.writes.lock().unwrap().is_empty() {
+                    cx.executor()
+                        .advance_clock(std::time::Duration::from_millis(10));
+                    cx.run_until_parked();
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "original copy was canceled"
+                    );
+                    std::thread::yield_now();
+                }
+                assert_eq!(*stats.writes.lock().unwrap(), vec!["hello"]);
+                assert_eq!(stats.prepares.load(SeqCst), 1);
+            }
+        }
+        *PREPARED_COPY_STATS.lock().unwrap() = None;
+    }
+
+    #[gpui::test]
+    fn rv32_large_encoded_osc52_decoder_does_not_block_owner_scroll(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        DaemonMsg::Output(b"history\r\n".repeat(100))
+            .encode(&mut daemon)
+            .unwrap();
+        wait_for_publication(cx, &view, |snapshot| snapshot.history_size > 50);
+        let gate = Arc::new(super::ClipboardBackgroundGate::default());
+        gate.pause();
+        let published = view.update(cx, |view, _| {
+            view.clipboard_test_background_gate = Some(gate.clone());
+            view.terminal.published.clone()
+        });
+        // 32 MiB of real encoded source, not a synthetic decoded event.
+        let writer = std::thread::spawn(move || {
+            let mut bytes = b"\x1b]52;c;".to_vec();
+            bytes.extend(std::iter::repeat_n(b'A', 32 << 20));
+            bytes.push(7);
+            DaemonMsg::Output(bytes).encode(&mut daemon).unwrap();
+            daemon
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !gate.entered.load(SeqCst) {
+            cx.run_until_parked();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "real reader did not transfer encoded payload"
+            );
+            std::thread::yield_now();
+        }
+        let done = published
+            .enqueue_with_result(|term| {
+                term.scroll_display(alacritty_terminal::grid::Scroll::Delta(7));
+                term.grid().display_offset()
+            })
+            .unwrap();
+        loop {
+            if let Ok(reply) = done.try_recv() {
+                assert_eq!(reply.value, 7);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "decoder pause stranded owner scroll"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            gate.paused.load(SeqCst),
+            "owner completed while background decode was still paused"
+        );
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("new foreground writer".into()))
+        });
+        gate.release();
+        while view.read_with(cx, |view, _| view.program_clipboard_active) {
+            cx.run_until_parked();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("new foreground writer")
+        );
+        drop(writer.join().unwrap());
+    }
+
+    #[gpui::test]
+    fn rv32_maximum_history_copy_extracts_all_100k_rows_at_240_columns(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, cx| {
+            let mut config = cx.global::<Config>().clone();
+            config.scrollback_limit = 100_000;
+            config.clipboard_trim_trailing_spaces = false;
+            view.terminal.apply_user_config(&config);
+            cx.set_global(config);
+            let mut term = view.terminal.term.lock();
+            term.resize(TermSize::new(240, 24));
+            let mut row = vec![b'x'; 240];
+            row.extend_from_slice(b"\r\n");
+            let mut parser: Processor = Processor::new();
+            for _ in 0..100_023 {
+                parser.advance(&mut *term, &row);
+            }
+            parser.advance(&mut *term, &row[..240]);
+            let mut selection = Selection::new(
+                SelectionType::Simple,
+                Point::new(Line(-100_000), Column(0)),
+                Side::Left,
+            );
+            selection.update(Point::new(Line(23), Column(239)), Side::Right);
+            term.selection = Some(selection);
+            drop(term);
+            publish_test_mutation(view);
+            let snapshot = view.terminal.published.snapshot();
+            assert_eq!(snapshot.history_size, 100_000);
+            assert_eq!(snapshot.columns, 240);
+            assert!(view.copy_selection(cx));
+            assert!(view.has_selection());
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            cx.run_until_parked();
+            let complete = view.update(cx, |view, cx| {
+                view.collect_model_results(cx);
+                view.copy_active.is_none()
+            });
+            if complete {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "maximum history copy did not complete"
+            );
+            std::thread::yield_now();
+        }
+        let text = cx
+            .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .unwrap();
+        assert_eq!(text.len(), 100_024 * 240 + 100_023);
+        let mut rows = 0;
+        for row in text.as_bytes().split(|byte| *byte == b'\n') {
+            assert_eq!(row.len(), 240);
+            assert!(row.iter().all(|byte| *byte == b'x'));
+            rows += 1;
+        }
+        assert_eq!(rows, 100_024);
+    }
+
+    #[test]
+    fn clipboard_maximum_plain_history_bound_fits_without_truncation() {
+        let encoded_limit = 256usize << 20;
+        let decoded_bound = (encoded_limit / 4 + 1) * 3;
+        assert!(
+            encoded_limit + decoded_bound * 3 + 8192 < super::super::clipboard_budget::CAPACITY
+        );
+        // Four-byte scalar cells fit the normal 100k history plus 24-row viewport.
+        let bound = 100_024usize * (240 * 4 + 1) + 8;
+        assert!(
+            super::clipboard_extraction_cost(bound, 240 * 4 + 1, true).unwrap()
+                < super::super::clipboard_budget::CAPACITY
+        );
+    }
+
+    #[gpui::test]
+    fn rv22_geometric_anchor_survives_content_but_rejects_screen_remap(cx: &mut TestAppContext) {
+        type Processor = alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+        let (term, anchor) = view.update(cx, |view, _| {
+            Processor::new().advance(&mut *view.terminal.term.lock(), b"hello");
+            publish_test_mutation(view);
+            let snapshot = view.terminal.published.snapshot();
+            (
+                view.terminal.term.clone(),
+                RowAnchor::capture(&snapshot, Point::new(Line(0), Column(4))).unwrap(),
+            )
+        });
+        let mut held = term.lock();
+        Processor::new().advance(&mut *held, b" world");
+        assert_eq!(anchor.in_term(&held), Some(Point::new(Line(0), Column(4))));
+        Processor::new().advance(&mut *held, b"\x1b[?1049h");
+        assert!(anchor.in_term(&held).is_none());
+    }
+
+    #[gpui::test]
+    fn rv23_denied_previews_restore_admitted_state_and_converge_without_input(
+        cx: &mut TestAppContext,
+    ) {
+        use super::super::bounded_work::MAX_REQUESTS;
+        type Processor = alacritty_terminal::vte::ansi::Processor;
+        use gpui_component::scroll::ScrollbarHandle;
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, cx| {
+            Processor::new().advance(&mut *view.terminal.term.lock(), &b"history\r\n".repeat(100));
+            Processor::new().advance(&mut *view.terminal.term.lock(), b"\x1b[Hhello");
+            publish_test_mutation(view);
+            view.on_select_start(0, 0, true, 1, false, cx);
+            view.on_select_update(4, 0, false, cx);
+            view.terminal.term.clone()
+        });
+        wait_for_model(cx, &view);
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            // These latest *admitted* previews are still awaiting the owner.
+            view.copy_selection(cx);
+            view.on_select_update(3, 0, false, cx);
+            assert!(view.project_viewport(10));
+            while view.model_budget.usage().requests < MAX_REQUESTS {
+                view.enqueue_control(|_| {});
+            }
+            let snapshot = view.terminal.published.snapshot();
+            let expected = view.presentation_selection(&snapshot);
+            assert_eq!(
+                snapshot_selection_text(&snapshot, expected.unwrap()).as_deref(),
+                Some("hell")
+            );
+            assert!(!view.project_viewport(20));
+            view.scroll(3, &Modifiers::none(), cx);
+            view.on_select_update(9, 0, false, cx);
+            view.clear_grid_selection();
+            view.select_all(cx);
+            view.on_select_start(8, 0, true, 1, false, cx);
+            view.copy_selection(cx);
+            view.enqueue_control(|term| term.selection = None);
+            view.sync_scrollbar(cx);
+            let grid = view.scroll_handle.snapshot();
+            view.scroll_handle.set_offset(point(
+                px(0.),
+                px(-((grid.history - 20) as f32) * grid.line_height),
+            ));
+            view.sync_scrollbar(cx);
+            assert_eq!(view.projected_offset(&snapshot), 10);
+            assert_eq!(view.presentation_selection(&snapshot), expected);
+            assert!(view.selecting);
+            assert!(view.unaccepted_requests.get() >= 9);
+            assert_eq!(view.model_budget.usage().requests, MAX_REQUESTS);
+        });
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.on_scroll(&notch(view, 3.), window, cx));
+            })
+            .unwrap();
+        drop(held);
+        // Drive only the already armed retry timer; do not call collection or
+        // send a new user event to make the restored previews acknowledge.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.run_until_parked();
+            if view.read_with(cx, |view, _| {
+                view.model_pending.borrow().is_empty()
+                    && view.model_results.borrow().is_empty()
+                    && view.copy_active.is_none()
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "retry did not converge"
+            );
+            std::thread::yield_now();
+        }
+        view.update(cx, |view, _| {
+            let snapshot = view.terminal.published.snapshot();
+            assert_eq!(snapshot.display_offset, 10);
+            assert_eq!(view.projected_offset(&snapshot), 10);
+            assert_eq!(view.presentation_selection(&snapshot), snapshot.selection);
+            assert_eq!(
+                view.terminal.term.lock().selection_to_string().as_deref(),
+                Some("hell")
+            );
+            assert_eq!(view.model_budget.usage().requests, 0);
+        });
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("hello")
+        );
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn rv25_unavailable_clipboard_marker_refuses_copy_without_consuming_selection(
+        cx: &mut TestAppContext,
+    ) {
+        struct RestoreMarker(bool);
+        impl Drop for RestoreMarker {
+            fn drop(&mut self) {
+                TEST_CLIPBOARD_MARKER_AVAILABLE.with(|available| available.set(self.0));
+            }
+        }
+        let _restore = RestoreMarker(TEST_CLIPBOARD_MARKER_AVAILABLE.with(std::cell::Cell::get));
+        let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, cx| {
+            let mut parser: alacritty_terminal::vte::ansi::Processor =
+                alacritty_terminal::vte::ansi::Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"hello");
+            publish_test_mutation(view);
+            view.on_select_start(0, 0, true, 1, false, cx);
+            view.on_select_update(4, 0, false, cx);
+        });
+        wait_for_model(cx, &view);
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("external value".into())));
+        TEST_CLIPBOARD_MARKER_AVAILABLE.with(|available| available.set(false));
+        view.update(cx, |view, cx| {
+            let epoch = view.copy_epoch;
+            let snapshot = view.terminal.published.snapshot();
+            let selected = view.presentation_selection(&snapshot);
+            assert!(selected.is_some());
+            view.copy_selection(cx);
+            assert_eq!(view.copy_epoch, epoch);
+            assert_eq!(view.presentation_selection(&snapshot), selected);
+            assert!(view.copy_unavailable);
+            assert_eq!(view.unaccepted_requests.get(), 1);
+            assert!(view.model_pending.borrow().is_empty());
+            assert_eq!(view.model_budget.usage().resources, 0);
+        });
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("external value")
+        );
+        TEST_CLIPBOARD_MARKER_AVAILABLE.with(|available| available.set(true));
+        view.update(cx, |view, cx| view.copy_selection(cx));
+        wait_for_model(cx, &view);
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("hello")
+        );
+        view.update(cx, |view, _| assert!(!view.copy_unavailable));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn rv25_real_copy_shortcuts_preserve_selection_when_request_is_refused(
+        cx: &mut TestAppContext,
+    ) {
+        struct RestoreMarker(bool);
+        impl Drop for RestoreMarker {
+            fn drop(&mut self) {
+                TEST_CLIPBOARD_MARKER_AVAILABLE.with(|available| available.set(self.0));
+            }
+        }
+        let _restore = RestoreMarker(TEST_CLIPBOARD_MARKER_AVAILABLE.with(std::cell::Cell::get));
+        for marker_available in [false, true] {
+            for contextual in [false, true] {
+                let (window, view, _daemon) = rooted_harness_mounted(cx, false);
+                view.update(cx, |view, cx| {
+                    let mut parser: alacritty_terminal::vte::ansi::Processor =
+                        alacritty_terminal::vte::ansi::Processor::new();
+                    parser.advance(&mut *view.terminal.term.lock(), b"hello");
+                    publish_test_mutation(view);
+                    view.on_select_start(0, 0, true, 1, false, cx);
+                    view.on_select_update(4, 0, false, cx);
+                });
+                wait_for_model(cx, &view);
+                let held = marker_available.then(|| {
+                    view.read_with(cx, |view, _| view.model_budget.acquire(0, 4).unwrap())
+                });
+                TEST_CLIPBOARD_MARKER_AVAILABLE.with(|available| available.set(marker_available));
+                cx.update(|cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string("unchanged external".into()))
+                });
+                window
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            if contextual {
+                                assert!(view.copy_contextual(true, cx));
+                            } else {
+                                assert!(matches!(
+                                    view.handle_cmd_shortcut(&key("ctrl-c"), window, cx),
+                                    CmdKey::Consumed
+                                ));
+                            }
+                            assert!(
+                                view.has_selection(),
+                                "a refused copy must remain available for retry"
+                            );
+                            assert_eq!(view.unaccepted_requests.get(), 1);
+                        });
+                    })
+                    .unwrap();
+                assert_eq!(
+                    cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                        .as_deref(),
+                    Some("unchanged external")
+                );
+                drop(held);
+                TEST_CLIPBOARD_MARKER_AVAILABLE.with(|available| available.set(true));
+                view.update(cx, |view, cx| {
+                    assert!(view.copy_contextual(true, cx));
+                });
+                wait_for_model(cx, &view);
+                assert_eq!(
+                    cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                        .as_deref(),
+                    Some("hello")
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn rv25_all_app_writers_and_external_markers_supersede_pending_copy(cx: &mut TestAppContext) {
+        type Processor = alacritty_terminal::vte::ansi::Processor;
+        for (writer, extraction) in
+            (0..5).flat_map(|writer| [false, true].map(|extraction| (writer, extraction)))
+        {
+            let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+            let term = view.update(cx, |view, cx| {
+                Processor::new().advance(&mut *view.terminal.term.lock(), b"hello");
+                publish_test_mutation(view);
+                view.on_select_start(0, 0, true, 1, false, cx);
+                view.on_select_update(4, 0, false, cx);
+                view.terminal.term.clone()
+            });
+            wait_for_model(cx, &view);
+            let mut held = Some(term.lock());
+            view.update(cx, |view, cx| view.copy_selection(cx));
+            if extraction {
+                drop(held.take());
+                view.update(cx, |view, cx| {
+                    publish_test_mutation(view);
+                    view.collect_model_results(cx);
+                    assert!(
+                        view.copy_active.is_some(),
+                        "extraction must have been scheduled"
+                    );
+                });
+            }
+            match writer {
+                0 => TEST_CLIPBOARD_SEQUENCE
+                    .with(|sequence| sequence.set(sequence.get().wrapping_add(1))),
+                1 => cx.update(|cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string("new app value".into()))
+                }),
+                2 => view.update(cx, |view, cx| {
+                    view.handle_event(
+                        AlacEvent::ClipboardStore(
+                            alacritty_terminal::term::ClipboardType::Clipboard,
+                            "OSC value".into(),
+                        ),
+                        cx,
+                    )
+                }),
+                3 => view.update(cx, |view, cx| {
+                    view.menu_link = Some(LinkTarget::File {
+                        path: std::path::PathBuf::from("new-path"),
+                        line: None,
+                        column: None,
+                        is_dir: false,
+                    });
+                    view.copy_menu_link_path(cx);
+                }),
+                4 => cx.update(|cx| {
+                    cx.write_to_clipboard(ClipboardItem {
+                        entries: vec![gpui::ClipboardEntry::Image(gpui::Image {
+                            format: gpui::ImageFormat::Png,
+                            bytes: vec![1, 2, 3],
+                            id: 25,
+                        })],
+                    })
+                }),
+                _ => unreachable!(),
+            }
+            let expected = if writer == 2 {
+                Some("OSC value".to_string())
+            } else {
+                cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            };
+            drop(held);
+            wait_for_model(cx, &view);
+            assert_eq!(
+                cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+                expected,
+                "writer {writer}, extraction {extraction}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn rv25_newer_pending_copy_in_another_pane_wins_even_if_old_owner_recovers_first(
+        cx: &mut TestAppContext,
+    ) {
+        type Processor = alacritty_terminal::vte::ansi::Processor;
+        let (_first_window, first, _first_daemon) = rooted_harness_mounted(cx, false);
+        let (_second_window, second, _second_daemon) = rooted_harness_mounted(cx, false);
+        for (view, text) in [
+            (&first, b"hello".as_slice()),
+            (&second, b"world".as_slice()),
+        ] {
+            view.update(cx, |view, cx| {
+                Processor::new().advance(&mut *view.terminal.term.lock(), text);
+                publish_test_mutation(view);
+                view.on_select_start(0, 0, true, 1, false, cx);
+                view.on_select_update(4, 0, false, cx);
+            });
+            wait_for_model(cx, view);
+        }
+        let first_term = first.read_with(cx, |view, _| view.terminal.term.clone());
+        let second_term = second.read_with(cx, |view, _| view.terminal.term.clone());
+        let held_first = first_term.lock();
+        let held_second = second_term.lock();
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("initial".into())));
+        first.update(cx, |view, cx| view.copy_selection(cx));
+        second.update(cx, |view, cx| view.copy_selection(cx));
+        drop(held_first);
+        wait_for_model(cx, &first);
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("initial")
+        );
+        drop(held_second);
+        wait_for_model(cx, &second);
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("world")
+        );
+    }
+
+    #[gpui::test]
+    fn deferred_copy_uses_start_version_and_clears_selection_after_commit(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, cx| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"hello world");
+            publish_test_mutation(view);
+            view.on_select_start(0, 0, true, 1, false, cx);
+            view.on_select_update(4, 0, false, cx);
+            view.on_select_end(cx);
+        });
+        wait_for_model(cx, &view);
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let mut held = term.lock();
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    if cfg!(not(target_os = "macos")) {
+                        view.on_key_down(
+                            &KeyDownEvent {
+                                keystroke: key("ctrl-c"),
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    } else {
+                        assert!(view.copy_contextual(true, cx));
+                    }
+                    assert!(
+                        view.has_selection(),
+                        "keep the selection while the clipboard copy is pending"
+                    );
+                    view.on_key_down(
+                        &KeyDownEvent {
+                            keystroke: key("ctrl-c"),
+                            is_held: true,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(view.has_selection());
+                });
+            })
+            .unwrap();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *held, b"\rnewer world");
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("hello")
+        );
+        assert!(term.lock().selection.is_none());
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.on_key_down(
+                        &KeyDownEvent {
+                            keystroke: key("ctrl-c"),
+                            is_held: true,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    )
+                });
+            })
+            .unwrap();
+        wait_for_model(cx, &view);
+        assert_eq!(
+            next_input(&mut daemon),
+            vec![0x03],
+            "the next repeat after commit is exactly one SIGINT"
+        );
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn a_later_editor_copy_invalidates_an_outstanding_grid_copy(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        DaemonMsg::Prompt {
+            active: true,
+            at_prompt: true,
+            last_exit: None,
+        }
+        .encode(&mut daemon)
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !view.update(cx, |view, _| view.terminal.at_prompt()) {
+            cx.run_until_parked();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "prompt report did not arrive"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        view.update(cx, |view, cx| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"old grid text");
+            publish_test_mutation(view);
+            view.select_all(cx);
+        });
+        wait_for_model(cx, &view);
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            view.copy_selection(cx);
+            // A confirmed live prompt owns this local editor copy.
+            view.input_mode_override = Some(TermMode::empty());
+            view.cmd.set("new user copy");
+            view.cmd.select_all();
+            assert!(view.input_active());
+            assert!(view.copy_contextual(false, cx));
+            view.input_mode_override = None;
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("new user copy")
+        );
+    }
+
+    #[gpui::test]
+    fn held_owner_key_encoding_and_alternate_paste_use_live_mode_in_input_order(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, cx| {
+            publish_test_mutation(view);
+            cx.write_to_clipboard(ClipboardItem::new_string("clipboard commands".into()));
+        });
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let mut held = term.lock();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *held, b"\x1b[?1049h\x1b[?1h");
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    assert!(
+                        !view
+                            .terminal
+                            .published
+                            .snapshot()
+                            .mode
+                            .contains(TermMode::ALT_SCREEN)
+                    );
+                    view.on_key_down(
+                        &KeyDownEvent {
+                            keystroke: key("left"),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    view.alternate_paste(cx);
+                });
+            })
+            .unwrap();
+        drop(held);
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.on_key_down(
+                        &KeyDownEvent {
+                            keystroke: key("right"),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1bOD");
+        assert_eq!(next_input(&mut daemon), vec![0x16]);
+        assert_eq!(next_input(&mut daemon), b"\x1bOC");
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn captured_input_mode_survives_owner_becoming_busy(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        for (protocol, expected) in [
+            (b"\x1b[?1049h".as_slice(), b"\n".as_slice()),
+            (b"\x1b[?1049h\x1b[>1u".as_slice(), b"\x1b[106;5u".as_slice()),
+        ] {
+            let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+            let expected = if expected == b"\n"
+                && view.update(cx, |view, _| view.terminal.is_local_conpty())
+            {
+                b"\x1b[74;36;10;1;8;1_\x1b[74;36;10;0;8;1_".as_slice()
+            } else {
+                expected
+            };
+            let term = view.update(cx, |view, _| {
+                let mut parser: Processor = Processor::new();
+                parser.advance(&mut *view.terminal.term.lock(), protocol);
+                publish_test_mutation(view);
+                view.terminal.term.clone()
+            });
+            let (capture_tx, capture_rx) = std::sync::mpsc::channel();
+            let (busy_tx, busy_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let owner = std::thread::spawn(move || {
+                capture_rx.recv().unwrap();
+                let _held = term.lock();
+                busy_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
+            AFTER_INPUT_MODE_CAPTURE.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    capture_tx.send(()).unwrap();
+                    busy_rx.recv().unwrap();
+                }));
+            });
+            window
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.on_key_down(
+                            &KeyDownEvent {
+                                keystroke: key("ctrl-j"),
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                        assert_eq!(view.deferred_inputs, 0);
+                    });
+                })
+                .unwrap();
+            release_tx.send(()).unwrap();
+            owner.join().unwrap();
+            wait_for_model(cx, &view);
+            assert_eq!(next_input(&mut daemon), expected);
+            assert_eq!(next_input_until_timeout(&mut daemon), None);
+        }
+    }
+
+    #[gpui::test]
+    fn captured_paste_mode_survives_owner_becoming_busy(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1049h\x1b[?2004h");
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let (capture_tx, capture_rx) = std::sync::mpsc::channel();
+        let (busy_tx, busy_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            capture_rx.recv().unwrap();
+            let _held = term.lock();
+            busy_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        AFTER_INPUT_MODE_CAPTURE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                capture_tx.send(()).unwrap();
+                busy_rx.recv().unwrap();
+            }));
+        });
+        view.update(cx, |view, cx| {
+            view.paste("synthetic paste".into(), cx);
+            assert_eq!(view.deferred_inputs, 0);
+        });
+        release_tx.send(()).unwrap();
+        owner.join().unwrap();
+        wait_for_model(cx, &view);
+        assert_eq!(
+            next_input(&mut daemon),
+            b"\x1b[200~synthetic paste\x1b[201~"
+        );
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn an_old_input_acknowledgement_does_not_release_a_new_delivery(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| {
+            view.report_mouse = true;
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                b"\x1b[?1049h\x1b[?1000h\x1b[?1006h",
+            );
+            publish_test_mutation(view);
+        });
+        view.update(cx, |view, cx| {
+            view.input_action_pending = Some(2);
+            view.mouse_press(MouseButton::Left, 2, 3, &Modifiers::none());
+            view.finish_input_delivery(1, cx);
+        });
+        for _ in 0..20 {
+            cx.run_until_parked();
+            view.update(cx, |view, cx| view.collect_model_results(cx));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            next_input_until_timeout(&mut daemon),
+            None,
+            "a stale ack must not send queued input ahead of the current action"
+        );
+        view.update(cx, |view, cx| view.finish_input_delivery(2, cx));
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;3;4M");
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn held_owner_mouse_key_release_deliver_in_physical_order(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            view.report_mouse = true;
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                b"\x1b[?1049h\x1b[?1000h\x1b[?1006h",
+            );
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let held = term.lock();
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.mouse_press(MouseButton::Left, 2, 3, &Modifiers::none());
+                    view.on_key_down(
+                        &KeyDownEvent {
+                            keystroke: key("left"),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    view.mouse_release(MouseButton::Left, 2, 3, &Modifiers::none());
+                });
+            })
+            .unwrap();
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;3;4M");
+        assert_eq!(next_input(&mut daemon), b"\x1b[D");
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;3;4m");
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn rv9_relink_delivers_new_input_while_old_term_stays_locked(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut old_daemon) = rooted_harness_mounted(cx, false);
+        let old_term = view.update(cx, |view, _| {
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let held = old_term.lock();
+        view.update(cx, |view, cx| {
+            view.commit_text("old-key", cx);
+            assert_eq!(view.deferred_inputs, 1);
+            assert_eq!(view.model_results.borrow().len(), 1);
+        });
+        let (client, mut daemon) = super::test_stream_pair();
+        view.update(cx, |view, cx| {
+            view.adopt_relink(
+                client,
+                Vec::new(),
+                &crate::terminal::PaneRoute::Local,
+                TermSize::new(100, 30),
+                8,
+                17,
+                cx,
+            )
+            .unwrap();
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                b"\x1b[?1049h\x1b[?1000h\x1b[?1006h",
+            );
+            publish_test_mutation(view);
+            view.report_mouse = true;
+            view.commit_text("new-key", cx);
+            view.mouse_press(MouseButton::Left, 2, 3, &Modifiers::none());
+            view.scroll(1, &Modifiers::none(), cx);
+        });
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"new-key");
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;3;4M");
+        assert!(next_input(&mut daemon).starts_with(b"\x1b[<64;"));
+        DaemonMsg::Output(b"\x1b[5n".to_vec())
+            .encode(&mut daemon)
+            .unwrap();
+        for _ in 0..30 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(next_input(&mut daemon), b"\x1b[0n");
+        loop {
+            match ClientMsg::read(&mut old_daemon) {
+                Ok(ClientMsg::Input(bytes)) => panic!("retired socket received input: {bytes:?}"),
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+        view.update(cx, |view, _| {
+            assert_eq!(view.deferred_inputs, 0);
+            assert!(view.input_action_pending.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn transition_geometry_mouse_reports_use_the_current_authoritative_grid(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let terminal = view.update(cx, |view, _| {
+            view.report_mouse = true;
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1002h\x1b[?1006h");
+            view.terminal.term.clone()
+        });
+        let held = terminal.lock();
+        view.update(cx, |view, _| {
+            view.mouse_press(MouseButton::Left, 110, 40, &Modifiers::none())
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;80;24M");
+        let mut held = terminal.lock();
+        view.update(cx, |view, _| {
+            view.mouse_drag(MouseButton::Left, 110, 40, &Modifiers::none());
+            view.mouse_release(MouseButton::Left, 110, 40, &Modifiers::none());
+        });
+        held.resize(TermSize { cols: 40, rows: 12 });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<32;40;12M");
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;40;12m");
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+    }
+
+    #[gpui::test]
+    fn rv12_mouse_release_outside_legacy_bounds_uses_last_encodable_cell(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        for sgr in [false, true] {
+            for focus in [false, true] {
+                let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+                view.update(cx, |view, _| {
+                    view.report_mouse = true;
+                    // Exercise the wire protocol's 223-cell limit inside a
+                    // genuinely large authoritative grid; out-of-grid target
+                    // coordinates are now clamped separately during resize.
+                    view.terminal.term.lock().resize(TermSize {
+                        cols: 240,
+                        rows: 240,
+                    });
+                    let mut parser: Processor = Processor::new();
+                    parser.advance(
+                        &mut *view.terminal.term.lock(),
+                        if sgr {
+                            b"\x1b[?1002h\x1b[?1006h"
+                        } else {
+                            b"\x1b[?1002h\x1b[?1006l"
+                        },
+                    );
+                    view.mouse_press(MouseButton::Left, 2, 3, &Modifiers::none());
+                });
+                wait_for_model(cx, &view);
+                let _press = next_input(&mut daemon);
+                view.update(cx, |view, _| {
+                    view.mouse_drag(MouseButton::Left, 239, 239, &Modifiers::none());
+                    if focus {
+                        view.report_focus_change(false);
+                    } else {
+                        view.mouse_release(MouseButton::Left, 239, 239, &Modifiers::none());
+                    }
+                    view.report_focus_change(false);
+                });
+                wait_for_model(cx, &view);
+                if sgr {
+                    assert_eq!(next_input(&mut daemon), b"\x1b[<32;240;240M");
+                }
+                assert_eq!(
+                    next_input(&mut daemon),
+                    if sgr {
+                        b"\x1b[<0;240;240m".to_vec()
+                    } else {
+                        vec![27, 91, 77, 35, 35, 36]
+                    }
+                );
+                assert_eq!(next_input_until_timeout(&mut daemon), None);
+                view.update(cx, |view, _| {
+                    view.mouse_press(MouseButton::Left, 239, 239, &Modifiers::none());
+                    view.mouse_release(MouseButton::Left, 239, 239, &Modifiers::none());
+                });
+                wait_for_model(cx, &view);
+                if !sgr {
+                    assert_eq!(next_input_until_timeout(&mut daemon), None);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn pending_shift_extension_copies_the_latest_gesture(cx: &mut TestAppContext) {
+        for ty in [SelectionType::Simple, SelectionType::Block] {
+            let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+            cx.update(|cx| {
+                cx.update_global::<Config, _>(|cfg, _| {
+                    cfg.copy_on_select = false;
+                    cfg.clipboard_trim_trailing_spaces = false;
+                });
+            });
+            let term = view.update(cx, |view, _| {
+                let mut term = view.terminal.term.lock();
+                for line in 0..4 {
+                    for column in 0..12 {
+                        term.grid_mut()[Line(line)][Column(column)].c =
+                            (b'a' + column as u8) as char;
+                    }
+                }
+                let mut old = Selection::new(
+                    SelectionType::Simple,
+                    Point::new(Line(0), Column(0)),
+                    Side::Left,
+                );
+                old.update(Point::new(Line(0), Column(2)), Side::Right);
+                term.selection = Some(old);
+                drop(term);
+                publish_test_mutation(view);
+                view.terminal.term.clone()
+            });
+            let mut held = term.lock();
+            let previous = held.selection.clone();
+            let mut expected = Selection::new(ty, Point::new(Line(3), Column(8)), Side::Left);
+            expected.update(Point::new(Line(1), Column(5)), Side::Right);
+            held.selection = Some(expected.clone());
+            let expected_range = expected.to_range(&held);
+            let expected_text = held.selection_to_string();
+            held.selection = previous;
+            view.update(cx, |view, cx| {
+                let mut mods = Modifiers::none();
+                mods.alt = ty == SelectionType::Block;
+                view.pointer_press(MouseButton::Left, 8, 3, true, 1, &mods, cx);
+                view.pointer_move(MouseButton::Left, 2, 0, true, &mods, cx);
+                view.pointer_release(MouseButton::Left, 2, 0, &mods, cx);
+                view.pointer_press(MouseButton::Left, 5, 1, false, 1, &Modifiers::shift(), cx);
+                view.pointer_release(MouseButton::Left, 5, 1, &Modifiers::shift(), cx);
+                assert_eq!(
+                    view.presentation_selection(&view.terminal.published.snapshot()),
+                    expected_range
+                );
+                view.copy_selection(cx);
+            });
+            drop(held);
+            wait_for_model(cx, &view);
+            assert_eq!(
+                cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+                expected_text
+            );
+            view.update(cx, |view, _| {
+                assert_eq!(
+                    view.terminal.term.lock().selection.as_ref(),
+                    Some(&expected)
+                )
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn right_click_does_not_reject_copy_of_an_existing_selection(cx: &mut TestAppContext) {
+        let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+        cx.update(|cx| cx.update_global::<Config, _>(|cfg, _| cfg.copy_on_select = false));
+        view.update(cx, |view, cx| {
+            for (column, c) in "clipboard".chars().enumerate() {
+                view.terminal.term.lock().grid_mut()[Line(0)][Column(column)].c = c;
+            }
+            publish_test_mutation(view);
+            view.pointer_press(MouseButton::Left, 0, 0, true, 1, &Modifiers::none(), cx);
+            view.pointer_move(MouseButton::Left, 8, 0, false, &Modifiers::none(), cx);
+            view.pointer_release(MouseButton::Left, 8, 0, &Modifiers::none(), cx);
+        });
+        wait_for_model(cx, &view);
+        view.update(cx, |view, cx| {
+            view.pointer_press(MouseButton::Right, 2, 0, true, 1, &Modifiers::none(), cx);
+            view.pointer_release(MouseButton::Right, 2, 0, &Modifiers::none(), cx);
+            view.copy_selection(cx);
+        });
+        wait_for_model(cx, &view);
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("clipboard")
+        );
+    }
+
+    #[gpui::test]
+    fn select_all_after_a_line_gesture_uses_the_current_copy_type(cx: &mut TestAppContext) {
+        let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+        cx.update(|cx| {
+            cx.update_global::<Config, _>(|cfg, _| {
+                cfg.copy_on_select = false;
+                cfg.clipboard_trim_trailing_spaces = false;
+            })
+        });
+        view.update(cx, |view, cx| {
+            view.terminal.term.lock().grid_mut()[Line(0)][Column(0)].c = 'X';
+            publish_test_mutation(view);
+            view.on_select_start(0, 0, true, 3, false, cx);
+            view.on_select_end(cx);
+        });
+        wait_for_model(cx, &view);
+        view.update(cx, |view, cx| view.select_all(cx));
+        wait_for_model(cx, &view);
+        let expected = view.update(cx, |view, cx| {
+            let text = view.terminal.term.lock().selection_to_string();
+            view.copy_selection(cx);
+            text
+        });
+        wait_for_model(cx, &view);
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+            expected
+        );
+    }
+
+    #[gpui::test]
+    fn newly_disabled_mouse_reporting_accumulates_each_queued_wheel(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            view.report_mouse = true;
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), &b"history\r\n".repeat(80));
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1000h\x1b[?1006h");
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let mut held = term.lock();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *held, b"\x1b[?1000l");
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    for _ in 0..3 {
+                        view.on_scroll(&notch(view, 3.), window, cx);
+                    }
+                    assert_eq!(
+                        view.projected_offset(&view.terminal.published.snapshot()),
+                        0
+                    );
+                })
+            })
+            .unwrap();
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.projected_offset(&view.terminal.published.snapshot()),
+                9
+            );
+            assert_eq!(view.terminal.term.lock().grid().display_offset(), 9);
+        });
+    }
+
+    #[gpui::test]
+    fn newly_enabled_mouse_reporting_revokes_a_stale_local_wheel_route(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        cx.update(|cx| cx.update_global::<Config, _>(|cfg, _| cfg.smooth_scroll = false));
+        let term = view.update(cx, |view, _| {
+            view.report_mouse = true;
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), &b"history\r\n".repeat(80));
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let mut held = term.lock();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *held, b"\x1b[?1000h\x1b[?1006h");
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    assert!(
+                        !view
+                            .terminal
+                            .published
+                            .snapshot()
+                            .mode
+                            .intersects(TermMode::MOUSE_MODE)
+                    );
+                    view.on_scroll(&notch(view, 3.), window, cx);
+                })
+            })
+            .unwrap();
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<64;1;1M".repeat(3));
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.projected_offset(&view.terminal.published.snapshot()),
+                0
+            );
+            assert_eq!(view.terminal.term.lock().grid().display_offset(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn reported_wheel_does_not_preview_local_history_while_owner_is_held(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        let term = view.update(cx, |view, _| {
+            view.report_mouse = true;
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), &b"history\r\n".repeat(80));
+            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1000h\x1b[?1006h");
+            publish_test_mutation(view);
+            view.terminal.term.clone()
+        });
+        let held = term.lock();
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.on_scroll(&notch(view, 3.), window, cx);
+                    let snapshot = view.terminal.published.snapshot();
+                    assert!(snapshot.history_size > 0);
+                    assert_eq!(view.projected_offset(&snapshot), 0);
+                })
+            })
+            .unwrap();
+        drop(held);
+        wait_for_model(cx, &view);
+        let bytes = next_input(&mut daemon);
+        assert_eq!(bytes, b"\x1b[<64;1;1M".repeat(3));
+        view.update(cx, |view, _| {
+            assert_eq!(view.terminal.term.lock().grid().display_offset(), 0)
+        });
+    }
+
+    #[gpui::test]
+    fn rv10_shift_preview_preserves_original_selection_anchors(cx: &mut TestAppContext) {
+        for ty in [
+            SelectionType::Simple,
+            SelectionType::Block,
+            SelectionType::Semantic,
+            SelectionType::Lines,
+        ] {
+            for fixed_side in [Side::Left, Side::Right] {
+                for left in [false, true] {
+                    let (_window, view, _daemon) = rooted_harness_mounted(cx, false);
+                    let original = {
+                        let mut selection =
+                            Selection::new(ty, Point::new(Line(3), Column(10)), fixed_side);
+                        selection.update(Point::new(Line(0), Column(2)), Side::Left);
+                        selection
+                    };
+                    let term = view.update(cx, |view, _| {
+                        {
+                            let mut term = view.terminal.term.lock();
+                            for line in 0..4 {
+                                for column in 0..12 {
+                                    term.grid_mut()[Line(line)][Column(column)].c =
+                                        (b'a' + column as u8) as char;
+                                }
+                            }
+                            term.selection = Some(original.clone());
+                        }
+                        publish_test_mutation(view);
+                        view.terminal.term.clone()
+                    });
+                    let mut held = term.lock();
+                    let mut expected = original.clone();
+                    expected.update(
+                        Point::new(Line(1), Column(5)),
+                        if left { Side::Left } else { Side::Right },
+                    );
+                    let range = expected.to_range(&held);
+                    held.selection = Some(expected.clone());
+                    let text = held.selection_to_string();
+                    view.update(cx, |view, cx| {
+                        view.on_select_start(5, 1, left, 1, true, cx);
+                        let snapshot = view.terminal.published.snapshot();
+                        let slot = view.selection_preview.borrow();
+                        let preview = slot.as_ref().unwrap();
+                        assert_eq!(preview.ty, ty);
+                        assert_eq!(preview.origin_side, fixed_side);
+                        assert_eq!(preview.raw.as_ref().unwrap(), &original);
+                        drop(slot);
+                        if matches!(ty, SelectionType::Simple | SelectionType::Block) {
+                            assert_eq!(view.presentation_selection(&snapshot), range);
+                            assert_eq!(
+                                range.and_then(|range| snapshot_selection_text(&snapshot, range)),
+                                text
+                            );
+                        } else {
+                            assert!(view.pending_semantic_selection());
+                        }
+                    });
+                    held.selection = Some(original);
+                    drop(held);
+                    wait_for_model(cx, &view);
+                    view.update(cx, |view, _| {
+                        assert_eq!(
+                            view.terminal.term.lock().selection.as_ref(),
+                            Some(&expected)
+                        );
+                        let snapshot = view.terminal.published.snapshot();
+                        assert_eq!(view.presentation_selection(&snapshot), range);
+                        let extracted =
+                            range.and_then(|range| snapshot_selection_text(&snapshot, range));
+                        let extracted = if ty == SelectionType::Lines {
+                            extracted.map(|mut text| {
+                                text.push('\n');
+                                text
+                            })
+                        } else {
+                            extracted
+                        };
+                        assert_eq!(extracted, text);
+                    });
+                    view.update(cx, |view, cx| view.copy_selection(cx));
+                    wait_for_model(cx, &view);
+                    assert_eq!(
+                        cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+                        text
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn rv11_reported_drag_cannot_autoscroll_held_owner(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        for shift in [false, true] {
+            let (window, view, mut daemon) = rooted_harness(cx);
+            daemon
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let term = view.update(cx, |view, _| {
+                view.report_mouse = true;
+                let mut parser: Processor = Processor::new();
+                parser.advance(&mut *view.terminal.term.lock(), &b"row\r\n".repeat(200));
+                parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?1002h\x1b[?1006h");
+                publish_test_mutation(view);
+                view.terminal.term.clone()
+            });
+            let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            let (cell, line) = view.update(cx, |view, _| (view.cell_width, view.line_height));
+            let press = point(px(GRID_PAD_X) + cell * 2.25, px(GRID_PAD_Y) + line * 3.25);
+            let outside = point(press.x, px(-100.));
+            let mods = Modifiers {
+                shift,
+                ..Modifiers::none()
+            };
+            let held = term.lock();
+            vcx.simulate_mouse_down(press, MouseButton::Left, mods);
+            vcx.simulate_mouse_move(outside, Some(MouseButton::Left), mods);
+            if shift {
+                view.update(cx, |view, cx| {
+                    view.pointer_press(MouseButton::Right, 2, 3, true, 1, &mods, cx);
+                    view.pointer_release(MouseButton::Right, 2, 3, &mods, cx);
+                    assert!(view.selecting, "right click must retain the left selection");
+                });
+            }
+            view.update(cx, |view, cx| {
+                view.drag_scroll_tick(view.drag_scroll_epoch, cx);
+                assert_eq!(
+                    view.projected_offset(&view.terminal.published.snapshot()) > 0,
+                    shift
+                );
+                assert_eq!(view.viewport_projection.borrow().is_some(), shift);
+            });
+            vcx.simulate_mouse_up(outside, MouseButton::Left, mods);
+            drop(held);
+            wait_for_model(cx, &view);
+            view.update(cx, |view, _| {
+                assert_eq!(view.terminal.term.lock().grid().display_offset() > 0, shift)
+            });
+            if !shift {
+                assert_eq!(next_input(&mut daemon), b"\x1b[<0;3;4M");
+                assert_eq!(next_input(&mut daemon), b"\x1b[<32;3;1M");
+                assert_eq!(next_input(&mut daemon), b"\x1b[<0;3;1m");
+            }
+            assert_eq!(next_input_until_timeout(&mut daemon), None);
+        }
+    }
+
+    #[gpui::test]
+    fn mouse_release_keeps_press_encoding_across_shift_mode_and_focus_changes(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        for sgr in [false, true] {
+            for focus_loss in [false, true] {
+                let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+                view.update(cx, |view, _| {
+                    view.report_mouse = true;
+                    let mut term = view.terminal.term.lock();
+                    let mut parser: Processor = Processor::new();
+                    parser.advance(
+                        &mut *term,
+                        if sgr {
+                            b"\x1b[?1000h\x1b[?1006h"
+                        } else {
+                            b"\x1b[?1000h\x1b[?1006l"
+                        },
+                    );
+                });
+                view.update(cx, |view, _| {
+                    view.mouse_press(MouseButton::Left, 2, 3, &Modifiers::none());
+                });
+                wait_for_model(cx, &view);
+                let press = if sgr {
+                    b"\x1b[<0;3;4M".to_vec()
+                } else {
+                    vec![27, 91, 77, 32, 35, 36]
+                };
+                assert_eq!(next_input(&mut daemon), press);
+                view.update(cx, |view, _| {
+                    // Disable reporting, change wire encoding, and press Shift.
+                    let mut parser: Processor = Processor::new();
+                    parser.advance(
+                        &mut *view.terminal.term.lock(),
+                        if sgr {
+                            b"\x1b[?1000l\x1b[?1006l"
+                        } else {
+                            b"\x1b[?1000l\x1b[?1006h"
+                        },
+                    );
+                    view.report_mouse = false;
+                    if focus_loss {
+                        view.report_focus_change(false);
+                    } else {
+                        view.mouse_release(
+                            MouseButton::Left,
+                            2,
+                            3,
+                            &Modifiers {
+                                shift: true,
+                                ..Modifiers::none()
+                            },
+                        );
+                    }
+                });
+                wait_for_model(cx, &view);
+                let release = if sgr {
+                    if focus_loss {
+                        b"\x1b[<0;3;4m".to_vec()
+                    } else {
+                        b"\x1b[<4;3;4m".to_vec()
+                    }
+                } else {
+                    vec![27, 91, 77, if focus_loss { 35 } else { 39 }, 35, 36]
+                };
+                assert_eq!(next_input(&mut daemon), release);
+                view.update(cx, |view, _| {
+                    let owner = view.mouse_owner_handle();
+                    let owner = owner.lock().unwrap();
+                    assert_eq!(owner.buttons, 0);
+                    assert!(owner.press_encoding.iter().all(Option::is_none));
+                    drop(owner);
+                    view.mouse_release(MouseButton::Left, 2, 3, &Modifiers::none());
+                });
+                wait_for_model(cx, &view);
+                assert_eq!(next_input_until_timeout(&mut daemon), None);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn search_seeds_pending_word_selection_without_overwriting_a_new_query(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        for typed in [false, true] {
+            let (window, view, _daemon) = rooted_harness_mounted(cx, false);
+            view.update(cx, |view, _| {
+                let mut parser: Processor = Processor::new();
+                parser.advance(
+                    &mut *view.terminal.term.lock(),
+                    b"some needle in the haystack",
+                );
+                publish_test_mutation(view);
+            });
+            let term = view.update(cx, |view, _| view.terminal.term.clone());
+            let held = term.lock();
+            window
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.search_last_query = "prior query".into();
+                        view.on_select_start(7, 0, true, 2, false, cx);
+                        view.on_select_end(cx);
+                        view.open_search(window, cx);
+                        assert_eq!(
+                            view.search.as_ref().unwrap().input.read(cx).value(),
+                            "prior query"
+                        );
+                        if typed {
+                            let input = view.search.as_ref().unwrap().input.clone();
+                            input
+                                .update(cx, |input, cx| input.set_value("typed query", window, cx));
+                            view.recompute_matches(cx);
+                        }
+                    });
+                })
+                .unwrap();
+            drop(held);
+            wait_for_model(cx, &view);
+            view.update(cx, |view, cx| {
+                let search = view.search.as_ref().unwrap();
+                assert_eq!(
+                    search.input.read(cx).value(),
+                    if typed { "typed query" } else { "needle" }
+                );
+                assert_eq!(search.matches.len(), if typed { 0 } else { 1 });
+                assert_eq!(
+                    view.has_selection(),
+                    !typed,
+                    "opening seeds without consuming the word; typing retires it"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn real_wheel_and_drag_complete_while_the_search_worker_is_paused(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, _daemon) = rooted_harness(cx);
+        cx.update(|cx| cx.update_global::<Config, _>(|cfg, _| cfg.smooth_scroll = false));
+        view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                &b"needle historical row\r\n".repeat(300),
+            );
+            publish_test_mutation(view);
+        });
+        let search_worker = view.update(cx, |view, _| view.search_worker.clone());
+        let paused = search_worker.lock().unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.open_search(window, cx);
+                    let input = view.search.as_ref().unwrap().input.clone();
+                    input.update(cx, |input, cx| input.set_value("needle", window, cx));
+                    view.recompute_matches(cx);
+                });
+            })
+            .unwrap();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let (cell, line) = view.update(cx, |view, _| (view.cell_width, view.line_height));
+        let press = point(px(GRID_PAD_X) + cell * 2.25, px(GRID_PAD_Y) + line * 6.25);
+        vcx.simulate_event(ScrollWheelEvent {
+            position: press,
+            delta: ScrollDelta::Pixels(point(px(0.), line * 3.)),
+            ..Default::default()
+        });
+        vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(
+            point(press.x + cell * 5., press.y),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_up(
+            point(press.x + cell * 5., press.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        wait_for_publication(cx, &view, |snapshot| {
+            snapshot.display_offset > 0 && snapshot.selection.is_some()
+        });
+        let before = view.update(cx, |view, _| {
+            assert!(
+                view.search_active.is_some(),
+                "the scan must still be paused"
+            );
+            assert!(view.has_selection());
+            let snapshot = view.terminal.published.snapshot();
+            (snapshot.display_offset, snapshot.selection)
+        });
+        drop(paused);
+        wait_for_model(cx, &view);
+        view.update(cx, |view, _| {
+            assert!(!view.search.as_ref().unwrap().matches.is_empty());
+            let snapshot = view.terminal.published.snapshot();
+            assert_eq!(
+                (snapshot.display_offset, snapshot.selection),
+                before,
+                "a resumed search cannot roll back the newer real gesture"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn late_query_scan_preserves_a_newer_scroll_and_selection(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (window, view, _daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| {
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *view.terminal.term.lock(), b"world\r\n");
+            parser.advance(&mut *view.terminal.term.lock(), &b"filler\r\n".repeat(60));
+            publish_test_mutation(view);
+        });
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.open_search(window, cx);
+                    let input = view.search.as_ref().unwrap().input.clone();
+                    input.update(cx, |input, cx| input.set_value("world", window, cx));
+                    view.recompute_matches(cx);
+                });
+            })
+            .unwrap();
+        view.update(cx, |view, cx| {
+            assert!(view.smooth_scroll(5., cx));
+            view.on_select_start(0, 1, true, 1, false, cx);
+            view.on_select_update(3, 1, false, cx);
+            view.on_select_end(cx);
+            assert!(view.has_selection());
+            assert_eq!(
+                view.projected_offset(&view.terminal.published.snapshot()),
+                5
+            );
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        view.update(cx, |view, _| {
+            assert_eq!(view.search.as_ref().unwrap().matches.len(), 1);
+            assert_eq!(
+                view.terminal.published.snapshot().display_offset,
+                5,
+                "a delayed scan cannot navigate over a newer scroll"
+            );
+            assert!(
+                view.has_selection(),
+                "a delayed scan cannot clear the newer drag"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn refused_non_evictable_controls_report_unaccepted_and_keep_admitted_order(
+        cx: &mut TestAppContext,
+    ) {
+        use super::super::bounded_work::MAX_REQUESTS;
+        let (_window, view, _daemon) = rooted_harness(cx);
+        wait_for_publication(cx, &view, |snapshot| snapshot.ready);
+        wait_for_model(cx, &view);
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        let completed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        view.update(cx, |view, _| {
+            for ordinal in 0..1300 {
+                let completed = completed.clone();
+                view.enqueue_control(move |_| completed.lock().unwrap().push(ordinal));
+            }
+            assert!(!view.model_pending.borrow().is_empty());
+            assert_eq!(view.unaccepted_requests.get(), (1300 - MAX_REQUESTS) as u64);
+            assert_eq!(view.dropped_requests.get(), 0);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(
+            *completed.lock().unwrap(),
+            (0..MAX_REQUESTS).collect::<Vec<_>>()
+        );
+    }
+
+    #[gpui::test]
+    fn stale_published_mouse_mode_still_reports_current_press_move_release(
+        cx: &mut TestAppContext,
+    ) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let (_window, view, mut daemon) = rooted_harness(cx);
+        wait_for_publication(cx, &view, |snapshot| snapshot.ready);
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let mut held = term.lock();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *held, b"\x1b[?1002h\x1b[?1006h");
+        view.update(cx, |view, cx| {
+            assert!(!view.frame_mouse_mode());
+            view.report_mouse = true;
+            let mods = Modifiers::none();
+            view.pointer_press(MouseButton::Left, 2, 3, true, 1, &mods, cx);
+            view.pointer_move(MouseButton::Left, 4, 3, false, &mods, cx);
+            view.pointer_release(MouseButton::Left, 4, 3, &mods, cx);
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;3;4M");
+        assert_eq!(next_input(&mut daemon), b"\x1b[<32;5;4M");
+        assert_eq!(next_input(&mut daemon), b"\x1b[<0;5;4m");
+        assert!(term.lock().selection.is_none());
+    }
+
     fn harness(cx: &mut TestAppContext) -> (gpui::WindowHandle<TerminalView>, Stream) {
         let pty = if cfg!(windows) {
             PtySource::LocalConpty
@@ -10675,8 +17228,26 @@ mod gpui_tests {
     /// that never paints — but gpui-component's text input reaches for `Root`
     /// while painting, so any test that lets a frame draw with the search bar
     /// (or any other input) on screen needs this one instead.
+    struct EmptyTestHost;
+    impl Render for EmptyTestHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
     fn rooted_harness(
         cx: &mut TestAppContext,
+    ) -> (
+        gpui::WindowHandle<gpui_component::Root>,
+        Entity<TerminalView>,
+        Stream,
+    ) {
+        rooted_harness_mounted(cx, true)
+    }
+
+    fn rooted_harness_mounted(
+        cx: &mut TestAppContext,
+        mounted: bool,
     ) -> (
         gpui::WindowHandle<gpui_component::Root>,
         Entity<TerminalView>,
@@ -10697,7 +17268,12 @@ mod gpui_tests {
                 .expect("socketpair-backed terminal");
             let view = cx.new(|cx| TerminalView::with_terminal(terminal, 1, window, cx));
             *out.borrow_mut() = Some(view.clone());
-            gpui_component::Root::new(view, window, cx)
+            if mounted {
+                gpui_component::Root::new(view, window, cx)
+            } else {
+                let empty = cx.new(|_| EmptyTestHost);
+                gpui_component::Root::new(empty, window, cx)
+            }
         });
         window
             .update(cx, |_, window, _| window.activate_window())
@@ -11498,32 +18074,45 @@ mod gpui_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
-        window
-            .update(cx, |view, _, cx| {
+        let term = window
+            .update(cx, |view, _, _| {
                 let history = view.terminal.term.lock().grid().history_size();
                 assert!(history > 0, "the test needs a scrollback to clear");
-
-                // Both of these address rows `clear_history` is about to drop:
-                // an image anchored by absolute row, and a selection reaching up
-                // into the history.
                 view.terminal.images().place(placed_at(history as i64));
-                view.terminal.term.lock().selection = Some(Selection::new(
+                let mut selection = Selection::new(
                     SelectionType::Simple,
                     Point::new(Line(-1), Column(0)),
                     Side::Left,
-                ));
-
+                );
+                selection.update(Point::new(Line(-1), Column(5)), Side::Right);
+                view.terminal.term.lock().selection = Some(selection);
+                publish_test_mutation(view);
+                assert!(view.has_selection());
+                view.terminal.term.clone()
+            })
+            .unwrap();
+        let held = term.lock();
+        window
+            .update(cx, |view, _, cx| {
                 view.clear_scrollback(cx);
-
                 assert!(
-                    view.terminal.images().snapshot().is_empty(),
-                    "a stale anchor blits the frame over live output, or off-screen \
-                     entirely — the daemon never replays the frame to correct it"
+                    !view.has_selection(),
+                    "purged selection is consumed while the owner is held"
                 );
                 assert!(
+                    view.terminal.images().snapshot().is_empty(),
+                    "purged image anchors cannot blit over later live output"
+                );
+            })
+            .unwrap();
+        drop(held);
+        wait_for_window_model(&window, cx);
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.terminal.published.snapshot().history_size, 0);
+                assert!(
                     view.terminal.term.lock().selection.is_none(),
-                    "a selection left pointing at purged rows clamps onto the \
-                     viewport and copies whatever text moved into them"
+                    "the completed purge must remove the authoritative selection too"
                 );
             })
             .unwrap();
@@ -11559,6 +18148,7 @@ mod gpui_tests {
 
         window
             .update(cx, |view, _, cx| {
+                publish_test_mutation(view);
                 view.sync_scrollbar(cx);
                 let history = view.terminal.term.lock().grid().history_size();
                 assert!(history > 0, "the test needs a scrollback to scroll");
@@ -11581,7 +18171,7 @@ mod gpui_tests {
                 );
 
                 view.sync_scrollbar(cx);
-                let offset = view.terminal.term.lock().grid().display_offset();
+                let offset = display_offset(view);
                 assert_eq!(
                     offset,
                     history - (history as f32 / 3.).round() as usize,
@@ -11630,6 +18220,32 @@ mod gpui_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
+        wait_for_hover(&window, cx, 7, 0, true);
+        let view = window_view(&window, cx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let pending = view.update(cx, |view, cx| {
+                matches!(
+                    view.resolve_link_at(
+                        "ready (scratchpad/notes.md) and (".len(),
+                        0,
+                        true,
+                        false,
+                        cx
+                    ),
+                    LinkAt::Unresolved { pending: true, .. }
+                )
+            });
+            if !pending {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing path probe did not complete"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         window
             .update(cx, |view, _, cx| {
                 assert_eq!(view.cwd().as_deref(), Some(dir.as_path()));
@@ -11662,7 +18278,7 @@ mod gpui_tests {
                             candidate.looks_like_a_path(view.link_path_style()),
                             "so the click reports it instead of staying silent"
                         );
-                        assert!(!pending, "a local pane answers on the spot");
+                        assert!(!pending, "the asynchronous miss is now cached");
                     }
                     _ => panic!("expected an unresolved path-shaped candidate"),
                 }
@@ -11968,47 +18584,44 @@ mod gpui_tests {
         std::fs::create_dir_all(dir.join("a/bb/ccc/dddd")).expect("create dirs");
         std::fs::write(dir.join("a/bb/ccc/dddd/notes.md"), b"# notes").expect("create notes.md");
 
-        let (window, mut daemon) = harness(cx);
-        window
-            .update(cx, |view, _, cx| {
-                view.set_grid_size(20, 6, px(8.), px(17.), 1., cx);
-            })
-            .unwrap();
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, cx| {
+            view.set_grid_size(20, 6, px(8.), px(17.), 1., cx);
+        });
+        DaemonMsg::Size(crate::daemon::protocol::WinSize {
+            cols: 20,
+            rows: 6,
+            cell_w: 8,
+            cell_h: 17,
+        })
+        .encode(&mut daemon)
+        .unwrap();
+        wait_for_publication(cx, &view, |s| s.columns == 20 && s.screen_lines == 6);
         DaemonMsg::Cwd(dir.clone()).encode(&mut daemon).unwrap();
         DaemonMsg::Output(b"see a/bb/ccc/dddd/notes.md here\r\n".to_vec())
             .encode(&mut daemon)
             .unwrap();
-        for _ in 0..200 {
-            let seen = window
-                .update(cx, |view, _, _| {
-                    view.cwd().is_some()
-                        && view.terminal.term.lock().grid()[Line(1)][Column(0)].c == 'e'
-                })
-                .unwrap();
-            if seen {
-                break;
+        wait_for_publication(cx, &view, |s| {
+            s.line(1)
+                .is_some_and(|row| row.cells.iter().any(|cell| cell.c == 'm'))
+        });
+        wait_for_hover_entity(&view, cx, 6, 0, true);
+        view.update(cx, |view, cx| {
+            // Row 0 holds `see a/bb/ccc/dddd/n`, row 1 the rest.
+            for (col, row, where_) in [(6, 0, "before the seam"), (2, 1, "after it")] {
+                assert!(
+                    view.hover_link_at(col, row, true, cx),
+                    "the wrapped path is a link from {where_}"
+                );
+                let link = view.hovered_link.as_ref().expect("a span");
+                assert_eq!(
+                    (link.start.line, link.end.line),
+                    (Line(0), Line(1)),
+                    "and the span the element paints covers both rows"
+                );
+                assert_eq!(link.start.column, Column(4), "starting at the path itself");
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-
-        window
-            .update(cx, |view, _, cx| {
-                // Row 0 holds `see a/bb/ccc/dddd/n`, row 1 the rest.
-                for (col, row, where_) in [(6, 0, "before the seam"), (2, 1, "after it")] {
-                    assert!(
-                        view.hover_link_at(col, row, true, cx),
-                        "the wrapped path is a link from {where_}"
-                    );
-                    let link = view.hovered_link.as_ref().expect("a span");
-                    assert_eq!(
-                        (link.start.line, link.end.line),
-                        (Line(0), Line(1)),
-                        "and the span the element paints covers both rows"
-                    );
-                    assert_eq!(link.start.column, Column(4), "starting at the path itself");
-                }
-            })
-            .unwrap();
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -12039,6 +18652,7 @@ mod gpui_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
+        wait_for_hover(&window, cx, 4, 0, true);
         window
             .update(cx, |view, _, cx| {
                 // `see 文档/…`: column 4 carries 文, column 5 is its spacer.
@@ -12081,6 +18695,7 @@ mod gpui_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
+        wait_for_hover(&window, cx, 6, 0, true);
         window
             .update(cx, |view, _, cx| {
                 assert!(view.on_alt_screen(), "the application took the grid");
@@ -12369,6 +18984,86 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    fn rv32_program_text_and_protocol_image_follow_the_same_paused_ui_stream(
+        cx: &mut TestAppContext,
+    ) {
+        for image_last in [true, false] {
+            let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+            let term = view.update(cx, |view, _| view.terminal.term.clone());
+            let pixel = image::RgbaImage::from_pixel(1, 1, image::Rgba([4, 5, 6, 255]));
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba8(pixel)
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            let write = tty7_core::core::clipboard::ClipboardWrite {
+                mime: "image/png".into(),
+                data: png.clone(),
+                id: Some("ordered".into()),
+            };
+            DaemonMsg::Output(b"\x1b[?2026h".to_vec())
+                .encode(&mut daemon)
+                .unwrap();
+            if image_last {
+                DaemonMsg::Output(b"\x1b]52;c;aGVsbG8=\x07".to_vec())
+                    .encode(&mut daemon)
+                    .unwrap();
+                DaemonMsg::ClipboardWrite(write.encode_frame())
+                    .encode(&mut daemon)
+                    .unwrap();
+            } else {
+                DaemonMsg::ClipboardWrite(write.encode_frame())
+                    .encode(&mut daemon)
+                    .unwrap();
+                DaemonMsg::Output(b"\x1b]52;c;aGVsbG8=\x07".to_vec())
+                    .encode(&mut daemon)
+                    .unwrap();
+            }
+            DaemonMsg::Output(b"\x1b[?2026lZ".to_vec())
+                .encode(&mut daemon)
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            // Do not pump GPUI until the reader has accepted the whole stream.
+            while term.lock().grid()[Line(0)][Column(0)].c != 'Z' {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            loop {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(2));
+                cx.run_until_parked();
+                let final_value = cx.update(|cx| cx.read_from_clipboard()).is_some_and(|item| {
+                    if image_last { item.entries().iter().any(|entry| matches!(entry, ClipboardEntry::Image(image) if image.bytes == png)) }
+                    else { item.text().as_deref() == Some("hello") }
+                });
+                if final_value
+                    && view.read_with(cx, |view, _| {
+                        !view.program_clipboard_active
+                            && view.remote_clipboard_write_in_flight.is_none()
+                    })
+                {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                next_input_until_timeout(&mut daemon),
+                Some(tty7_core::core::clipboard::response(
+                    Some("ordered"),
+                    "DONE"
+                ))
+            );
+            // Pump again to catch a late older text overwriting an image.
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                    .as_deref(),
+                if image_last { None } else { Some("hello") }
+            );
+        }
+    }
+
+    #[gpui::test]
     fn ctrl_l_at_prompt_reaches_the_shell(cx: &mut TestAppContext) {
         let (window, mut daemon) = harness(cx);
         window
@@ -12434,6 +19129,8 @@ mod gpui_tests {
             })
             .unwrap();
 
+        let view = window.update(cx, |_, _, cx| cx.entity()).unwrap();
+        wait_for_model(cx, &view);
         assert_eq!(next_input_until_timeout(&mut daemon), Some(vec![byte]));
         assert_eq!(
             next_input_until_timeout(&mut daemon),
@@ -13359,10 +20056,12 @@ mod gpui_tests {
 
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.simulate_keystrokes("shift-enter");
+        wait_for_window_model(&window, cx);
 
         assert_eq!(next_input_until_timeout(&mut daemon), Some(b"\n".to_vec()));
 
         vcx.simulate_keystrokes("ctrl-j");
+        wait_for_window_model(&window, cx);
         assert_eq!(next_input_until_timeout(&mut daemon), Some(b"\n".to_vec()));
     }
 
@@ -13381,6 +20080,7 @@ mod gpui_tests {
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         for chord in ["shift-enter", "ctrl-j"] {
             vcx.simulate_keystrokes(chord);
+            wait_for_window_model(&window, cx);
             assert_eq!(
                 next_input_until_timeout(&mut daemon),
                 Some(b"\x1b[74;36;10;1;8;1_\x1b[74;36;10;0;8;1_".to_vec()),
@@ -13440,7 +20140,9 @@ mod gpui_tests {
 
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.simulate_keystrokes("shift-enter");
+        wait_for_window_model(&window, cx);
         vcx.simulate_keystrokes("alt-enter");
+        wait_for_window_model(&window, cx);
         window
             .update(cx, |view, _, _| {
                 assert_eq!(
@@ -13453,6 +20155,7 @@ mod gpui_tests {
 
         cx.update(|cx| crate::ui::keymap::rebind(cx));
         vcx.simulate_keystrokes("shift-enter");
+        wait_for_window_model(&window, cx);
         window
             .update(cx, |view, _, _| {
                 assert_eq!(
@@ -13498,6 +20201,7 @@ mod gpui_tests {
                 })
                 .unwrap();
             vcx.simulate_keystrokes(chord);
+            wait_for_window_model(&window, cx);
             window
                 .update(cx, |view, _, _| {
                     assert!(view.search.is_none(), "{chord} did not open the find bar");
@@ -13975,10 +20679,12 @@ mod gpui_tests {
             offset,
             "the viewport starts parked in the scrollback"
         );
+        drop(term);
+        publish_test_mutation(view);
     }
 
     fn display_offset(view: &TerminalView) -> usize {
-        view.terminal.term.lock().grid().display_offset()
+        view.projected_offset(&view.terminal.published.snapshot())
     }
 
     /// Shaped after what macOS actually delivers, measured on a wheel mouse and
@@ -14188,6 +20894,11 @@ mod gpui_tests {
                 );
                 scroll_into_history(view, 10);
                 view.commit_text("l", cx);
+            })
+            .unwrap();
+        wait_for_window_model(&window, cx);
+        window
+            .update(cx, |view, _, _| {
                 assert_eq!(
                     display_offset(view),
                     0,
@@ -14386,34 +21097,44 @@ mod gpui_tests {
     fn up_and_ctrl_p_recall_the_last_command_matching_the_typed_prefix(cx: &mut TestAppContext) {
         let (window, _daemon) = harness(cx);
         window
-            .update(cx, |view, _, cx| {
+            .update(cx, |view, _, _| {
                 view.history = ["git status", "echo hello", "git log", "ls"]
                     .into_iter()
                     .map(String::from)
                     .collect();
                 view.cmd.set("git");
-
-                view.handle_editor_key(&key("up"), cx);
-                assert_eq!(
-                    view.cmd.text(),
-                    "git log",
-                    "↑ skips ls and echo hello, which do not start with git"
-                );
-                view.handle_editor_key(&key("up"), cx);
-                assert_eq!(view.cmd.text(), "git status");
-                view.handle_editor_key(&key("down"), cx);
-                assert_eq!(view.cmd.text(), "git log");
-                view.handle_editor_key(&key("down"), cx);
-                assert_eq!(
-                    view.cmd.text(),
-                    "git",
-                    "↓ past the newest match restores the prefix"
-                );
-
+            })
+            .unwrap();
+        for (chord, expected) in [
+            ("up", "git log"),
+            ("up", "git status"),
+            ("down", "git log"),
+            ("down", "git"),
+        ] {
+            window
+                .update(cx, |view, _, cx| view.handle_editor_key(&key(chord), cx))
+                .unwrap();
+            // Mode capture may legitimately defer while publication owns Term.
+            wait_for_window_model(&window, cx);
+            window
+                .update(cx, |view, _, _| {
+                    assert_eq!(
+                        view.cmd.text(),
+                        expected,
+                        "{chord} preserves prefix history semantics"
+                    )
+                })
+                .unwrap();
+        }
+        window
+            .update(cx, |view, _, cx| {
                 view.cmd.set("echo");
                 view.handle_editor_key(&key("ctrl-p"), cx);
-                assert_eq!(view.cmd.text(), "echo hello");
             })
+            .unwrap();
+        wait_for_window_model(&window, cx);
+        window
+            .update(cx, |view, _, _| assert_eq!(view.cmd.text(), "echo hello"))
             .unwrap();
     }
 
@@ -14502,6 +21223,11 @@ mod gpui_tests {
             .update(cx, |view, _, cx| {
                 view.cmd.set("echo hi");
                 view.handle_editor_key(&key("ctrl-t"), cx);
+            })
+            .unwrap();
+        wait_for_window_model(&window, cx);
+        window
+            .update(cx, |view, _, _| {
                 assert_eq!(
                     view.cmd.text(),
                     "",
@@ -14534,8 +21260,11 @@ mod gpui_tests {
                     },
                     cx,
                 );
-                assert_eq!(view.cmd.text(), "");
             })
+            .unwrap();
+        wait_for_window_model(&window, cx);
+        window
+            .update(cx, |view, _, _| assert_eq!(view.cmd.text(), ""))
             .unwrap();
         assert_eq!(next_input(&mut daemon), b"echo hi".to_vec());
         assert_eq!(next_input(&mut daemon), b"\x1bu".to_vec());
@@ -14717,8 +21446,11 @@ mod gpui_tests {
                     },
                     cx,
                 );
-                assert_eq!(view.cmd.text(), "");
             })
+            .unwrap();
+        wait_for_window_model(&window, cx);
+        window
+            .update(cx, |view, _, _| assert_eq!(view.cmd.text(), ""))
             .unwrap();
         assert_eq!(next_input(&mut daemon), b"echo hi".to_vec());
         assert_eq!(next_input(&mut daemon), b"\x1bU".to_vec());
@@ -14735,6 +21467,262 @@ mod gpui_tests {
                 assert!(view.editor_handoff.is_none());
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn rv21_protocol_reply_survives_a_stalled_protected_writer(cx: &mut TestAppContext) {
+        let (window, mut daemon) = harness(cx);
+        window
+            .update(cx, |view, _, cx| {
+                let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+                parser.advance(&mut *view.terminal.term.lock(), &b"history\r\n".repeat(100));
+                publish_test_mutation(view);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        wait_for_window_model(&window, cx);
+        window
+            .update(cx, |view, _, _| {
+                view.terminal.fill_protected_writer_for_test()
+            })
+            .unwrap();
+        DaemonMsg::Output(b"\x1b[5n".repeat(4096))
+            .encode(&mut daemon)
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(2));
+            cx.run_until_parked();
+            let (pending, source, bytes, frames) = window
+                .update(cx, |view, _, _| {
+                    view.terminal.protocol_backpressure_for_test()
+                })
+                .unwrap();
+            assert!(source <= 64, "source admitted {source} query events");
+            assert!(bytes <= (4 << 20) + (64 << 10) + super::super::remote::MAX_PROTOCOL_SOURCE);
+            assert!(frames <= 1024 + 64);
+            if pending {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "protected writer did not stall"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        window
+            .update(cx, |view, window, cx| {
+                view.scroll(3, &Modifiers::none(), cx);
+                window.refresh();
+            })
+            .unwrap();
+        wait_for_window_model(&window, cx);
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.terminal.published.snapshot().display_offset > 0);
+                assert!(
+                    view.grid_snap.is_some(),
+                    "UI did not paint while writer was stalled"
+                );
+            })
+            .unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            daemon
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut replies = 0;
+            while replies < 4096 {
+                if let ClientMsg::Input(bytes) = ClientMsg::read(&mut daemon).unwrap() {
+                    if bytes.first() == Some(&b'Z') {
+                        continue;
+                    }
+                    assert_eq!(bytes, b"\x1b[0n");
+                    replies += 1;
+                }
+            }
+            done_tx.send(replies).unwrap();
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(2));
+            cx.run_until_parked();
+            if let Ok(replies) = done_rx.try_recv() {
+                assert_eq!(replies, 4096);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "replies did not resume without new input"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        reader.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn rv26_real_program_wheel_backlog_evicts_old_complete_requests_for_new_input(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, _| {
+            let mut parser: alacritty_terminal::vte::ansi::Processor =
+                alacritty_terminal::vte::ansi::Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                b"\x1b[?1049h\x1b[?1000h\x1b[?1006h",
+            );
+            publish_test_mutation(view);
+            view.report_mouse = true;
+            view.terminal.try_write(vec![b'B'; 2 << 20]).unwrap();
+        });
+        let count = super::super::bounded_work::MAX_REQUESTS + 80;
+        for _ in 0..count {
+            window
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.on_scroll(&notch(view, 3.), window, cx));
+                })
+                .unwrap();
+            wait_for_model(cx, &view);
+        }
+        view.update(cx, |view, cx| view.commit_text("newest-wheel-marker", cx));
+        wait_for_model(cx, &view);
+        let dropped = view.read_with(cx, |view, _| {
+            assert_eq!(view.unaccepted_requests.get(), 0);
+            assert_eq!(view.dropped_requests.get(), 0);
+            let dropped = view.terminal.writer_counts().0;
+            assert!(dropped > 0, "old program wheel reports must be evictable");
+            dropped
+        });
+        let mut delivered = 0;
+        loop {
+            if let ClientMsg::Input(bytes) = ClientMsg::read(&mut daemon).unwrap() {
+                delivered += 1;
+                if bytes == b"newest-wheel-marker" {
+                    break;
+                }
+            }
+        }
+        assert_eq!(delivered, count as u64 + 2 - dropped);
+    }
+
+    #[gpui::test]
+    fn rv27_refused_program_press_cannot_send_drag_or_orphan_release(cx: &mut TestAppContext) {
+        let (_window, view, mut daemon) = rooted_harness_mounted(cx, false);
+        view.update(cx, |view, cx| {
+            let mut parser: alacritty_terminal::vte::ansi::Processor =
+                alacritty_terminal::vte::ansi::Processor::new();
+            parser.advance(
+                &mut *view.terminal.term.lock(),
+                b"\x1b[?1049h\x1b[?1002h\x1b[?1006h",
+            );
+            publish_test_mutation(view);
+            view.report_mouse = true;
+            view.terminal.fill_protected_writer_for_test();
+            view.pointer_press(MouseButton::Left, 1, 1, true, 1, &Modifiers::default(), cx);
+            view.pointer_move(MouseButton::Left, 3, 3, true, &Modifiers::default(), cx);
+            view.pointer_release(MouseButton::Left, 3, 3, &Modifiers::default(), cx);
+        });
+        wait_for_model(cx, &view);
+        view.update(cx, |view, _| {
+            assert!(view.terminal.writer_counts().1 > 0);
+            view.terminal.write_protocol(b"no-orphan-marker".to_vec());
+        });
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            loop {
+                if let ClientMsg::Input(bytes) = ClientMsg::read(&mut daemon).unwrap() {
+                    if bytes.first() == Some(&b'Z') {
+                        continue;
+                    }
+                    assert_eq!(
+                        bytes, b"no-orphan-marker",
+                        "unadmitted press produced program mouse bytes"
+                    );
+                    done_tx.send(()).unwrap();
+                    break;
+                }
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(2));
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                view.collect_model_results(cx);
+                view.terminal.retry_protocol();
+            });
+            if done_rx.try_recv().is_ok() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "protected source did not resume"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        reader.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn rv21_async_protocol_completion_wakes_an_idle_dispatcher(cx: &mut TestAppContext) {
+        let (window, mut daemon) = harness(cx);
+        cx.run_until_parked();
+        wait_for_window_model(&window, cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.terminal.fill_protected_writer_for_test();
+                cx.spawn(async move |view, cx| {
+                    view.update(cx, |view, _| {
+                        view.terminal
+                            .write_protocol(b"async-protocol-completion".to_vec());
+                    })
+                    .unwrap();
+                })
+                .detach();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            window
+                .update(cx, |view, _, _| view.terminal.protocol_pending())
+                .unwrap()
+        );
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            daemon
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            loop {
+                if let ClientMsg::Input(bytes) = ClientMsg::read(&mut daemon).unwrap() {
+                    if bytes.first() == Some(&b'Z') {
+                        continue;
+                    }
+                    assert_eq!(bytes, b"async-protocol-completion");
+                    done_tx.send(()).unwrap();
+                    break;
+                }
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(2));
+            cx.run_until_parked();
+            if done_rx.try_recv().is_ok() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "idle dispatcher did not retry async reply"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        reader.join().unwrap();
     }
 
     #[gpui::test]
@@ -14966,18 +21954,21 @@ mod gpui_tests {
             is_held: false,
             prefer_character_input: false,
         };
+        let view = window_view(&window, cx);
+        view.update(cx, |view, _| publish_test_mutation(view));
         window
             .update(cx, |view, window, cx| {
                 bind_to_a_disconnected_remote_workspace(view, cx);
                 view.terminal.exited = true;
                 view.on_key_down(&chord("a"), window, cx);
                 assert!(
-                    view.terminal.term.lock().selection.is_some(),
-                    "⌘A must still select on a read-only window"
+                    view.has_selection(),
+                    "⌘A selects immediately on a read-only window"
                 );
                 view.on_key_down(&chord("c"), window, cx);
             })
             .unwrap();
+        wait_for_model(cx, &view);
         let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert!(
             copied.is_some_and(|t| t.contains("secrets")),
@@ -15154,13 +22145,19 @@ mod gpui_tests {
         assert_eq!(seen, "before", "the pre-drop screen is what we relink over");
 
         let (new_client, mut new_daemon) = super::test_stream_pair();
+        // Keep this reconnect test at the window's actual requested geometry.
+        // Artificial 100x30 competes with the automatic layout request; the
+        // approved latest-size slot may legitimately replace it before send.
+        let requested_size = window
+            .update(cx, |view, _, _| view.terminal.size())
+            .unwrap();
         window
             .update(cx, |view, _, cx| {
                 view.adopt_relink(
                     new_client,
                     Vec::new(),
                     &crate::terminal::PaneRoute::Local,
-                    TermSize::new(100, 30),
+                    requested_size,
                     8,
                     17,
                     cx,
@@ -15184,7 +22181,10 @@ mod gpui_tests {
                 _ => continue,
             }
         };
-        assert_eq!((resize.cols, resize.rows), (100, 30));
+        assert_eq!(
+            (resize.cols as usize, resize.rows as usize),
+            (requested_size.cols, requested_size.rows)
+        );
 
         window
             .update(cx, |view, _, cx| view.send_to_pty(b"after", cx))
@@ -15207,69 +22207,70 @@ mod gpui_tests {
 
     #[gpui::test]
     fn buffer_search_honors_case_and_regex_toggles(cx: &mut TestAppContext) {
-        let (window, mut daemon) = harness(cx);
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
 
         DaemonMsg::Output(b"Hello World\r\nhello world\r\nWORLD wide\r\n".to_vec())
             .encode(&mut daemon)
             .unwrap();
 
         for _ in 0..200 {
-            let ready = window
-                .update(cx, |v, _, _| {
-                    let term = v.terminal.term.lock();
-                    let grid = term.grid();
-                    (0..grid.screen_lines() as i32)
-                        .any(|l| (0..grid.columns()).any(|c| grid[Line(l)][Column(c)].c == 'W'))
-                })
-                .unwrap();
+            let ready = view.update(cx, |v, _| {
+                let term = v.terminal.term.lock();
+                let grid = term.grid();
+                (0..grid.screen_lines() as i32)
+                    .any(|l| (0..grid.columns()).any(|c| grid[Line(l)][Column(c)].c == 'W'))
+            });
             if ready {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
+        view.update(cx, |view, _| publish_test_mutation(view));
         window
-            .update(cx, |view, window, cx| {
-                fn set_query(
-                    view: &mut TerminalView,
-                    q: &str,
-                    window: &mut Window,
-                    cx: &mut Context<TerminalView>,
-                ) {
-                    let input = view.search.as_ref().unwrap().input.clone();
-                    input.update(cx, |s, cx| s.set_value(q, window, cx));
-                    view.recompute_matches(cx);
-                }
-
-                view.open_search(window, cx);
-                assert!(view.search.is_some(), "Cmd+F opens the bar");
-
-                set_query(view, "world", window, cx);
-                assert_eq!(view.search.as_ref().unwrap().matches.len(), 3);
-                assert!(!view.search_regex_error);
-
-                view.search_case_sensitive = true;
-                view.recompute_matches(cx);
-                assert_eq!(view.search.as_ref().unwrap().matches.len(), 1);
-                view.search_case_sensitive = false;
-
-                set_query(view, "wor.d", window, cx);
-                assert_eq!(view.search.as_ref().unwrap().matches.len(), 0);
-                view.search_regex = true;
-                view.recompute_matches(cx);
-                assert_eq!(view.search.as_ref().unwrap().matches.len(), 3);
-
-                view.search_regex = true;
-                set_query(view, "(", window, cx);
-                assert!(view.search_regex_error);
-                assert_eq!(view.search.as_ref().unwrap().matches.len(), 0);
-                view.search_regex = false;
-                view.recompute_matches(cx);
-                assert!(!view.search_regex_error);
-
-                view.close_search(window, cx);
-                assert_eq!(view.search_last_query, "(");
-                assert!(view.search.is_none());
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.open_search(window, cx);
+                    assert!(view.search.is_some(), "Cmd+F opens the bar");
+                });
+            })
+            .unwrap();
+        for (query, case, regex, expected, error) in [
+            ("world", false, false, 3, false),
+            ("world", true, false, 1, false),
+            ("wor.d", false, false, 0, false),
+            ("wor.d", false, true, 3, false),
+            ("(", false, true, 0, true),
+            ("(", false, false, 0, false),
+        ] {
+            window
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.search_case_sensitive = case;
+                        view.search_regex = regex;
+                        let input = view.search.as_ref().unwrap().input.clone();
+                        input.update(cx, |s, cx| s.set_value(query, window, cx));
+                        view.recompute_matches(cx);
+                    });
+                })
+                .unwrap();
+            wait_for_model(cx, &view);
+            view.update(cx, |view, _| {
+                assert_eq!(
+                    view.search.as_ref().unwrap().matches.len(),
+                    expected,
+                    "query={query}, case={case}, regex={regex}"
+                );
+                assert_eq!(view.search_regex_error, error);
+            });
+        }
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.close_search(window, cx);
+                    assert_eq!(view.search_last_query, "(");
+                    assert!(view.search.is_none());
+                });
             })
             .unwrap();
     }
@@ -15282,7 +22283,7 @@ mod gpui_tests {
     fn a_column_resize_rescans_the_open_searchs_highlights(cx: &mut TestAppContext) {
         // Rooted: the open bar's input reaches for `Root` when a frame draws
         // (see `rooted_harness`).
-        let (window, view, mut daemon) = rooted_harness(cx);
+        let (window, view, mut daemon) = rooted_harness_mounted(cx, false);
 
         // 76 columns of text: one row at 80 wide, wrapped onto two at 40.
         let mut line = vec![b'a'; 70];
@@ -15310,6 +22311,13 @@ mod gpui_tests {
                     let input = v.search.as_ref().unwrap().input.clone();
                     input.update(cx, |s, cx| s.set_value("needle", window, cx));
                     v.recompute_matches(cx);
+                });
+            })
+            .unwrap();
+        wait_for_model(cx, &view);
+        window
+            .update(cx, |_, _, cx| {
+                view.update(cx, |v, cx| {
                     let before = *v.search.as_ref().unwrap().matches[0].start();
                     assert_eq!(
                         (before.line.0, before.column.0),
@@ -15323,7 +22331,23 @@ mod gpui_tests {
                     // into scrollback) is the grid's business — what matters is
                     // that the highlight sits on the needle, not its old row.
                     v.set_grid_size(40, 24, px(8.), px(17.), 1., cx);
-                    let after = *v.search.as_ref().unwrap().matches[0].start();
+                });
+            })
+            .unwrap();
+        DaemonMsg::Size(crate::daemon::protocol::WinSize {
+            cols: 40,
+            rows: 24,
+            cell_w: 8,
+            cell_h: 17,
+        })
+        .encode(&mut daemon)
+        .unwrap();
+        wait_for_publication(cx, &view, |s| s.columns == 40);
+        wait_for_model(cx, &view);
+        let after = view.update(cx, |v, _| *v.search.as_ref().unwrap().matches[0].start());
+        window
+            .update(cx, |_, _, cx| {
+                view.update(cx, |v, cx| {
                     assert_ne!(
                         (after.line.0, after.column.0),
                         (0, 70),
@@ -15336,6 +22360,22 @@ mod gpui_tests {
 
                     // A rows-only change reflows nothing; the scan must not move.
                     v.set_grid_size(40, 12, px(8.), px(17.), 1., cx);
+                });
+            })
+            .unwrap();
+        DaemonMsg::Size(crate::daemon::protocol::WinSize {
+            cols: 40,
+            rows: 12,
+            cell_w: 8,
+            cell_h: 17,
+        })
+        .encode(&mut daemon)
+        .unwrap();
+        wait_for_publication(cx, &view, |s| s.screen_lines == 12);
+        wait_for_model(cx, &view);
+        window
+            .update(cx, |_, _, cx| {
+                view.update(cx, |v, _| {
                     let still = *v.search.as_ref().unwrap().matches[0].start();
                     assert_eq!(
                         (still.line.0, still.column.0),
@@ -15382,6 +22422,7 @@ mod gpui_tests {
                     );
                     sel.update(Point::new(Line(0), Column(10)), Side::Right);
                     v.terminal.term.lock().selection = Some(sel);
+                    publish_test_mutation(v);
 
                     v.open_search(window, cx);
                     assert_eq!(
@@ -15406,13 +22447,16 @@ mod gpui_tests {
                     let input = v.search.as_ref().unwrap().input.clone();
                     input.update(cx, |s, cx| s.set_value("haystack", window, cx));
                     v.recompute_matches(cx);
-                    assert!(
-                        v.terminal.term.lock().selection.is_none(),
-                        "a changed query retires the stale selection"
-                    );
                 });
             })
             .unwrap();
+        wait_for_model(cx, &view);
+        view.update(cx, |v, _| {
+            assert!(
+                v.terminal.term.lock().selection.is_none(),
+                "a changed query retires the stale selection"
+            );
+        });
     }
 
     #[gpui::test]
@@ -15449,10 +22493,13 @@ mod gpui_tests {
                     let input = v.search.as_ref().unwrap().input.clone();
                     input.update(cx, |s, cx| s.set_value("world", window, cx));
                     v.recompute_matches(cx);
-                    assert_eq!(v.search.as_ref().unwrap().matches.len(), 1);
                 });
             })
             .unwrap();
+        wait_for_model(cx, &view);
+        view.update(cx, |v, _| {
+            assert_eq!(v.search.as_ref().unwrap().matches.len(), 1)
+        });
 
         // A second line arrives while the bar is up. Until it is rescanned the
         // count still says 1, and the one highlight it does draw has slid onto
@@ -15467,6 +22514,7 @@ mod gpui_tests {
             cx.run_until_parked();
         }
 
+        wait_for_model(cx, &view);
         cx.update(|cx| {
             let v = view.read(cx);
             let search = v.search.as_ref().expect("the bar is still open");
@@ -15507,6 +22555,7 @@ mod gpui_tests {
                         term.linefeed();
                     }
                 }
+                publish_test_mutation(v);
                 v.handle_event(AlacEvent::Wakeup, cx);
             })
         });
@@ -15529,7 +22578,7 @@ mod gpui_tests {
             let start = *v
                 .search
                 .as_ref()
-                .and_then(|s| s.current())
+                .and_then(|s| s.current_in(&v.terminal.published.snapshot()))
                 .expect("a match to stand on")
                 .start();
             let term = v.terminal.term.lock();
@@ -15564,10 +22613,13 @@ mod gpui_tests {
                     let input = v.search.as_ref().unwrap().input.clone();
                     input.update(cx, |s, cx| s.set_value("world", window, cx));
                     v.recompute_matches(cx);
-                    assert_eq!(v.search.as_ref().unwrap().matches.len(), 1);
                 });
             })
             .unwrap();
+        wait_for_model(cx, view);
+        view.update(cx, |v, _| {
+            assert_eq!(v.search.as_ref().unwrap().matches.len(), 1)
+        });
     }
 
     #[gpui::test]
@@ -15613,6 +22665,7 @@ mod gpui_tests {
         view.update(cx, |view, cx| {
             let mut parser: Processor = Processor::new();
             parser.advance(&mut *view.terminal.term.lock(), &b"history\r\n".repeat(200));
+            publish_test_mutation(view);
             cx.notify();
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -15624,34 +22677,32 @@ mod gpui_tests {
             view.scroll_handle.restore_pending(target);
             (view.terminal.term.clone(), target)
         });
-        let trace = super::super::interaction_trace::InteractionTrace::new();
         let held = term.lock();
         view.update(cx, |view, cx| {
-            view.interaction_trace = Some(trace.clone());
             view.sync_scrollbar(cx);
             assert!(
                 view.frame_retry_pending,
-                "the scrollbar itself must arrange retry"
+                "the outstanding owner command must be retried"
             );
-        });
-        let diagnostic = trace.summary_for_test();
-        assert!(diagnostic.contains("bar_deferred=1"), "{diagnostic}");
-        assert!(!diagnostic.contains("bar_try=-"), "{diagnostic}");
-        assert!(
-            !diagnostic.contains("bar_wait="),
-            "a refusal must not be reported as lock waiting: {diagnostic}"
-        );
-        assert!(trace.summary_for_test().contains("bar_deferred=0"));
-        drop(held);
-        view.update(cx, |view, cx| {
+            assert_eq!(
+                view.projected_offset(&view.terminal.published.snapshot()),
+                target
+            );
             assert!(
                 view.prepare_frame_grid(cx),
-                "the reader released the grid in this same frame"
+                "held-owner frames use readable published rows"
             );
-            assert!(
-                view.frame_retry_pending,
-                "a successful snapshot must not cancel pending scrolling"
+            assert_eq!(
+                view.grid_snap.as_ref().unwrap().display_offset,
+                target as i32
             );
+            assert!(view.scroll_handle.take_pending().is_none());
+        });
+        drop(held);
+        wait_for_model(cx, &view);
+        view.update(cx, |view, cx| {
+            assert!(view.prepare_frame_grid(cx));
+            assert_eq!(view.terminal.published.snapshot().display_offset, target);
         });
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(16));
@@ -15663,7 +22714,7 @@ mod gpui_tests {
     }
 
     #[gpui::test]
-    fn overlays_and_pixels_use_the_same_snapshot_when_output_changes_during_layout(
+    fn overlays_and_pixels_use_one_publication_on_first_and_resized_frames(
         cx: &mut TestAppContext,
     ) {
         use alacritty_terminal::vte::ansi::Processor;
@@ -15678,12 +22729,18 @@ mod gpui_tests {
             overlay_cursor: Option<(usize, usize)>,
             grid_alt: bool,
             overlay_alt: bool,
+            editor_active: bool,
+            paint_editor_active: bool,
+            ime_cell: Option<(usize, usize)>,
+            viewport: (usize, usize),
+            old_text: char,
         }
         struct RaceHost {
             view: Entity<TerminalView>,
             armed: Rc<Cell<bool>>,
             mutated: Rc<Cell<bool>>,
             observed: Rc<Cell<Option<Observed>>>,
+            height: Rc<Cell<f32>>,
         }
         impl Render for RaceHost {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -15695,7 +22752,7 @@ mod gpui_tests {
                 let observer_mutated = self.mutated.clone();
                 div()
                     .relative()
-                    .size_full()
+                    .h(px(self.height.get()))
                     .child(
                         gpui::canvas(
                             move |_, _, cx| {
@@ -15706,6 +22763,7 @@ mod gpui_tests {
                                             &mut *view.terminal.term.lock(),
                                             b"\x1b[?1049h\x1b[5;11Hnew output",
                                         );
+                                        publish_test_mutation(view);
                                     });
                                     mutated.set(true);
                                 }
@@ -15728,6 +22786,11 @@ mod gpui_tests {
                                         overlay_cursor: view.frame_cursor,
                                         grid_alt: snap.mode.contains(TermMode::ALT_SCREEN),
                                         overlay_alt: view.frame_alt_screen,
+                                        editor_active: view.frame_input_active(),
+                                        paint_editor_active: view.frame_paint_input.0,
+                                        ime_cell: view.frame_paint_input.1,
+                                        viewport: snap.viewport_size,
+                                        old_text: view.grid_buf[0].c,
                                     }));
                                 }
                             },
@@ -15737,68 +22800,130 @@ mod gpui_tests {
                     )
             }
         }
-        crate::core::config::pin_test_config_dir();
-        cx.executor().allow_parking();
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            cx.set_global(Config::default());
-        });
-        let (client, _daemon) = super::test_stream_pair();
-        let armed = Rc::new(Cell::new(false));
-        let mutated = Rc::new(Cell::new(false));
-        let observed = Rc::new(Cell::new(None));
-        let built = Rc::new(RefCell::new(None));
-        let out = built.clone();
-        let window = cx.add_window({
-            let armed = armed.clone();
-            let mutated = mutated.clone();
-            let observed = observed.clone();
-            move |window, cx| {
-                let terminal = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
-                let pane = cx.new(|cx| TerminalView::with_terminal(terminal, 1, window, cx));
-                *out.borrow_mut() = Some(pane.clone());
-                let host = cx.new(|_| RaceHost {
-                    view: pane,
-                    armed,
-                    mutated,
-                    observed,
-                });
-                gpui_component::Root::new(host, window, cx)
+        for first_frame in [true, false] {
+            crate::core::config::pin_test_config_dir();
+            cx.executor().allow_parking();
+            cx.update(|cx| {
+                gpui_component::init(cx);
+                cx.set_global(Config::default());
+            });
+            let (client, mut daemon) = super::test_stream_pair();
+            let height = Rc::new(Cell::new(400.));
+            let armed = Rc::new(Cell::new(first_frame));
+            let mutated = Rc::new(Cell::new(false));
+            let observed = Rc::new(Cell::new(None));
+            let built = Rc::new(RefCell::new(None));
+            let out = built.clone();
+            DaemonMsg::Prompt {
+                active: true,
+                at_prompt: true,
+                last_exit: None,
             }
-        });
-        let pane = built.borrow_mut().take().unwrap();
-        pane.update(cx, |view, cx| {
-            let mut parser: Processor = Processor::new();
-            parser.advance(&mut *view.terminal.term.lock(), b"\x1b[3;5H");
-            cx.notify();
-        });
-        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
-        vcx.update(|window, _| window.refresh());
-        vcx.run_until_parked();
-        armed.set(true);
-        vcx.update(|window, _| window.refresh());
-        vcx.run_until_parked();
-        let frame = observed
-            .get()
-            .expect("the layout race was injected and painted");
-        assert_eq!(
-            frame.grid_cursor, frame.overlay_cursor,
-            "grid and overlay read different instants: {frame:?}"
-        );
-        assert_eq!(
-            frame.grid_alt, frame.overlay_alt,
-            "screen mode and pixels mixed generations: {frame:?}"
-        );
-        assert_eq!(
-            frame.grid_cursor,
-            Some((2, 4)),
-            "the frame uses the snapshot taken before layout"
-        );
-        assert!(!frame.grid_alt);
-        assert!(
-            pane.update(cx, |view, _| view.on_alt_screen()),
-            "the actual terminal advanced during that frame"
-        );
+            .encode(&mut daemon)
+            .unwrap();
+            let window = cx.add_window({
+                let armed = armed.clone();
+                let mutated = mutated.clone();
+                let observed = observed.clone();
+                let height = height.clone();
+                move |window, cx| {
+                    let terminal =
+                        RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+                    for _ in 0..200 {
+                        if terminal.at_prompt() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    assert!(terminal.at_prompt());
+                    let pane = cx.new(|cx| TerminalView::with_terminal(terminal, 1, window, cx));
+                    pane.update(cx, |view, _| {
+                        assert!(view.grid_snap.is_none());
+                        view.prompt_editor = true;
+                        let mut parser: Processor = Processor::new();
+                        parser.advance(&mut *view.terminal.term.lock(), b"A\x1b[3;5H");
+                        publish_test_mutation(view);
+                    });
+                    *out.borrow_mut() = Some(pane.clone());
+                    let host = cx.new(|_| RaceHost {
+                        view: pane,
+                        armed,
+                        mutated,
+                        observed,
+                        height,
+                    });
+                    gpui_component::Root::new(host, window, cx)
+                }
+            });
+            let pane = built.borrow_mut().take().unwrap();
+            let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+            let previous_viewport = if first_frame {
+                None
+            } else {
+                vcx.update(|window, _| window.refresh());
+                vcx.run_until_parked();
+                height.set(250.);
+                Some(pane.update(cx, |view, _| view.grid_snap.as_ref().unwrap().viewport_size))
+            };
+            if !first_frame {
+                armed.set(true);
+            }
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            let frame = observed
+                .get()
+                .expect("the layout race was injected and painted");
+            assert_eq!(
+                frame.grid_cursor, frame.overlay_cursor,
+                "grid and overlay read different instants: {frame:?}"
+            );
+            assert_eq!(
+                frame.grid_alt, frame.overlay_alt,
+                "screen mode and pixels mixed generations: {frame:?}"
+            );
+            assert_eq!(
+                frame.grid_cursor,
+                Some((2, 4)),
+                "the frame uses the snapshot taken before layout"
+            );
+            assert!(!frame.grid_alt);
+            assert!(
+                frame.editor_active && frame.paint_editor_active,
+                "{frame:?}"
+            );
+            assert_eq!(frame.ime_cell, Some((2, 4)), "IME must use A: {frame:?}");
+            assert_eq!(frame.old_text, 'A', "pixels must use A: {frame:?}");
+            assert_ne!(frame.viewport, (24, 80), "paint must project new bounds");
+            if let Some(previous) = previous_viewport {
+                assert_ne!(frame.viewport, previous, "exercise resize projection");
+            }
+            assert!(
+                pane.update(cx, |view, _| view.on_alt_screen()),
+                "the actual terminal advanced during that frame"
+            );
+            // Resize's scheduled retry, with no further input or explicit refresh.
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            vcx.run_until_parked();
+            pane.update(cx, |view, _| {
+                assert!(view.frame_alt_screen);
+                assert!(
+                    view.grid_snap
+                        .as_ref()
+                        .unwrap()
+                        .mode
+                        .contains(TermMode::ALT_SCREEN)
+                );
+                assert_eq!(view.frame_cursor, Some((4, 20)));
+                assert_eq!(view.frame_paint_input, (false, Some((4, 20))));
+                assert!(!view.frame_input_active());
+                assert_eq!(view.grid_buf[0].c, ' ');
+                assert_eq!(
+                    view.grid_snap.as_ref().unwrap().viewport_size,
+                    frame.viewport
+                );
+            });
+        }
     }
 
     #[gpui::test]
@@ -15838,6 +22963,7 @@ mod gpui_tests {
                         b"\x1b[3;5H"
                     },
                 );
+                publish_test_mutation(view);
                 view.cmd.set("echo multi\nline draft");
                 cx.notify();
             });
@@ -15883,10 +23009,13 @@ mod gpui_tests {
             );
             let completed_while_held = holding.load(Ordering::Acquire);
             let (retry, pending) = view.update(cx, |view, _| {
-                assert_eq!(
-                    view.scroll_handle.take_pending(),
-                    Some(5),
-                    "a busy frame must retain the requested scrollbar target"
+                assert!(
+                    view.scroll_handle.take_pending().is_none(),
+                    "published viewport requests are consumed without the owner lock"
+                );
+                assert!(
+                    view.model_pending.borrow().len() + view.model_results.borrow().len() > 0,
+                    "the ordered owner command must remain until acknowledged"
                 );
                 (view.frame_retry_pending, view.typeahead.drain())
             });
@@ -15905,6 +23034,7 @@ mod gpui_tests {
                 Some("pending text"),
                 "stale drawing must not change input ownership"
             );
+            wait_for_model(cx, &view);
             // No new output notification or user action: the retry alone catches up.
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(16));
@@ -15942,6 +23072,55 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    fn right_click_uses_one_live_owner_verdict_for_report_paste_and_menu(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        for paste in [false, true] {
+            let (window, view, mut daemon) = rooted_harness(cx);
+            cx.update(|cx| {
+                cx.update_global::<Config, _>(|cfg, _| {
+                    cfg.terminal_right_click = if paste {
+                        RightClickBehavior::Paste
+                    } else {
+                        RightClickBehavior::Menu
+                    };
+                });
+                cx.write_to_clipboard(ClipboardItem::new_string("must-not-paste".into()));
+            });
+            let terminal = view.update(cx, |view, _| {
+                view.report_mouse = true;
+                publish_test_mutation(view);
+                view.terminal.term.clone()
+            });
+            let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            let (cell, line) = view.update(cx, |view, _| (view.cell_width, view.line_height));
+            let press = point(px(GRID_PAD_X) + cell * 3.25, px(GRID_PAD_Y) + line * 2.25);
+            let mut held = terminal.lock();
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *held, b"\x1b[?1002h\x1b[?1006h");
+            vcx.simulate_mouse_down(press, MouseButton::Right, Modifiers::none());
+            drop(held);
+            wait_for_model(cx, &view);
+            let pressed = next_input(&mut daemon);
+            assert!(pressed.starts_with(b"\x1b[<2;") && pressed.ends_with(b"M"));
+            assert_eq!(
+                next_input_until_timeout(&mut daemon),
+                None,
+                "reported right click must never also paste"
+            );
+            view.update(cx, |view, _| {
+                assert!(!view.context_menu_allowed);
+                assert!(view.context_menu.is_none());
+            });
+            vcx.simulate_mouse_up(press, MouseButton::Right, Modifiers::none());
+            wait_for_model(cx, &view);
+            let release = next_input(&mut daemon);
+            assert!(release.starts_with(b"\x1b[<2;") && release.ends_with(b"m"));
+        }
+    }
+
+    #[gpui::test]
     fn a_reported_terminal_drag_keeps_its_press_motion_and_release(cx: &mut TestAppContext) {
         use alacritty_terminal::vte::ansi::Processor;
         let (window, view, mut daemon) = rooted_harness(cx);
@@ -15964,13 +23143,16 @@ mod gpui_tests {
         let press = point(px(GRID_PAD_X) + cell * 3.25, px(GRID_PAD_Y) + line * 2.25);
         let motion = point(press.x + cell * 2., press.y);
         vcx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        wait_for_model(cx, &view);
         let pressed = next_input(&mut daemon);
         assert!(pressed.starts_with(b"\x1b[<0;") && pressed.ends_with(b"M"));
         view.update(cx, |view, _| assert!(view.has_mouse_gesture()));
         vcx.simulate_mouse_move(motion, Some(MouseButton::Left), Modifiers::none());
+        wait_for_model(cx, &view);
         let dragged = next_input(&mut daemon);
         assert!(dragged.starts_with(b"\x1b[<32;") && dragged.ends_with(b"M"));
         vcx.simulate_mouse_up(motion, MouseButton::Left, Modifiers::none());
+        wait_for_model(cx, &view);
         let released = next_input(&mut daemon);
         assert!(released.starts_with(b"\x1b[<0;") && released.ends_with(b"m"));
         view.update(cx, |view, _| assert!(!view.has_mouse_gesture()));
@@ -16103,6 +23285,11 @@ mod gpui_tests {
         use super::super::element::PaintColors;
 
         let (_window, view, _daemon) = rooted_harness(cx);
+        view.update(cx, |view, _| {
+            let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+            parser.advance(&mut *view.terminal.term.lock(), b"held-owner text");
+            publish_test_mutation(view);
+        });
         let element = TerminalElement::new(view.clone());
         let mut buf = Vec::new();
         let build = |cx: &mut TestAppContext, buf: &mut Vec<RenderCell>, must_block: bool| {
@@ -16124,33 +23311,171 @@ mod gpui_tests {
 
         assert!(
             build(cx, &mut buf, true).is_some(),
-            "the first frame has no previous grid to stand in for it, so it waits and builds"
+            "the first frame is assembled from the completed publication"
         );
         assert_eq!(buf.len(), 24 * 80);
+        assert_eq!(
+            buf.iter().take(15).map(|cell| cell.c).collect::<String>(),
+            "held-owner text"
+        );
 
-        // Shortened so the next call cannot touch the buffer without saying so:
-        // building would `clear` and `resize` it back to a full grid.
-        buf.truncate(3);
+        let cells = buf.clone();
         let term = cx.update(|cx| view.read(cx).terminal.term.clone());
         let held = term.lock();
-        let refused = build(cx, &mut buf, false);
-        drop(held);
-
-        assert!(
-            refused.is_none(),
-            "a frame that cannot have the lock says so instead of waiting for it"
-        );
-        assert_eq!(
-            buf.len(),
-            3,
-            "the previous frame's cells have to survive for that frame to be painted again"
-        );
-
         assert!(
             build(cx, &mut buf, false).is_some(),
-            "with the lock free, a frame builds without being told to wait"
+            "published content remains readable while the owner is held"
         );
         assert_eq!(buf.len(), 24 * 80);
+        for (before, after) in cells.iter().zip(&buf) {
+            assert_eq!(
+                before.c, after.c,
+                "held-owner rendering changed the published text"
+            );
+        }
+        drop(held);
+        assert!(build(cx, &mut buf, false).is_some());
+        assert_eq!(buf.len(), 24 * 80);
+    }
+
+    #[gpui::test]
+    fn refreshed_search_fallback_is_also_the_next_navigation_origin(cx: &mut TestAppContext) {
+        let (window, view, _daemon) = rooted_harness(cx);
+        print(
+            cx,
+            &view,
+            vec!["world one".into(), "world two".into(), "world three".into()],
+        );
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.open_search(window, cx);
+                    let input = view.search.as_ref().unwrap().input.clone();
+                    input.update(cx, |state, cx| state.set_value("world", window, cx));
+                    view.recompute_matches(cx);
+                })
+            })
+            .unwrap();
+        wait_for_model(cx, &view);
+        view.update(cx, |view, cx| view.step_match(Direction::Right, cx));
+        wait_for_model(cx, &view);
+        assert_eq!(
+            view.update(cx, |view, _| view.search.as_ref().unwrap().current_index),
+            Some(0)
+        );
+        view.update(cx, |view, cx| {
+            let snapshot = view.terminal.published.snapshot();
+            let first = view.search.as_ref().unwrap().current_in(&snapshot).unwrap();
+            view.terminal.term.lock().grid_mut()[first.start().line][first.start().column].c = 'X';
+            publish_test_mutation(view);
+            view.refresh_matches_after_output(cx);
+        });
+        wait_for_model(cx, &view);
+        view.update(cx, |view, _| {
+            assert_eq!(view.search.as_ref().unwrap().matches.len(), 2);
+            assert_eq!(
+                view.search.as_ref().unwrap().current_index,
+                Some(1),
+                "UI fallback is the last visible remaining match"
+            );
+        });
+        view.update(cx, |view, cx| view.step_match(Direction::Right, cx));
+        wait_for_model(cx, &view);
+        assert_eq!(
+            view.update(cx, |view, _| view.search.as_ref().unwrap().current_index),
+            Some(0),
+            "Next must continue from the UI's fallback and wrap to the other match"
+        );
+    }
+
+    #[gpui::test]
+    fn search_refresh_keeps_queued_directions_and_closed_query_cancels_auto_navigation(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, view, _daemon) = rooted_harness(cx);
+        print(
+            cx,
+            &view,
+            vec!["world one".into(), "world two".into(), "world three".into()],
+        );
+        let rows = view.update(cx, |view, _| {
+            view.terminal.term.lock().grid().screen_lines()
+        });
+        print(cx, &view, filler(rows + 8));
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.open_search(window, cx);
+                    let input = view.search.as_ref().unwrap().input.clone();
+                    input.update(cx, |state, cx| state.set_value("world", window, cx));
+                    view.recompute_matches(cx);
+                })
+            })
+            .unwrap();
+        wait_for_model(cx, &view);
+        let before = view.update(cx, |view, _| {
+            view.search.as_ref().unwrap().current_index.unwrap()
+        });
+        assert_eq!(
+            view.update(cx, |view, _| view.search.as_ref().unwrap().matches.len()),
+            3
+        );
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            view.step_match(Direction::Right, cx);
+            view.step_match(Direction::Right, cx);
+            view.refresh_matches_after_output(cx);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if view.update(cx, |view, _| view.search_active.is_none()) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "snapshot rescan must complete while owner is held"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        drop(held);
+        wait_for_model(cx, &view);
+        view.update(cx, |view, _| {
+            assert_eq!(
+                view.search.as_ref().unwrap().current_index,
+                Some((before + 2) % 3),
+                "both accepted directions survive the same-query refresh"
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.jump_to_prompt();
+            view.retry_frame(cx);
+        });
+        wait_for_model(cx, &view);
+        let held = term.lock();
+        view.update(cx, |view, cx| view.recompute_matches(cx));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if view.update(cx, |view, _| view.search_active.is_none()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.close_search(window, cx))
+            })
+            .unwrap();
+        drop(held);
+        wait_for_model(cx, &view);
+        assert_eq!(
+            term.lock().grid().display_offset(),
+            0,
+            "a closed query's queued automatic navigation must not move history"
+        );
     }
 
     #[gpui::test]
@@ -16163,10 +23488,25 @@ mod gpui_tests {
             "the scan has to name its own word"
         );
 
-        // Output arrives and the clock never moves, so nothing rescans: the
-        // stored point is all the highlight has to go on. Every line printed
-        // here slid the grid up under it, and it has to have come along.
+        let original = view.update(cx, |v, _| {
+            let search = v.search.as_ref().unwrap();
+            (
+                search.matches.clone(),
+                search.matches.as_ptr() as usize,
+                search.row_revisions.as_ptr() as usize,
+                search.scanned_scrolled,
+            )
+        });
+        // Output arrives and the clock never moves, so nothing rescans. The
+        // scan's coordinates stay immutable while display resolves its epoch.
         print(cx, &view, filler(7));
+        view.update(cx, |v, _| {
+            let search = v.search.as_ref().unwrap();
+            assert_eq!(search.matches, original.0);
+            assert_eq!(search.matches.as_ptr() as usize, original.1);
+            assert_eq!(search.row_revisions.as_ptr() as usize, original.2);
+            assert_eq!(search.scanned_scrolled, original.3);
+        });
         cx.update(|cx| {
             assert!(
                 view.read(cx).search_scan_armed,
@@ -16336,6 +23676,8 @@ mod gpui_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
+        let view = window_view(&window, cx);
+        view.update(cx, |view, _| publish_test_mutation(view));
         let drag_hello = |cx: &mut TestAppContext| {
             window
                 .update(cx, |view, _, cx| {
@@ -16354,6 +23696,7 @@ mod gpui_tests {
 
         cx.update(|cx| cx.update_global::<Config, _>(|cfg, _| cfg.copy_on_select = true));
         drag_hello(cx);
+        wait_for_model(cx, &view);
         let text = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(text.as_deref(), Some("hello"));
 
@@ -16394,6 +23737,7 @@ mod gpui_tests {
 
         window
             .update(cx, |view, window, cx| {
+                publish_test_mutation(view);
                 view.on_select_start(0, 0, true, 1, false, cx);
                 view.on_select_update(4, 0, false, cx);
                 view.on_select_end(cx);
@@ -16402,10 +23746,24 @@ mod gpui_tests {
                 let consumed = view.handle_cmd_shortcut(&key("ctrl-c"), window, cx);
                 assert!(matches!(consumed, CmdKey::Consumed));
                 assert!(
-                    !view.has_selection(),
-                    "the Ctrl+C copy must consume the selection"
+                    view.has_selection(),
+                    "keep selection until clipboard commit"
                 );
-
+                let pending = view.handle_cmd_shortcut(&key("ctrl-c"), window, cx);
+                assert!(
+                    matches!(pending, CmdKey::Consumed),
+                    "pending copy consumes Ctrl+C"
+                );
+            })
+            .unwrap();
+        let view = window_view(&window, cx);
+        wait_for_model(cx, &view);
+        window
+            .update(cx, |view, window, cx| {
+                assert!(
+                    !view.has_selection(),
+                    "successful commit consumes selection"
+                );
                 let fell_through = view.handle_cmd_shortcut(&key("ctrl-c"), window, cx);
                 assert!(matches!(fell_through, CmdKey::FallThrough));
             })
@@ -16662,6 +24020,7 @@ mod gpui_tests {
         let (window, mut daemon) = harness(cx);
         window
             .update(cx, |view, _, cx| {
+                publish_test_mutation(view);
                 view.select_all(cx);
                 assert!(view.has_selection());
                 view.paste("echo hi".into(), cx);
@@ -16671,6 +24030,7 @@ mod gpui_tests {
                 );
             })
             .unwrap();
+        wait_for_window_model(&window, cx);
         assert_eq!(next_input(&mut daemon), b"echo hi".to_vec());
     }
 

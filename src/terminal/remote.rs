@@ -37,6 +37,9 @@ pub struct EventProxy {
     tx: smol::channel::Sender<QueuedEvent>,
     replaying: Arc<AtomicBool>,
     event_state: Arc<Mutex<EventState>>,
+    /// Reader demand is separate from the published-frame notification, so
+    /// completing a frame cannot recursively request another publication.
+    publication: Arc<Mutex<Option<std::sync::Weak<super::published::PublishedTerminal>>>>,
     generation: Option<u64>,
     interaction_trace: Option<std::sync::Weak<super::interaction_trace::InteractionTrace>>,
 }
@@ -48,10 +51,42 @@ pub(super) struct QueuedEvent {
     generation: u64,
 }
 
+const EVENT_QUEUE_SLOTS: usize = 4096;
+const EVENT_PARSE_HIGH_WATER: usize = 32;
+const EVENT_BYTE_HIGH_WATER: usize = 4 << 20;
+
+fn event_cost(event: &AlacEvent) -> usize {
+    let payload = match event {
+        AlacEvent::Title(text) | AlacEvent::PtyWrite(text) | AlacEvent::ClipboardStore(_, text) => {
+            text.capacity()
+        }
+        AlacEvent::ClipboardStoreEncoded(_, raw, _) => raw.capacity(),
+        AlacEvent::ClipboardProtocol(_, bytes) => *bytes,
+        _ => 0,
+    };
+    std::mem::size_of::<QueuedEvent>() + payload + 128
+}
+
+fn protocol_event(event: &AlacEvent) -> bool {
+    matches!(
+        event,
+        AlacEvent::PtyWrite(_)
+            | AlacEvent::ColorRequest(..)
+            | AlacEvent::ClipboardLoad(..)
+            | AlacEvent::TextAreaSizeRequest(..)
+    )
+}
+
 #[derive(Default)]
 struct EventState {
     generation: u64,
     wakeup_pending: bool,
+    source_pending: usize,
+    reply_pending: bool,
+    event_bytes: usize,
+    event_count: usize,
+    cursor_pending: bool,
+    blinking_pending: bool,
 }
 
 #[derive(Clone)]
@@ -61,13 +96,25 @@ pub struct EventReceiver {
 }
 
 impl EventReceiver {
+    pub(super) fn is_current(&self, queued: &QueuedEvent) -> bool {
+        queued.generation == self.event_state.lock().unwrap().generation
+    }
+
     pub(super) fn begin_dispatch(&self, queued: &QueuedEvent) -> bool {
         let mut state = self.event_state.lock().unwrap();
         if queued.generation != state.generation {
             return false;
         }
+        state.event_count = state.event_count.saturating_sub(1);
+        state.event_bytes = state.event_bytes.saturating_sub(event_cost(&queued.event));
         if matches!(&queued.event, AlacEvent::Wakeup) {
             state.wakeup_pending = false;
+        } else if matches!(&queued.event, AlacEvent::MouseCursorDirty) {
+            state.cursor_pending = false;
+        } else if matches!(&queued.event, AlacEvent::CursorBlinkingChange) {
+            state.blinking_pending = false;
+        } else if protocol_event(&queued.event) {
+            state.source_pending = state.source_pending.saturating_sub(1);
         }
         true
     }
@@ -97,12 +144,78 @@ impl EventReceiver {
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: AlacEvent) {
+        if matches!(event, AlacEvent::Wakeup)
+            && let Some(publication) = self
+                .publication
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+        {
+            publication.request_refresh();
+        }
+        self.enqueue_event(event);
+    }
+}
+
+impl EventProxy {
+    /// Short admission query; does not wait for GUI/event-consumer progress.
+    fn source_capacity(&self) -> Option<bool> {
+        let state = self.event_state.lock().unwrap();
+        if self
+            .generation
+            .is_some_and(|generation| generation != state.generation)
+        {
+            return None;
+        }
+        Some(
+            state.source_pending < 32
+                && !state.reply_pending
+                && state.event_count < EVENT_PARSE_HIGH_WATER
+                && state.event_bytes < EVENT_BYTE_HIGH_WATER
+                && self.tx.len() < EVENT_PARSE_HIGH_WATER,
+        )
+    }
+
+    /// Called only by the reader, between parser slices with Term unlocked.
+    fn wait_for_source_capacity(&self, quit: &AtomicBool) -> bool {
+        loop {
+            if quit.load(Ordering::SeqCst) {
+                return false;
+            }
+            match self.source_capacity() {
+                None => return false,
+                Some(true) => return true,
+                Some(false) => {}
+            }
+            std::thread::park_timeout(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn set_stream_frozen(&self, frozen: bool) {
+        if let Some(publication) = self
+            .publication
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            publication.set_stream_frozen(frozen);
+        }
+    }
+
+    fn published_wakeup(&self) {
+        self.enqueue_event(AlacEvent::Wakeup);
+    }
+
+    fn enqueue_event(&self, event: AlacEvent) {
         if self.replaying.load(Ordering::Relaxed)
             && matches!(
                 event,
                 AlacEvent::PtyWrite(_)
                     | AlacEvent::ColorRequest(..)
                     | AlacEvent::ClipboardStore(..)
+                    | AlacEvent::ClipboardStoreEncoded(..)
                     | AlacEvent::ClipboardLoad(..)
                     | AlacEvent::Bell
             )
@@ -117,12 +230,33 @@ impl EventListener for EventProxy {
             return;
         }
         let wakeup = matches!(&event, AlacEvent::Wakeup);
-        if wakeup && state.wakeup_pending {
+        let cursor = matches!(&event, AlacEvent::MouseCursorDirty);
+        let blinking = matches!(&event, AlacEvent::CursorBlinkingChange);
+        // These notifications carry no intermediate value: their handlers
+        // consume current state. Keep one, without dropping bells or clipboard
+        // effects, which remain ordered and are handled exactly once.
+        if (wakeup && state.wakeup_pending)
+            || (cursor && state.cursor_pending)
+            || (blinking && state.blinking_pending)
+        {
             return;
         }
         if wakeup {
             state.wakeup_pending = true;
         }
+        if cursor {
+            state.cursor_pending = true;
+        }
+        if blinking {
+            state.blinking_pending = true;
+        }
+        if protocol_event(&event) {
+            state.source_pending += 1;
+        }
+        let cost = event_cost(&event);
+        state.event_count += 1;
+        state.event_bytes = state.event_bytes.saturating_add(cost);
+        let source_event = protocol_event(&event);
         let trace = self
             .interaction_trace
             .as_ref()
@@ -131,13 +265,31 @@ impl EventListener for EventProxy {
             trace.sent();
         }
         let queued = QueuedEvent { event, generation };
-        if self.tx.try_send(queued).is_err() {
+        if let Err(error) = self.tx.try_send(queued) {
+            state.event_count = state.event_count.saturating_sub(1);
+            state.event_bytes = state.event_bytes.saturating_sub(cost);
             if wakeup {
                 state.wakeup_pending = false;
+            }
+            if cursor {
+                state.cursor_pending = false;
+            }
+            if blinking {
+                state.blinking_pending = false;
+            }
+            if source_event {
+                state.source_pending = state.source_pending.saturating_sub(1);
             }
             if let Some(trace) = &trace {
                 trace.send_failed();
             }
+            // A receiver closed during retirement is legitimate cancellation.
+            // A full live channel would mean a producer bypassed its parser
+            // handoff budget. Never silently count that as a delivered event.
+            assert!(
+                !error.is_full(),
+                "terminal event producer exceeded its bounded handoff"
+            );
         }
     }
 }
@@ -161,7 +313,7 @@ struct ShellState {
 /// in the instant the window opened. `replayed` is that distinction, kept in
 /// the same lock as the value it describes so a reader can never observe the
 /// status without also learning where it came from.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct AgentSlot {
     state: Option<AgentSessionState>,
     /// `state` arrived as an attach replay and no one has adopted it yet.
@@ -348,12 +500,25 @@ impl PaneRoute {
     }
 }
 
-/// How much unsent input a pane holds before it calls the link lost. A link
-/// that is draining never gets near this: the sender thread is parked waiting
-/// for work, so the queue holds at most the frames of one burst. Reaching it
-/// means nothing on the far side has taken a byte for as long as it takes to
-/// type — or paste — four megabytes, which is a dead link, not a slow one.
+/// Encoded ownership includes the active frame until its complete write finishes.
 const MAX_BACKLOG: usize = 4 << 20;
+const MAX_SEND_FRAMES: usize = 1024;
+// User traffic cannot consume the necessary protocol/gesture completion reserve.
+const PROTECTED_BYTES: usize = 64 << 10;
+const PROTECTED_FRAMES: usize = 64;
+const COMPLETION_BYTES: usize = 2 << 10;
+const COMPLETION_FRAMES: usize = 8;
+// Production replies carry at most an OSC5522 u16-length correlation ID.
+// OSC52 paste is disabled by terminal_config_from_user. Account Vec capacity
+// growth as well as the response length, with one bounded retained source.
+pub(super) const MAX_PROTOCOL_SOURCE: usize = 2 * (u16::MAX as usize) + 512;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    User,
+    Protected,
+    Completion,
+}
 
 /// How long a teardown lets the sender finish what is already queued before it
 /// cuts the socket out from under it. `Detach` is the last frame a pane sends
@@ -417,11 +582,8 @@ impl InputLoss {
     /// own `Exit` when it finds the same socket closed; the handler is
     /// idempotent, so a link that is genuinely gone may be reported twice.
     ///
-    /// This is hardening for a *closed* link, not the cure for #673: a socket
-    /// some process holds open and never reads accepts writes into its send
-    /// buffer, so they succeed and vanish until the buffer fills, and nothing
-    /// here fires until the backlog bound does. What stops that pane existing
-    /// at all is `attach_on` refusing to call a silent `Attach` attached.
+    /// Only an actual socket error declares the pane gone. Capacity refusal
+    /// and whole pending-user eviction are reported separately by SendQueue.
     fn note(&self, err: &std::io::Error) {
         if self.said.swap(true, Ordering::SeqCst) {
             return;
@@ -436,26 +598,83 @@ impl InputLoss {
     }
 }
 
+struct SendFrame {
+    bytes: Box<[u8]>,
+    user: bool,
+    _leases: Vec<super::bounded_work::Lease>,
+    /// One retained protocol operation, streamed by the sole writer without
+    /// interleaving other requests. Encoded staging is bounded to 64 KiB.
+    protocol_input: bool,
+}
+
+impl SendFrame {
+    fn charge(&self) -> usize {
+        if self.protocol_input {
+            // Keep the entire source charged through write completion, plus
+            // the largest concurrently encoded staging chunk and its header.
+            self.bytes.len() + self.bytes.len().min(PROTECTED_BYTES - 5) + 5
+        } else {
+            self.bytes.len()
+        }
+    }
+}
+
 #[derive(Default)]
 struct SendQueue {
-    frames: VecDeque<Vec<u8>>,
-    /// Bytes queued but not yet on the wire — including the batch the sender
-    /// currently holds, which is why this is not just `frames`' total. That
-    /// batch is exactly what a stalled link parks in, so leaving it out would
-    /// mean the backlog bound could never be reached.
+    frames: VecDeque<SendFrame>,
     bytes: usize,
-    /// How much of `bytes` belongs to frames that were over the whole bound on
-    /// their own, and so were let through on their own terms. The bound is
-    /// raised by exactly this while they are outstanding, and put back the
-    /// moment the queue empties — otherwise one big paste would leave every
-    /// keystroke behind it looking like a dead link.
-    oversize: usize,
-    /// Set by teardown, or by a sender that has given up: either way the queue
-    /// takes nothing more. Teardown's sender writes what is left first.
+    user_bytes: usize,
+    user_frames: usize,
+    active: bool,
+    reserved_frames: usize,
+    dropped: u64,
+    refused: u64,
+    admission_waiting: bool,
+    protocol_active: bool,
     closing: bool,
-    /// Set by the sender once there is nothing left to write. Teardown waits
-    /// on this for `DRAIN_GRACE`, no longer.
     drained: bool,
+}
+
+impl SendQueue {
+    fn evict_user(&mut self) -> bool {
+        let Some(index) = self.frames.iter().position(|frame| frame.user) else {
+            return false;
+        };
+        let frame = self.frames.remove(index).unwrap();
+        self.bytes -= frame.bytes.len();
+        self.user_bytes -= frame.bytes.len();
+        self.user_frames -= 1;
+        self.dropped = self.dropped.saturating_add(1);
+        true
+    }
+
+    fn fits_after_eviction(&self, bytes: usize, admission: Admission) -> bool {
+        let evictable_bytes = self.user_bytes;
+        let pinned_frames =
+            self.frames.len() - self.user_frames + usize::from(self.active) + self.reserved_frames;
+        let user = admission == Admission::User;
+        let completion = admission == Admission::Completion;
+        let byte_limit = MAX_BACKLOG
+            + if user { 0 } else { PROTECTED_BYTES }
+            + if completion { COMPLETION_BYTES } else { 0 };
+        let frame_limit = MAX_SEND_FRAMES
+            + if user { 0 } else { PROTECTED_FRAMES }
+            + if completion { COMPLETION_FRAMES } else { 0 };
+        self.bytes - evictable_bytes + bytes <= byte_limit && pinned_frames < frame_limit
+    }
+
+    fn fits(&self, bytes: usize, admission: Admission) -> bool {
+        let user = admission == Admission::User;
+        let completion = admission == Admission::Completion;
+        let byte_limit = MAX_BACKLOG
+            + if user { 0 } else { PROTECTED_BYTES }
+            + if completion { COMPLETION_BYTES } else { 0 };
+        let frame_limit = MAX_SEND_FRAMES
+            + if user { 0 } else { PROTECTED_FRAMES }
+            + if completion { COMPLETION_FRAMES } else { 0 };
+        self.bytes.saturating_add(bytes) <= byte_limit
+            && self.frames.len() + usize::from(self.active) + self.reserved_frames < frame_limit
+    }
 }
 
 /// A pane's writing half, moved onto a thread of its own.
@@ -470,6 +689,14 @@ struct SendQueue {
 /// So nothing on the UI thread touches the socket. Frames are encoded, queued,
 /// and handed to a sender thread that is welcome to park for as long as the far
 /// end makes it.
+#[derive(Default)]
+struct InputOwnership {
+    lease: Option<super::bounded_work::Lease>,
+    extra_leases: Vec<super::bounded_work::Lease>,
+    bytes: Vec<u8>,
+    refused: bool,
+}
+
 struct LinkWriter {
     /// A second handle on the same socket, kept for `shutdown` alone.
     /// `shutdown(2)` returns at once even while another thread is parked in
@@ -480,6 +707,8 @@ struct LinkWriter {
     queue: Arc<(Mutex<SendQueue>, std::sync::Condvar)>,
     loss: InputLoss,
     thread: Option<JoinHandle<()>>,
+    input_lease: Mutex<InputOwnership>,
+    protocol_reply: Mutex<Option<Vec<u8>>>,
 }
 
 impl LinkWriter {
@@ -496,51 +725,195 @@ impl LinkWriter {
             queue,
             loss,
             thread: Some(thread),
+            input_lease: Mutex::new(InputOwnership::default()),
+            protocol_reply: Mutex::new(None),
         })
     }
+}
 
-    /// Queues a frame. Never blocks: the socket belongs to the sender thread,
-    /// and the only thing that happens here is a push onto a `VecDeque`.
-    fn send(&self, msg: ClientMsg) {
-        let mut frame = Vec::new();
-        if let Err(e) = msg.encode(&mut frame) {
-            log::warn!("could not encode a frame for this pane's link: {e}");
-            return;
-        }
+#[derive(Clone)]
+struct LinkSender {
+    queue: Arc<(Mutex<SendQueue>, std::sync::Condvar)>,
+    loss: InputLoss,
+}
+
+struct ResizeReservation {
+    queue: Arc<(Mutex<SendQueue>, std::sync::Condvar)>,
+    frame: Option<Box<[u8]>>,
+}
+
+impl ResizeReservation {
+    fn commit(mut self) {
+        let frame = self.frame.take().unwrap();
         let (lock, wake) = &*self.queue;
-        let Ok(mut q) = lock.lock() else { return };
+        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        q.reserved_frames -= 1;
         if q.closing {
-            return;
+            q.bytes = q.bytes.saturating_sub(frame.len());
+        } else {
+            q.frames.push_back(SendFrame {
+                bytes: frame,
+                user: false,
+                protocol_input: false,
+                _leases: Vec::new(),
+            });
+            q.drained = false;
         }
-        // A frame over the bound all by itself is not a backlog — a paste is
-        // whatever the clipboard holds, and refusing a big one would kill a
-        // perfectly healthy pane. Onto an empty queue it goes through anyway,
-        // and lifts the bound by its own size for as long as it is outstanding,
-        // so what piles up behind it is still held to the same four megabytes.
-        // Onto a queue that already has something on it, the ordinary bound
-        // applies: one such frame is a paste, a second one arriving before the
-        // first has moved is a link that is not moving.
-        let oversize = frame.len() > MAX_BACKLOG && q.bytes == 0;
-        if !oversize && q.bytes + frame.len() > MAX_BACKLOG + q.oversize {
-            // Dropped rather than queued: a backlog this deep is a link nothing
-            // is reading, and growing it only trades a frozen window for an
-            // exhausted heap. Reported in the same words, and once, as a write
-            // the link refuses outright — the pane is gone either way.
+        drop(q);
+        wake.notify_all();
+    }
+}
+
+impl Drop for ResizeReservation {
+    fn drop(&mut self) {
+        if let Some(frame) = self.frame.take() {
+            let (lock, wake) = &*self.queue;
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            q.reserved_frames -= 1;
+            q.bytes = q.bytes.saturating_sub(frame.len());
             drop(q);
-            self.loss.note(&std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                format!("nothing has drained this pane's link for {MAX_BACKLOG} bytes of input"),
-            ));
-            return;
+            wake.notify_all();
         }
-        if oversize {
-            q.oversize = frame.len();
+    }
+}
+
+impl LinkSender {
+    /// Reserve without waiting while Term is held. The writer cannot see this
+    /// frame until reflow commits, and all intervening admission counts it.
+    fn reserve_resize(&self, win: WinSize) -> std::io::Result<ResizeReservation> {
+        let mut frame = Vec::new();
+        ClientMsg::Resize(win).encode(&mut frame)?;
+        let (lock, _) = &*self.queue;
+        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if q.closing {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            if q.fits(frame.len(), Admission::Protected) {
+                q.bytes += frame.len();
+                q.reserved_frames += 1;
+                return Ok(ResizeReservation {
+                    queue: self.queue.clone(),
+                    frame: Some(frame.into_boxed_slice()),
+                });
+            }
+            if q.fits_after_eviction(frame.len(), Admission::Protected) && q.evict_user() {
+                continue;
+            }
+            q.admission_waiting = true;
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+    }
+
+    /// Only background owner jobs use blocking protected admission. It keeps
+    /// committed resize boundaries without parking a UI event handler.
+    fn send(&self, msg: ClientMsg) {
+        if let Err(err) = Self::send_to(&self.queue, msg, false, None, true) {
+            log::warn!("protected pane frame was not accepted: {err}");
+        }
+    }
+
+    fn send_to(
+        queue: &Arc<(Mutex<SendQueue>, std::sync::Condvar)>,
+        msg: ClientMsg,
+        user: bool,
+        lease: Option<super::bounded_work::Lease>,
+        wait: bool,
+    ) -> std::io::Result<()> {
+        Self::admit(
+            queue,
+            msg,
+            if user {
+                Admission::User
+            } else {
+                Admission::Protected
+            },
+            lease.into_iter().collect(),
+            wait,
+        )
+    }
+
+    fn admit(
+        queue: &Arc<(Mutex<SendQueue>, std::sync::Condvar)>,
+        msg: ClientMsg,
+        admission: Admission,
+        leases: Vec<super::bounded_work::Lease>,
+        wait: bool,
+    ) -> std::io::Result<()> {
+        let user = admission == Admission::User;
+        let mut frame = Vec::new();
+        msg.encode(&mut frame)?;
+        let (lock, wake) = &**queue;
+        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let limit = MAX_BACKLOG + if user { 0 } else { PROTECTED_BYTES };
+        if frame.len() > limit {
+            q.refused = q.refused.saturating_add(1);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the complete pane request exceeds the writer capacity",
+            ));
+        }
+        loop {
+            if q.closing {
+                q.refused = q.refused.saturating_add(1);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "the pane writer generation is retired",
+                ));
+            }
+            if q.fits(frame.len(), admission) {
+                break;
+            }
+            if q.fits_after_eviction(frame.len(), admission) && q.evict_user() {
+                continue;
+            }
+            if !wait {
+                if !user {
+                    q.admission_waiting = true;
+                }
+                q.refused = q.refused.saturating_add(1);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "the pane writer capacity is held by started or protected requests",
+                ));
+            }
+            q = wake.wait(q).unwrap_or_else(|e| e.into_inner());
         }
         q.bytes += frame.len();
-        q.frames.push_back(frame);
+        if user {
+            q.user_bytes += frame.len();
+            q.user_frames += 1;
+        }
+        q.frames.push_back(SendFrame {
+            bytes: frame.into_boxed_slice(),
+            user,
+            protocol_input: false,
+            _leases: leases,
+        });
         q.drained = false;
         drop(q);
-        wake.notify_one();
+        wake.notify_all();
+        Ok(())
+    }
+}
+
+impl LinkWriter {
+    fn sender(&self) -> LinkSender {
+        LinkSender {
+            queue: self.queue.clone(),
+            loss: self.loss.clone(),
+        }
+    }
+
+    fn try_send(&self, msg: ClientMsg) -> std::io::Result<()> {
+        LinkSender::send_to(&self.queue, msg, false, None, false)
+    }
+
+    fn send(&self, msg: ClientMsg) {
+        if let Err(err) = self.try_send(msg) {
+            log::warn!("protected pane frame was not accepted: {err}");
+            self.loss.proxy.send_event(AlacEvent::Wakeup);
+        }
     }
 
     /// Retires the sender and cuts the link. Gives what is queued `DRAIN_GRACE`
@@ -559,7 +932,8 @@ impl LinkWriter {
         let (lock, wake) = &*self.queue;
         if let Ok(mut q) = lock.lock() {
             q.closing = true;
-            wake.notify_one();
+            while q.evict_user() {}
+            wake.notify_all();
             if let Ok((waited, _)) = wake.wait_timeout_while(q, DRAIN_GRACE, |q| !q.drained) {
                 drop(waited);
             }
@@ -591,9 +965,15 @@ fn send_loop(
     // after this is just a keystroke held onto until the pane drops.
     let give_up = || {
         if let Ok(mut q) = lock.lock() {
+            q.dropped = q
+                .dropped
+                .saturating_add(q.frames.iter().filter(|f| f.user).count() as u64);
             q.frames.clear();
             q.bytes = 0;
-            q.oversize = 0;
+            q.user_bytes = 0;
+            q.user_frames = 0;
+            q.protocol_active = false;
+            q.active = false;
             q.closing = true;
             q.drained = true;
             wake.notify_all();
@@ -601,7 +981,7 @@ fn send_loop(
     };
 
     loop {
-        let batch = {
+        let frame = {
             let Ok(mut q) = lock.lock() else { return };
             loop {
                 if !q.frames.is_empty() {
@@ -619,39 +999,73 @@ fn send_loop(
                 let Ok(next) = wake.wait(q) else { return };
                 q = next;
             }
-            std::mem::take(&mut q.frames)
-        };
-        // Counted against the backlog until it is actually out. Discounting it
-        // at the moment it left the `VecDeque` would let a sender parked on the
-        // first frame of a huge batch hold the whole thing off the books, and
-        // the bound the batch is meant to enforce would never be reached.
-        let taken: usize = batch.iter().map(Vec::len).sum();
-        // Written with the lock released: parking here is the whole point, and
-        // a sender holding the queue lock while it parked would put every
-        // `send` — every keystroke — behind the same wait it exists to absorb.
-        for frame in batch {
-            if let Err(e) = stream.write_all(&frame) {
-                loss.note(&e);
-                give_up();
-                return;
+            q.active = true;
+            let frame = q.frames.pop_front().unwrap();
+            if frame.user {
+                q.user_bytes -= frame.bytes.len();
+                q.user_frames -= 1;
             }
+            frame
+        };
+        // Exactly one started frame leaves the evictable queue. Its full
+        // allocation and request lease remain charged until write completion.
+        let taken = frame.charge();
+        let protocol_input = frame.protocol_input;
+        let protocol_operation = protocol_input && frame.bytes.len() > PROTECTED_BYTES - 5;
+        let result = if protocol_input {
+            frame
+                .bytes
+                .chunks(PROTECTED_BYTES - 5)
+                .try_for_each(|chunk| ClientMsg::Input(chunk.to_vec()).encode(&mut stream))
+        } else {
+            stream.write_all(&frame.bytes)
+        };
+        if let Err(e) = result {
+            loss.note(&e);
+            give_up();
+            return;
         }
         if let Err(e) = stream.flush() {
             loss.note(&e);
             give_up();
             return;
         }
-        if let Ok(mut q) = lock.lock() {
-            q.bytes = q.bytes.saturating_sub(taken);
-            if q.bytes == 0 {
-                q.oversize = 0;
+        drop(frame);
+        let retry = if let Ok(mut q) = lock.lock() {
+            q.bytes -= taken;
+            if protocol_operation {
+                q.protocol_active = false;
             }
+            q.active = false;
+            wake.notify_all();
+            std::mem::take(&mut q.admission_waiting)
+        } else {
+            false
+        };
+        if retry {
+            loss.proxy.send_event(AlacEvent::Wakeup);
         }
     }
 }
 
+type LegacyResizeJob = Box<dyn FnMut(&mut Term<EventProxy>) -> bool + Send>;
+
+#[derive(Default)]
+struct LegacyResize {
+    // A queued job takes the latest request only after acquiring Term. Once
+    // taken, its resize is committed and must finish before its PTY Resize.
+    pending: Arc<Mutex<Option<WinSize>>>,
+    retry: Option<LegacyResizeJob>,
+    completion: Option<smol::channel::Receiver<super::published::JobResult<()>>>,
+}
+
 pub struct RemoteTerminal {
     pub term: Arc<FairMutex<Term<EventProxy>>>,
+    // Options are read back from here when constructing a fresh connection;
+    // relink never has to acquire the previous connection's grid.
+    terminal_config: Mutex<Config>,
+    legacy_resize: LegacyResize,
+    pub(crate) published: Arc<super::published::PublishedTerminal>,
     pub events: EventReceiver,
     pub(crate) interaction_trace: Option<Arc<super::interaction_trace::InteractionTrace>>,
     pub palette: [alacritty_terminal::vte::ansi::Rgb; 256],
@@ -667,6 +1081,8 @@ pub struct RemoteTerminal {
     /// echo is never coming" — see [`RESIZE_ECHO_GRACE`].
     resize_sent_at: Option<std::time::Instant>,
     link: LinkWriter,
+    retired_writer_counts: (u64, u64),
+    pub(super) input_budget: super::bounded_work::Budget,
     cwd: Arc<Mutex<Option<PathBuf>>>,
     shell_state: Arc<Mutex<ShellState>>,
     remote_context: Arc<Mutex<Option<RemoteContext>>>,
@@ -706,8 +1122,9 @@ pub struct RemoteTerminal {
     /// in a blocking `read()` on the same socket, so joining it from the UI
     /// thread hangs the whole window whenever the peer has gone silent (the
     /// exact state a zombie SSH leg leaves behind). The reader re-checks this
-    /// flag under the term lock before every grid mutation, so once it is set
-    /// the abandoned thread can only exit, never write.
+    /// flag under the term lock before every grid mutation. A retired reader
+    /// retains only its old connection's grid and signals; relink constructs
+    /// fresh owners without waiting for that reader to release its lock.
     reader_quit: Arc<AtomicBool>,
     /// Whether this pane's pty is a ConPTY, for input encoding and repairing
     /// the cursor a repaint parks. Held here so a relink hands the same answer
@@ -977,50 +1394,65 @@ impl RemoteTerminal {
         cell_w: u16,
         cell_h: u16,
     ) -> anyhow::Result<()> {
+        let read_half = stream.try_clone()?;
+        self.published.retire();
         self.stop_reader();
         while self.events.try_recv().is_ok() {
             if let Some(trace) = &self.interaction_trace {
                 trace.received();
             }
         }
-        if let Ok(mut pending) = self.clipboard_writes.lock() {
-            pending.clear();
-        }
-        self.clipboard_write_busy.store(false, Ordering::Release);
 
-        let read_half = stream.try_clone()?;
-
-        // A relink keeps the view, and the view keeps the status it last saw
-        // before the link dropped. That is already a baseline, and the better
-        // one: if the agent finished its turn while the link was down, the
-        // daemon's replayed `Done` against the view's `Working` is exactly the
-        // edge the reader must be told about. So the relink's replay is read
-        // as a live report, and a cold-attach mark nobody took yet is dropped
-        // rather than left to swallow that edge.
-        if let Ok(mut guard) = self.agent_session.lock() {
-            guard.replayed = false;
-        }
-
-        self.exited_flag.store(false, Ordering::SeqCst);
-        self.exited = false;
+        // Advance the event generation independently of the old Term lock.
+        // Both Term callbacks and reader/writer producers keep immutable ids.
         {
-            use alacritty_terminal::vte::ansi::Handler as _;
-            let mut term = self.term.lock();
-            {
-                // The Term listener follows the grid's owner. Retirement
-                // takes this same grid lock, so a previous parser must finish
-                // before its successor's generation becomes visible.
-                let mut state = self.proxy.event_state.lock().unwrap();
-                state.generation += 1;
-                state.wakeup_pending = false;
-                self.proxy.generation = Some(state.generation);
-            }
-            term.reset_state();
+            let mut state = self.proxy.event_state.lock().unwrap();
+            state.generation += 1;
+            state.wakeup_pending = false;
+            state.source_pending = 0;
+            state.reply_pending = false;
+            state.event_count = 0;
+            state.event_bytes = 0;
+            state.cursor_pending = false;
+            state.blinking_pending = false;
+            self.proxy.generation = Some(state.generation);
         }
-        // The grid was just reset, so every image anchor now points nowhere.
-        // Drop them; the daemon does not replay out-of-band image frames, so a
-        // browser redraws on its next transmit (see issue #213's reattach note).
-        self.images.clear();
+        self.proxy.replaying = Arc::new(AtomicBool::new(false));
+        self.proxy.publication = Arc::new(Mutex::new(None));
+
+        // Every mutable signal belongs to one connection. Copy metadata as a
+        // baseline, then leave the old Arcs with the retired reader and sender.
+        // No old asynchronous image/clipboard/input-loss completion can target
+        // the replacement connection's state.
+        self.cwd = Arc::new(Mutex::new(self.foreground_cwd()));
+        let shell_baseline = *self.shell_state.lock().unwrap();
+        self.shell_state = Arc::new(Mutex::new(shell_baseline));
+        self.remote_context = Arc::new(Mutex::new(self.remote_context()));
+        self.agent = Arc::new(Mutex::new(self.foreground_agent()));
+        let mut agent_slot = self.agent_session.lock().unwrap().clone();
+        // The view already has a baseline; the relink replay must retain edges.
+        agent_slot.replayed = false;
+        self.agent_session = Arc::new(Mutex::new(agent_slot));
+        self.zle_reading = Arc::new(AtomicBool::new(self.zle_reading()));
+        self.shell_vi_mode = Arc::new(AtomicBool::new(self.shell_vi_mode()));
+        self.running_command = Arc::new(Mutex::new(self.running_command()));
+        let auth_baseline = self.auth_prompts.lock().unwrap().clone();
+        self.auth_prompts = Arc::new(Mutex::new(auth_baseline));
+        self.ssh_phase = Arc::new(Mutex::new(self.ssh_phase()));
+        self.local_conpty = Arc::new(AtomicBool::new(self.is_local_conpty()));
+        self.exited_flag = Arc::new(AtomicBool::new(false));
+        self.child_exited = Arc::new(AtomicBool::new(false));
+        self.clipboard_writes = Arc::new(Mutex::new(VecDeque::new()));
+        self.clipboard_write_busy = Arc::new(AtomicBool::new(false));
+        self.images = crate::terminal::images::ImageStore::new();
+        self.exited = false;
+
+        // Reset by replacing the grid. An old parser blocked inside Term may
+        // finish on its old grid, but cannot block adoption or publish to ours.
+        let config = self.terminal_config.lock().unwrap().clone();
+        self.term = Arc::new(FairMutex::new(Term::new(config, &size, self.proxy.clone())));
+        self.legacy_resize = LegacyResize::default();
+        self.published = Self::start_publication(self.term.clone(), &self.proxy);
 
         let quit = Arc::new(AtomicBool::new(false));
         let reader = Self::spawn_reader(
@@ -1061,6 +1493,7 @@ impl RemoteTerminal {
         // Installed after `reader_quit`, so the sender reports a refusal
         // against the reader this link actually has. Assigning retires the old
         // `LinkWriter` through its `Drop`, which is what closes the old socket.
+        self.retired_writer_counts = self.writer_counts();
         self.link = LinkWriter::new(stream, self.input_loss())?;
         self.route = route.clone();
         self.synced_size = false;
@@ -1118,7 +1551,7 @@ impl RemoteTerminal {
         let read_half = stream.try_clone()?;
         let write_half = stream;
 
-        let (tx, rx) = smol::channel::unbounded();
+        let (tx, rx) = smol::channel::bounded(EVENT_QUEUE_SLOTS);
         let interaction_trace = super::interaction_trace::InteractionTrace::enabled()
             .then(super::interaction_trace::InteractionTrace::new);
         let event_state = Arc::new(Mutex::new(EventState::default()));
@@ -1127,17 +1560,15 @@ impl RemoteTerminal {
             replaying: Arc::new(AtomicBool::new(false)),
             event_state: event_state.clone(),
             generation: Some(0),
+            publication: Arc::new(Mutex::new(None)),
             interaction_trace: interaction_trace.as_ref().map(Arc::downgrade),
         };
 
         let user_config = crate::core::config::Config::load();
         let config = terminal_config_from_user(&user_config);
-        let mut term_proxy = proxy.clone();
-        // Term callbacks occur under the grid lock and use the grid owner's
-        // generation. Explicit reader/writer clones retain immutable ids.
-        term_proxy.generation = None;
-        let term = Term::new(config, &size, term_proxy);
+        let term = Term::new(config.clone(), &size, proxy.clone());
         let term = Arc::new(FairMutex::new(term));
+        let published = Self::start_publication(term.clone(), &proxy);
 
         let cwd: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
         let shell_state: Arc<Mutex<ShellState>> = Arc::new(Mutex::new(ShellState::default()));
@@ -1192,6 +1623,9 @@ impl RemoteTerminal {
 
         Ok(Self {
             term,
+            terminal_config: Mutex::new(config),
+            legacy_resize: LegacyResize::default(),
+            published,
             events: EventReceiver { rx, event_state },
             interaction_trace,
             palette: super::palette::build(),
@@ -1201,6 +1635,8 @@ impl RemoteTerminal {
             synced_cell: (0, 0),
             resize_sent_at: None,
             link,
+            retired_writer_counts: (0, 0),
+            input_budget: super::bounded_work::Budget::default(),
             cwd,
             shell_state,
             remote_context,
@@ -1225,6 +1661,19 @@ impl RemoteTerminal {
             reader_quit,
             local_conpty,
         })
+    }
+
+    fn start_publication(
+        term: Arc<FairMutex<Term<EventProxy>>>,
+        proxy: &EventProxy,
+    ) -> Arc<super::published::PublishedTerminal> {
+        let generation = proxy.event_state.lock().unwrap().generation;
+        let notifier = proxy.clone();
+        let published = super::published::PublishedTerminal::new(term, generation, move || {
+            notifier.published_wakeup();
+        });
+        *proxy.publication.lock().unwrap() = Some(Arc::downgrade(&published));
+        published
     }
 
     /// The signals the sender thread raises a refused frame through, bundled
@@ -1262,8 +1711,10 @@ impl RemoteTerminal {
     }
 
     pub fn apply_user_config(&self, user_config: &crate::core::config::Config) {
+        let config = terminal_config_from_user(user_config);
+        *self.terminal_config.lock().unwrap() = config.clone();
         let mut term = self.term.lock();
-        term.set_options(terminal_config_from_user(user_config));
+        term.set_options(config);
     }
 
     fn spawn_reader(
@@ -1292,7 +1743,7 @@ impl RemoteTerminal {
                     auth,
                     phase,
                     images,
-                    clipboard_writes,
+                    clipboard_writes: _,
                     clipboard_write_busy,
                     local_conpty,
                 } = signals;
@@ -1300,6 +1751,7 @@ impl RemoteTerminal {
                 crate::core::threads::promote_to_user_interactive();
                 let mut stream = read_half;
                 let mut processor: ansi::Processor = ansi::Processor::new();
+                processor.set_osc_limits(alacritty_terminal::vte::OscLimits { general: 64 << 10, clipboard: 256 << 20 });
                 let mut osc = OscNotifyScanner::default();
                 let mut mode_tok = OscTokenizer::new(&[b"133"]);
                 let mut zle_tok = OscTokenizer::new(&[b"133"]);
@@ -1411,6 +1863,7 @@ impl RemoteTerminal {
                                         &out_batch,
                                         cuts,
                                         &quit,
+                                        Some(&proxy),
                                         |term, cut| match cut {
                                             ReaderCut::Parked(cut) => {
                                                 parked_cursor.apply(term, cut)
@@ -1497,13 +1950,13 @@ impl RemoteTerminal {
                     }
 
                     loop {
-                        // Checked per frame, not just per read: a retired
-                        // reader may still hold complete frames in `pending`,
-                        // and every arm below writes shared state that
-                        // outlives a relink (cwd, prompt, agent — and
-                        // `Exited`, which would close the freshly adopted
-                        // pane via `child_exited`).
+                        // Checked per frame, not just per read. Retired readers
+                        // retain their old grid and signal containers, and must
+                        // also stop processing already-buffered control frames.
                         if quit.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if !proxy.wait_for_source_capacity(&quit) {
                             return;
                         }
                         let frame = match crate::daemon::protocol::take_frame(&mut pending) {
@@ -1531,6 +1984,7 @@ impl RemoteTerminal {
                             // this frame must be parsed into the old grid.
                             DaemonMsg::Size(ws) => {
                                 flush_batch!();
+                                if !flush_sync_grid(&term, &mut processor, &quit, &proxy) { return; }
                                 // A live echo lands just before the shell's
                                 // SIGWINCH redraw; a replayed Size heads old
                                 // bytes that nothing is going to repaint.
@@ -1561,7 +2015,7 @@ impl RemoteTerminal {
                                 let mut cuts: Vec<(usize, ReaderCut)> = Vec::new();
                                 command_cuts(&mut command_tok, &bytes, &mut cuts);
                                 let fed =
-                                    feed_grid(&term, &mut processor, &bytes, cuts, &quit, |term, cut| {
+                                    feed_grid(&term, &mut processor, &bytes, cuts, &quit, Some(&proxy), |term, cut| {
                                         if let ReaderCut::Command(mark) = cut {
                                             command_cursor.apply(term, mark);
                                         }
@@ -1570,11 +2024,7 @@ impl RemoteTerminal {
                                     return;
                                 }
                                 if processor.sync_timeout().sync_timeout().is_some() {
-                                    let mut term = term.lock();
-                                    if quit.load(Ordering::SeqCst) {
-                                        return;
-                                    }
-                                    processor.stop_sync(&mut *term);
+                                    if !stop_sync_grid(&term, &mut processor, &quit, &proxy) { return; }
                                 }
                                 mode_tok.feed(&bytes, |payload| {
                                     if let Some(mode) = payload.strip_prefix(b"133;V;") {
@@ -1620,6 +2070,7 @@ impl RemoteTerminal {
                             // scrolling.
                             DaemonMsg::Image(frame) => {
                                 flush_batch!();
+                                if !flush_sync_grid(&term, &mut processor, &quit, &proxy) { return; }
                                 if let Some(img) =
                                     tty7_core::core::kitty_graphics::Image::decode_frame_owned(
                                         frame,
@@ -1670,6 +2121,10 @@ impl RemoteTerminal {
                             }
                             DaemonMsg::ClipboardWrite(frame) => {
                                 flush_batch!();
+                                // This protocol frame is a clipboard effect fence: older
+                                // OSC52 in a synchronized buffer must enter the same event
+                                // stream first, while publication remains frozen.
+                                if !flush_sync_grid(&term, &mut processor, &quit, &proxy) { return; }
                                 if let Some(write) =
                                     tty7_core::core::clipboard::ClipboardWrite::decode_frame(frame)
                                 {
@@ -1682,12 +2137,10 @@ impl RemoteTerminal {
                                         )
                                         .is_ok()
                                     {
-                                        if let Ok(mut pending) = clipboard_writes.lock() {
-                                            pending.push_back(write);
-                                            proxy.send_event(AlacEvent::Wakeup);
-                                        } else {
-                                            clipboard_write_busy.store(false, Ordering::Release);
-                                        }
+                                        let bytes = write.data.capacity() + write.mime.capacity() + write.id.as_ref().map_or(0, String::capacity);
+                                        proxy.send_event(AlacEvent::ClipboardProtocol(
+                                            Arc::new(Mutex::new(Some(write))), bytes,
+                                        ));
                                     } else {
                                         let reply = tty7_core::core::clipboard::response(
                                             write.id.as_deref(),
@@ -1733,14 +2186,15 @@ impl RemoteTerminal {
                                     };
                                 }
                                 if active && at_prompt {
-                                    let mut term = term.lock();
-                                    if quit.load(Ordering::SeqCst) {
-                                        return;
-                                    }
-                                    let resets = stale_mode_resets(*term.mode());
+                                    if !flush_sync_grid(&term, &mut processor, &quit, &proxy) { return; }
+                                    let resets = {
+                                        let term = term.lock();
+                                        if quit.load(Ordering::SeqCst) { return; }
+                                        stale_mode_resets(*term.mode())
+                                    };
                                     if !resets.is_empty() {
-                                        processor.advance(&mut *term, &resets);
-                                        drop(term);
+                                        if feed_grid(&term, &mut processor, &resets, Vec::new(), &quit, Some(&proxy), |_, _| {}).is_none()
+                                            || !flush_sync_grid(&term, &mut processor, &quit, &proxy) { return; }
                                         proxy.send_event(AlacEvent::Wakeup);
                                     }
                                 }
@@ -1824,12 +2278,7 @@ impl RemoteTerminal {
                             let left =
                                 deadline.saturating_duration_since(std::time::Instant::now());
                             if left.is_zero() {
-                                let mut term = term.lock();
-                                if quit.load(Ordering::SeqCst) {
-                                    return;
-                                }
-                                processor.stop_sync(&mut *term);
-                                drop(term);
+                                if !stop_sync_grid(&term, &mut processor, &quit, &proxy) { return; }
                                 proxy.send_event(AlacEvent::Wakeup);
                                 continue;
                             }
@@ -1912,11 +2361,294 @@ impl RemoteTerminal {
     /// without touching the socket. A link that has stopped draining is a
     /// problem for the sender thread, not for the window.
     pub fn write<B: Into<Cow<'static, [u8]>>>(&self, bytes: B) {
+        let _ = self.try_write(bytes);
+    }
+
+    pub fn try_write<B: Into<Cow<'static, [u8]>>>(&self, bytes: B) -> std::io::Result<()> {
         let bytes = bytes.into();
+        let mut ownership = self.link.input_lease.lock().unwrap();
+        let grouped = ownership.lease.is_some();
+        let too_large = bytes.len().saturating_add(5) > MAX_BACKLOG
+            || (grouped
+                && ownership
+                    .bytes
+                    .len()
+                    .saturating_add(bytes.len())
+                    .saturating_add(5)
+                    > MAX_BACKLOG);
+        if too_large || ownership.refused {
+            if !ownership.refused {
+                self.link.queue.0.lock().unwrap().refused += 1;
+                self.proxy.send_event(AlacEvent::Wakeup);
+            }
+            if grouped {
+                ownership.refused = true;
+                ownership.bytes.clear();
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the complete input exceeds the writer capacity",
+            ));
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if grouped {
+            ownership.bytes.extend_from_slice(&bytes);
+            return Ok(());
+        }
+        drop(ownership);
+        {
+            let mut q = self.link.queue.0.lock().unwrap();
+            // Input framing is a four-byte length and a one-byte kind.
+            // Refuse an impossible request before evicting any old ownership
+            // merely to obtain its shared UI/writer reservation.
+            if q.closing || !q.fits_after_eviction(bytes.len().saturating_add(5), Admission::User) {
+                q.refused = q.refused.saturating_add(1);
+                let kind = if q.closing {
+                    std::io::ErrorKind::BrokenPipe
+                } else {
+                    std::io::ErrorKind::WouldBlock
+                };
+                drop(q);
+                self.proxy.send_event(AlacEvent::Wakeup);
+                return Err(std::io::Error::new(
+                    kind,
+                    "the input cannot fit beside started or protected frames",
+                ));
+            }
+        }
+        let counts = self.writer_counts();
+        let lease = loop {
+            if let Some(lease) = self
+                .input_budget
+                .acquire(bytes.len().saturating_mul(2).saturating_add(64), 0)
+            {
+                break lease;
+            }
+            if !self.evict_unsent_input() {
+                self.link.queue.0.lock().unwrap().refused += 1;
+                self.proxy.send_event(AlacEvent::Wakeup);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "the shared input budget is held by started or protected requests",
+                ));
+            }
+        };
+        let result = LinkSender::send_to(
+            &self.link.queue,
+            ClientMsg::Input(bytes.into_owned()),
+            true,
+            Some(lease),
+            false,
+        );
+        if self.writer_counts() != counts {
+            self.proxy.send_event(AlacEvent::Wakeup);
+        }
+        result
+    }
+
+    /// Exactly one UI protocol response can await writer admission. The event
+    /// dispatcher stops before consuming another event while it is retained.
+    pub(super) fn write_protocol(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
         }
-        self.link.send(ClientMsg::Input(bytes.into_owned()));
+        // Internal producer contract, not a truncation or input-loss policy.
+        // Adding OSC52 paste requires a bounded streaming source API first.
+        assert!(
+            bytes.capacity() <= MAX_PROTOCOL_SOURCE,
+            "unbounded protocol source producer"
+        );
+        let mut pending = self.link.protocol_reply.lock().unwrap();
+        assert!(
+            pending.is_none(),
+            "protocol event dispatch must pause on backpressure"
+        );
+        *pending = Some(bytes);
+        self.proxy.event_state.lock().unwrap().reply_pending = true;
+        drop(pending);
+        if self.retry_protocol() {
+            // Async clipboard completion can retain a reply while the event
+            // dispatcher is asleep in recv, with no more output forthcoming.
+            self.proxy.send_event(AlacEvent::Wakeup);
+        }
+    }
+
+    pub(super) fn retry_protocol(&self) -> bool {
+        let mut pending = self.link.protocol_reply.lock().unwrap();
+        let Some(bytes) = pending.as_ref() else {
+            return false;
+        };
+        let (lock, wake) = &*self.link.queue;
+        let mut q = lock.lock().unwrap();
+        if q.closing {
+            // Retirement must discard this generation's reply, never replay it
+            // on the replacement link. A real writer failure reports Exit.
+            pending.take();
+            self.proxy.event_state.lock().unwrap().reply_pending = false;
+            return false;
+        }
+        let charge = bytes.len() + bytes.len().min(PROTECTED_BYTES - 5) + 5;
+        while !q.protocol_active
+            && !q.fits(charge, Admission::Protected)
+            && q.fits_after_eviction(charge, Admission::Protected)
+            && q.evict_user()
+        {}
+        if q.protocol_active || !q.fits(charge, Admission::Protected) {
+            q.admission_waiting = true;
+            return true;
+        }
+        let bytes = pending.take().unwrap();
+        q.bytes += charge;
+        q.protocol_active = bytes.len() > PROTECTED_BYTES - 5;
+        q.drained = false;
+        q.frames.push_back(SendFrame {
+            bytes: bytes.into_boxed_slice(),
+            user: false,
+            protocol_input: true,
+            _leases: Vec::new(),
+        });
+        self.proxy.event_state.lock().unwrap().reply_pending = false;
+        drop(q);
+        wake.notify_all();
+        false
+    }
+
+    #[cfg(test)]
+    pub(super) fn fill_protected_writer_for_test(&self) {
+        for _ in 0..100 {
+            for _ in 0..4096 {
+                if self
+                    .try_write_protected(vec![b'Z'; PROTECTED_BYTES - 5])
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let before = self.link.queue.0.lock().unwrap().bytes;
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let q = self.link.queue.0.lock().unwrap();
+            if q.active && q.bytes == before && !q.fits(PROTECTED_BYTES, Admission::Protected) {
+                return;
+            }
+        }
+        panic!("loopback peer did not stall the protected writer");
+    }
+
+    #[cfg(test)]
+    pub(super) fn protocol_backpressure_for_test(&self) -> (bool, usize, usize, usize) {
+        let state = self.proxy.event_state.lock().unwrap();
+        let pending = state.reply_pending;
+        let source = state.source_pending;
+        drop(state);
+        let retained_bytes = self
+            .link
+            .protocol_reply
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(0, Vec::capacity);
+        let q = self.link.queue.0.lock().unwrap();
+        (
+            pending,
+            source,
+            q.bytes + retained_bytes,
+            q.frames.len() + usize::from(q.active),
+        )
+    }
+
+    pub(super) fn protocol_pending(&self) -> bool {
+        self.link.protocol_reply.lock().unwrap().is_some()
+    }
+
+    pub(super) fn write_protected<B: Into<Cow<'static, [u8]>>>(&self, bytes: B) {
+        if let Err(err) = self.try_write_protected(bytes) {
+            log::warn!("protected pane input was not accepted: {err}");
+            self.proxy.send_event(AlacEvent::Wakeup);
+        }
+    }
+
+    /// The UI event producer can retain an unanswered protocol event when
+    /// every slot is pinned, instead of treating queueing as successful.
+    pub(super) fn try_write_protected<B: Into<Cow<'static, [u8]>>>(
+        &self,
+        bytes: B,
+    ) -> std::io::Result<()> {
+        let bytes = bytes.into();
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let lease = self.link.input_lease.lock().unwrap().lease.clone();
+        LinkSender::send_to(
+            &self.link.queue,
+            ClientMsg::Input(bytes.into_owned()),
+            false,
+            lease,
+            false,
+        )
+    }
+
+    pub(super) fn write_completion(&self, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        let lease = self.link.input_lease.lock().unwrap().lease.clone();
+        if let Err(err) = LinkSender::admit(
+            &self.link.queue,
+            ClientMsg::Input(bytes),
+            Admission::Completion,
+            lease.into_iter().collect(),
+            false,
+        ) {
+            log::warn!("necessary pane completion was not accepted: {err}");
+        }
+    }
+
+    pub(super) fn input_writer_lease(&self, lease: Option<super::bounded_work::Lease>) {
+        let mut ownership = self.link.input_lease.lock().unwrap();
+        let mut previous: Vec<_> = ownership.lease.take().into_iter().collect();
+        previous.append(&mut ownership.extra_leases);
+        let bytes = std::mem::take(&mut ownership.bytes);
+        ownership.lease = lease;
+        ownership.refused = false;
+        drop(ownership);
+        if !bytes.is_empty() {
+            let counts = self.writer_counts();
+            let _ = LinkSender::admit(
+                &self.link.queue,
+                ClientMsg::Input(bytes),
+                Admission::User,
+                previous,
+                false,
+            );
+            if self.writer_counts() != counts {
+                self.proxy.send_event(AlacEvent::Wakeup);
+            }
+        }
+    }
+
+    pub(super) fn retain_delivery_lease(&self, lease: &super::bounded_work::Lease) {
+        let mut ownership = self.link.input_lease.lock().unwrap();
+        if ownership.lease.is_some() {
+            ownership.extra_leases.push(lease.clone());
+        }
+    }
+
+    pub(super) fn evict_unsent_input(&self) -> bool {
+        let evicted = self.link.queue.0.lock().unwrap().evict_user();
+        if evicted {
+            self.link.queue.1.notify_all();
+        }
+        evicted
+    }
+
+    pub(super) fn writer_counts(&self) -> (u64, u64) {
+        let q = self.link.queue.0.lock().unwrap();
+        (
+            self.retired_writer_counts.0.saturating_add(q.dropped),
+            self.retired_writer_counts.1.saturating_add(q.refused),
+        )
     }
 
     /// Whether the daemon behind this pane echoes a `DaemonMsg::Size` into the
@@ -1944,57 +2676,116 @@ impl RemoteTerminal {
     }
 
     pub fn resize(&mut self, size: TermSize, cell_w: u16, cell_h: u16) {
+        self.advance_legacy_resize();
         let echoed = self.resize_echoed();
-        // The cell size has to be part of the early-out, not just cols/rows: it
-        // is reported in *device* pixels, so moving the window between a 2x and
-        // a 1x display changes `ws_xpixel`/`ws_ypixel` while the grid stays
-        // exactly the same. Comparing only `size` there would skip the resize
-        // and leave a pixel-aware child rendering for the old framebuffer.
         let cell = (cell_w, cell_h);
         if self.synced_size && size == self.size && cell == self.synced_cell {
-            // Already asked for, so the only question is whether the grid got
-            // there. It is not enough to trust the request (#893): on an
-            // echoing route the grid moves only when the daemon's `Size` comes
-            // back, and a request or an echo that went missing left a pane
-            // painting a grid shorter than its bounds — the bottom rows blank,
-            // the child still drawing for the old size — with every later
-            // frame asking for the same size and being skipped here, until a
-            // divider drag asked for a different one.
-            if echoed {
-                // Disagreement while an echo can still be on its way is just
-                // the echo (or a replay segment mid-apply) not having landed
-                // yet. Asked first because it needs no lock.
-                if self
+            // A pending legacy job already owns this request. Do not accumulate
+            // duplicate jobs while parsing/reflow holds Term.
+            if self.legacy_resize.completion.is_some()
+                || self.legacy_resize.retry.is_some()
+                || self.legacy_resize.pending.lock().unwrap().is_some()
+            {
+                return;
+            }
+            if echoed
+                && self
                     .resize_sent_at
                     .is_some_and(|at| at.elapsed() < RESIZE_ECHO_GRACE)
-                {
-                    return;
-                }
-                // Tried rather than waited for, as the painter does: this runs
-                // every frame, and a held lock is the reader mid-batch — the
-                // next frame asks again.
-                match self.term.try_lock_unfair() {
-                    Some(term) if !grid_holds(&term, size) => {}
-                    _ => return,
-                }
-            } else {
-                match self.term.try_lock_unfair() {
-                    Some(term) if !grid_holds(&term, size) => {}
-                    _ => return,
-                }
+            {
+                return;
+            }
+            // A late replay/Size may have replaced geometry after our request.
+            // This inspection never waits. The publication wakeup causes the
+            // next render to reassert the same request without user input.
+            match self.term.try_lock_unfair() {
+                Some(term) if !grid_holds(&term, size) => {}
+                _ => return,
             }
         }
         self.synced_size = true;
         self.size = size;
         self.synced_cell = cell;
-        if !echoed {
-            let shell_redraws = !self.is_local_conpty() && self.at_prompt();
-            super::prompt_reflow::resize(&mut self.term.lock(), size, shell_redraws);
-        }
-
         let win = win_size(size, cell_w, cell_h);
-        self.link.send(ClientMsg::Resize(win));
+        if echoed {
+            // Committed Size boundaries belong to the reader's stream; never
+            // combine echoes or move their old-width Output to a newer grid.
+            if self.link.try_send(ClientMsg::Resize(win)).is_err() {
+                // This geometry is not committed on the wire yet. Keep the
+                // latest demand retryable; writer progress wakes the UI once.
+                self.synced_size = false;
+                return;
+            }
+        } else {
+            *self.legacy_resize.pending.lock().unwrap() = Some(win);
+            self.advance_legacy_resize();
+        }
         self.resize_sent_at = Some(std::time::Instant::now());
+    }
+
+    fn advance_legacy_resize(&mut self) {
+        if let Some(completion) = &self.legacy_resize.completion {
+            match completion.try_recv() {
+                Err(smol::channel::TryRecvError::Empty) => return,
+                _ => self.legacy_resize.completion = None,
+            }
+        }
+        if self.legacy_resize.pending.lock().unwrap().is_none() {
+            return;
+        }
+        let job = self.legacy_resize.retry.take().unwrap_or_else(|| {
+            let pending = self.legacy_resize.pending.clone();
+            let sender = self.link.sender();
+            let quit = self.reader_quit.clone();
+            let shell = self.shell_state.clone();
+            let conpty = self.local_conpty.clone();
+            Box::new(move |term: &mut Term<EventProxy>| {
+                if quit.load(Ordering::SeqCst) {
+                    pending.lock().unwrap().take();
+                    return true;
+                }
+                // Leave latest demand owned by the connection until both its
+                // old-width stream and transport capacity permit a commit.
+                let mut latest = pending.lock().unwrap();
+                let Some(win) = *latest else { return true };
+                let reservation = match sender.reserve_resize(win) {
+                    Ok(reservation) => Some(reservation),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return false,
+                    // A closed link has no remaining wire boundary to reserve.
+                    // Still reflow its retained grid: acknowledging unchanged
+                    // geometry would make every layout retry and publish forever.
+                    Err(_) => None,
+                };
+                latest.take();
+                drop(latest);
+                let shell_redraws = !conpty.load(Ordering::Relaxed)
+                    && shell.lock().is_ok_and(|s| s.active && s.at_prompt);
+                super::prompt_reflow::resize(
+                    term,
+                    TermSize::new(win.cols as usize, win.rows as usize),
+                    shell_redraws,
+                );
+                // Reserved admission cannot wait for writer progress. Publish
+                // the wire boundary only after reflow, still under Term.
+                if !quit.load(Ordering::SeqCst)
+                    && let Some(reservation) = reservation
+                {
+                    reservation.commit();
+                }
+                true
+            })
+        });
+        match self.published.enqueue_resize(job) {
+            Ok(completion) => self.legacy_resize.completion = Some(completion),
+            Err(error) if error.reason == super::published::EnqueueFailure::Full => {
+                self.legacy_resize.retry = Some(error.job);
+                // A full owner queue already guarantees a publication wakeup.
+                // Retry on that render, never by polling/spawning another job.
+            }
+            Err(_) => {
+                self.legacy_resize.pending.lock().unwrap().take();
+            }
+        }
     }
 
     pub fn foreground_cwd(&self) -> Option<PathBuf> {
@@ -2037,6 +2828,10 @@ impl RemoteTerminal {
     /// and deletes images as out-of-band frames arrive from the daemon.
     pub fn images(&self) -> crate::terminal::images::ImageStore {
         self.images.clone()
+    }
+
+    pub(super) fn clipboard_quit_token(&self) -> Arc<AtomicBool> {
+        self.reader_quit.clone()
     }
 
     pub fn pop_clipboard_write(&self) -> Option<tty7_core::core::clipboard::ClipboardWrite> {
@@ -2710,6 +3505,7 @@ fn daemon_disconnected_before_spawn_reply(err: &anyhow::Error) -> bool {
 
 impl Drop for RemoteTerminal {
     fn drop(&mut self) {
+        self.published.retire();
         if let Some(trace) = &self.interaction_trace {
             trace.stop();
         }
@@ -3310,6 +4106,7 @@ fn connect_routed(route: &PaneRoute) -> anyhow::Result<Stream> {
 fn terminal_config_from_user(user_config: &crate::core::config::Config) -> Config {
     Config {
         scrolling_history: user_config.scrollback_limit,
+        owned_osc52: true,
         default_cursor_style: alacritty_cursor_style(user_config.cursor_style),
         semantic_escape_chars: user_config.word_separators.clone(),
         kitty_keyboard: true,
@@ -3327,13 +4124,601 @@ fn terminal_config_from_user(user_config: &crate::core::config::Config) -> Confi
 }
 
 #[cfg(test)]
+mod owner_lifecycle_tests {
+    use super::*;
+    use alacritty_terminal::grid::Dimensions as _;
+    use alacritty_terminal::index::{Column, Line};
+    use std::time::{Duration, Instant};
+
+    fn pair(echo: bool) -> (RemoteTerminal, Stream) {
+        crate::core::config::pin_test_config_dir();
+        let (client, peer) = crate::terminal::view::test_stream_pair();
+        let mut terminal = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+        terminal.route = PaneRoute::Remote {
+            header: Box::new(crate::daemon::router::RouteHeader::wsl("test")),
+            resize_echo: echo,
+        };
+        peer.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        (terminal, peer)
+    }
+
+    fn wait(terminal: &RemoteTerminal, predicate: impl Fn(&Term<EventProxy>) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if terminal
+                .term
+                .try_lock_unfair()
+                .is_some_and(|term| predicate(&term))
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("owner did not converge");
+    }
+
+    fn resize_frame(peer: &mut Stream) -> WinSize {
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let message = ClientMsg::read(peer).unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        match message {
+            ClientMsg::Resize(win) => win,
+            other => panic!("expected Resize, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_closed_legacy_writer_reflows_once_and_stops_publishing_on_layout() {
+        let (mut terminal, _peer) = pair(false);
+        terminal.link.close();
+        let requested = TermSize::new(100, 30);
+        terminal.resize(requested, 8, 17);
+        let completed = terminal
+            .legacy_resize
+            .completion
+            .as_ref()
+            .unwrap()
+            .recv_blocking()
+            .expect("closed-link resize must complete");
+        assert!(
+            grid_holds(&terminal.term.lock(), requested),
+            "a completed resize must update the retained grid even after disconnection"
+        );
+        assert_eq!(terminal.published.snapshot().sequence, completed.sequence);
+        for _ in 0..32 {
+            terminal.resize(requested, 8, 17);
+            assert!(
+                terminal.legacy_resize.completion.is_none(),
+                "matching layout must not enqueue another cancelled resize"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            terminal.published.snapshot().sequence,
+            completed.sequence,
+            "idle layout must not publish more resize completions"
+        );
+        assert!(terminal.legacy_resize.pending.lock().unwrap().is_none());
+        assert!(terminal.legacy_resize.retry.is_none());
+    }
+
+    #[test]
+    fn a_busy_grid_does_not_block_legacy_resize_or_send_a_premature_pty_resize() {
+        let (terminal, mut peer) = pair(false);
+        let grid = terminal.term.clone();
+        let held = grid.lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ui = std::thread::spawn(move || {
+            let mut terminal = terminal;
+            for cols in 81..=160 {
+                terminal.resize(TermSize::new(cols, 40), 9, 18);
+            }
+            // Same grid with a final DPI change must replace the unsent cell size.
+            terminal.resize(TermSize::new(160, 40), 12, 26);
+            tx.send(terminal).unwrap();
+        });
+        let outcome = rx.recv_timeout(Duration::from_millis(500));
+        if outcome.is_err() {
+            drop(held);
+            ui.join().unwrap();
+            panic!("UI resize waited for the busy Term lock");
+        }
+        let terminal = outcome.unwrap();
+        ui.join().unwrap();
+        assert!(terminal.legacy_resize.completion.is_some());
+        assert!(
+            ClientMsg::read(&mut peer).is_err(),
+            "PTY resize preceded Term resize"
+        );
+        drop(held);
+        let win = resize_frame(&mut peer);
+        assert_eq!(
+            (win.cols, win.rows, win.cell_w, win.cell_h),
+            (160, 40, 12, 26)
+        );
+        assert!(grid_holds(&terminal.term.lock(), TermSize::new(160, 40)));
+        assert!(
+            ClientMsg::read(&mut peer).is_err(),
+            "uncommitted intermediate sizes leaked"
+        );
+        // A peer responding immediately to Resize must already parse at the new width.
+        DaemonMsg::Output(b"\x1b[1;160HZ".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        wait(&terminal, |term| term.grid()[Line(0)][Column(159)].c == 'Z');
+    }
+
+    #[test]
+    fn a_committed_legacy_resize_finishes_before_the_next_pending_request() {
+        let (mut terminal, mut peer) = pair(false);
+        terminal.local_conpty.store(false, Ordering::Relaxed);
+        let shell = terminal.shell_state.clone();
+        let held = shell.lock().unwrap();
+        terminal.resize(TermSize::new(100, 30), 8, 17);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while terminal.legacy_resize.pending.lock().unwrap().is_some() && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            terminal.legacy_resize.pending.lock().unwrap().is_none(),
+            "job must have committed its first request before staging the next"
+        );
+        // The owner holds Term and is paused after taking the committed request.
+        terminal.resize(TermSize::new(130, 45), 10, 22);
+        assert!(terminal.legacy_resize.completion.is_some());
+        assert!(terminal.legacy_resize.pending.lock().unwrap().is_some());
+        drop(held);
+        assert_eq!(resize_frame(&mut peer).cols, 100);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while terminal.legacy_resize.pending.lock().unwrap().is_some() && Instant::now() < deadline
+        {
+            if terminal.events.try_recv().is_ok() {
+                terminal.resize(TermSize::new(130, 45), 10, 22);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let win = resize_frame(&mut peer);
+        assert_eq!(
+            (win.cols, win.rows, win.cell_w, win.cell_h),
+            (130, 45, 10, 22)
+        );
+        assert!(
+            ClientMsg::read(&mut peer).is_err(),
+            "only two committed requests exist"
+        );
+    }
+
+    #[test]
+    fn a_full_owner_queue_keeps_one_retry_and_the_latest_legacy_size() {
+        let (mut terminal, mut peer) = pair(false);
+        let grid = terminal.term.clone();
+        let held = grid.lock();
+        // Establish the worker's blocked handoff before filling the queue;
+        // otherwise it can dequeue its first job between Full and resize.
+        terminal.published.enqueue(|_| {}).unwrap();
+        let blocked_deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if grid.try_lease_for(Duration::from_millis(1)).is_none() {
+                break;
+            }
+            assert!(
+                Instant::now() < blocked_deadline,
+                "worker did not reserve Term"
+            );
+            std::thread::yield_now();
+        }
+        let mut full = false;
+        for _ in 0..1100 {
+            if let Err(error) = terminal.published.enqueue(|_| {}) {
+                assert_eq!(error.reason, super::super::published::EnqueueFailure::Full);
+                full = true;
+                break;
+            }
+        }
+        assert!(full, "owner queue must be bounded");
+        terminal.resize(TermSize::new(100, 30), 8, 17);
+        assert!(terminal.legacy_resize.retry.is_some());
+        terminal.resize(TermSize::new(140, 50), 11, 23);
+        assert!(terminal.legacy_resize.retry.is_some());
+        assert!(terminal.legacy_resize.completion.is_none());
+        drop(held);
+        // Model the actual UI: publication wakeups render the current layout.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while terminal.legacy_resize.completion.is_none() && Instant::now() < deadline {
+            if terminal.events.try_recv().is_ok() {
+                terminal.resize(TermSize::new(140, 50), 11, 23);
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let win = resize_frame(&mut peer);
+        assert_eq!(
+            (win.cols, win.rows, win.cell_w, win.cell_h),
+            (140, 50, 11, 23)
+        );
+        assert!(ClientMsg::read(&mut peer).is_err());
+    }
+
+    #[test]
+    fn a_late_replay_size_is_repaired_by_publication_driven_layout() {
+        let (mut terminal, mut peer) = pair(false);
+        let requested = TermSize::new(100, 40);
+        terminal.resize(requested, 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 100);
+        while terminal.events.try_recv().is_ok() {}
+        DaemonMsg::Size(win_size(TermSize::new(120, 30), 8, 17))
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Snapshot(b"old screen".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        wait(&terminal, |term| term.columns() == 120);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        // No new request/user gesture: render asks for the same layout on Wakeup.
+        while Instant::now() < deadline {
+            if terminal.events.try_recv().is_ok() {
+                terminal.resize(requested, 8, 17);
+            }
+            if terminal
+                .term
+                .try_lock_unfair()
+                .is_some_and(|term| grid_holds(&term, requested))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(resize_frame(&mut peer).cols, 100);
+        wait(&terminal, |term| grid_holds(term, requested));
+    }
+
+    #[test]
+    fn legacy_dpi_changes_are_sent_even_when_columns_and_rows_match() {
+        let (mut terminal, mut peer) = pair(false);
+        terminal.resize(TermSize::new(80, 24), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cell_w, 8);
+        terminal.resize(TermSize::new(80, 24), 16, 34);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while terminal.legacy_resize.pending.lock().unwrap().is_some() && Instant::now() < deadline
+        {
+            if terminal.events.try_recv().is_ok() {
+                terminal.resize(TermSize::new(80, 24), 16, 34);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let win = resize_frame(&mut peer);
+        assert_eq!(
+            (win.cols, win.rows, win.cell_w, win.cell_h),
+            (80, 24, 16, 34)
+        );
+    }
+
+    #[test]
+    fn echoed_missing_late_and_dpi_resizes_preserve_stream_geometry() {
+        let (mut terminal, mut peer) = pair(true);
+        terminal.resize(TermSize::new(120, 30), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 120);
+        terminal.resize(TermSize::new(120, 30), 8, 17);
+        assert!(ClientMsg::read(&mut peer).is_err());
+        terminal.resize_sent_at =
+            Instant::now().checked_sub(RESIZE_ECHO_GRACE + Duration::from_millis(1));
+        terminal.resize(TermSize::new(120, 30), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 120, "missing echo must retry");
+        assert_eq!(terminal.term.lock().columns(), 80);
+        DaemonMsg::Output(b"\x1b[1;100HA".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Size(win_size(TermSize::new(120, 30), 8, 17))
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Output(b"\x1b[2;100HB".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        wait(&terminal, |term| {
+            term.columns() == 120 && term.grid()[Line(1)][Column(99)].c == 'B'
+        });
+        assert_eq!(terminal.term.lock().grid()[Line(0)][Column(79)].c, 'A');
+        terminal.resize(TermSize::new(120, 30), 16, 34);
+        let win = resize_frame(&mut peer);
+        assert_eq!((win.cell_w, win.cell_h), (16, 34));
+        DaemonMsg::Size(win_size(TermSize::new(90, 12), 8, 17))
+            .encode(&mut peer)
+            .unwrap();
+        wait(&terminal, |term| term.columns() == 90);
+        terminal.resize_sent_at =
+            Instant::now().checked_sub(RESIZE_ECHO_GRACE + Duration::from_millis(1));
+        terminal.resize(TermSize::new(120, 30), 16, 34);
+        assert_eq!(
+            resize_frame(&mut peer).cols,
+            120,
+            "late geometry must retry"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn committed_conpty_size_frames_keep_primary_screen_six_four_six_row_movement() {
+        let (client, mut peer) = crate::terminal::view::test_stream_pair();
+        let terminal = RemoteTerminal::from_stream(client, TermSize::new(20, 6)).unwrap();
+        // Use the production Windows Term configuration. Shrinking scrolls
+        // the bottom written row into row four; growing leaves it pinned.
+        assert!(terminal.terminal_config.lock().unwrap().conpty_resize);
+        DaemonMsg::Output(b"\x1b[6;1HX".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Size(win_size(TermSize::new(20, 4), 8, 17))
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Size(win_size(TermSize::new(20, 6), 8, 17))
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Output(b"\x1b[1;1HZ".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        wait(&terminal, |term| term.grid()[Line(0)][Column(0)].c == 'Z');
+        let term = terminal.term.lock();
+        assert_eq!(term.screen_lines(), 6);
+        assert_eq!(term.grid()[Line(3)][Column(0)].c, 'X');
+        assert_eq!(term.grid()[Line(5)][Column(0)].c, ' ');
+        assert!(!term.mode().contains(TermMode::ALT_SCREEN));
+    }
+
+    #[test]
+    fn relink_with_a_paused_old_parser_replaces_grid_and_all_mutable_signals() {
+        let (mut terminal, mut old_peer) = pair(false);
+        let mut user_config = crate::core::config::Config::default();
+        user_config.scrollback_limit = 1234;
+        user_config.word_separators = "xyz".into();
+        terminal.apply_user_config(&user_config);
+        terminal.seed_cwd(Some(PathBuf::from("baseline")));
+        *terminal.shell_state.lock().unwrap() = ShellState {
+            active: true,
+            at_prompt: false,
+            seq: 7,
+            cycle: 3,
+            last_exit: Some(2),
+        };
+        terminal.local_conpty.store(false, Ordering::Relaxed);
+        *terminal.agent_session.lock().unwrap() = AgentSlot {
+            state: Some(AgentSessionState {
+                status: AgentStatus::Working,
+                message: Some("baseline".into()),
+                session_id: Some("sid".into()),
+                launch_argv: None,
+                rich: true,
+                cwd: None,
+                activity: 4,
+                turns: 2,
+                ..AgentSessionState::default()
+            }),
+            replayed: true,
+        };
+        terminal.ssh_endpoint = Some(("baseline-host".into(), 2222));
+        terminal.ssh_user = Some("baseline-user".into());
+        terminal.auto_supplied_password = true;
+        terminal.palette[17] = ansi::Rgb {
+            r: 11,
+            g: 22,
+            b: 33,
+        };
+        let old_grid = terminal.term.clone();
+        let old_publication = terminal.published.clone();
+        let old_proxy = terminal.proxy.clone();
+        let old_replaying = old_proxy.replaying.clone();
+        let old_cwd = terminal.cwd.clone();
+        let old_shell = terminal.shell_state.clone();
+        let old_remote = terminal.remote_context.clone();
+        let old_agent = terminal.agent.clone();
+        let old_session = terminal.agent_session.clone();
+        let old_exited = terminal.exited_flag.clone();
+        let old_child = terminal.child_exited.clone();
+        let old_zle = terminal.zle_reading.clone();
+        let old_vi = terminal.shell_vi_mode.clone();
+        let old_command = terminal.running_command.clone();
+        let old_auth = terminal.auth_prompts.clone();
+        let old_phase = terminal.ssh_phase.clone();
+        let old_clipboard = terminal.clipboard_writes.clone();
+        let old_busy = terminal.clipboard_write_busy.clone();
+        let old_conpty = terminal.local_conpty.clone();
+        let old_images = terminal.images();
+        let held = old_grid.lock();
+        // The reader is paused behind Term with further side effects buffered.
+        DaemonMsg::Output(b"old parser".to_vec())
+            .encode(&mut old_peer)
+            .unwrap();
+        DaemonMsg::Cwd(PathBuf::from("late old cwd"))
+            .encode(&mut old_peer)
+            .unwrap();
+        DaemonMsg::Exited { code: Some(0) }
+            .encode(&mut old_peer)
+            .unwrap();
+        let (new_client, mut new_peer) = crate::terminal::view::test_stream_pair();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ui = std::thread::spawn(move || {
+            terminal
+                .adopt_relink(
+                    new_client,
+                    Vec::new(),
+                    &PaneRoute::Unroutable("test".into()),
+                    TermSize::new(80, 24),
+                    8,
+                    17,
+                )
+                .unwrap();
+            tx.send(terminal).unwrap();
+        });
+        let outcome = rx.recv_timeout(Duration::from_millis(500));
+        if outcome.is_err() {
+            drop(held);
+            ui.join().unwrap();
+            panic!("relink waited for the retired Term lock");
+        }
+        let terminal = outcome.unwrap();
+        ui.join().unwrap();
+        assert!(!Arc::ptr_eq(&old_grid, &terminal.term));
+        assert!(old_publication.is_retired());
+        assert_eq!(terminal.foreground_cwd(), Some(PathBuf::from("baseline")));
+        assert_eq!(
+            (
+                terminal.prompt_seq(),
+                terminal.prompt_cycle(),
+                terminal.last_exit_code()
+            ),
+            (7, 3, Some(2))
+        );
+        assert!(!terminal.is_local_conpty());
+        assert_eq!(
+            terminal.agent_session().unwrap().status,
+            AgentStatus::Working
+        );
+        assert_eq!(
+            terminal.take_replayed_agent_status(),
+            None,
+            "view baseline must retain replay status edges"
+        );
+        assert_eq!(
+            terminal.ssh_endpoint(),
+            Some(("baseline-host".into(), 2222))
+        );
+        assert_eq!(terminal.ssh_user(), Some("baseline-user".into()));
+        assert!(terminal.auto_supplied_password());
+        assert_eq!(
+            terminal.palette[17],
+            ansi::Rgb {
+                r: 11,
+                g: 22,
+                b: 33
+            }
+        );
+        assert_eq!(
+            terminal.terminal_config.lock().unwrap().scrolling_history,
+            1234
+        );
+        assert_eq!(
+            terminal
+                .terminal_config
+                .lock()
+                .unwrap()
+                .semantic_escape_chars,
+            "xyz"
+        );
+        assert_eq!(terminal.term.lock().semantic_escape_chars(), "xyz");
+        assert!(!Arc::ptr_eq(&old_cwd, &terminal.cwd));
+        assert!(!Arc::ptr_eq(&old_shell, &terminal.shell_state));
+        assert!(!Arc::ptr_eq(&old_remote, &terminal.remote_context));
+        assert!(!Arc::ptr_eq(&old_agent, &terminal.agent));
+        assert!(!Arc::ptr_eq(&old_session, &terminal.agent_session));
+        assert!(!Arc::ptr_eq(&old_auth, &terminal.auth_prompts));
+        assert!(!Arc::ptr_eq(&old_phase, &terminal.ssh_phase));
+        // Model side effects whose retirement check had already succeeded.
+        *old_cwd.lock().unwrap() = Some(PathBuf::from("late mutation"));
+        *old_shell.lock().unwrap() = ShellState::default();
+        *old_session.lock().unwrap() = AgentSlot::default();
+        old_replaying.store(true, Ordering::Relaxed);
+        old_child.store(true, Ordering::SeqCst);
+        old_zle.store(true, Ordering::Relaxed);
+        old_vi.store(true, Ordering::Relaxed);
+        *old_command.lock().unwrap() = "retired command".into();
+        old_busy.store(true, Ordering::Release);
+        old_conpty.store(true, Ordering::Relaxed);
+        let mut image = tty7_core::core::kitty_graphics::Image {
+            id: 1,
+            number: 0,
+            placement: 0,
+            width: 1,
+            height: 1,
+            cols: 0,
+            rows: 0,
+            data: vec![0xff, 0, 0, 0xff],
+            format: tty7_core::core::kitty_graphics::WireFormat::Rgba,
+            compressed: false,
+        };
+        let (data, width_px, height_px) = crate::terminal::images::decode(&mut image).unwrap();
+        old_images.place(crate::terminal::images::PlacedImage {
+            data,
+            anchor_row: 0,
+            anchor_col: 0,
+            width_px,
+            height_px,
+            cols: 0,
+            rows: 0,
+            id: 1,
+            placement: 0,
+            painted: Arc::new(AtomicBool::new(false)),
+        });
+        assert_eq!(old_images.snapshot().len(), 1);
+        assert!(
+            terminal.images().snapshot().is_empty(),
+            "late old decoder placement reached new images"
+        );
+        old_clipboard
+            .lock()
+            .unwrap()
+            .push_back(tty7_core::core::clipboard::ClipboardWrite {
+                mime: "text/plain".into(),
+                data: b"retired".to_vec(),
+                id: None,
+            });
+        // A sender already past its quit check still only owns the old flag.
+        InputLoss::new(Arc::new(AtomicBool::new(false)), old_exited, old_proxy).note(
+            &std::io::Error::new(std::io::ErrorKind::BrokenPipe, "retired"),
+        );
+        assert_eq!(terminal.foreground_cwd(), Some(PathBuf::from("baseline")));
+        assert_eq!(terminal.prompt_seq(), 7);
+        assert_eq!(
+            terminal.agent_session().unwrap().status,
+            AgentStatus::Working
+        );
+        assert!(!terminal.child_exited());
+        assert!(!terminal.exited_flag.load(Ordering::SeqCst));
+        assert!(!terminal.zle_reading());
+        assert!(!terminal.shell_vi_mode());
+        assert!(terminal.running_command().is_empty());
+        assert!(terminal.pop_clipboard_write().is_none());
+        assert!(!terminal.clipboard_write_busy.load(Ordering::Acquire));
+        assert!(!terminal.is_local_conpty());
+        drop(held);
+        // Old Term callbacks must also retain their old generation, even when
+        // this old connection is no longer suppressing replay side effects.
+        old_replaying.store(false, Ordering::Relaxed);
+        let mut processor: ansi::Processor = ansi::Processor::new();
+        processor.advance(&mut *old_grid.lock(), b"\x1b[5n\x1b]52;c;b2xk\x07");
+        DaemonMsg::Output(b"\x1b[5n\x1b]52;c;bmV3\x07N".to_vec())
+            .encode(&mut new_peer)
+            .unwrap();
+        wait(&terminal, |term| term.grid()[Line(0)][Column(0)].c == 'N');
+        let mut replies = 0;
+        let mut clipboard = Vec::new();
+        while let Ok(event) = terminal.events.try_recv() {
+            match event {
+                AlacEvent::PtyWrite(text) if text == "\x1b[0n" => replies += 1,
+                AlacEvent::ClipboardStore(_, text) => clipboard.push(text),
+                AlacEvent::ClipboardStoreEncoded(_, raw, data) => {
+                    clipboard.extend(alacritty_terminal::event::decode_clipboard_store(
+                        &raw[data],
+                    ));
+                }
+                AlacEvent::Exit => panic!("retired connection exited the replacement"),
+                _ => {}
+            }
+        }
+        assert_eq!(replies, 1, "only the new Term's protocol response is live");
+        assert_eq!(clipboard, ["new"]);
+        assert_eq!(terminal.foreground_cwd(), Some(PathBuf::from("baseline")));
+    }
+}
+
+#[cfg(test)]
 mod event_coalescing_tests {
     use super::*;
 
     fn channel(
         trace: Option<&Arc<super::super::interaction_trace::InteractionTrace>>,
     ) -> (EventProxy, EventReceiver) {
-        let (tx, rx) = smol::channel::unbounded();
+        let (tx, rx) = smol::channel::bounded(EVENT_QUEUE_SLOTS);
         let event_state = Arc::new(Mutex::new(EventState::default()));
         (
             EventProxy {
@@ -3341,10 +4726,48 @@ mod event_coalescing_tests {
                 replaying: Arc::new(AtomicBool::new(false)),
                 event_state: event_state.clone(),
                 generation: Some(0),
+                publication: Arc::new(Mutex::new(None)),
                 interaction_trace: trace.map(Arc::downgrade),
             },
             EventReceiver { rx, event_state },
         )
+    }
+
+    #[test]
+    fn rv32_live_protocol_clipboard_is_not_discarded_with_osc_history() {
+        let (proxy, events) = channel(None);
+        proxy.replaying.store(true, Ordering::Relaxed);
+        let mut term = Term::new(
+            Config {
+                owned_osc52: true,
+                ..Config::default()
+            },
+            &TermSize::new(80, 24),
+            proxy.clone(),
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"\x1b]52;c;aGVsbG8=\x07");
+        assert!(
+            events.try_recv().is_err(),
+            "stored OSC52 history is suppressed"
+        );
+        let write = tty7_core::core::clipboard::ClipboardWrite {
+            mime: "image/png".into(),
+            data: vec![1, 2, 3],
+            id: Some("live".into()),
+        };
+        proxy.send_event(AlacEvent::ClipboardProtocol(
+            Arc::new(Mutex::new(Some(write.clone()))),
+            write.data.capacity(),
+        ));
+        let AlacEvent::ClipboardProtocol(payload, _) = events.try_recv().unwrap() else {
+            panic!("live protocol job was lost");
+        };
+        let payload = payload
+            .downcast::<Mutex<Option<tty7_core::core::clipboard::ClipboardWrite>>>()
+            .unwrap();
+        assert_eq!(payload.lock().unwrap().take(), Some(write));
+        assert!(events.try_recv().is_err());
     }
 
     #[test]
@@ -3435,6 +4858,11 @@ mod event_coalescing_tests {
                     AlacEvent::PtyWrite(text) => reply |= text == "\x1b[0n",
                     AlacEvent::ColorRequest(..) => color = true,
                     AlacEvent::ClipboardStore(_, text) => clipboard |= text == "hello",
+                    AlacEvent::ClipboardStoreEncoded(_, raw, data) => {
+                        clipboard |= alacritty_terminal::event::decode_clipboard_store(&raw[data])
+                            .as_deref()
+                            == Some("hello")
+                    }
                     _ => {}
                 }
             }
@@ -3764,14 +5192,14 @@ mod chunking_tests {
             &bytes,
             cuts,
             &AtomicBool::new(false),
+            None,
             |term, _| stops.push(cursor(term)),
         );
         assert!(fed.is_some());
         assert_eq!((stops, screen(&term.lock())), whole);
     }
 
-    /// A reader retired while it waited for the grid writes nothing into it:
-    /// the grid belongs to its successor now.
+    /// A reader retired while it waited for the grid writes nothing into it.
     #[test]
     fn a_retired_reader_leaves_the_grid_alone() {
         let term = FairMutex::new(fresh());
@@ -3783,6 +5211,7 @@ mod chunking_tests {
             b"stale",
             Vec::new(),
             &AtomicBool::new(true),
+            None,
             |_, _| {},
         );
         assert!(fed.is_none());
@@ -3832,14 +5261,71 @@ const MAX_LOCKED_FEED: usize = 64 * 1024;
 /// escape sequence, mid UTF-8 — makes no difference to what is parsed.
 ///
 /// Returns how long it spent waiting for the lock, or `None` if `quit` was
-/// raised while it waited: a retired reader must not write into a grid its
-/// successor now owns.
+/// raised while it waited: a retired reader must not continue parsing after
+/// teardown, even though relink now gives its successor a separate grid.
+fn flush_sync_grid(
+    term: &FairMutex<Term<EventProxy>>,
+    processor: &mut ansi::Processor,
+    quit: &AtomicBool,
+    source: &EventProxy,
+) -> bool {
+    {
+        let mut grid = term.lock();
+        if quit.load(Ordering::SeqCst) {
+            return false;
+        }
+        processor.flush_sync_boundary(&mut *grid);
+        source.set_stream_frozen(
+            processor.replay_pending() || processor.sync_timeout().sync_timeout().is_some(),
+        );
+    }
+    feed_grid(
+        term,
+        processor,
+        &[],
+        Vec::new(),
+        quit,
+        Some(source),
+        |_, _| {},
+    )
+    .is_some()
+}
+
+fn stop_sync_grid(
+    term: &FairMutex<Term<EventProxy>>,
+    processor: &mut ansi::Processor,
+    quit: &AtomicBool,
+    source: &EventProxy,
+) -> bool {
+    {
+        let mut grid = term.lock();
+        if quit.load(Ordering::SeqCst) {
+            return false;
+        }
+        processor.stop_sync(&mut *grid);
+        source.set_stream_frozen(
+            processor.replay_pending() || processor.sync_timeout().sync_timeout().is_some(),
+        );
+    }
+    feed_grid(
+        term,
+        processor,
+        &[],
+        Vec::new(),
+        quit,
+        Some(source),
+        |_, _| {},
+    )
+    .is_some()
+}
+
 fn feed_grid<T: EventListener>(
     term: &FairMutex<Term<T>>,
     processor: &mut ansi::Processor,
     bytes: &[u8],
     cuts: Vec<(usize, ReaderCut)>,
     quit: &AtomicBool,
+    source: Option<&EventProxy>,
     mut on_cut: impl FnMut(&mut Term<T>, ReaderCut),
 ) -> Option<std::time::Duration> {
     let mut waited = std::time::Duration::ZERO;
@@ -3850,24 +5336,80 @@ fn feed_grid<T: EventListener>(
         (!quit.load(Ordering::SeqCst)).then_some(grid)
     };
     let mut grid = lock()?;
+    let mut hold_started = std::time::Instant::now();
     let mut held = 0usize;
     let mut at = 0usize;
     let mut cuts = cuts.into_iter();
     let mut next = cuts.next();
     loop {
         let stop = next.as_ref().map_or(bytes.len(), |(off, _)| *off);
-        while at < stop {
-            if held == MAX_LOCKED_FEED {
+        while at < stop || processor.replay_pending() {
+            // Keep the parser's 32-control admission checks without a lock
+            // handoff for every 16 ordinary CR/LF lines. Yield for actual
+            // backpressure, or at the byte/time bound for owner fairness.
+            if held == MAX_LOCKED_FEED
+                || hold_started.elapsed() >= std::time::Duration::from_millis(1)
+                || source.is_some_and(|source| source.source_capacity() != Some(true))
+            {
                 drop(grid);
+                if let Some(source) = source {
+                    if !source.wait_for_source_capacity(quit) {
+                        return None;
+                    }
+                }
                 grid = lock()?;
+                hold_started = std::time::Instant::now();
                 held = 0;
             }
-            let end = stop.min(at + MAX_LOCKED_FEED - held);
-            processor.advance(&mut *grid, &bytes[at..end]);
-            held += end - at;
-            at = end;
+            let available = stop.min(at + MAX_LOCKED_FEED - held);
+            // A slice contains at most 32 event-generating controls. Include
+            // BEL/C0 controls, not just ESC: otherwise a plain 64KiB BEL batch
+            // produces 65536 events before any unlocked capacity check.
+            let end = if source.is_some() {
+                bytes[at..available]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, byte)| **byte < 0x20 || **byte == 0x7f)
+                    .nth(32)
+                    .map_or(available, |(off, _)| at + off)
+            } else {
+                available
+            };
+            let replaying = processor.replay_pending();
+            let consumed = if source.is_some() {
+                processor.advance_bounded(&mut *grid, &bytes[at..end], MAX_LOCKED_FEED)
+            } else {
+                processor.advance(&mut *grid, &bytes[at..end]);
+                end - at
+            };
+            if let Some(source) = source {
+                // Both transitions happen with Term held, so a capture can
+                // associate its stream epoch with the exact grid it borrowed.
+                source.set_stream_frozen(
+                    processor.replay_pending() || processor.sync_timeout().sync_timeout().is_some(),
+                );
+            }
+            #[cfg(feature = "performance-probe")]
+            super::perf_native::parsed_output(term as *const FairMutex<Term<T>> as usize, consumed);
+            // Replay work also yields the fair lock even though it consumes no
+            // new network bytes. The pending replay owns the unread cache.
+            held += if replaying {
+                MAX_LOCKED_FEED - held
+            } else {
+                consumed
+            };
+            at += consumed;
         }
-        let Some((_, cut)) = next else { break };
+        if next.is_none() {
+            break;
+        }
+        if source.is_some() && processor.sync_bytes_count() != 0 {
+            processor.flush_sync_boundary(&mut *grid);
+            if processor.replay_pending() {
+                continue;
+            }
+        }
+        let (_, cut) = next.take().expect("stream cut checked above");
         on_cut(&mut grid, cut);
         next = cuts.next();
     }
@@ -5135,6 +6677,974 @@ mod replayed_mode_tests {
     }
 }
 
+#[cfg(test)]
+mod writer_capacity_tests {
+    use super::replay_tests::socket_pair;
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn pane() -> (RemoteTerminal, Stream) {
+        crate::core::config::pin_test_config_dir();
+        let (client, peer) = socket_pair();
+        peer.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        (
+            RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap(),
+            peer,
+        )
+    }
+
+    fn payload(id: usize) -> Vec<u8> {
+        format!("\x1b[200~{id:06}:{}\x1b[201~", "中🙂".repeat(9000)).into_bytes()
+    }
+
+    #[test]
+    fn writer_stalled_peer_evicts_complete_old_inputs_and_keeps_protected_wire() {
+        let (term, mut peer) = pane();
+        let first = vec![b'a'; 2 << 20];
+        term.try_write(first.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !term.link.queue.0.lock().unwrap().active && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let press = b"\x1b[<0;3;4M".to_vec();
+        let release = b"\x1b[<0;3;4m".to_vec();
+        let protocol = b"\x1b[1;1R".to_vec();
+        term.write_protected(press.clone());
+        term.write_protected(protocol.clone());
+        let size = win_size(TermSize::new(91, 31), 9, 18);
+        term.link.send(ClientMsg::Resize(size));
+        let sent = 256;
+        for id in 0..sent {
+            term.try_write(payload(id)).unwrap();
+        }
+        let dropped = term.writer_counts().0;
+        assert!(dropped > 0, "the real peer must stall the writer");
+        {
+            let q = term.link.queue.0.lock().unwrap();
+            assert!(q.active);
+            assert!(q.bytes <= MAX_BACKLOG + PROTECTED_BYTES);
+            assert!(q.frames.len() < MAX_SEND_FRAMES + PROTECTED_FRAMES);
+            // All remaining unstarted frames are visible here; no local batch.
+            assert!(q.frames.iter().any(|f| f.bytes.ends_with(b"\x1b[201~")));
+        }
+        assert!(!term.exited_flag.load(Ordering::SeqCst));
+        term.write_completion(release.clone());
+        term.write_protected(b"end-of-test".to_vec());
+        let mut received = 0;
+        let mut last = None;
+        let mut saw_first = false;
+        let mut saw_press = false;
+        let mut saw_release = false;
+        let mut saw_protocol = false;
+        let mut saw_size = false;
+        loop {
+            match ClientMsg::read(&mut peer).unwrap() {
+                ClientMsg::Input(bytes) if bytes == b"end-of-test" => break,
+                ClientMsg::Input(bytes) if bytes == first => saw_first = true,
+                ClientMsg::Input(bytes) if bytes == press => saw_press = true,
+                ClientMsg::Input(bytes) if bytes == release => {
+                    assert!(saw_press);
+                    saw_release = true;
+                }
+                ClientMsg::Input(bytes) if bytes == protocol => saw_protocol = true,
+                ClientMsg::Resize(win) => {
+                    assert_eq!(
+                        (win.cols, win.rows, win.cell_w, win.cell_h),
+                        (91, 31, 9, 18)
+                    );
+                    saw_size = true;
+                }
+                ClientMsg::Input(bytes) => {
+                    let text = std::str::from_utf8(&bytes).unwrap();
+                    let id = text[6..12].parse::<usize>().unwrap();
+                    assert_eq!(
+                        bytes,
+                        payload(id),
+                        "whole UTF-8 bracketed paste must survive"
+                    );
+                    assert!(last.is_none_or(|previous| previous < id));
+                    last = Some(id);
+                    received += 1;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(saw_first && saw_press && saw_release && saw_protocol && saw_size);
+        assert_eq!(last, Some(sent - 1));
+        assert_eq!(received + dropped as usize, sent);
+        assert_eq!(term.writer_counts().1, 0);
+    }
+
+    #[test]
+    fn writer_explicit_oversize_and_all_protected_full_do_not_exit() {
+        let (term, _peer) = pane();
+        assert_eq!(
+            term.try_write(vec![0; MAX_BACKLOG + 1]).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert_eq!(term.writer_counts(), (0, 1));
+        let lease = term.input_budget.acquire(6 << 20, 0).unwrap();
+        term.input_writer_lease(Some(lease));
+        term.try_write(vec![b'x'; 3 << 20]).unwrap();
+        assert!(term.try_write(vec![b'y'; 2 << 20]).is_err());
+        term.input_writer_lease(None);
+        assert_eq!(term.writer_counts(), (0, 2));
+        assert_eq!(
+            term.link.queue.0.lock().unwrap().bytes,
+            0,
+            "an impossible grouped request must not send its earlier prefix"
+        );
+        // Independent queue makes the all-pinned edge deterministic even on
+        // machines with unusually large TCP send buffers, including empty frames.
+        let queue = Arc::new((Mutex::new(SendQueue::default()), std::sync::Condvar::new()));
+        for _ in 0..MAX_SEND_FRAMES + PROTECTED_FRAMES {
+            LinkSender::send_to(&queue, ClientMsg::Input(Vec::new()), false, None, false).unwrap();
+        }
+        let err = LinkSender::send_to(&queue, ClientMsg::Input(b"new".to_vec()), true, None, false)
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        let q = queue.0.lock().unwrap();
+        assert_eq!(q.frames.len(), MAX_SEND_FRAMES + PROTECTED_FRAMES);
+        assert_eq!((q.dropped, q.refused), (0, 1));
+        drop(q);
+        let lease_budget = super::super::bounded_work::Budget::default();
+        for _ in 0..COMPLETION_FRAMES {
+            LinkSender::admit(
+                &queue,
+                ClientMsg::Input(b"release".to_vec()),
+                Admission::Completion,
+                vec![lease_budget.completion().unwrap()],
+                false,
+            )
+            .unwrap();
+        }
+        assert_eq!(lease_budget.usage().completions, COMPLETION_FRAMES);
+        assert!(lease_budget.completion().is_none());
+        assert_eq!(
+            queue.0.lock().unwrap().frames.len(),
+            MAX_SEND_FRAMES + PROTECTED_FRAMES + COMPLETION_FRAMES
+        );
+        assert!(!term.exited_flag.load(Ordering::SeqCst));
+        let pinned = Arc::new((
+            Mutex::new(SendQueue {
+                bytes: 2 << 20,
+                active: true,
+                ..SendQueue::default()
+            }),
+            std::sync::Condvar::new(),
+        ));
+        LinkSender::send_to(
+            &pinned,
+            ClientMsg::Input(b"keep".to_vec()),
+            true,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            LinkSender::send_to(
+                &pinned,
+                ClientMsg::Input(vec![b'x'; 3 << 20]),
+                true,
+                None,
+                false
+            )
+            .unwrap_err()
+            .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            pinned.0.lock().unwrap().dropped,
+            0,
+            "a request impossible beside the active frame must not evict admissible old input"
+        );
+    }
+
+    #[test]
+    fn writer_shared_lease_survives_delivery_and_whole_request_eviction() {
+        let (term, _peer) = pane();
+        let budget = term.input_budget.clone();
+        let lease = budget.acquire(2 << 20, 0).unwrap();
+        term.input_writer_lease(Some(lease.clone()));
+        term.write(vec![b'x'; 1 << 20]);
+        term.write(vec![b'y'; 1 << 20]);
+        term.input_writer_lease(None);
+        drop(lease);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !term.link.queue.0.lock().unwrap().active && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        // Keep sending until the actual socket has stalled, then a new leased
+        // request stays wholly in the queue and is evictable as one unit.
+        for id in 0..256 {
+            term.try_write(payload(id)).unwrap();
+        }
+        let lease = budget.acquire(12, 0).unwrap();
+        term.input_writer_lease(Some(lease.clone()));
+        term.write(b"one".to_vec());
+        term.write(b"two".to_vec());
+        term.input_writer_lease(None);
+        drop(lease);
+        assert!(budget.usage().requests >= 1);
+        let q = term.link.queue.0.lock().unwrap();
+        assert!(
+            q.frames
+                .iter()
+                .any(|f| f.user && f.bytes.as_ref().ends_with(b"onetwo"))
+        );
+        drop(q);
+        while term.evict_unsent_input() {}
+        assert!(
+            budget.usage().requests <= 1,
+            "only the started frame can retain its lease"
+        );
+    }
+
+    #[test]
+    fn rv21_largest_production_protocol_source_is_charged_and_streams_before_later_input() {
+        let (term, mut peer) = pane();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // Exercise the real response formatter and the daemon frame's maximum
+        // u16 ID, instead of injecting an impossible multi-MiB parser reply.
+        let id = "P".repeat(u16::MAX as usize);
+        let reply = tty7_core::core::clipboard::response(Some(&id), "EBUSY");
+        // Stall the actual writer before inspecting ownership. A small reply
+        // alone can finish in the socket buffer before the assertion runs.
+        let padding = vec![b'B'; 2 << 20];
+        term.try_write(padding.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !term.link.queue.0.lock().unwrap().active && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(term.link.queue.0.lock().unwrap().active);
+        let baseline = term.link.queue.0.lock().unwrap().bytes;
+        let size = reply.len();
+        assert!(reply.capacity() <= MAX_PROTOCOL_SOURCE);
+        assert!(size > PROTECTED_BYTES - 5);
+        term.write_protocol(reply.clone());
+        assert!(!term.protocol_pending());
+        let charge = term.link.queue.0.lock().unwrap().bytes;
+        assert!(charge >= baseline + size, "the complete source is charged");
+        assert!(charge <= baseline + MAX_PROTOCOL_SOURCE + PROTECTED_BYTES);
+        term.try_write(b"tail".to_vec()).unwrap();
+        let mut received = Vec::new();
+        loop {
+            if let ClientMsg::Input(bytes) = ClientMsg::read(&mut peer).unwrap() {
+                if bytes == padding {
+                    assert!(received.is_empty());
+                    continue;
+                }
+                if bytes == b"tail" {
+                    assert_eq!(received, reply);
+                    break;
+                }
+                assert!(bytes.len() <= PROTECTED_BYTES - 5);
+                received.extend_from_slice(&bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn rv29_bell_flood_backpressures_outside_term_and_preserves_all_events() {
+        for synchronized in [false, true] {
+            let (term, peer) = pane();
+            let mut writer = peer.try_clone().unwrap();
+            let producer = std::thread::spawn(move || {
+                let mut bytes = b"history\r\n".repeat(64);
+                if synchronized {
+                    bytes.extend_from_slice(b"\x1b[?2026h");
+                }
+                bytes.extend(std::iter::repeat_n(7, MAX_LOCKED_FEED));
+                if synchronized {
+                    bytes.extend_from_slice(b"\x1b[?2026l");
+                }
+                bytes.extend_from_slice(b"event-end");
+                DaemonMsg::Output(bytes).encode(&mut writer).unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let pending = term.proxy.event_state.lock().unwrap().event_count;
+                if pending >= EVENT_PARSE_HIGH_WATER {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "parser did not reach event backpressure"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            {
+                let state = term.proxy.event_state.lock().unwrap();
+                assert!(
+                    state.event_count < 128,
+                    "an entire BEL frame was staged at once"
+                );
+                assert!(state.event_bytes < 64 << 10);
+            }
+            // A real owner command must publish and complete while the event
+            // receiver is deliberately not draining the Bell backlog.
+            let completion = term
+                .published
+                .enqueue_with_result(|owner| {
+                    owner.scroll_display(alacritty_terminal::grid::Scroll::Top);
+                    true
+                })
+                .unwrap();
+            loop {
+                if let Ok(result) = completion.try_recv() {
+                    assert!(result.value);
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "event backpressure stranded the Term lock"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut bells = 0;
+            let drain_deadline = Instant::now() + Duration::from_secs(10);
+            while bells < MAX_LOCKED_FEED {
+                if let Ok(event) = term.events.try_recv() {
+                    bells += usize::from(matches!(event, AlacEvent::Bell));
+                } else {
+                    assert!(
+                        Instant::now() < drain_deadline,
+                        "Bell delivery stopped before all events arrived"
+                    );
+                    std::thread::yield_now();
+                }
+            }
+            producer.join().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if term
+                    .term
+                    .try_lock_unfair()
+                    .is_some_and(|owner| owner.grid().cursor.point.column.0 == b"event-end".len())
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "parser did not resume after the backlog drained"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            drop(peer);
+        }
+    }
+
+    #[test]
+    fn rv29_sync_replay_never_publishes_its_incomplete_grid() {
+        let (term, mut peer) = pane();
+        let row = |snapshot: &super::super::published::PublishedSnapshot| -> String {
+            snapshot
+                .line(0)
+                .map(|line| line.cells.iter().take(11).map(|cell| cell.c).collect())
+                .unwrap_or_default()
+        };
+        DaemonMsg::Output(b"oldcomplete".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while row(&term.published.snapshot()) != "oldcomplete" {
+            assert!(
+                Instant::now() < deadline,
+                "initial complete frame was not published"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut bytes = b"\x1b[?2026h\rpartial".to_vec();
+        bytes.extend(std::iter::repeat_n(7, MAX_LOCKED_FEED));
+        bytes.extend_from_slice(b"\rnewcomplete\x1b[?2026l");
+        DaemonMsg::Output(bytes).encode(&mut peer).unwrap();
+        while term.proxy.event_state.lock().unwrap().event_count < EVENT_PARSE_HIGH_WATER {
+            assert!(
+                Instant::now() < deadline,
+                "synchronized replay did not reach backpressure"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            term.term.lock().grid()[alacritty_terminal::index::Line(0)]
+                [alacritty_terminal::index::Column(0)]
+            .c,
+            'p'
+        );
+        let completed = term.published.enqueue_with_result(|_| true).unwrap();
+        loop {
+            if completed.try_recv().is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "owner command did not yield during replay"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            row(&term.published.snapshot()),
+            "oldcomplete",
+            "partial synchronized content escaped into the published frame"
+        );
+        let mut bells = 0;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while bells < MAX_LOCKED_FEED {
+            if let Ok(event) = term.events.try_recv() {
+                bells += usize::from(matches!(event, AlacEvent::Bell));
+            } else {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        }
+        while row(&term.published.snapshot()) != "newcomplete" {
+            assert!(
+                Instant::now() < deadline,
+                "completed update did not automatically publish"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn rv29_real_reader_rejects_whole_oversize_title_and_recovers_after_cancellation() {
+        let (term, mut peer) = pane();
+        DaemonMsg::Output(b"\x1b]0;previous\x07".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Output(b"\x1b]0;".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        for _ in 0..17 {
+            DaemonMsg::Output(vec![b'x'; 4096])
+                .encode(&mut peer)
+                .unwrap();
+        }
+        DaemonMsg::Output(b"\x18visible\x1b]0;current\x07".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        let mut titles = Vec::new();
+        let mut rejected = 0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while titles.last().is_none_or(|title| title != "current") {
+            assert!(
+                Instant::now() < deadline,
+                "reader failed to recover after over-budget OSC"
+            );
+            match term.events.try_recv() {
+                Ok(AlacEvent::Title(title)) => titles.push(title),
+                Ok(AlacEvent::ControlRejected(class, limit)) => {
+                    assert_eq!(class, alacritty_terminal::vte::OscClass::General);
+                    assert_eq!(limit, 64 << 10);
+                    rejected += 1;
+                }
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        assert_eq!(titles, ["previous", "current"]);
+        assert_eq!(rejected, 1);
+        let grid = term.term.lock();
+        let text: String = (0..7)
+            .map(|column| {
+                grid.grid()[alacritty_terminal::index::Line(0)]
+                    [alacritty_terminal::index::Column(column)]
+                .c
+            })
+            .collect();
+        assert_eq!(text, "visible");
+    }
+
+    #[test]
+    fn rv30_synchronized_bytes_reach_their_original_size_before_the_committed_resize() {
+        use alacritty_terminal::grid::Dimensions;
+        let (term, mut peer) = pane();
+        DaemonMsg::Size(win_size(TermSize::new(80, 24), 8, 17))
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Output(b"\x1b[?2026h\x1b[1;80HX".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Size(win_size(TermSize::new(40, 24), 8, 17))
+            .encode(&mut peer)
+            .unwrap();
+        DaemonMsg::Output(b"\x1b[?2026l\x1b[6n".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if matches!(term.events.try_recv(), Ok(AlacEvent::PtyWrite(_))) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "reader did not reach the post-resize query"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let locations = |grid: &Term<EventProxy>| -> Vec<(i32, usize)> {
+            (0..grid.grid().screen_lines() as i32)
+                .flat_map(|row| {
+                    (0..grid.grid().columns()).filter_map(move |column| {
+                        (grid.grid()[alacritty_terminal::index::Line(row)]
+                            [alacritty_terminal::index::Column(column)]
+                        .c == 'X')
+                            .then_some((row, column))
+                    })
+                })
+                .collect()
+        };
+        let mut reference = Term::new(
+            terminal_config_from_user(&crate::core::config::Config::default()),
+            &TermSize::new(80, 24),
+            term.proxy.clone(),
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut reference, b"\x1b[1;80HX");
+        super::super::prompt_reflow::resize(&mut reference, TermSize::new(40, 24), false);
+        let actual = term.term.lock();
+        assert_eq!(actual.grid().columns(), 40);
+        assert!(!locations(&reference).is_empty());
+        assert_eq!(
+            locations(&actual),
+            locations(&reference),
+            "old-width CUP was clamped in the new grid"
+        );
+    }
+
+    #[test]
+    fn rv31_legacy_resize_waits_for_real_reader_sync_end_and_coalesces() {
+        use alacritty_terminal::grid::Dimensions;
+        for explicit_end in [true, false] {
+            let (mut term, mut peer) = pane();
+            term.route = PaneRoute::Remote {
+                header: Box::new(crate::daemon::router::RouteHeader::wsl("test")),
+                resize_echo: false,
+            };
+            DaemonMsg::Output(b"\x1b[?2026h\x1b[1;80HX".to_vec())
+                .encode(&mut peer)
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !term.published.stream_frozen_for_test() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            term.resize(TermSize::new(60, 24), 8, 17);
+            term.resize(TermSize::new(40, 24), 8, 17);
+            // Owner work is independent of the deferred geometry boundary.
+            let done = term
+                .published
+                .enqueue_with_result(|grid| grid.columns())
+                .unwrap();
+            assert_eq!(done.recv_blocking().unwrap().value, 80);
+            peer.set_read_timeout(Some(Duration::from_millis(10)))
+                .unwrap();
+            assert!(
+                ClientMsg::read(&mut peer).is_err(),
+                "Resize escaped an active BSU"
+            );
+            if explicit_end {
+                DaemonMsg::Output(b"\x1b[?2026l".to_vec())
+                    .encode(&mut peer)
+                    .unwrap();
+            }
+            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            match ClientMsg::read(&mut peer).unwrap() {
+                ClientMsg::Resize(win) => assert_eq!(win.cols, 40),
+                other => panic!("unexpected wire frame {other:?}"),
+            }
+            let mut reference = Term::new(
+                terminal_config_from_user(&crate::core::config::Config::default()),
+                &TermSize::new(80, 24),
+                term.proxy.clone(),
+            );
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut reference, b"\x1b[1;80HX");
+            super::super::prompt_reflow::resize(&mut reference, TermSize::new(40, 24), false);
+            let actual = term.term.lock();
+            assert_eq!(actual.columns(), 40);
+            for row in 0..24 {
+                for col in 0..40 {
+                    let point = alacritty_terminal::index::Point::new(
+                        alacritty_terminal::index::Line(row),
+                        alacritty_terminal::index::Column(col),
+                    );
+                    assert_eq!(
+                        actual.grid()[point].c,
+                        reference.grid()[point].c,
+                        "old-width CUP replay, explicit_end={explicit_end}, point={point:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rv31_legacy_writer_capacity_does_not_hold_term_and_progress_resumes() {
+        use alacritty_terminal::grid::Dimensions;
+        let (mut term, mut peer) = pane();
+        term.route = PaneRoute::Remote {
+            header: Box::new(crate::daemon::router::RouteHeader::wsl("test")),
+            resize_echo: false,
+        };
+        term.fill_protected_writer_for_test();
+        while term.link.try_send(ClientMsg::Input(Vec::new())).is_ok() {}
+        term.resize(TermSize::new(40, 24), 8, 17);
+        let done = term
+            .published
+            .enqueue_with_result(|grid| grid.columns())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(done) = done.try_recv() {
+                assert_eq!(done.value, 80, "capacity refusal must precede reflow");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "writer capacity stranded owner work"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        loop {
+            if let ClientMsg::Resize(win) = ClientMsg::read(&mut peer).unwrap() {
+                assert_eq!(win.cols, 40);
+                assert_eq!(term.term.lock().columns(), 40);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "writer progress did not resume resize"
+            );
+        }
+    }
+
+    #[test]
+    fn rv31_frozen_reader_backpressure_does_not_strand_owner_jobs() {
+        use alacritty_terminal::grid::Dimensions;
+        let (mut term, mut peer) = pane();
+        term.route = PaneRoute::Remote {
+            header: Box::new(crate::daemon::router::RouteHeader::wsl("test")),
+            resize_echo: false,
+        };
+        let mut bytes = b"\x1b[?2026h\x1b[1;80HX".to_vec();
+        bytes.extend(std::iter::repeat_n(7, 256));
+        bytes.extend_from_slice(b"\x1b[?2026l");
+        DaemonMsg::Output(bytes).encode(&mut peer).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if term.proxy.event_state.lock().unwrap().event_count >= EVENT_PARSE_HIGH_WATER
+                && term.published.stream_frozen_for_test()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "reader did not backpressure its sync replay"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        term.resize(TermSize::new(40, 24), 8, 17);
+        let done = term
+            .published
+            .enqueue_with_result(|grid| grid.columns())
+            .unwrap();
+        loop {
+            if let Ok(done) = done.try_recv() {
+                assert_eq!(done.value, 80);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "GUI output backpressure blocked owner work"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut bells = 0;
+        while bells < 256 {
+            if matches!(term.events.try_recv(), Ok(AlacEvent::Bell)) {
+                bells += 1;
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(Instant::now() < deadline);
+        }
+        assert!(
+            matches!(ClientMsg::read(&mut peer).unwrap(), ClientMsg::Resize(win) if win.cols == 40)
+        );
+    }
+
+    #[test]
+    fn rv31_deferred_resize_relink_ignores_a_frozen_locked_retired_reader() {
+        let (mut term, mut old_peer) = pane();
+        let route = PaneRoute::Remote {
+            header: Box::new(crate::daemon::router::RouteHeader::wsl("test")),
+            resize_echo: false,
+        };
+        term.route = route.clone();
+        DaemonMsg::Output(b"\x1b[?2026h\x1b[1;80HX".to_vec())
+            .encode(&mut old_peer)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !term.published.stream_frozen_for_test() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        term.resize(TermSize::new(40, 24), 8, 17);
+        let old_grid = term.term.clone();
+        let held = old_grid.lock();
+        let (new_client, mut new_peer) = socket_pair();
+        new_peer
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        term.adopt_relink(new_client, Vec::new(), &route, TermSize::new(40, 24), 8, 17)
+            .unwrap();
+        assert!(
+            matches!(ClientMsg::read(&mut new_peer).unwrap(), ClientMsg::Resize(win) if win.cols == 40)
+        );
+        assert!(!Arc::ptr_eq(&old_grid, &term.term));
+        drop(held);
+    }
+
+    #[test]
+    fn rv31_real_reader_image_flushes_sync_cursor_without_publishing_partial_frame() {
+        use tty7_core::core::kitty_graphics::{Image, WireFormat};
+        for synchronized in [false, true] {
+            let (term, mut peer) = pane();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !term.published.snapshot().ready {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let old = term.published.snapshot();
+            let bytes = if synchronized {
+                b"\x1b[?2026h\x1b[4;70H".as_slice()
+            } else {
+                b"\x1b[4;70H".as_slice()
+            };
+            DaemonMsg::Output(bytes.to_vec()).encode(&mut peer).unwrap();
+            let image = Image {
+                id: 1,
+                number: 0,
+                placement: 1,
+                width: 1,
+                height: 1,
+                cols: 1,
+                rows: 1,
+                data: vec![255, 0, 0, 255],
+                format: WireFormat::Rgba,
+                compressed: false,
+            };
+            DaemonMsg::Image(image.encode_frame())
+                .encode(&mut peer)
+                .unwrap();
+            loop {
+                let images = term.images.snapshot();
+                if let Some(image) = images.first() {
+                    assert_eq!((image.anchor_row, image.anchor_col), (3, 69));
+                    if synchronized {
+                        assert!(term.published.stream_frozen_for_test());
+                        assert_eq!(term.published.snapshot().cursor.point, old.cursor.point);
+                    }
+                    break;
+                }
+                assert!(Instant::now() < deadline, "reader image was not placed");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if synchronized {
+                DaemonMsg::Output(b"\x1b[?2026l".to_vec())
+                    .encode(&mut peer)
+                    .unwrap();
+                while term.published.snapshot().cursor.point.column.0 != 69 {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rv30_prompt_mode_repairs_follow_near_capacity_synchronized_cache() {
+        let (term, mut peer) = pane();
+        let mut bytes = b"\x1b[?1000h\x1b[?2026h".to_vec();
+        bytes.extend(std::iter::repeat_n(b'a', (2 << 20) - 4));
+        DaemonMsg::Output(bytes).encode(&mut peer).unwrap();
+        DaemonMsg::Prompt {
+            active: true,
+            at_prompt: true,
+            last_exit: Some(0),
+        }
+        .encode(&mut peer)
+        .unwrap();
+        DaemonMsg::Output(b"\x1b[?2026l\x1b[6n".to_vec())
+            .encode(&mut peer)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if matches!(term.events.try_recv(), Ok(AlacEvent::PtyWrite(_))) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "near-capacity sync/Prompt stopped progressing"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            !term.term.lock().mode().intersects(TermMode::MOUSE_MODE),
+            "Prompt's injected repair was lost or overtaken"
+        );
+    }
+
+    #[test]
+    fn production_configuration_never_emits_an_unbounded_clipboard_read_reply() {
+        for history in [10_000, 100_000] {
+            let mut user = crate::core::config::Config::default();
+            user.scrollback_limit = history;
+            let config = terminal_config_from_user(&user);
+            assert!(matches!(
+                config.osc52,
+                alacritty_terminal::term::Osc52::OnlyCopy
+            ));
+            let (term, _peer) = pane();
+            term.apply_user_config(&user);
+            let mut parser: alacritty_terminal::vte::ansi::Processor =
+                alacritty_terminal::vte::ansi::Processor::new();
+            parser.advance(
+                &mut *term.term.lock(),
+                b"\x1b]52;c;?\x07\x1b]52;c;?\x1b\\\x1b[5n",
+            );
+            let mut reply = false;
+            while let Ok(event) = term.events.try_recv() {
+                assert!(!matches!(event, AlacEvent::ClipboardLoad(..)));
+                reply |= matches!(event, AlacEvent::PtyWrite(ref text) if text == "\x1b[0n");
+            }
+            assert!(reply, "small program query replies are still intact");
+        }
+    }
+
+    #[test]
+    fn rv21_retained_protocol_reply_is_retired_on_relink() {
+        let (mut term, _old_peer) = pane();
+        term.fill_protected_writer_for_test();
+        term.write_protocol(b"stale-protocol-reply".to_vec());
+        assert!(term.protocol_pending());
+        let (new_client, mut new_peer) = socket_pair();
+        new_peer
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        term.adopt_relink(
+            new_client,
+            Vec::new(),
+            &PaneRoute::Local,
+            TermSize::new(80, 24),
+            8,
+            17,
+        )
+        .unwrap();
+        assert!(!term.protocol_pending());
+        assert!(!term.proxy.event_state.lock().unwrap().reply_pending);
+        term.write_protocol(b"fresh-protocol-reply".to_vec());
+        loop {
+            match ClientMsg::read(&mut new_peer).unwrap() {
+                ClientMsg::Resize(_) => {}
+                ClientMsg::Input(bytes) => {
+                    assert_eq!(bytes, b"fresh-protocol-reply");
+                    break;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn writer_background_protected_admission_waits_and_retirement_wakes_it() {
+        let (mut term, _peer) = pane();
+        let queue = Arc::new((Mutex::new(SendQueue::default()), std::sync::Condvar::new()));
+        for _ in 0..MAX_SEND_FRAMES + PROTECTED_FRAMES {
+            LinkSender::send_to(&queue, ClientMsg::Input(Vec::new()), false, None, false).unwrap();
+        }
+        let sender = LinkSender {
+            queue: queue.clone(),
+            loss: term.input_loss(),
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            sender.send(ClientMsg::Resize(win_size(TermSize::new(90, 30), 9, 18)));
+            done_tx.send(()).unwrap();
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(25)).is_err());
+        {
+            let mut q = queue.0.lock().unwrap();
+            assert_eq!(q.frames.len(), MAX_SEND_FRAMES + PROTECTED_FRAMES);
+            let frame = q.frames.pop_front().unwrap();
+            q.bytes -= frame.bytes.len();
+        }
+        queue.1.notify_all();
+        done_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        worker.join().unwrap();
+        assert_eq!(queue.0.lock().unwrap().refused, 0);
+        let sender = term.link.sender();
+        // Retired protected jobs return promptly instead of retaining a new
+        // generation's socket or waiting forever on its capacity.
+        term.stop_reader();
+        let worker = std::thread::spawn(move || sender.send(ClientMsg::Detach));
+        worker.join().unwrap();
+        assert!(!term.exited_flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn writer_retirement_counts_unsent_and_reconnect_never_replays() {
+        let (mut term, _old_peer) = pane();
+        for id in 0..256 {
+            term.try_write(payload(id)).unwrap();
+        }
+        let before = term.writer_counts().0;
+        let pending = term
+            .link
+            .queue
+            .0
+            .lock()
+            .unwrap()
+            .frames
+            .iter()
+            .filter(|f| f.user)
+            .count();
+        assert!(pending > 0);
+        term.stop_reader();
+        assert_eq!(term.writer_counts().0, before + pending as u64);
+        let old_sender = term.link.sender();
+        let (new_client, mut new_peer) = socket_pair();
+        new_peer
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        term.adopt_relink(
+            new_client,
+            Vec::new(),
+            &PaneRoute::Local,
+            TermSize::new(80, 24),
+            8,
+            17,
+        )
+        .unwrap();
+        old_sender.send(ClientMsg::Input(b"old".to_vec()));
+        term.try_write(b"fresh".to_vec()).unwrap();
+        loop {
+            match ClientMsg::read(&mut new_peer).unwrap() {
+                ClientMsg::Resize(_) => {}
+                ClientMsg::Input(bytes) => {
+                    assert_eq!(bytes, b"fresh");
+                    break;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(!term.exited_flag.load(Ordering::SeqCst));
+        assert_eq!(term.writer_counts().0, before + pending as u64);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -5956,6 +8466,8 @@ mod tests {
                 AlacEvent::PtyWrite(_)
                     | AlacEvent::ColorRequest(..)
                     | AlacEvent::ClipboardStore(..)
+                    | AlacEvent::ClipboardStoreEncoded(..)
+                    | AlacEvent::ClipboardProtocol(..)
                     | AlacEvent::ClipboardLoad(..)
                     | AlacEvent::Bell
             )),
@@ -6063,12 +8575,10 @@ mod tests {
         );
     }
 
-    /// The backlog is bounded, and reaching the bound is not a slow link but a
-    /// dead one: nothing has taken a byte for four megabytes of typing. Saying
-    /// so is what stops the pane quietly swallowing input forever, and it is
-    /// said in the same words — and once — as an outright refused write.
+    /// Capacity pressure evicts whole pending user frames without declaring
+    /// a still-open link dead.
     #[test]
-    fn a_backlog_nothing_drains_is_reported_as_a_lost_link() {
+    fn a_backlog_nothing_drains_evicts_old_input_without_losing_the_link() {
         crate::core::config::pin_test_config_dir();
         let (client_side, daemon_side) = UnixStream::pair().unwrap();
         let term = RemoteTerminal::from_stream(client_side, TermSize::new(80, 24)).unwrap();
@@ -6087,22 +8597,18 @@ mod tests {
             term.write(chunk.clone());
         }
 
-        assert!(
-            term.exited_flag.load(Ordering::SeqCst),
-            "a link that has taken nothing for {MAX_BACKLOG} bytes is gone, and the pane must say so"
-        );
+        assert!(!term.exited_flag.load(Ordering::SeqCst));
+        assert!(term.writer_counts().0 > 0);
         let mut exits = 0;
         while let Ok(ev) = term.events.try_recv() {
             exits += usize::from(matches!(ev, AlacEvent::Exit));
         }
-        assert_eq!(exits, 1, "said once, not once per keystroke");
+        assert_eq!(exits, 0);
         drop(daemon_side);
     }
 
-    /// One frame can be larger than the whole backlog bound: a paste is
-    /// whatever the clipboard holds. That is not a link nothing is draining,
-    /// and a pane must not die of being pasted into — nor may the keystrokes
-    /// that follow read as a backlog merely because the paste is still going.
+    /// An impossible whole paste is explicitly unaccepted, without killing
+    /// a healthy pane or admitting an unbounded allocation to the writer.
     #[test]
     fn a_paste_larger_than_the_backlog_bound_is_not_a_dead_link() {
         crate::core::config::pin_test_config_dir();
@@ -6114,7 +8620,7 @@ mod tests {
             let _ = std::io::copy(&mut daemon_side, &mut std::io::sink());
         });
 
-        term.write(vec![b'x'; MAX_BACKLOG + (1 << 20)]);
+        assert!(term.try_write(vec![b'x'; MAX_BACKLOG + (1 << 20)]).is_err());
         for _ in 0..1024 {
             term.write(vec![b'y']);
         }
@@ -6365,7 +8871,7 @@ mod tests {
         assert_eq!(term.term.lock().columns(), 120, "replay geometry applied");
 
         term.resize(TermSize::new(100, 40), 8, 17);
-        assert_eq!(term.term.lock().columns(), 100);
+        wait_for_columns(&term, 100);
         assert_eq!(term.term.lock().screen_lines(), 40);
         assert!(matches!(
             ClientMsg::read(&mut daemon_side).unwrap(),
@@ -6625,7 +9131,7 @@ mod tests {
         );
     }
     #[test]
-    fn a_remote_route_without_the_advertised_echo_reflows_at_request_time() {
+    fn a_remote_route_without_the_advertised_echo_reflows_before_notifying_the_pty() {
         use alacritty_terminal::grid::Dimensions as _;
 
         crate::core::config::pin_test_config_dir();
@@ -6639,16 +9145,15 @@ mod tests {
         };
 
         term.resize(TermSize::new(120, 30), 8, 17);
-        assert_eq!(
-            term.term.lock().columns(),
-            120,
-            "with no promised echo the grid must reflow at request time — \
-             deferring would leave it at the old width forever"
-        );
         assert!(matches!(
             ClientMsg::read(&mut daemon_side).unwrap(),
             ClientMsg::Resize(ws) if ws.cols == 120 && ws.rows == 30
         ));
+        assert_eq!(
+            term.term.lock().columns(),
+            120,
+            "without an echo, the owner must reflow before notifying the PTY"
+        );
 
         // The other route with no daemon to promise anything.
         term.route = PaneRoute::Unroutable("no ssh details".into());
@@ -7293,6 +9798,7 @@ mod tests {
         let dump = wait_for(&live, "f07 l09");
         assert!(dump.contains("f07 l09"), "live output should have landed");
         live.resize(TermSize::new(80, 24), 8, 17);
+        wait_for_columns(&live, 80);
         let live_count = full_dump(&live).matches(MARK).count();
         assert_eq!(
             live_count, 10,

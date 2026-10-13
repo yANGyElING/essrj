@@ -6896,6 +6896,7 @@ impl Tty7App {
         self.settings = Some(SettingsState {
             focus_handle: focus_handle.clone(),
             section: self.last_settings_location.0,
+            providers: None,
             search: settings_search,
             shortcut_search,
             modified_only: false,
@@ -8133,8 +8134,12 @@ impl Tty7App {
         target: SettingsSection,
         cx: &mut Context<Self>,
     ) {
+        self.sync_settings_provider_inputs(cx);
         if let Some(s) = self.settings.as_mut() {
             let moved = s.section != target;
+            if moved && let Some(providers) = s.providers.as_mut() {
+                providers.hide_for_navigation();
+            }
             s.section = target;
             s.recording = None;
             // Arriving on a page with a query live means arriving to look for

@@ -47,7 +47,7 @@
   "files": [
     {
       "path": ".agents/agents/expert.md",
-      "fingerprint": "sha256:adbca31c0a1bc1204b2b17d01f9e8cdbfdbdb4a0331ffebc20bf0bb5c39e763e"
+      "fingerprint": "sha256:7c1ba66d6c8af2d0da392edae6ab1fbfe8dab8370800591885bf082d10f0a1d8"
     },
     {
       "path": ".agents/agents/explorer.md",
@@ -55,7 +55,7 @@
     },
     {
       "path": ".agents/agents/observer.md",
-      "fingerprint": "sha256:d02a8991eec59980a8aaf0abbe2d8468e67f603485a6134e0f08626c4772aa5e"
+      "fingerprint": "sha256:55c1efc90a1720faac0645690ec286a879006e6b41b518e5930dbfd36c4b741b"
     },
     {
       "path": ".agents/agents/researcher.md",
@@ -63,11 +63,11 @@
     },
     {
       "path": ".agents/agents/reviewer.md",
-      "fingerprint": "sha256:a0f090a44cd1ff89ce6192c5acddcd38b4aa1992df1c1d089341d6e5610bb976"
+      "fingerprint": "sha256:3ea02c72e93ea6f8e7a29e4715f9f06bae26590a044cc5a95bf0f17610a7ac13"
     },
     {
       "path": ".agents/agents/tester.md",
-      "fingerprint": "sha256:0ef284861316d485a90977e9bb6ea42c4ca3349881c020b848df7f1d13d49c5c"
+      "fingerprint": "sha256:6e7273c90bbcb0bda975e08fc2dcad3477dde9a8d0e4eabdfaca98cb69e82928"
     },
     {
       "path": ".cortexkit/magic-context.jsonc",

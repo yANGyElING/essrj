@@ -85,6 +85,16 @@ impl Render for SettingsWindow {
         window.set_rem_size(px(cx.global::<Config>().ui_font_size));
         let page = self.app.upgrade().map(|app| {
             let page = app.update(cx, |this, cx| {
+                if this.active_settings().is_some_and(|s| {
+                    s.section == crate::ui::settings::SettingsSection::Providers
+                        && s.providers.is_none()
+                }) {
+                    let providers =
+                        crate::ui::settings_providers::ProviderSettingsState::new(window, cx);
+                    if let Some(settings) = this.active_settings_mut() {
+                        settings.providers = Some(providers);
+                    }
+                }
                 // The state can be gone for a frame between closing and the
                 // window being removed.
                 this.has_settings()

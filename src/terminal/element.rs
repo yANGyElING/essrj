@@ -1,7 +1,8 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
-use alacritty_terminal::grid::Dimensions as _;
 use alacritty_terminal::index::{Column as AlacColumn, Line as AlacLine, Point as AlacPoint};
 use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::term::TermMode;
@@ -39,7 +40,7 @@ enum UnderlineKind {
 
 #[derive(Clone)]
 pub(super) struct RenderCell {
-    c: char,
+    pub(super) c: char,
     marks: Option<Box<[char]>>,
     fg: Hsla,
     bg: Hsla,
@@ -700,7 +701,7 @@ fn is_blank(cell: &RenderCell) -> bool {
     (cell.c == '\0' || cell.c == ' ') && cell.marks.is_none()
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum RowSeg {
     Run {
         start: usize,
@@ -882,8 +883,77 @@ fn segment_row(row: &[RenderCell]) -> Vec<RowSeg> {
     segs
 }
 
+#[derive(Default)]
+struct SegmentCache {
+    rows: HashMap<u64, (Vec<RenderCell>, Arc<Vec<RowSeg>>)>,
+    order: VecDeque<u64>,
+    cells: usize,
+}
+
+fn same_glyphs(a: &[RenderCell], b: &[RenderCell]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.c == b.c
+                && a.marks == b.marks
+                && a.spacer == b.spacer
+                && GlyphStyle::of(a) == GlyphStyle::of(b)
+        })
+}
+
+fn prepared_segments(row: &[RenderCell], geometry: u64) -> Arc<Vec<RowSeg>> {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    geometry.hash(&mut hash);
+    for cell in row {
+        cell.c.hash(&mut hash);
+        cell.marks.hash(&mut hash);
+        cell.spacer.hash(&mut hash);
+        cell.bold.hash(&mut hash);
+        cell.italic.hash(&mut hash);
+        cell.strikeout.hash(&mut hash);
+        (cell.underline as u8).hash(&mut hash);
+        cell.link_hover.hash(&mut hash);
+        for color in [Some(cell.fg), cell.underline_color] {
+            color.is_some().hash(&mut hash);
+            if let Some(color) = color {
+                for value in [color.h, color.s, color.l, color.a] {
+                    value.to_bits().hash(&mut hash);
+                }
+            }
+        }
+    }
+    let key = hash.finish();
+    SEGMENTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((cells, segments)) = cache.rows.get(&key)
+            && same_glyphs(cells, row)
+        {
+            return segments.clone();
+        }
+        let segments = Arc::new(segment_row(row));
+        while cache.cells + row.len() > 65_536 || cache.rows.len() >= 256 {
+            let Some(old) = cache.order.pop_front() else {
+                break;
+            };
+            if let Some((cells, _)) = cache.rows.remove(&old) {
+                cache.cells -= cells.len();
+            }
+        }
+        if row.len() <= 65_536 {
+            if let Some((old, _)) = cache.rows.remove(&key) {
+                cache.cells -= old.len();
+                cache.order.retain(|old| *old != key);
+            }
+            cache.cells += row.len();
+            cache.order.push_back(key);
+            cache.rows.insert(key, (row.to_vec(), segments.clone()));
+        }
+        segments
+    })
+}
+
 thread_local! {
-                            static CHAR_STRINGS: RefCell<HashMap<char, SharedString>> = RefCell::new(HashMap::new());
+    static SEGMENTS: RefCell<SegmentCache> = RefCell::new(SegmentCache::default());
+    static CHAR_STRINGS: RefCell<HashMap<char, SharedString>> = RefCell::new(HashMap::new());
 
                         /// Measured ink extents and the font size they were measured at.
                         static INK_EXTENTS: RefCell<(Pixels, HashMap<(gpui::FontId, char), Option<Pixels>>)> =
@@ -1294,13 +1364,24 @@ fn paint_glyphs(
         strikethrough: None,
     }];
 
+    let mut geometry = std::collections::hash_map::DefaultHasher::new();
+    format!("{:?}{:?}{:?}", base_font, bold_font, italic_font).hash(&mut geometry);
+    for value in [
+        font_size.as_f32(),
+        geom.cell_width.as_f32(),
+        geom.line_height.as_f32(),
+        window.scale_factor(),
+    ] {
+        value.to_bits().hash(&mut geometry);
+    }
+    let geometry = geometry.finish();
     for row in 0..geom.rows {
         let row_base = row * geom.cols;
         let y = geom.origin.y + geom.line_height * (row as f32);
 
         let row_cells = &buf[row_base..row_base + geom.cols];
 
-        for seg in segment_row(row_cells) {
+        for seg in prepared_segments(row_cells, geometry).iter().cloned() {
             // A `Run` is one glyph per cell in the main font, which by
             // definition already fits; the rest can carry a glyph from a
             // fallback face that is wider than the cells it was handed.
@@ -1612,8 +1693,53 @@ fn paint_marked(
     );
 }
 
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct RowKey {
+    generation: u64,
+    screen: u64,
+    identity: u64,
+    revision: u64,
+    appearance: u64,
+    columns: usize,
+}
+
+#[derive(Default)]
+pub(super) struct RowCache {
+    rows: HashMap<RowKey, Arc<[RenderCell]>>,
+    order: VecDeque<RowKey>,
+    cells: usize,
+}
+
+impl RowCache {
+    fn get(&mut self, key: RowKey, build: impl FnOnce() -> Vec<RenderCell>) -> Arc<[RenderCell]> {
+        if let Some(row) = self.rows.get(&key) {
+            return row.clone();
+        }
+        let row: Arc<[RenderCell]> = build().into();
+        while self.cells + row.len() > 65_536 || self.rows.len() >= 256 {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.rows.remove(&old) {
+                self.cells -= old.len();
+            }
+        }
+        if row.len() <= 65_536 {
+            self.cells += row.len();
+            self.order.push_back(key);
+            self.rows.insert(key, row.clone());
+        }
+        row
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct GridSnapshot {
+    /// The publication selected by render, retained through resize paint.
+    publication: std::sync::Arc<super::published::PublishedSnapshot>,
+    selection: Option<SelectionRange>,
+    #[cfg(feature = "performance-probe")]
+    probe_top_row: Option<(u64, u64, u64)>,
     pub(super) mode: TermMode,
     pub(super) cursor_cell: Option<(usize, usize)>,
     pub(super) grid_size: (usize, usize),
@@ -1695,12 +1821,44 @@ impl TerminalElement {
         cx: &App,
         dim: f32,
         under: Rgba,
-        must_block: bool,
+        _must_block: bool,
+    ) -> Option<GridSnapshot> {
+        let snapshot = view.terminal.published.snapshot();
+        let offset = view.projected_offset(&snapshot) as i32;
+        let selection = view.presentation_selection(&snapshot);
+        Self::build_grid_from_publication(
+            view,
+            snapshot,
+            offset,
+            selection,
+            colors,
+            buf,
+            rows,
+            cols,
+            want_sliver,
+            cx,
+            dim,
+            under,
+        )
+    }
+
+    fn build_grid_from_publication(
+        view: &TerminalView,
+        snapshot: std::sync::Arc<super::published::PublishedSnapshot>,
+        display_offset: i32,
+        selection: Option<SelectionRange>,
+        colors: &PaintColors,
+        buf: &mut Vec<RenderCell>,
+        rows: usize,
+        cols: usize,
+        want_sliver: bool,
+        cx: &App,
+        dim: f32,
+        under: Rgba,
     ) -> Option<GridSnapshot> {
         let mut cursor: Option<GridCursor> = None;
         let mut sliver: Option<Vec<RenderCell>> = None;
         let mut any_selected = false;
-        let display_offset;
         let history_size;
         let mode;
         let grid_size;
@@ -1711,42 +1869,22 @@ impl TerminalElement {
             if let Some(active) = cx.try_global::<crate::terminal::palette::ActivePalette>() {
                 palette[..16].copy_from_slice(&active.ansi16);
             }
-            let term = view.terminal.term.clone();
-            // Rendering does not queue for the grid lock. Holding it is the
-            // pane's own reader, part-way through feeding a batch of output
-            // into the emulator — and one UI thread draws every pane in every
-            // window, so waiting here wires one pane's write speed to the frame
-            // rate of the whole window. That is the same illness as #709, which
-            // was this thread parked in `write(2)` for a stalled link; this is
-            // the read side of it. A frame that cannot have the lock paints the
-            // one before it, and nobody can see a frame of lag.
-            //
-            // `try_lock_unfair` rather than a lease: a painter that queued
-            // would make the reader wait for a frame it is not going to get
-            // anyway. Skipping the queue is safe precisely because it never
-            // waits.
-            let term = match term.try_lock_unfair() {
-                Some(term) => term,
-                // The two frames that have to have it: the first one, with no
-                // previous grid to fall back on, and the one after a resize,
-                // where the previous grid is the wrong shape. Both are rare and
-                // neither is in the steady state.
-                None if must_block => term.lock(),
-                None => return None,
-            };
-            // After the lock, not before: an early return must leave the
-            // previous frame's cells intact for the caller to paint again.
+            if !snapshot.ready {
+                view.terminal.published.request_refresh();
+            }
+            for (index, color) in palette.iter_mut().enumerate() {
+                if let Some(override_color) = snapshot.colors[index] {
+                    *color = override_color;
+                }
+            }
             buf.clear();
             buf.resize(rows * cols, RenderCell::default());
-            mode = *term.mode();
-            grid_size = (term.screen_lines(), term.columns());
-            let content = term.renderable_content();
-            display_offset = content.display_offset as i32;
-            history_size = term.grid().history_size();
-            let selection = content.selection;
+            mode = snapshot.mode;
+            grid_size = (snapshot.screen_lines, snapshot.columns);
+            history_size = snapshot.history_size;
             has_selection = selection.is_some();
 
-            let cur = content.cursor;
+            let cur = snapshot.cursor;
             let cursor_row = cur.point.line.0 + display_offset;
             cursor_cell = (cursor_row >= 0).then_some((cursor_row as usize, cur.point.column.0));
             let cursor_hidden = matches!(cur.shape, CursorShape::Hidden);
@@ -1758,50 +1896,103 @@ impl TerminalElement {
             // the IME anchor can snap to it.
             let mut inverse_runs: Vec<(usize, usize)> = Vec::new();
 
-            for cell in content.display_iter {
-                let row = cell.point.line.0 + display_offset;
-                let col = cell.point.column.0;
-                if row < 0 || row as usize >= rows || col >= cols {
+            let mut appearance = std::collections::hash_map::DefaultHasher::new();
+            for rgb in &palette {
+                pack_rgb(*rgb).hash(&mut appearance);
+            }
+            pack_rgb(colors.fg_rgb).hash(&mut appearance);
+            pack_rgb(colors.bg_rgb).hash(&mut appearance);
+            colors.legible_dim.hash(&mut appearance);
+            dim.to_bits().hash(&mut appearance);
+            for value in [
+                under.r,
+                under.g,
+                under.b,
+                view.font_size.as_f32(),
+                view.cell_width.as_f32(),
+                view.line_height.as_f32(),
+            ] {
+                value.to_bits().hash(&mut appearance);
+            }
+            format!("{:?}{:?}{:?}", view.font, view.font_bold, view.font_italic)
+                .hash(&mut appearance);
+            let appearance = appearance.finish();
+            let mut cache = view.row_cache.borrow_mut();
+            for row_index in 0..rows {
+                let line = row_index as i32 - display_offset;
+                let Some(raw_row) = snapshot.line(line) else {
                     continue;
-                }
-                if cursor_hidden
-                    && row == cursor_row
-                    && cell.cell.flags.contains(Flags::INVERSE)
-                    && !cell
-                        .cell
-                        .flags
-                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                {
-                    match inverse_runs.last_mut() {
-                        Some((start, len)) if *start + *len == col => *len += 1,
-                        _ => inverse_runs.push((col, 1)),
-                    }
-                }
-                let rc = snapshot_cell(cell.cell, cell.point, &palette, colors, selection.as_ref());
-                any_selected |= rc.selected;
-                buf[row as usize * cols + col] = if dim < 1. {
-                    dim_cell(rc, dim, under)
-                } else {
-                    rc
                 };
+                let cached = cache.get(
+                    RowKey {
+                        generation: snapshot.generation,
+                        screen: snapshot.screen_identity,
+                        identity: raw_row.identity,
+                        revision: raw_row.revision,
+                        appearance,
+                        columns: cols,
+                    },
+                    || {
+                        raw_row
+                            .cells
+                            .iter()
+                            .enumerate()
+                            .take(cols)
+                            .map(|(col, cell)| {
+                                let rc = snapshot_cell(
+                                    cell,
+                                    AlacPoint::new(AlacLine(line), AlacColumn(col)),
+                                    &palette,
+                                    colors,
+                                    None,
+                                );
+                                if dim < 1. {
+                                    dim_cell(rc, dim, under)
+                                } else {
+                                    rc
+                                }
+                            })
+                            .collect()
+                    },
+                );
+                for (col, cell) in raw_row.cells.iter().enumerate().take(cols) {
+                    let row = row_index as i32;
+                    let point = AlacPoint::new(AlacLine(line), AlacColumn(col));
+                    if cursor_hidden
+                        && row == cursor_row
+                        && cell.flags.contains(Flags::INVERSE)
+                        && !cell
+                            .flags
+                            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    {
+                        match inverse_runs.last_mut() {
+                            Some((start, len)) if *start + *len == col => *len += 1,
+                            _ => inverse_runs.push((col, 1)),
+                        }
+                    }
+                    let mut rc = cached[col].clone();
+                    rc.selected = selection
+                        .as_ref()
+                        .is_some_and(|selection| selection.contains(point));
+                    any_selected |= rc.selected;
+                    buf[row as usize * cols + col] = rc;
+                }
             }
 
-            if want_sliver && (display_offset as usize) < term.grid().history_size() {
+            if want_sliver && (display_offset as usize) < history_size {
                 let line = AlacLine(-display_offset - 1);
                 let mut row_buf = vec![RenderCell::default(); cols];
                 for (col, slot) in row_buf
                     .iter_mut()
                     .enumerate()
-                    .take(term.columns().min(cols))
+                    .take(snapshot.columns.min(cols))
                 {
                     let point = AlacPoint::new(line, AlacColumn(col));
-                    let mut rc = snapshot_cell(
-                        &term.grid()[line][AlacColumn(col)],
-                        point,
-                        &palette,
-                        colors,
-                        selection.as_ref(),
-                    );
+                    let Some(cell) = snapshot.line(line.0).and_then(|row| row.cells.get(col))
+                    else {
+                        continue;
+                    };
+                    let mut rc = snapshot_cell(cell, point, &palette, colors, selection.as_ref());
                     if dim < 1. {
                         rc = dim_cell(rc, dim, under);
                     }
@@ -1831,9 +2022,13 @@ impl TerminalElement {
         }
 
         let (any_match, any_current) =
-            Self::flag_search_matches(view, buf, rows, cols, display_offset);
+            Self::flag_search_matches(view, &snapshot, buf, rows, cols, display_offset);
         Self::flag_hovered_link(view, buf, rows, cols, display_offset);
         Some(GridSnapshot {
+            #[cfg(feature = "performance-probe")]
+            probe_top_row: snapshot
+                .line(-display_offset)
+                .map(|row| (snapshot.generation, snapshot.screen_identity, row.identity)),
             mode,
             cursor_cell,
             grid_size,
@@ -1846,7 +2041,20 @@ impl TerminalElement {
             any_current,
             display_offset,
             history_size,
+            publication: snapshot,
+            selection,
         })
+    }
+
+    fn visible_match_lines(
+        start: i32,
+        end: i32,
+        rows: usize,
+        display_offset: i32,
+    ) -> impl Iterator<Item = i32> {
+        let top = -i64::from(display_offset);
+        let bottom = top + rows.min(i32::MAX as usize) as i64 - 1;
+        (i64::from(start).max(top)..=i64::from(end).min(bottom)).map(|line| line as i32)
     }
 
     fn flag_hovered_link(
@@ -1860,8 +2068,7 @@ impl TerminalElement {
             return;
         };
         let (start, end) = (link.start, link.end);
-        let mut line = start.line.0;
-        while line <= end.line.0 {
+        for line in Self::visible_match_lines(start.line.0, end.line.0, rows, display_offset) {
             let grid_row = line + display_offset;
             if grid_row >= 0 && (grid_row as usize) < rows {
                 let grid_row = grid_row as usize;
@@ -1883,12 +2090,12 @@ impl TerminalElement {
                     col += 1;
                 }
             }
-            line += 1;
         }
     }
 
     fn flag_search_matches(
         view: &TerminalView,
+        snapshot: &super::published::PublishedSnapshot,
         buf: &mut [RenderCell],
         rows: usize,
         cols: usize,
@@ -1897,24 +2104,56 @@ impl TerminalElement {
         let Some(search) = view.search.as_ref() else {
             return (false, false);
         };
+        if search.scanned_screen != snapshot.screen_identity
+            || search.scanned_topology != snapshot.topology_revision
+        {
+            return (false, false);
+        }
+        let drift = snapshot
+            .scrolled
+            .saturating_sub(search.scanned_scrolled)
+            .min(i32::MAX as u64) as i32;
         let (mut any_hit, mut any_current) = (false, false);
-        let first = search
+        let first = search.matches.partition_point(|m| {
+            i64::from(m.end().line.0) - i64::from(drift) + i64::from(display_offset) < 0
+        });
+        for (i, m) in search
             .matches
-            .partition_point(|m| m.end().line.0 + display_offset < 0);
-        for (i, m) in search.matches.iter().enumerate().skip(first) {
+            .iter()
+            .enumerate()
+            .skip(first.max(search.first_match))
+        {
             let is_current = search.current_index == Some(i);
-            let start = *m.start();
-            let end = *m.end();
-            if start.line.0 + display_offset >= rows as i32 {
+            let Some(start_line) = m.start().line.0.checked_sub(drift) else {
+                continue;
+            };
+            let Some(end_line) = m.end().line.0.checked_sub(drift) else {
+                continue;
+            };
+            let start = AlacPoint::new(AlacLine(start_line), m.start().column);
+            let end = AlacPoint::new(AlacLine(end_line), m.end().column);
+            if i64::from(start.line.0) + i64::from(display_offset) >= rows as i64 {
                 break;
+            }
+            let Some(revision) = search.row_revisions.get(i) else {
+                continue;
+            };
+            if !super::search::scan_match_valid(
+                snapshot,
+                search.scanned_screen,
+                search.scanned_topology,
+                start,
+                end,
+                *revision,
+            ) {
+                continue;
             }
             if is_current {
                 any_current = true;
             } else {
                 any_hit = true;
             }
-            let mut line = start.line.0;
-            while line <= end.line.0 {
+            for line in Self::visible_match_lines(start.line.0, end.line.0, rows, display_offset) {
                 let row = line + display_offset;
                 if row >= 0 && (row as usize) < rows {
                     let col_start = if line == start.line.0 {
@@ -1938,7 +2177,6 @@ impl TerminalElement {
                         col += 1;
                     }
                 }
-                line += 1;
             }
         }
         (any_hit, any_current)
@@ -1982,20 +2220,11 @@ impl TerminalElement {
                 {
                     return;
                 }
-                // The mirror image of the context-menu gate in
-                // `TerminalView::render`: a click the application gets is never
-                // also a click tty7 acts on, and vice versa.
-                if !should_show_context_menu(v.mouse_mode(), mods.shift) {
-                    v.mouse_press(button, col, row, &mods);
-                    return;
-                }
+                v.pointer_press(button, col, row, left, clicks, &mods, cx);
                 if button == MouseButton::Left
                     && v.editor_click(col, raw_row, clicks, mods.shift, cx)
                 {
-                    return;
-                }
-                if button == MouseButton::Left {
-                    v.on_select_start(col, row, left, clicks, mods.shift, cx);
+                    v.selecting_editor_instead(cx);
                 }
             });
         });
@@ -2036,15 +2265,12 @@ impl TerminalElement {
                 if let Some(trace) = &v.interaction_trace {
                     trace.input();
                 }
-                if v.mouse_mode() && !mods.shift {
+                if button == MouseButton::Left && v.editor_drag(col, raw_row, cx) {
                     v.mouse_drag(button, col, row, &mods);
                     return;
                 }
-                if button == MouseButton::Left && v.editor_drag(col, raw_row, cx) {
-                    return;
-                }
+                v.pointer_move(button, col, row, left, &mods, cx);
                 if button == MouseButton::Left {
-                    v.on_select_update(col, row, left, cx);
                     let overshoot = drag_overshoot(ev.position.y, bounds, geom.line_height);
                     v.select_autoscroll(overshoot, col, left, cx);
                 }
@@ -2063,12 +2289,7 @@ impl TerminalElement {
                 if !v.has_mouse_gesture() {
                     return;
                 }
-                if v.mouse_mode() && !mods.shift {
-                    v.mouse_release(button, col, row, &mods);
-                    return;
-                }
-                v.end_reported_mouse_gesture(button);
-                v.on_select_end(cx);
+                v.pointer_release(button, col, row, &mods, cx);
             });
         });
     }
@@ -2221,24 +2442,23 @@ impl Element for TerminalElement {
             (colors, 1., Rgba::default())
         };
 
-        // This pane's previous frame, borrowed for the duration of this one.
-        // `build_grid` overwrites it when it gets the terminal lock, and leaves
-        // it exactly as it is when it does not.
+        // Render has already selected this frame's publication and laid out
+        // its overlays. New bounds may need a different visible projection,
+        // but must not introduce a newer publication underneath those overlays.
         let mut buf = self
             .view
             .update(cx, |view, _| std::mem::take(&mut view.grid_buf));
-        let previous = self.view.read(cx).grid_snap.clone();
-        // The two frames with nothing to fall back on: the first one this pane
-        // ever paints, and the one after a resize, whose previous grid is the
-        // wrong shape to paint into these bounds. Those wait for the lock.
-        let must_block = previous
-            .as_ref()
-            .is_none_or(|snap| snap.viewport_size != (geom.rows, geom.cols))
-            || buf.len() != geom.rows * geom.cols;
-        // The stable frame was captured before its overlays were laid out.
-        // Do not take a second, newer reading underneath those overlays.
-        let built = if must_block {
-            self.build_grid(
+        let Some(previous) = self.view.read(cx).grid_snap.clone() else {
+            return;
+        };
+        let needs_projection =
+            previous.viewport_size != (geom.rows, geom.cols) || buf.len() != geom.rows * geom.cols;
+        let snap = if needs_projection {
+            let snap = Self::build_grid_from_publication(
+                self.view.read(cx),
+                previous.publication.clone(),
+                previous.display_offset,
+                previous.selection.clone(),
                 &colors,
                 &mut buf,
                 geom.rows,
@@ -2247,25 +2467,17 @@ impl Element for TerminalElement {
                 cx,
                 dim,
                 under,
-                true,
             )
-        } else {
-            None
-        };
-        if let Some(snap) = &built {
-            let snap = snap.clone();
+            .expect("published frame can always be projected");
             self.view.update(cx, |view, cx| {
-                view.apply_frame_snapshot(&snap);
-                view.grid_snap = Some(snap);
-                // First/resize frames keep their blocking behavior, and give
-                // render a chance to align its overlays to the new geometry.
+                view.grid_snap = Some(snap.clone());
+                // Render again with the final geometry and latest publication,
+                // even when resize/output produces no further notification.
                 view.retry_frame(cx);
             });
-        }
-        // `must_block` above is exactly the condition under which `build_grid`
-        // is not allowed to come back empty, so one of the two is always here.
-        let Some(snap) = built.or(previous) else {
-            return;
+            snap
+        } else {
+            previous
         };
         let cursor = snap.cursor;
         let sliver = snap.sliver.as_ref();
@@ -2292,6 +2504,10 @@ impl Element for TerminalElement {
                 .read(cx)
                 .input_ime_cell(c.row, c.col, geom.cols)
                 .unwrap_or((c.row, c.ime_col))
+        });
+        #[cfg(test)]
+        self.view.update(cx, |view, _| {
+            view.frame_paint_input = (editor_active, ime_cell);
         });
         let cursor_bounds = ime_cell.map(|(row, col)| geom.cell_rect(row, col, 1));
         let focus_handle = self.view.read(cx).focus_handle.clone();
@@ -2468,6 +2684,41 @@ impl Element for TerminalElement {
             }
         });
 
+        #[cfg(feature = "performance-probe")]
+        {
+            let mut content = std::collections::hash_map::DefaultHasher::new();
+            let mut selection = std::collections::hash_map::DefaultHasher::new();
+            for cell in &buf {
+                cell.c.hash(&mut content);
+                cell.marks.hash(&mut content);
+                cell.spacer.hash(&mut content);
+                for color in [cell.fg, cell.bg] {
+                    for value in [color.h, color.s, color.l, color.a] {
+                        value.to_bits().hash(&mut content);
+                    }
+                }
+                cell.selected.hash(&mut selection);
+            }
+            super::perf_native::terminal_paint(
+                self.view.read(cx).pane_id,
+                geom.cols,
+                geom.rows,
+                snap.display_offset.max(0) as usize,
+                snap.history_size,
+                content.finish(),
+                selection.finish(),
+            );
+            super::perf_native::terminal_paint_anchor(
+                self.view.read(cx).pane_id,
+                snap.probe_top_row,
+            );
+            super::perf_native::terminal_paint_bounds(
+                self.view.read(cx).pane_id,
+                bounds,
+                window.viewport_size(),
+                window.scale_factor(),
+            );
+        }
         self.view.update(cx, |view, _| view.grid_buf = buf);
 
         self.register_mouse_handlers(geom, bounds, prepaint.hitbox.id, window);
@@ -2552,6 +2803,23 @@ fn drag_overshoot(y: Pixels, bounds: Bounds<Pixels>, line_height: Pixels) -> f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_wrapped_highlight_visits_only_visible_rows() {
+        let lines: Vec<_> =
+            TerminalElement::visible_match_lines(-100_000, 29, 30, 50_000).collect();
+        assert_eq!(lines.len(), 30);
+        assert_eq!(lines[0], -50_000);
+        assert_eq!(lines[29], -49_971);
+        assert_eq!(
+            TerminalElement::visible_match_lines(0, 100_000, 0, 0).count(),
+            0
+        );
+        assert_eq!(
+            TerminalElement::visible_match_lines(i32::MIN, i32::MAX, 30, i32::MAX).count(),
+            30
+        );
+    }
 
     fn caret_colors() -> PaintColors {
         PaintColors {

@@ -37,6 +37,7 @@ pub mod rounding;
 pub mod scm;
 pub mod scrollbar;
 pub mod settings;
+pub mod settings_providers;
 pub mod settings_window;
 pub mod sftp;
 pub mod sftp_host;

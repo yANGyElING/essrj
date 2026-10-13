@@ -367,13 +367,14 @@ pub(crate) enum SettingsSection {
     KeyboardMouse,
     Ssh,
     Agents,
+    Providers,
     WindowTabs,
     Keybindings,
     About,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 8] = [
+    pub(crate) const ALL: [SettingsSection; 9] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Terminal,
@@ -381,6 +382,7 @@ impl SettingsSection {
         SettingsSection::WindowTabs,
         SettingsSection::Ssh,
         SettingsSection::Agents,
+        SettingsSection::Providers,
         SettingsSection::About,
     ];
 
@@ -391,7 +393,7 @@ impl SettingsSection {
         }
     }
 
-    fn title(self) -> L10nKey {
+    pub(crate) fn title(self) -> L10nKey {
         match self {
             Self::General => L10nKey::SettingsNavGeneral,
             Self::Appearance => L10nKey::SettingsNavAppearance,
@@ -399,6 +401,7 @@ impl SettingsSection {
             Self::KeyboardMouse => L10nKey::SettingsNavInput,
             Self::Ssh => L10nKey::SettingsNavSsh,
             Self::Agents => L10nKey::SettingsNavAgents,
+            Self::Providers => L10nKey::SettingsNavProviders,
             Self::WindowTabs => L10nKey::SettingsNavWindowTabs,
             Self::Keybindings => L10nKey::SettingsNavKeybindings,
             Self::About => L10nKey::SettingsNavAbout,
@@ -413,6 +416,7 @@ impl SettingsSection {
             Self::KeyboardMouse | Self::Keybindings => IconName::CaseSensitive,
             Self::Ssh => IconName::Globe,
             Self::Agents => IconName::Bot,
+            Self::Providers => return Icon::empty().path("icons/package.svg"),
             Self::WindowTabs => IconName::WindowRestore,
             Self::About => return Icon::empty().path("icons/circle-info.svg"),
         })
@@ -426,6 +430,7 @@ impl SettingsSection {
             SettingsSection::KeyboardMouse => "settings:keyboard-mouse",
             SettingsSection::Ssh => "settings:ssh",
             SettingsSection::Agents => "settings:agents",
+            SettingsSection::Providers => "settings:providers",
             SettingsSection::WindowTabs => "settings:window-tabs",
             SettingsSection::Keybindings => "settings:keybindings",
             SettingsSection::About => "settings:about",
@@ -1274,6 +1279,7 @@ pub(crate) struct ThemeEditor {
 pub(crate) struct SettingsState {
     pub(crate) focus_handle: gpui::FocusHandle,
     pub(crate) section: SettingsSection,
+    pub(crate) providers: Option<crate::ui::settings_providers::ProviderSettingsState>,
     pub(crate) search: Entity<InputState>,
     pub(crate) shortcut_search: Entity<InputState>,
     pub(crate) modified_only: bool,
@@ -2491,6 +2497,12 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        if self
+            .active_settings()
+            .is_some_and(|s| s.section == SettingsSection::Providers && !s.search_active)
+        {
+            return self.render_settings_providers(window, cx);
+        }
         let theme = cx.theme();
         // The settings panel covers the whole window. Paint it on an opaque
         // surface so the workspace translucency (window opacity / backdrop
@@ -2663,6 +2675,7 @@ impl Tty7App {
                 SettingsSection::KeyboardMouse => self.render_settings_input(cx),
                 SettingsSection::Ssh => self.render_settings_ssh(cx),
                 SettingsSection::Agents => self.render_settings_agents(cx),
+                SettingsSection::Providers => div().into_any_element(),
                 SettingsSection::WindowTabs => self.render_window_preferences(false, cx),
                 SettingsSection::Keybindings => self.render_settings_keybindings(cx),
                 SettingsSection::About => self.render_settings_about(cx),
@@ -9138,8 +9151,53 @@ mod tests {
             );
             assert!(SettingsSection::ALL.contains(&entry.section));
         }
-        assert_eq!(SettingsSection::ALL.len(), 8);
+        assert_eq!(SettingsSection::ALL.len(), 9);
         assert!(!SettingsSection::ALL.contains(&SettingsSection::Keybindings));
+    }
+
+    #[gpui::test]
+    fn provider_page_is_window_local_and_navigation_keeps_real_config(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
+        app.update_in(&mut vcx, |app, window, cx| {
+            let before = serde_json::to_value(&cx.global::<Config>().0).unwrap();
+            app.open_settings_section(SettingsSection::Providers, window, cx);
+            let providers = crate::ui::settings_providers::ProviderSettingsState::new(window, cx);
+            app.active_settings_mut().unwrap().providers = Some(providers);
+            assert!(app.active_settings().unwrap().section == SettingsSection::Providers);
+            app.navigate_settings(SettingsSection::General, None, window, cx);
+            assert!(app.active_settings().unwrap().section == SettingsSection::General);
+            assert_eq!(
+                serde_json::to_value(&cx.global::<Config>().0).unwrap(),
+                before
+            );
+            app.close_settings_checked(window, cx);
+        });
+        vcx.run_until_parked();
+    }
+
+    #[test]
+    fn providers_are_a_dedicated_route_after_integrations() {
+        let agents = SettingsSection::ALL
+            .iter()
+            .position(|s| *s == SettingsSection::Agents)
+            .unwrap();
+        assert!(SettingsSection::ALL[agents + 1] == SettingsSection::Providers);
+        assert!(SettingsSection::Providers.navigation_section() == SettingsSection::Providers);
+        assert_eq!(
+            SettingsSection::Providers.title(),
+            L10nKey::SettingsNavProviders
+        );
+        assert_eq!(
+            SettingsSection::Providers.profile_label(),
+            "settings:providers"
+        );
+        assert!(
+            !settings_search_entries()
+                .iter()
+                .any(|entry| entry.section == SettingsSection::Providers)
+        );
     }
 
     #[test]
@@ -9812,8 +9870,11 @@ mod tests {
     }
 
     #[test]
-    fn every_section_has_search_entries() {
-        for section in SettingsSection::ALL {
+    fn every_persistent_settings_section_has_search_entries() {
+        for section in SettingsSection::ALL
+            .into_iter()
+            .filter(|s| *s != SettingsSection::Providers)
+        {
             let n = settings_search_entries()
                 .iter()
                 .filter(|e| e.section == section)
@@ -9827,12 +9888,15 @@ mod tests {
     }
 
     #[test]
-    fn best_matching_section_can_reach_every_section() {
-        for section in SettingsSection::ALL {
+    fn best_matching_section_can_reach_every_persistent_section() {
+        for section in SettingsSection::ALL
+            .into_iter()
+            .filter(|s| *s != SettingsSection::Providers)
+        {
             let entry = settings_search_entries()
                 .iter()
                 .find(|e| e.section == section)
-                .expect("checked by every_section_has_search_entries");
+                .expect("checked by every_persistent_settings_section_has_search_entries");
             let query = t(entry.title).to_lowercase();
             let landed = best_matching_section(&query);
             assert!(

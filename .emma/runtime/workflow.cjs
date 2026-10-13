@@ -168,7 +168,7 @@ function loadCommandContract(emmaRootInput, commandInput) {
 		...(raw.resetArtifact !== undefined ? { resetArtifact } : {}),
 		prompt: fs.existsSync(path.join(commandDir, prompt)) ? prompt : "",
 		method: "METHOD.md",
-		allowedWrites: [...new Set([...writeArtifacts, "handoff.md"])],
+		allowedWrites: [...new Set([...writeArtifacts, "handoff.md", "e2e.md", "shots/", "artifacts/"])],
 		allowedFrom,
 		next,
 	};
@@ -230,25 +230,27 @@ function latestSessionDirectory(projectDir, piSessionId) {
 	return { sessionId, sessionDir };
 }
 
-function latestSession(projectDir, piSessionId, emmaRoot = defaultEmmaRoot()) {
+function latestSessionState(projectDir, piSessionId, emmaRoot = defaultEmmaRoot()) {
 	const latest = latestSessionDirectory(projectDir, piSessionId);
+	if (!latest) return null;
+	const active = hasStatusFile(latest.sessionDir);
+	const { state, contract } = readSessionState(latest.sessionDir, !active, emmaRoot);
 	// A closed latest task must not keep its binding or reactivate an older task.
-	if (latest) {
-		if (hasStatusFile(latest.sessionDir)) {
-			const state = readStatus(latest.sessionDir, emmaRoot);
-			if (CLOSED_STATUSES.has(state.status)) return null;
-			loadCommandContract(emmaRoot, state.command);
-		} else loadCommandContract(emmaRoot, readResumeState(latest.sessionDir, emmaRoot).lastCommand);
-	}
-	return latest;
+	if (CLOSED_STATUSES.has(state.status)) return null;
+	return { ...latest, active, state, contract };
+}
+
+function latestSession(projectDir, piSessionId, emmaRoot = defaultEmmaRoot()) {
+	const current = latestSessionState(projectDir, piSessionId, emmaRoot);
+	return current ? { sessionId: current.sessionId, sessionDir: current.sessionDir } : null;
 }
 
 function invalidateLatestSession(projectDir, piSessionId, emmaRoot = defaultEmmaRoot()) {
 	const release = acquireBindingsLock(projectDir);
 	try {
-		const current = latestSession(projectDir, piSessionId, emmaRoot);
-		if (current && hasStatusFile(current.sessionDir)) {
-			persistResumeState(current.sessionDir, readStatus(current.sessionDir, emmaRoot));
+		const current = latestSessionState(projectDir, piSessionId, emmaRoot);
+		if (current?.active) {
+			persistResumeState(current.sessionDir, current.state);
 			fs.rmSync(statusPath(current.sessionDir), { force: true });
 		}
 	} finally {
@@ -338,7 +340,7 @@ function resumePath(sessionDir) {
 }
 
 function validateSessionState(value, sessionDir, resumed = false, emmaRoot = defaultEmmaRoot()) {
-	if (!resumed && CLOSED_STATUSES.has(value.status)) return value;
+	if (!resumed && CLOSED_STATUSES.has(value.status)) return null;
 	const command = resumed ? value.lastCommand : value.command;
 	if (typeof command !== "string" || !COMMAND_PATTERN.test(command) || ["direct", "stash", "plan", "define", "review"].includes(command) || value.status !== (resumed ? "stashed" : command))
 		throw new Error("Unsupported Emma session state: " + sessionDir + "; status=" + value.status + "; command=" + command);
@@ -347,7 +349,7 @@ function validateSessionState(value, sessionDir, resumed = false, emmaRoot = def
 	if (contract.planState && planStatus !== contract.planState)
 		throw new Error("Invalid Emma " + command + " plan state: " + sessionDir);
 	if (contract.planState === "approved") requireApprovedArtifact(sessionDir, contract);
-	return value;
+	return contract;
 }
 
 function hasStatusFile(sessionDir) {
@@ -361,15 +363,27 @@ function hasStatusFile(sessionDir) {
 	}
 }
 
+function readSessionState(sessionDir, resumed, emmaRoot) {
+	if (resumed) {
+		if (!fs.lstatSync(resumePath(sessionDir)).isFile())
+			throw new Error("Emma resume must be a regular file: " + sessionDir);
+	} else if (!hasStatusFile(sessionDir)) {
+		throw new Error("Missing Emma status: " + sessionDir);
+	}
+	const state = readJsonObject(
+		resumed ? resumePath(sessionDir) : statusPath(sessionDir),
+		resumed ? "Emma resume state" : "Emma session status",
+	);
+	const contract = validateSessionState(state, sessionDir, resumed, emmaRoot);
+	return { state, contract };
+}
+
 function readStatus(sessionDir, emmaRoot = defaultEmmaRoot()) {
-	if (!hasStatusFile(sessionDir)) throw new Error("Missing Emma status: " + sessionDir);
-	return validateSessionState(readJsonObject(statusPath(sessionDir), "Emma session status"), sessionDir, false, emmaRoot);
+	return readSessionState(sessionDir, false, emmaRoot).state;
 }
 
 function readResumeState(sessionDir, emmaRoot = defaultEmmaRoot()) {
-	if (!fs.lstatSync(resumePath(sessionDir)).isFile())
-		throw new Error("Emma resume must be a regular file: " + sessionDir);
-	return validateSessionState(readJsonObject(resumePath(sessionDir), "Emma resume state"), sessionDir, true, emmaRoot);
+	return readSessionState(sessionDir, true, emmaRoot).state;
 }
 
 function persistResumeState(sessionDir, status) {
@@ -518,9 +532,9 @@ function enterCommand(options = {}) {
 
 	const release = acquireBindingsLock(projectDir);
 	try {
-		const existing = latestSession(projectDir, piSessionId, emmaRoot);
-		if (existing && hasStatusFile(existing.sessionDir)) {
-			const current = readStatus(existing.sessionDir, emmaRoot);
+		const existing = latestSessionState(projectDir, piSessionId, emmaRoot);
+		if (existing?.active) {
+			const current = existing.state;
 			const resumed = current.status === contract.status;
 			if (!resumed && !contract.allowedFrom.includes(current.status))
 				throw new Error(
@@ -619,13 +633,10 @@ function controlContext(options) {
 }
 
 function boundControlSession(projectDir, piSessionId, emmaRoot) {
-	const current = latestSession(projectDir, piSessionId, emmaRoot);
+	const current = latestSessionState(projectDir, piSessionId, emmaRoot);
 	if (!current) throw new Error("Emma control target requires an active session");
+	if (!current.active) throw new Error("Missing Emma status: " + current.sessionDir);
 	return current;
-}
-
-function transitionContract(emmaRoot, status) {
-	return loadCommandContract(emmaRoot, status.command);
 }
 
 function assertControlAllowed(contract, target) {
@@ -639,9 +650,8 @@ function closeSession(options = {}, action = "complete") {
 	const { projectDir, emmaRoot, piSessionId } = controlContext(options);
 	const release = acquireBindingsLock(projectDir);
 	try {
-		const { sessionId, sessionDir } = boundControlSession(projectDir, piSessionId, emmaRoot);
-		const current = readStatus(sessionDir, emmaRoot);
-		assertControlAllowed(transitionContract(emmaRoot, current), action);
+		const { sessionId, sessionDir, state: current, contract } = boundControlSession(projectDir, piSessionId, emmaRoot);
+		assertControlAllowed(contract, action);
 		atomicWrite(statusPath(sessionDir), JSON.stringify({ ...current,
 			status: action === "complete" ? "completed" : "released",
 			closedAt: new Date().toISOString(),
@@ -681,19 +691,19 @@ function handoffSession(options = {}) {
 	if (!content) throw new Error("Emma handoff requires non-empty content");
 	// Do not create .emma or even a lock for an ordinary, non-workflow task.
 	const emmaRoot = path.resolve(options.emmaRoot || defaultEmmaRoot());
-	const active = piSessionId ? latestSession(projectDir, piSessionId, emmaRoot) : null;
-	const hasActive = active && hasStatusFile(active.sessionDir);
+	const active = piSessionId ? latestSessionState(projectDir, piSessionId, emmaRoot) : null;
+	const hasActive = active?.active;
 	const release = hasActive ? acquireBindingsLock(projectDir) : () => {};
 	try {
-		const current = piSessionId ? latestSession(projectDir, piSessionId, emmaRoot) : null;
-		const task = current && hasStatusFile(current.sessionDir) ? current : null;
+		const current = piSessionId ? latestSessionState(projectDir, piSessionId, emmaRoot) : null;
+		const task = current?.active ? current : null;
 		if ((task?.sessionId || "") !== String(options.session || ""))
 			throw new Error("Emma handoff session must match the active task; refresh the task before saving");
 		if (task) controlContext(options);
 		const file = handoffTarget(projectDir, task?.sessionDir, options.path);
 		atomicWrite(file, content + "\n");
 		if (task) {
-			const status = readStatus(task.sessionDir, emmaRoot);
+			const status = task.state;
 			// Write and read-back precede the state change. A write failure never pauses work.
 			if (fs.readFileSync(file, "utf8") !== content + "\n") throw new Error("Emma handoff verification failed");
 			persistResumeState(task.sessionDir, { ...status, handoff: file === path.join(task.sessionDir, "handoff.md") ? undefined : file });
@@ -740,20 +750,16 @@ function readPrdSummary(sessionDir) {
 	return { title: title.slice(0, 120), goal: goal.slice(0, 160) };
 }
 
-function readSessionSummary(sessionDir, emmaRoot) {
+function readSessionSummary(sessionDir, state) {
 	const prd = readPrdSummary(sessionDir);
 	if (prd) return prd;
-	const state = hasStatusFile(sessionDir)
-		? readStatus(sessionDir, emmaRoot)
-		: fs.existsSync(resumePath(sessionDir)) ? readResumeState(sessionDir, emmaRoot) : null;
 	const intent = typeof state?.intent === "string" ? state.intent.trim() : "";
 	const command = state?.command || state?.lastCommand;
 	if (!intent || !command) return null;
 	return { title: titleFromIntent(intent, command), goal: intent.slice(0, 160) };
 }
 
-function stateHandoff(sessionDir, emmaRoot) {
-	const state = hasStatusFile(sessionDir) ? readStatus(sessionDir, emmaRoot) : readResumeState(sessionDir, emmaRoot);
+function stateHandoff(sessionDir, state) {
 	return state.handoff || (fs.existsSync(path.join(sessionDir, "handoff.md")) ? path.join(sessionDir, "handoff.md") : "");
 }
 
@@ -769,15 +775,14 @@ function listResumableSessions(projectDir, piSessionId = "", emmaRoot = defaultE
 			const active = hasStatusFile(sessionDir);
 			const state = active ? readStatus(sessionDir, emmaRoot) : readResumeState(sessionDir, emmaRoot);
 			if (CLOSED_STATUSES.has(state.status)) continue;
-			loadCommandContract(emmaRoot, active ? state.command : state.lastCommand);
 			if (active && piSessionId && entry.name.endsWith("_" + piSessionId)) continue;
-			const summary = readSessionSummary(sessionDir, emmaRoot);
+			const summary = readSessionSummary(sessionDir, state);
 			if (!summary) continue;
 			const timestamp = sessionTimestampFromName(entry.name);
 			entries.push({ sessionId: entry.name, timestamp, date: formatSessionDate(timestamp), ...summary,
 				status: state.status, category: active ? (state.command === "build" ? "interrupted" : "shelved") : "stashed",
 				design: fs.existsSync(path.join(sessionDir, "design.md")), implement: fs.existsSync(path.join(sessionDir, "implement.md")),
-				issue: fs.existsSync(path.join(sessionDir, "issue.md")), handoff: stateHandoff(sessionDir, emmaRoot) });
+				issue: fs.existsSync(path.join(sessionDir, "issue.md")), handoff: stateHandoff(sessionDir, state) });
 		} catch { unsupported++; }
 	}
 	entries.sort((a, b) => b.timestamp.localeCompare(a.timestamp) || b.sessionId.localeCompare(a.sessionId));
@@ -795,13 +800,12 @@ function adoptSession(options = {}) {
 		const sourceDir = path.join(sessionsDir, requested);
 		if (!fs.existsSync(sourceDir) || !fs.lstatSync(sourceDir).isDirectory()) throw new Error("Emma adopt session not found: " + requested);
 		const hadStatus = hasStatusFile(sourceDir);
-		const state = hadStatus ? readStatus(sourceDir, emmaRoot) : readResumeState(sourceDir, emmaRoot);
+		const { state, contract } = readSessionState(sourceDir, !hadStatus, emmaRoot);
 		if (CLOSED_STATUSES.has(state.status)) throw new Error("Emma adopt cannot resume a completed or released session");
-		if (!readSessionSummary(sourceDir, emmaRoot)) throw new Error("Emma adopt requires a PRD or recorded session intent: " + requested);
-		const contract = loadCommandContract(emmaRoot, hadStatus ? state.command : state.lastCommand);
-		const current = latestSession(projectDir, piSessionId, emmaRoot);
+		if (!readSessionSummary(sourceDir, state)) throw new Error("Emma adopt requires a PRD or recorded session intent: " + requested);
+		const current = latestSessionState(projectDir, piSessionId, emmaRoot);
 		if (current?.sessionId === requested && hadStatus) throw new Error("Emma adopt target is already the active session");
-		const currentStatus = current && hasStatusFile(current.sessionDir) ? readStatus(current.sessionDir, emmaRoot) : null;
+		const currentStatus = current?.active ? current.state : null;
 		// Only nodes this transaction may write belong in rollback. Reject links
 		// before any write, including dangling links (existsSync would miss them).
 		const files = [...(!hadStatus ? [statusPath(sourceDir), resumePath(sourceDir)] : []),
@@ -840,7 +844,7 @@ function adoptSession(options = {}) {
 		}
 		return {
 			ok: true, action: "adopted", sessionId, sessionDir, previousSessionId: requested,
-			stashedPrevious: Boolean(currentStatus), handoff: stateHandoff(sessionDir, emmaRoot),
+			stashedPrevious: Boolean(currentStatus), handoff: stateHandoff(sessionDir, state),
 			status: contract.status, command: contract.name, next: [...contract.next],
 		};
 	} finally { release(); }
@@ -857,6 +861,7 @@ module.exports = {
 	enterCommand,
 	invalidateLatestSession,
 	latestSession,
+	latestSessionState,
 	listResumableSessions,
 	loadCommandContract,
 	hasStatusFile,

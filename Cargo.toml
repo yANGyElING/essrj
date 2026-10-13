@@ -66,6 +66,8 @@ smallvec.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
 tempfile = "3"
+# Atomic handoff of immutable search data; already used by GPUI transitively.
+arc-swap = "1"
 # LaunchServices sends files and custom URL schemes through gpui's unified
 # open-URL callback. `url` keeps the decoding and SSH authority parsing here
 # standards-compliant rather than treating percent escapes as literal paths,
@@ -157,6 +159,8 @@ libc = "0.2"
 # PATH comes back mangled. 0.61 is already in the tree (tray-icon pulls it), so
 # this pins no new code.
 [target.'cfg(windows)'.dependencies]
+# Repository renderer patch; instrumentation is included only in the opt-in probe.
+gpui_windows = { git = "https://github.com/l0ng-ai/zed", branch = "tty7", default-features = false, optional = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
@@ -172,6 +176,8 @@ windows-sys = { version = "0.61", features = [
     # but the Win32 metadata files it under Diagnostics::Debug, so that is the
     # module the binding needs — nothing here pulls in dbghelp.
     "Win32_System_Diagnostics_Debug",
+    # QPC timestamps for the opt-in native presentation harness.
+    "Win32_System_Performance",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -217,7 +223,7 @@ winresource = "0.1"
 # and it makes jieba unnecessary here — see the non-macos section below.
 core-foundation = "0.10"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSAppearance", "NSGraphics", "NSImage"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSAppearance", "NSGraphics", "NSImage", "NSPasteboard"] }
 # NSData feeds the runtime Dock icon for bare (non-bundled) binaries — see
 # `set_dock_icon_for_bare_binary` in main.rs.
 # NSUserNotification is the click-to-reveal notification path — see
@@ -261,11 +267,16 @@ workspace = true
 [features]
 default = []
 updater = ["dep:async_zip"]
+# Explicit opt-in for the isolated native presentation/interaction harness.
+# Normal shipped binaries do not include workload generators or input drivers.
+performance-probe = ["dep:gpui_windows", "gpui_windows/terminal-performance-probe"]
 
 # ---- Standalone workspace mirroring gpui-component's pins so the git/source
 # ---- caches are shared and versions stay aligned. ----
 [workspace]
 members = ["crates/*"]
+# The pinned terminal fork keeps its own standalone regression-test workspace.
+exclude = ["vendor/alacritty_terminal", "vendor/gpui_windows", "vendor/gpui", "vendor/gpui_linux"]
 # The root `tty7` package is a member implicitly; naming every crate here is
 # what makes a bare `cargo build` / `cargo test` at the root cover the whole
 # workspace, which is how CI invokes them.
@@ -327,7 +338,7 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1d217ee3
 #
 # Each patch has a guard test in `src/terminal/remote.rs`; drop this fork once
 # both land upstream.
-alacritty_terminal = { git = "https://github.com/l0ng-ai/alacritty", rev = "1276f128fbaa8832cbc66210675cbe8aeb570499" }
+alacritty_terminal = { path = "vendor/alacritty_terminal" }
 
 anyhow = "1"
 log = "0.4"
@@ -337,6 +348,8 @@ smallvec = "1"
 smol = "2"
 
 [patch.crates-io]
+# Repository-owned parser admission and resumable synchronized replay.
+vte = { path = "vendor/vte" }
 # Temporary until upstream russh releases gssapi-with-mic client auth support
 # (https://github.com/Eugeny/russh/pull/737) — remove this patch and take the
 # crates.io release once it lands. Pinned to an exact rev (never a branch):
@@ -411,8 +424,13 @@ codegen-units = 1
 # When bumping the upstream rev: rebase the fork's `tty7` branch onto the new rev,
 # push, then update the `rev` pins above — the branch here follows automatically.
 [patch."https://github.com/zed-industries/zed"]
-gpui = { git = "https://github.com/l0ng-ai/zed", branch = "tty7" }
+gpui = { path = "vendor/gpui" }
 gpui_platform = { git = "https://github.com/l0ng-ai/zed", branch = "tty7" }
 gpui_macros = { git = "https://github.com/l0ng-ai/zed", branch = "tty7" }
 gpui_web = { git = "https://github.com/l0ng-ai/zed", branch = "tty7" }
 reqwest_client = { git = "https://github.com/l0ng-ai/zed", branch = "tty7" }
+
+[patch."https://github.com/l0ng-ai/zed"]
+gpui_windows = { path = "vendor/gpui_windows" }
+gpui = { path = "vendor/gpui" }
+gpui_linux = { path = "vendor/gpui_linux" }

@@ -47,6 +47,7 @@ const helper = require("./helper.cjs") as {
     projectDir: string,
     piSessionId: string,
     emmaRoot: string,
+    info?: SessionInfo,
   ) => { systemPrompt: string };
   commandNames: (emmaRoot: string) => string[];
   displayPath: (projectDir: string, file: string) => string;
@@ -172,6 +173,7 @@ type SessionInfo = {
   sessionDir: string;
   status: { status: string } | null;
   command: string;
+  contract?: { hookRule: string; paths: { method: string } };
   error?: string;
 };
 
@@ -313,10 +315,10 @@ type PiExtensionApi = {
   registerEntryRenderer?: ExtensionAPI["registerEntryRenderer"];
   events: {
     emit: (channel: string, data: unknown) => void;
-    on?: (
+    on: (
       channel: string,
       handler: (data: unknown) => void,
-    ) => (() => void) | void;
+    ) => () => void;
   };
 };
 
@@ -1086,6 +1088,7 @@ export default async function emmaExtension(pi: PiExtensionApi): Promise<void> {
       projectDir(context),
       piSessionId,
       emmaRoot,
+      info,
     );
   });
 

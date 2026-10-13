@@ -81,7 +81,7 @@ export function saveQuestionnaireConfig(
 	home = os.homedir(),
 ): string {
 	const file = questionnaireConfigPath(env, home);
-	const current = readObject(file) ?? {};
+	const current = readObject(file);
 	const next = validateConfig({ ...current, ...patch });
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const staged = `${file}.${process.pid}.${Date.now()}.tmp`;
@@ -103,15 +103,9 @@ function isValidCollapseKeySpec(spec: string): boolean {
 }
 
 export function resolveCollapseKey(config: Pick<QuestionnaireConfig, "collapseKey">): CollapseKeySpec {
-	const raw = config.collapseKey?.trim().toLowerCase();
-	if (!raw) return DEFAULT_COLLAPSE_KEY;
-	if (raw === COLLAPSE_KEY_OFF) return COLLAPSE_KEY_OFF;
-	return isValidCollapseKeySpec(raw) ? raw : DEFAULT_COLLAPSE_KEY;
+	return config.collapseKey?.toLowerCase() ?? DEFAULT_COLLAPSE_KEY;
 }
 
 export function resolveCardAccent(config: Pick<QuestionnaireConfig, "cardAccent">): CardAccent {
-	const raw = config.cardAccent?.trim().toLowerCase();
-	if (!raw) return DEFAULT_CARD_ACCENT;
-	if (raw === CARD_ACCENT_OFF || raw === "slate" || raw === "sand") return raw;
-	return DEFAULT_CARD_ACCENT;
+	return config.cardAccent ?? DEFAULT_CARD_ACCENT;
 }

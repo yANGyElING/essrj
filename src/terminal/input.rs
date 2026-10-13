@@ -557,7 +557,12 @@ impl InputHandler for TerminalInputHandler {
         if meta_chord_bypasses_ime(keystroke, cx.global::<Config>().macos_option_as_alt) {
             return false;
         }
-        if self.view.read(cx).key_flags().report_all_keys {
+        // An active native IME must still see its original event when the
+        // terminal owner is busy. It cannot compose from a replayed callback.
+        // Committed text is delivered through the ordered live-mode path.
+        if self.view.read(cx).live_mode().is_some()
+            && self.view.read(cx).key_flags().report_all_keys
+        {
             return false;
         }
         if window.has_pending_keystrokes() {

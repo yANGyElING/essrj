@@ -87,6 +87,57 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsNavInput => "键盘与鼠标",
         L10nKey::SettingsNavSsh => "SSH",
         L10nKey::SettingsNavAgents => "集成",
+        L10nKey::SettingsNavProviders => "供应商",
+        L10nKey::ProvidersAgents => "智能体",
+        L10nKey::ProvidersAdd => "＋ 添加供应商",
+        L10nKey::ProvidersAdded => "已添加",
+        L10nKey::ProvidersAddModel => "＋ 添加「{model}」",
+        L10nKey::ProvidersApiAnthropicHint => {
+            "Anthropic Messages API，适用于支持 Anthropic 协议的工具。"
+        }
+        L10nKey::ProvidersApiChatHint => {
+            "Chat Completions，多数支持 OpenAI base URL 的工具都能用。"
+        }
+        L10nKey::ProvidersApiResponsesHint => {
+            "OpenAI Responses API，适用于支持 Responses 协议的工具。"
+        }
+        L10nKey::ProvidersBadge => "新增",
+        L10nKey::ProvidersCancel => "取消",
+        L10nKey::ProvidersCapacityHint => "以上容量均以 token 计，仅展示配置选项。",
+        L10nKey::ProvidersChooseIcon => "选择图标",
+        L10nKey::ProvidersCompression => "压缩阈值",
+        L10nKey::ProvidersCopied => "已复制。",
+        L10nKey::ProvidersCount => "{count} 个供应商",
+        L10nKey::ProvidersDefaultIcon => "默认",
+        L10nKey::ProvidersDemoNote => "原生设置布局预览\n所有数据均为演示数据",
+        L10nKey::ProvidersDirty => "有未保存的修改。",
+        L10nKey::ProvidersDuplicateModel => "该模型已在列表中。",
+        L10nKey::ProvidersEmptyCandidates => "暂无候选，输入模型名称后按 Enter 添加。",
+        L10nKey::ProvidersInvalidName => "请填写供应商名称。",
+        L10nKey::ProvidersInvalidUrl => "请输入有效的 http:// 或 https:// 地址。",
+        L10nKey::ProvidersKey => "API 密钥",
+        L10nKey::ProvidersKeyHint => "示例密钥，不用于真实请求。列表中始终脱敏显示。",
+        L10nKey::ProvidersListNote => "点击供应商查看配置。开关只控制启用状态，不打开配置。",
+        L10nKey::ProvidersMissingKey => "未配置密钥",
+        L10nKey::ProvidersMissingUrl => "尚未配置地址",
+        L10nKey::ProvidersModelCount => "{count} 个模型",
+        L10nKey::ProvidersModelHint => {
+            "输入搜索并选择模型；没有匹配时按 Enter 添加。刷新仅更新演示候选，不覆盖已选模型。"
+        }
+        L10nKey::ProvidersModels => "模型 ID",
+        L10nKey::ProvidersModelSearch => "搜索或输入模型名称…",
+        L10nKey::ProvidersName => "名称",
+        L10nKey::ProvidersNew => "新供应商",
+        L10nKey::ProvidersNewHint => "填写连接信息后保存配置。",
+        L10nKey::ProvidersNoMatches => "没有匹配的供应商，请更换关键词。",
+        L10nKey::ProvidersNoModels => "还没有模型，请在下方添加。",
+        L10nKey::ProvidersOutput => "最大输出",
+        L10nKey::ProvidersRefresh => "↻ 刷新",
+        L10nKey::ProvidersRefreshed => "已刷新演示候选模型（未请求 API），已选模型保持不变。",
+        L10nKey::ProvidersSave => "保存配置",
+        L10nKey::ProvidersSaved => "已保存到 Demo，重新打开设置后恢复初始数据。",
+        L10nKey::ProvidersSearch => "搜索名称或域名…",
+        L10nKey::ProvidersUrlHint => "填入 API 服务的基础地址。",
         L10nKey::SettingsNavWindowTabs => "窗口与标签页",
         L10nKey::SettingsNavKeybindings => "快捷键",
         L10nKey::SettingsNavAbout => "关于",

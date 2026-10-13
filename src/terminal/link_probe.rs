@@ -1,18 +1,7 @@
-//! Whether a path a pane printed actually exists — for panes that cannot
-//! answer that question on the spot.
-//!
-//! A local pane resolves a file link straight out of the filesystem while the
-//! mouse event is still on the stack. A pane whose paths live on another
-//! machine cannot: the answer costs a round trip, and the click that wanted it
-//! is long gone by the time it lands. So a remote pane keeps this cache
-//! instead. A lookup either finds a recorded answer or reports
-//! [`Probe::Unknown`](super::search::Probe::Unknown) and remembers the path as
-//! wanted; the view then asks the host once for everything wanted and files
-//! the replies here, so the *next* hover — a mouse-move away — is a hit.
-//!
-//! Answers are kept per host, because two hosts can disagree about the same
-//! absolute path, and dropped whenever the pane's host changes underneath
-//! them.
+//! Filesystem existence is always resolved on a background host worker, even
+//! for local panes. Mouse events read this cache and record demand only.
+//! Replies refresh a resting hover without another pointer event. Answers are
+//! discarded when the pane changes host or reconnects.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,6 +38,7 @@ const MAX_ANSWERS: usize = 512;
 #[derive(Default)]
 pub(super) struct LinkProbeCache {
     host: Option<HostId>,
+    connection: Option<u64>,
     answers: HashMap<PathBuf, Existence>,
     /// Paths a lookup wanted and could not answer. Drained by the view, which
     /// turns them into one host call.
@@ -71,12 +61,23 @@ impl LinkProbeCache {
         self.in_flight.clear();
     }
 
+    /// Even the same host may have different files after reconnection. Old
+    /// in-flight demand must not suppress a fresh lookup on the new link.
+    pub fn retarget_connection(&mut self, host: HostId, generation: u64) {
+        if self.connection != Some(generation) {
+            self.host = None;
+            self.connection = Some(generation);
+        }
+        self.retarget(host);
+    }
+
     /// The cached answer for `path`, recording it as wanted when there is none.
     pub fn probe(&mut self, path: &Path, require_file: bool) -> Probe {
         if let Some(known) = self.answers.get(path) {
             return known.answers(require_file);
         }
-        if !self.in_flight.contains(path) {
+        if !self.in_flight.contains(path) && self.wanted.len() + self.in_flight.len() < MAX_ANSWERS
+        {
             self.wanted.insert(path.to_path_buf());
         }
         Probe::Unknown
@@ -93,6 +94,18 @@ impl LinkProbeCache {
     /// Files what the host said. Returns whether anything the cache did not
     /// already know came back — a caller that re-resolves on every answer
     /// would otherwise repaint for replies that change nothing.
+    pub fn land_reply(
+        &mut self,
+        host: HostId,
+        generation: u64,
+        answers: Vec<(PathBuf, Existence)>,
+    ) -> bool {
+        if self.host != Some(host) || self.connection != Some(generation) {
+            return false;
+        }
+        self.land(answers)
+    }
+
     pub fn land(&mut self, answers: Vec<(PathBuf, Existence)>) -> bool {
         let mut news = false;
         for (path, existence) in answers {
@@ -162,6 +175,49 @@ mod tests {
         assert!(cache.land(vec![(PathBuf::from("/a/b.rs"), Existence::File)]));
         assert!(!cache.land(vec![(PathBuf::from("/a/b.rs"), Existence::File)]));
         assert!(cache.land(vec![(PathBuf::from("/a/b.rs"), Existence::Missing)]));
+    }
+
+    #[test]
+    fn reconnecting_to_the_same_host_forgets_answers_and_in_flight_demand() {
+        let mut cache = LinkProbeCache::default();
+        cache.retarget_connection(local(), 1);
+        cache.land(vec![(PathBuf::from("/a/known"), Existence::File)]);
+        assert_eq!(cache.probe(Path::new("/a/pending"), true), Probe::Unknown);
+        assert_eq!(cache.take_wanted(), vec![PathBuf::from("/a/pending")]);
+        cache.retarget_connection(local(), 1);
+        assert_eq!(
+            cache.probe(Path::new("/a/known"), true),
+            Probe::Hit { is_dir: false }
+        );
+        assert!(cache.take_wanted().is_empty());
+        cache.retarget_connection(local(), 2);
+        assert_eq!(cache.probe(Path::new("/a/known"), true), Probe::Unknown);
+        assert_eq!(cache.probe(Path::new("/a/pending"), true), Probe::Unknown);
+        let mut wanted = cache.take_wanted();
+        wanted.sort();
+        assert_eq!(
+            wanted,
+            vec![PathBuf::from("/a/known"), PathBuf::from("/a/pending")]
+        );
+        assert!(!cache.land_reply(
+            local(),
+            1,
+            vec![(PathBuf::from("/a/known"), Existence::File)]
+        ));
+        assert_eq!(cache.probe(Path::new("/a/known"), true), Probe::Unknown);
+        assert!(
+            cache.take_wanted().is_empty(),
+            "the new connection's request stays in flight"
+        );
+        assert!(cache.land_reply(
+            local(),
+            2,
+            vec![(PathBuf::from("/a/known"), Existence::File)]
+        ));
+        assert_eq!(
+            cache.probe(Path::new("/a/known"), true),
+            Probe::Hit { is_dir: false }
+        );
     }
 
     #[test]

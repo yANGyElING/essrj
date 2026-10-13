@@ -10,12 +10,11 @@ function commandNames(emmaRoot) {
 	const names = [];
 	for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
 		if (!entry.isDirectory() || !workflow.COMMAND_PATTERN.test(entry.name)) continue;
-		try {
-			workflow.loadCommandContract(emmaRoot, entry.name);
-			names.push(entry.name);
-		} catch {
-			continue;
-		}
+		// Retired command directories may contain only preserved user notes.
+		const directory = path.join(root, entry.name);
+		if (!fs.existsSync(path.join(directory, "command.json")) && !fs.existsSync(path.join(directory, "METHOD.md"))) continue;
+		workflow.loadCommandContract(emmaRoot, entry.name);
+		names.push(entry.name);
 	}
 	return names.sort();
 }
@@ -186,13 +185,9 @@ function sessionStatus(projectDir, piSessionId, emmaRoot = path.resolve(__dirnam
 	if (!piSessionId)
 		return { emmaSessionId: "", sessionDir: "", status: null, command: "" };
 	try {
-		const current = workflow.latestSession(projectDir, piSessionId, emmaRoot);
-		if (!current) return { emmaSessionId: "", sessionDir: "", status: null, command: "" };
-		if (!workflow.hasStatusFile(current.sessionDir)) {
-			return { emmaSessionId: "", sessionDir: "", status: null, command: "" };
-		}
-		const status = workflow.readStatus(current.sessionDir, emmaRoot);
-		return { emmaSessionId: current.sessionId, sessionDir: current.sessionDir, status, command: status.command };
+		const current = workflow.latestSessionState(projectDir, piSessionId, emmaRoot);
+		if (!current?.active) return { emmaSessionId: "", sessionDir: "", status: null, command: "" };
+		return { emmaSessionId: current.sessionId, sessionDir: current.sessionDir, status: current.state, command: current.state.command, contract: current.contract };
 	} catch (error) {
 		return { emmaSessionId: "", sessionDir: "", status: { status: "unsupported" }, command: "", error: error.message };
 	}
@@ -213,18 +208,18 @@ function displayPath(projectDir, file) {
 	return path.resolve(file).replace(/\\/g, "/");
 }
 
-function workflowPrompt(info, projectDir, emmaRoot) {
+function workflowPrompt(info, projectDir) {
 	const lines = [
 		"- Answer first: lead with the answer or recommendation, hold the detail, offer to expand. No preamble, no filler.",
 	];
 	if (info.error) {
-		lines.push("- Emma session unavailable: " + info.error + "; writes are blocked. Inspect the session state; no automatic migration is supported.");
+		lines.push("- Emma session unavailable: " + info.error + "; direct writes and workflow changes are blocked; shell commands remain subject to task scope and host permissions. Inspect the session state; no automatic migration is supported.");
 	} else if (!info.status) {
 		lines.push(`- ${noSessionRouteRule()}`);
 	} else {
 		lines.push("- Review-only requests use the Review skill without changing stage or authorizing edits.");
 		const command = info.command || info.status.status;
-		const contract = workflow.loadCommandContract(emmaRoot, command);
+		const contract = info.contract;
 		const session = path.relative(projectDir, info.sessionDir).replace(/\\/g, "/");
 		const reminder = contract.hookRule ? `; ${contract.hookRule}` : "";
 		lines.push(
@@ -234,13 +229,9 @@ function workflowPrompt(info, projectDir, emmaRoot) {
 	return lines.join("\n");
 }
 
-function buildBeforeAgentStartResult(systemPrompt, projectDir, piSessionId, emmaRoot) {
+function buildBeforeAgentStartResult(systemPrompt, projectDir, piSessionId, emmaRoot, info = sessionStatus(projectDir, piSessionId, emmaRoot)) {
 	const current = String(systemPrompt || "").trimEnd();
-	const prompt = workflowPrompt(
-		sessionStatus(projectDir, piSessionId, emmaRoot),
-		projectDir,
-		emmaRoot,
-	);
+	const prompt = workflowPrompt(info, projectDir);
 	return { systemPrompt: current ? `${current}\n${prompt}` : prompt };
 }
 
@@ -298,72 +289,6 @@ function isCommandMethodTarget(projectDir, target) {
 	return /^commands\/[^/]+\/method\.md$/i.test(relative);
 }
 
-function normalizedShellCommand(command) {
-	return String(command || "").trim().replace(/\s+/g, " ");
-}
-
-function hasShellOperators(command) {
-	return /(?:[;&<>|`\r\n]|\$\()/.test(String(command || ""));
-}
-
-function readOnlyShellCommand(command) {
-	const value = normalizedShellCommand(command);
-	if (!value || hasShellOperators(value)) return false;
-	if (/^(?:rg|grep|findstr|ls|dir|pwd|type|cat|head|tail|wc|stat|tree|where|which|jq|yq)(?:\s|$)/i.test(value))
-		return true;
-	if (/^get-(?:content|childitem|item|command|filehash|service|process|winevent|nettcpconnection|ciminstance|itemproperty|date)(?:\s|$)/i.test(value))
-		return true;
-	if (/^(?:select-string|test-path|test-netconnection|resolve-dnsname)(?:\s|$)/i.test(value))
-		return true;
-	if (/^git\s+(?:status|diff|log|show|rev-parse|ls-files|grep|blame|describe|merge-base|rev-list|ls-tree|cat-file|shortlog|diff-tree|for-each-ref)(?:\s|$)/i.test(value))
-		return true;
-	// Destructive subcommands share these prefixes, so match the read-only form exactly.
-	if (/^git\s+reflog(?:\s+show)?\s*$/i.test(value)) return true;
-	if (/^git\s+stash\s+(?:list|show)(?:\s|$)/i.test(value)) return true;
-	if (/^git\s+worktree\s+list(?:\s|$)/i.test(value)) return true;
-	if (/^git\s+remote(?:\s+-v)?\s*$/i.test(value)) return true;
-	return /^node(?:\.exe)?\s+--check(?:\s|$)/i.test(value);
-}
-
-const DEMO_ARTIFACT = "demo.html";
-
-// A stage that declares demo.html may open that one file in a browser. The
-// target must resolve to the active session's demo, so the allowance follows
-// the stage contract instead of widening into a general shell escape.
-function isSessionDemoOpen(command, contract, projectDir, sessionDir) {
-	if (!contract.allowedWrites.includes(DEMO_ARTIFACT)) return false;
-	const value = normalizedShellCommand(command);
-	if (hasShellOperators(value)) return false;
-	const match = /^(?:start|open|explorer|start-process)\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/i.exec(value);
-	const raw = match && (match[1] || match[2] || match[3]);
-	if (!raw) return false;
-	const fileUrl = /^file:\/{2,3}(.+)$/i.exec(raw);
-	let decoded = raw;
-	if (fileUrl) {
-		try {
-			decoded = decodeURIComponent(fileUrl[1]);
-		} catch {
-			return false;
-		}
-	}
-	let target;
-	try {
-		target = relativeTarget(projectDir, decoded);
-	} catch {
-		return false;
-	}
-	const expected = path.join(fs.realpathSync.native(sessionDir), DEMO_ARTIFACT);
-	return process.platform === "win32"
-		? target.resolvedAbsolute.toLowerCase() === expected.toLowerCase()
-		: target.resolvedAbsolute === expected;
-}
-
-function shellTargetsEmma(command) {
-	return /(?:^|[\s"'=\\/])\.emma(?:[\\/\s"']|$)/i.test(
-		normalizedShellCommand(command),
-	);
-}
-
 function denial(status, target, rule, next, kind = "write") {
 	return {
 		block: true,
@@ -378,15 +303,8 @@ function guardToolCall(event, projectDir, piSessionId, emmaRoot) {
 	).toLowerCase();
 	const input = event && event.input && typeof event.input === "object" ? event.input : {};
 	if (info.error) {
-		const shell = ["bash", "shell", "powershell"].includes(tool);
-		if (shell) {
-			const command = String(input.command || input.cmd || "").trim();
-			// Git/rg may execute configured helpers even without explicit flags.
-			// Keep only single-path file inspection; read/continue list also work.
-			if (/^(?:cat|type|Get-Content|ls|Get-ChildItem) [\w./\\:-]+$/.test(command)) return undefined;
-		}
 		if (tool === "continue" && input.action === "list") return undefined;
-		if (shell || ["write", "edit", "next", "handoff", "continue"].includes(tool))
+		if (["write", "edit", "next", "handoff", "continue"].includes(tool))
 			return denial("unsupported", targetFromInput(input) || tool, info.error, "inspect or archive unsupported state manually; no automatic migration");
 		return undefined;
 	}
@@ -423,44 +341,13 @@ function guardToolCall(event, projectDir, piSessionId, emmaRoot) {
 		}
 		return undefined;
 	}
-	if (
-		tool !== "bash" &&
-		tool !== "shell" &&
-		tool !== "powershell" &&
-		tool !== "write" &&
-		tool !== "edit"
-	)
-		return undefined;
+	if (tool !== "write" && tool !== "edit") return undefined;
 	const deny = (target, rule, next) => {
 		const result = denial(info.status.status, target, rule, next);
 		appendRoutingDeny(projectDir, piSessionId, info.status.status, tool, target);
 		return result;
 	};
-	let contract;
-	try {
-		contract = workflow.loadCommandContract(emmaRoot, info.command || info.status.status);
-	} catch (error) {
-		return deny(tool, error.message, "restore a valid active command contract");
-	}
-	if (tool === "bash" || tool === "shell" || tool === "powershell") {
-		const command = input.command || input.cmd || "";
-		if (contract.writeScope === "workspace") {
-			if (!shellTargetsEmma(command) || readOnlyShellCommand(command)) return undefined;
-			return deny(
-				command,
-				"workspace commands may not target .emma for writes",
-				"use declared artifact writes or next",
-			);
-		}
-		if (readOnlyShellCommand(command)) return undefined;
-		if (isSessionDemoOpen(command, contract, projectDir, info.sessionDir)) return undefined;
-		return deny(
-			command,
-			"only read-only inspection may run",
-			"use read-only tools or the active command artifact",
-		);
-	}
-	if (tool !== "write" && tool !== "edit") return undefined;
+	const contract = info.contract;
 	let target;
 	const rawTarget = targetFromInput(input);
 	try {
@@ -475,7 +362,9 @@ function guardToolCall(event, projectDir, piSessionId, emmaRoot) {
 	const relativeToSession = path
 		.relative(fs.realpathSync.native(info.sessionDir), target.resolvedAbsolute)
 		.replace(/\\/g, "/");
-	if (contract.allowedWrites.includes(relativeToSession)) return undefined;
+	if (contract.allowedWrites.some((entry) =>
+		entry.endsWith("/") ? relativeToSession.startsWith(entry) : relativeToSession === entry,
+	)) return undefined;
 	const emmaOwnedTarget = isEmmaOwnedTarget(projectDir, target);
 	if (contract.writeScope === "workspace" && !emmaOwnedTarget) return undefined;
 	return deny(

@@ -97,6 +97,65 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsNavInput => "キーボードとマウス",
         L10nKey::SettingsNavSsh => "SSH",
         L10nKey::SettingsNavAgents => "連携",
+        L10nKey::SettingsNavProviders => "プロバイダー",
+        L10nKey::ProvidersAgents => "エージェント",
+        L10nKey::ProvidersAdd => "＋ プロバイダーを追加",
+        L10nKey::ProvidersAdded => "追加済み",
+        L10nKey::ProvidersAddModel => "＋ 「{model}」を追加",
+        L10nKey::ProvidersApiAnthropicHint => "Anthropic プロトコル対応ツール向けの Messages API。",
+        L10nKey::ProvidersApiChatHint => {
+            "OpenAI base URL を設定できるツール向けの Chat Completions。"
+        }
+        L10nKey::ProvidersApiResponsesHint => {
+            "Responses プロトコル対応ツール向けの OpenAI Responses API。"
+        }
+        L10nKey::ProvidersBadge => "新規",
+        L10nKey::ProvidersCancel => "キャンセル",
+        L10nKey::ProvidersCapacityHint => "容量の単位は token です。デモ用の設定です。",
+        L10nKey::ProvidersChooseIcon => "アイコンを選択",
+        L10nKey::ProvidersCompression => "圧縮しきい値",
+        L10nKey::ProvidersCopied => "コピーしました。",
+        L10nKey::ProvidersCount => "{count} プロバイダー",
+        L10nKey::ProvidersDefaultIcon => "既定",
+        L10nKey::ProvidersDemoNote => "ネイティブ設定のプレビュー\nすべてデモデータです",
+        L10nKey::ProvidersDirty => "未保存の変更があります。",
+        L10nKey::ProvidersDuplicateModel => "このモデルは追加済みです。",
+        L10nKey::ProvidersEmptyCandidates => {
+            "候補はありません。モデル名を入力し Enter で追加します。"
+        }
+        L10nKey::ProvidersInvalidName => "プロバイダー名を入力してください。",
+        L10nKey::ProvidersInvalidUrl => "有効な http:// または https:// URL を入力してください。",
+        L10nKey::ProvidersKey => "API キー",
+        L10nKey::ProvidersKeyHint => {
+            "リクエストには使用しないサンプルキーです。一覧では常に伏せ字です。"
+        }
+        L10nKey::ProvidersListNote => {
+            "プロバイダーを選択して設定します。スイッチは有効状態のみを変更します。"
+        }
+        L10nKey::ProvidersMissingKey => "キー未設定",
+        L10nKey::ProvidersMissingUrl => "URL 未設定",
+        L10nKey::ProvidersModelCount => "{count} モデル",
+        L10nKey::ProvidersModelHint => {
+            "検索してモデルを選択します。一致がなければ Enter で追加できます。更新はデモ候補のみを変更し、選択済みモデルを保持します。"
+        }
+        L10nKey::ProvidersModels => "モデル ID",
+        L10nKey::ProvidersModelSearch => "モデル名を検索または入力…",
+        L10nKey::ProvidersName => "名前",
+        L10nKey::ProvidersNew => "新しいプロバイダー",
+        L10nKey::ProvidersNewHint => "接続情報を入力して保存してください。",
+        L10nKey::ProvidersNoMatches => {
+            "一致するプロバイダーがありません。検索語を変更してください。"
+        }
+        L10nKey::ProvidersNoModels => "モデルがありません。下で追加してください。",
+        L10nKey::ProvidersOutput => "最大出力",
+        L10nKey::ProvidersRefresh => "↻ 更新",
+        L10nKey::ProvidersRefreshed => {
+            "API を呼び出さずデモ候補を更新しました。選択済みモデルは変更されません。"
+        }
+        L10nKey::ProvidersSave => "設定を保存",
+        L10nKey::ProvidersSaved => "メモリに保存しました。設定を開き直すと初期データに戻ります。",
+        L10nKey::ProvidersSearch => "名前またはドメインを検索…",
+        L10nKey::ProvidersUrlHint => "API サービスのベース URL を入力します。",
         L10nKey::SettingsNavWindowTabs => "ウィンドウとタブ",
         L10nKey::SettingsNavKeybindings => "キーボードショートカット",
         L10nKey::SettingsNavAbout => "情報",
