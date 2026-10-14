@@ -1080,6 +1080,83 @@ mod tests {
         });
     }
 
+    /// The fork's attention badges depend on real agent transitions even
+    /// when the visible title is unchanged. Only spinner-only facts are quiet.
+    #[gpui::test]
+    fn spinner_dedup_keeps_agent_status_changes_and_updates_the_mirror(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tty7_core::core::cli_agent::{AgentStatus, CLIAgent};
+        use tty7_core::core::machine::AgentFacts;
+
+        cx.update(|cx| {
+            let workspace = WorkspaceId::new();
+            let key = workspace.to_string();
+            let mut record = PaneRecord::new(7);
+            record.osc_title = Some("\u{25D0} working".into());
+            record.agent = Some(AgentFacts {
+                agent: CLIAgent::Pi,
+                session_id: Some("managed-session".into()),
+                launch_argv: None,
+                status: Some(AgentStatus::Idle),
+            });
+            MachineMirrors::install(
+                cx,
+                HostId::LOCAL,
+                Machine {
+                    workspaces: vec![Workspace {
+                        id: workspace,
+                        ..Workspace::default()
+                    }],
+                    panes: vec![record.clone()],
+                },
+            );
+            for status in [
+                AgentStatus::Working,
+                AgentStatus::Waiting,
+                AgentStatus::Error,
+                AgentStatus::Done,
+            ] {
+                record.agent.as_mut().unwrap().status = Some(status);
+                let delta = LayoutDelta::PaneFacts {
+                    pane: record.clone(),
+                };
+                assert!(!MachineMirrors::delta_changes_nothing_shown(
+                    cx,
+                    HostId::LOCAL,
+                    &delta
+                ));
+                MachineMirrors::apply_delta(cx, HostId::LOCAL, &key, &delta);
+                assert_eq!(
+                    MachineMirrors::machine(cx, HostId::LOCAL).unwrap().panes[0],
+                    record
+                );
+
+                record.osc_title = Some(format!(
+                    "{} working",
+                    if record.osc_title.as_deref() == Some("\u{25D0} working") {
+                        '\u{25D1}'
+                    } else {
+                        '\u{25D0}'
+                    }
+                ));
+                let frame = LayoutDelta::PaneFacts {
+                    pane: record.clone(),
+                };
+                assert!(MachineMirrors::delta_changes_nothing_shown(
+                    cx,
+                    HostId::LOCAL,
+                    &frame
+                ));
+                MachineMirrors::apply_delta(cx, HostId::LOCAL, &key, &frame);
+                assert_eq!(
+                    MachineMirrors::machine(cx, HostId::LOCAL).unwrap().panes[0],
+                    record
+                );
+            }
+        });
+    }
+
     #[test]
     fn a_spinner_frame_is_not_news_but_any_other_change_is() {
         let mut old = PaneRecord::new(7);
