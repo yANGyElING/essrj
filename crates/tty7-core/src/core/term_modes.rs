@@ -642,5 +642,4 @@ mod tests {
             "a ring that dropped nothing needs no prelude"
         );
     }
-
 }

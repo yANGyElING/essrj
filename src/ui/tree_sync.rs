@@ -3567,8 +3567,7 @@ mod tests {
         let tab = |pane| TreeTab {
             id: TabId::new(),
             name: None,
-            group: None,
-            last_auto: None,
+            sidebar_group: None,
             root: PaneNode::Leaf { pane },
         };
         let mirror = WsMirror {

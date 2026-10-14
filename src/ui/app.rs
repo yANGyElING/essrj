@@ -12355,8 +12355,7 @@ mod ssh_rebuild_gpui_tests {
                 .map(|(tab, pane)| TreeTab {
                     id: tab.tree_id.get(),
                     name: None,
-                    group: None,
-                    last_auto: None,
+                    sidebar_group: None,
                     root: PaneNode::Leaf { pane },
                 })
                 .collect();
