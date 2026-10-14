@@ -1,0 +1,3822 @@
+{
+  "baseline": "b11abb668de900f9dea192e531e7a4fcf4386d09",
+  "upstream": "8c5ea523b34a08362da54221ffb6246f43cebfc5",
+  "merge_base": "458c923aaa43c3ef581b290d38935993928e0520",
+  "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b",
+  "commits": [
+    {
+      "sha": "f852629ba109985f61f3e301f0e33e18e4987a71",
+      "subject": "fix(procinfo): read proc_listallpids' answer as a pid count, not bytes (#947)",
+      "files": [
+        "crates/tty7-core/src/daemon/procinfo.rs"
+      ],
+      "status": "integrated",
+      "local": "9256c0d9e13369fa3e6932963496c02e4c0d8b63",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "3a52e34b02acf5b51bd2daa8e0cec23e67985b00",
+      "subject": "fix(linux): wrap the confirmation dialog's text instead of clipping it (#948)",
+      "files": [
+        "src/main.rs",
+        "src/ui/mod.rs",
+        "src/ui/prompt.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9256c0d9e13369fa3e6932963496c02e4c0d8b63; files: src/ui/mod.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "575d2cd68e3adaabe5bb89e73edfb2b3aaff3e6f",
+      "subject": "fix(agents): drop the previous session id when the foreground agent changes (#957)",
+      "files": [
+        "crates/tty7-core/src/daemon/pane.rs"
+      ],
+      "status": "integrated",
+      "local": "791c06875556456d7abfbaa9c2b251f0115aa525",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "455e74dc2ca5be078df52a6f3555bfbe20caee19",
+      "subject": "feat(scm): filter changed files and show them as a tree (#950)",
+      "files": [
+        "CHANGELOG.md",
+        "assets/icons/list-flat.svg",
+        "assets/icons/list-tree.svg",
+        "crates/tty7-core/src/core/config.rs",
+        "src/ui/assets.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/scm/actions.rs",
+        "src/ui/scm/mod.rs",
+        "src/ui/scm/panel.rs",
+        "src/ui/scm/state.rs",
+        "src/ui/scm/tree.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 791c06875556456d7abfbaa9c2b251f0115aa525; files: CHANGELOG.md; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "23948bcddaef05dad3336ea30f2114ab1dbb9823",
+      "subject": "fix(render): draw fallback Nerd Font icons at the text's size (#949)",
+      "files": [
+        "CHANGELOG.md",
+        "src/terminal/element.rs"
+      ],
+      "status": "integrated",
+      "local": "5099e70e8f26e0bba1cd49e006e9db9d587f9277",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "02d8611e3358d5e8be50582dbf39541754cf0daa",
+      "subject": "feat(cli): add exec, and send --stdin/--from-file/--paste (#951)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-cli/src/backend.rs",
+        "crates/tty7-cli/src/backend/real.rs",
+        "crates/tty7-cli/src/cli.rs",
+        "crates/tty7-cli/src/commands.rs",
+        "crates/tty7-cli/src/exec.rs",
+        "crates/tty7-cli/src/keys.rs",
+        "crates/tty7-cli/src/main.rs",
+        "crates/tty7-cli/tests/cli_e2e.rs",
+        "crates/tty7-core/src/core/mod.rs",
+        "crates/tty7-core/src/core/paste.rs",
+        "crates/tty7-core/src/core/term_modes.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "crates/tty7-core/src/daemon/protocol.rs",
+        "skills/tty7/SKILL.md",
+        "skills/tty7/references/commands.md",
+        "src/core/agent_prompt.rs",
+        "src/terminal/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, crates/tty7-core/src/core/term_modes.rs, src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "de15f9b0ab1a048cc0aa29345171dc4e4b47d41e",
+      "subject": "feat(ssh): keep saved hosts in servers.json and add an SSH tab title setting (#952)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-core/src/core/config.rs",
+        "docs/customization/settings.mdx",
+        "docs/reference/configuration.mdx",
+        "docs/reference/privacy.mdx",
+        "docs/remote/ssh.mdx",
+        "docs/window/tabs-and-splits.mdx",
+        "src/main.rs",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings.rs",
+        "src/ui/ssh_connect.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, crates/tty7-core/src/core/config.rs, src/ui/settings.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "9f034558c0166e86974a74e95aff26d0d44c23c3",
+      "subject": "feat(ssh): switch a port forward off without losing its rule (#953)",
+      "files": [
+        "CHANGELOG.md",
+        "assets/icons/power.svg",
+        "crates/tty7-core/src/core/ssh_profile.rs",
+        "crates/tty7-core/src/daemon/protocol.rs",
+        "crates/tty7-core/src/daemon/server.rs",
+        "crates/tty7-core/src/daemon/ssh/forward.rs",
+        "crates/tty7-core/src/daemon/ssh/mod.rs",
+        "crates/tty7-core/src/daemon/ssh/workspace.rs",
+        "docs/remote/port-forwarding.mdx",
+        "src/core/ssh_config.rs",
+        "src/terminal/remote.rs",
+        "src/ui/app.rs",
+        "src/ui/assets.rs",
+        "src/ui/forwards.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/settings.rs",
+        "src/ui/ssh_connect.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, src/ui/assets.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "bd0dd22bfa4e43646cf4c79c25d31943c76d3ec5",
+      "subject": "feat(tabs): hibernate a tab to free its memory and wake it later (#954)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-cli/src/commands.rs",
+        "crates/tty7-cli/src/output.rs",
+        "crates/tty7-cli/src/testbed.rs",
+        "crates/tty7-core/src/core/machine.rs",
+        "crates/tty7-core/src/core/session.rs",
+        "crates/tty7-core/src/daemon/control.rs",
+        "crates/tty7-core/src/daemon/server.rs",
+        "crates/tty7-core/src/host/server.rs",
+        "docs/cli/reference.mdx",
+        "docs/reference/keyboard-shortcuts.mdx",
+        "src/core/actions.rs",
+        "src/ui/app.rs",
+        "src/ui/home.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/keymap.rs",
+        "src/ui/local_link.rs",
+        "src/ui/machine_mirror.rs",
+        "src/ui/palette.rs",
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs",
+        "src/ui/tree_sync.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, crates/tty7-cli/src/commands.rs, src/ui/app.rs, src/ui/tab_sidebar.rs, src/ui/tab_strip.rs, src/ui/tree_sync.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "27483e893da7b1bcc13f16a59415fb05a3587f13",
+      "subject": "feat(ui): collapse the New Tab menu's shell list to three by frecency (#960)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-core/src/core/config.rs",
+        "docs/reference/configuration.mdx",
+        "docs/window/command-palette.mdx",
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/palette.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, docs/reference/configuration.mdx; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "afcb8aa2dd3f376665a25f6ae5ce58d6cf670d9d",
+      "subject": "feat(agents): quick launch for detected CLI agents (#961)",
+      "files": [
+        "CHANGELOG.md",
+        "README.md",
+        "README.zh-CN.md",
+        "crates/tty7-core/src/core/cli_agent.rs",
+        "crates/tty7-core/src/core/config.rs",
+        "crates/tty7-core/src/core/session.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "docs/agents/overview.mdx",
+        "docs/reference/configuration.mdx",
+        "docs/reference/keyboard-shortcuts.mdx",
+        "src/core/actions.rs",
+        "src/core/session.rs",
+        "src/terminal/remote.rs",
+        "src/terminal/view.rs",
+        "src/ui/agent_launch.rs",
+        "src/ui/app.rs",
+        "src/ui/diff_overlay.rs",
+        "src/ui/document_column.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/keymap.rs",
+        "src/ui/mod.rs",
+        "src/ui/palette.rs",
+        "src/ui/pending_pane.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, crates/tty7-core/src/core/config.rs, docs/agents/overview.mdx, src/terminal/view.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "cf0e8f02e6943b3a606f26efa3d587da409625c7",
+      "subject": "feat(sidebar): pinned groups above auto groups (#962)",
+      "files": [
+        "CHANGELOG.md",
+        "README.md",
+        "assets/icons/pin.svg",
+        "crates/tty7-cli/src/commands.rs",
+        "crates/tty7-cli/src/output.rs",
+        "crates/tty7-cli/src/testbed.rs",
+        "crates/tty7-core/src/core/config.rs",
+        "crates/tty7-core/src/core/group_key.rs",
+        "crates/tty7-core/src/core/machine.rs",
+        "crates/tty7-core/src/core/session.rs",
+        "crates/tty7-core/src/daemon/control.rs",
+        "crates/tty7-core/src/host/server.rs",
+        "crates/tty7-server/tests/scrollback_restore.rs",
+        "docs/cli/reference.mdx",
+        "docs/customization/settings.mdx",
+        "docs/reference/configuration.mdx",
+        "docs/window/sidebar.mdx",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/assets.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/home.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/machine_mirror.rs",
+        "src/ui/palette.rs",
+        "src/ui/reorder.rs",
+        "src/ui/settings.rs",
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs",
+        "src/ui/tree_sync.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, crates/tty7-core/src/core/config.rs, crates/tty7-core/src/daemon/control.rs, docs/customization/settings.mdx, docs/reference/configuration.mdx, src/ui/app.rs, src/ui/home.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/reorder.rs, src/ui/settings.rs, src/ui/tab_sidebar.rs, src/ui/tab_strip.rs, src/ui/tree_sync.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e6009636b58e95965f96f67b44443473f78fcfd7",
+      "subject": "feat(tabs): reorder the active tab from the keyboard (MoveTabLeft / MoveTabRight) (#974)",
+      "files": [
+        "CHANGELOG.md",
+        "docs/reference/keyboard-shortcuts.mdx",
+        "src/core/actions.rs",
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/keymap.rs",
+        "src/ui/palette.rs",
+        "src/ui/tab_sidebar.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, docs/reference/keyboard-shortcuts.mdx, src/ui/app.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "7a32e7dbbcc274d0692548cde1fc9cceec9a346b",
+      "subject": "feat(agents): recognise Empryo and Prime Agent, add Antigravity status hooks (#975)",
+      "files": [
+        "README.md",
+        "README.zh-CN.md",
+        "crates/tty7-core/src/core/agent_hooks.rs",
+        "crates/tty7-core/src/core/cli_agent.rs",
+        "docs/agents/overview.mdx",
+        "docs/agents/sessions.mdx",
+        "docs/agents/status.mdx",
+        "docs/getting-started/first-launch.mdx",
+        "docs/index.mdx",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: README.md; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "a6e4235d27132f80b119843b41e98a0e6be5be2b",
+      "subject": "fix(render): stop a blank IME preedit hiding the cell under the cursor (#970)",
+      "files": [
+        "CHANGELOG.md",
+        "src/terminal/element.rs"
+      ],
+      "status": "integrated",
+      "local": "b91f7d5c396549200722512def8d8d6444992b2f",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "03c24514b215310247f5c27b6598b9ae58ee549f",
+      "subject": "fix(editor): ghost suggests the newest match, not the most frecent (#968)",
+      "files": [
+        "CHANGELOG.md",
+        "src/terminal/history.rs",
+        "src/terminal/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "b5cb6efe7a23b7678f6dfe193e2f3389a08490b0",
+      "subject": "style(sidebar): mark pinned groups with ◆ instead of a pin icon, drop the divider (#972)",
+      "files": [
+        "CHANGELOG.md",
+        "assets/icons/pin.svg",
+        "docs/window/sidebar.mdx",
+        "src/ui/assets.rs",
+        "src/ui/tab_sidebar.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, docs/window/sidebar.mdx, src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "334734b0b62f5fd4087313d4babce132ef37c69c",
+      "subject": "feat(links): make Windows file paths clickable (#971)",
+      "files": [
+        "CHANGELOG.md",
+        "src/core/actions.rs",
+        "src/terminal/search.rs",
+        "src/terminal/view.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "39ceb35fdd75bfc4b47f5600f71bddcff9e977b1",
+      "subject": "feat(cursor): give the shell prompt its own cursor shape (#963)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-core/src/core/config.rs",
+        "docs/reference/configuration.mdx",
+        "src/terminal/element.rs",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, crates/tty7-core/src/core/config.rs, src/terminal/element.rs, src/terminal/view.rs, src/ui/app.rs, src/ui/settings.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "6fcf659e045126af8d70c944c3ab701555f1dd61",
+      "subject": "feat(search): tabbed Search Everywhere with a Sessions tab to resume agent sessions (#969)",
+      "files": [
+        "CHANGELOG.md",
+        "README.md",
+        "README.zh-CN.md",
+        "docs/agents/overview.mdx",
+        "docs/agents/sessions.mdx",
+        "docs/agents/status.mdx",
+        "docs/customization/keybindings.mdx",
+        "docs/customization/themes.mdx",
+        "docs/design-system.md",
+        "docs/docs.json",
+        "docs/getting-started/first-launch.mdx",
+        "docs/git/diffs.mdx",
+        "docs/git/source-control.mdx",
+        "docs/git/worktrees.mdx",
+        "docs/images/command-palette.webp",
+        "docs/reference/configuration.mdx",
+        "docs/reference/keyboard-shortcuts.mdx",
+        "docs/remote/port-forwarding.mdx",
+        "docs/remote/sftp.mdx",
+        "docs/remote/ssh.mdx",
+        "docs/terminal/selection-and-clipboard.mdx",
+        "docs/window/command-palette.mdx",
+        "docs/window/search-everywhere.mdx",
+        "docs/window/side-panel.mdx",
+        "docs/window/sidebar.mdx",
+        "docs/window/tabs-and-splits.mdx",
+        "src/core/actions.rs",
+        "src/core/agent_history.rs",
+        "src/core/mod.rs",
+        "src/ui/agent_launch.rs",
+        "src/ui/app.rs",
+        "src/ui/document_column.rs",
+        "src/ui/home.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/keymap.rs",
+        "src/ui/mod.rs",
+        "src/ui/palette.rs",
+        "src/ui/remote_connect.rs",
+        "src/ui/search/command.rs",
+        "src/ui/search/mod.rs",
+        "src/ui/search/score.rs",
+        "src/ui/search/sources.rs",
+        "src/ui/search/view.rs",
+        "src/ui/settings.rs",
+        "src/ui/switcher.rs",
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs",
+        "src/ui/theme.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, README.md, README.zh-CN.md, docs/agents/overview.mdx, docs/reference/configuration.mdx, docs/window/command-palette.mdx, docs/window/sidebar.mdx, src/ui/agent_launch.rs, src/ui/app.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/palette.rs, src/ui/tab_sidebar.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "572bfc014b3e2b40b9173db7bff3995e9154887f",
+      "subject": "feat(ui): v4 redesign, including a rebuilt settings window (#973)",
+      "files": [
+        ".gitignore",
+        "Cargo.lock",
+        "Cargo.toml",
+        "assets/icons/settings/about.svg",
+        "assets/icons/settings/appearance.svg",
+        "assets/icons/settings/back.svg",
+        "assets/icons/settings/check.svg",
+        "assets/icons/settings/chevron-down.svg",
+        "assets/icons/settings/chevron-right.svg",
+        "assets/icons/settings/close.svg",
+        "assets/icons/settings/general.svg",
+        "assets/icons/settings/integrations.svg",
+        "assets/icons/settings/keyboard.svg",
+        "assets/icons/settings/machine-local.svg",
+        "assets/icons/settings/machine-remote.svg",
+        "assets/icons/settings/more.svg",
+        "assets/icons/settings/plus.svg",
+        "assets/icons/settings/search.svg",
+        "assets/icons/settings/ssh.svg",
+        "assets/icons/settings/terminal.svg",
+        "assets/icons/settings/window.svg",
+        "crates/tty7-core/src/core/agent_hooks.rs",
+        "crates/tty7-core/src/core/config.rs",
+        "docs/customization/settings.mdx",
+        "docs/design-system.md",
+        "src/core/session.rs",
+        "src/ui/app.rs",
+        "src/ui/assets.rs",
+        "src/ui/code_editor.rs",
+        "src/ui/dialog.rs",
+        "src/ui/diff_overlay.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/forwards.rs",
+        "src/ui/home.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/mod.rs",
+        "src/ui/notice.rs",
+        "src/ui/pane.rs",
+        "src/ui/presets.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/rounding.rs",
+        "src/ui/scm/detail.rs",
+        "src/ui/scm/graph.rs",
+        "src/ui/scm/panel.rs",
+        "src/ui/search/view.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/agents.rs",
+        "src/ui/settings/hosts.rs",
+        "src/ui/settings/kit.rs",
+        "src/ui/settings/pages.rs",
+        "src/ui/settings/shell.rs",
+        "src/ui/settings/shortcuts.rs",
+        "src/ui/settings/theme_picker.rs",
+        "src/ui/sftp.rs",
+        "src/ui/ssh_prompt.rs",
+        "src/ui/switcher.rs",
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs",
+        "src/ui/theme.rs",
+        "src/ui/worktree_prompt.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: .gitignore, Cargo.lock, docs/design-system.md, src/ui/app.rs, src/ui/assets.rs, src/ui/forwards.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/zh.rs, src/ui/right_panel.rs, src/ui/scm/panel.rs, src/ui/search/view.rs, src/ui/settings.rs, src/ui/switcher.rs, src/ui/tab_sidebar.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "2c0403c75ef02d8e28208c0f17b753285fc76680",
+      "subject": "fix(ui): tidy the v4 merge with Search Everywhere and pinned groups (#976)",
+      "files": [
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/tab_sidebar.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/zh.rs, src/ui/right_panel.rs, src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "31b0d3a9379ab21fea56e37311be3286d5ba30c7",
+      "subject": "feat(ui): put Search Everywhere in the middle of the title bar",
+      "files": [
+        "src/ui/right_panel.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/right_panel.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8cdbff99e2d599c4cbca6a67b2be9950fc824f46",
+      "subject": "feat(search): show recent then the rest on the empty All tab",
+      "files": [
+        "src/ui/search/sources.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/search/sources.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "84935813d5f79b26eaa5d9e27f1a60e6158b9d21",
+      "subject": "feat(terminal): the mouse wheel no longer zooms the font by default",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-core/src/core/config.rs",
+        "docs/reference/configuration.mdx",
+        "docs/terminal/mouse-and-scrolling.mdx",
+        "src/terminal/view.rs",
+        "src/ui/settings.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d0e42fa49b4ebf5b3fd590196082cdf5e914a1dd",
+      "subject": "feat(tabs): drop the New Tab menu's Launch Agent row",
+      "files": [
+        "CHANGELOG.md",
+        "docs/agents/overview.mdx",
+        "src/ui/agent_launch.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, docs/agents/overview.mdx, src/ui/agent_launch.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "c103a57c0144f9981b3556499943ddc6c015ccc0",
+      "subject": "feat(settings): every pick-one setting is a dropdown (#979)",
+      "files": [
+        "CHANGELOG.md",
+        "docs/design-system.md",
+        "src/ui/settings/pages.rs",
+        "src/ui/settings/shell.rs",
+        "src/ui/settings/shortcuts.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, docs/design-system.md, src/ui/settings/pages.rs, src/ui/settings/shell.rs, src/ui/settings/shortcuts.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ed939bbc26db285544484fcc8cf9c810a42b6662",
+      "subject": "feat(search): browse every agent's past sessions, locally and on remote workspaces (#977)",
+      "files": [
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "crates/tty7-core/Cargo.toml",
+        "crates/tty7-core/src/core/agent_history.rs",
+        "crates/tty7-core/src/core/cli_agent.rs",
+        "crates/tty7-core/src/core/config.rs",
+        "crates/tty7-core/src/core/mod.rs",
+        "crates/tty7-core/src/daemon/control.rs",
+        "crates/tty7-core/src/host/local.rs",
+        "crates/tty7-core/src/host/mod.rs",
+        "crates/tty7-core/src/host/remote.rs",
+        "crates/tty7-core/src/host/server.rs",
+        "src/core/agent_history.rs",
+        "src/core/mod.rs",
+        "src/ui/agent_launch.rs",
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/search/command.rs",
+        "src/ui/search/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, crates/tty7-core/src/core/config.rs, crates/tty7-core/src/daemon/control.rs, src/ui/agent_launch.rs, src/ui/app.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/search/command.rs, src/ui/search/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d6c223751dcc5e514bd787be31549025acbafe14",
+      "subject": "fix(i18n): proofread the Chinese UI copy (#980) (#981)",
+      "files": [
+        "CHANGELOG.md",
+        "README.zh-CN.md",
+        "crates/tty7-cli/src/commands.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, README.zh-CN.md, src/ui/i18n/zh.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "fd2c4f7d4e762a2a4deecc7f39af6413569f4dc7",
+      "subject": "feat(panel): Search and GitHub tabs in the right panel (#978)",
+      "files": [
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml",
+        "assets/icons/github.svg",
+        "assets/icons/github/issue-closed.svg",
+        "assets/icons/github/issue-not-planned.svg",
+        "assets/icons/github/issue-open.svg",
+        "assets/icons/github/pr-closed.svg",
+        "assets/icons/github/pr-draft.svg",
+        "assets/icons/github/pr-merged.svg",
+        "assets/icons/github/pr-open.svg",
+        "crates/tty7-core/Cargo.toml",
+        "crates/tty7-core/src/core/agent_hooks.rs",
+        "crates/tty7-core/src/core/config.rs",
+        "crates/tty7-core/src/core/git/diff.rs",
+        "crates/tty7-core/src/core/git/log.rs",
+        "crates/tty7-core/src/core/github/api.rs",
+        "crates/tty7-core/src/core/github/http.rs",
+        "crates/tty7-core/src/core/github/markdown.rs",
+        "crates/tty7-core/src/core/github/mod.rs",
+        "crates/tty7-core/src/core/github/model.rs",
+        "crates/tty7-core/src/core/github/remote.rs",
+        "crates/tty7-core/src/core/github/token.rs",
+        "crates/tty7-core/src/core/mod.rs",
+        "crates/tty7-core/src/daemon/control.rs",
+        "crates/tty7-core/src/host/conformance.rs",
+        "crates/tty7-core/src/host/content_search.rs",
+        "crates/tty7-core/src/host/local.rs",
+        "crates/tty7-core/src/host/mod.rs",
+        "crates/tty7-core/src/host/remote.rs",
+        "crates/tty7-core/src/host/server.rs",
+        "crates/tty7-server/tests/stdio_conformance.rs",
+        "docs/reference/keyboard-shortcuts.mdx",
+        "docs/reference/privacy.mdx",
+        "docs/window/search-everywhere.mdx",
+        "docs/window/side-panel.mdx",
+        "src/core/actions.rs",
+        "src/core/update.rs",
+        "src/main.rs",
+        "src/ui/app.rs",
+        "src/ui/assets.rs",
+        "src/ui/code_editor.rs",
+        "src/ui/diff_overlay.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/github/detail.rs",
+        "src/ui/github/mod.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/keymap.rs",
+        "src/ui/mod.rs",
+        "src/ui/panel_github.rs",
+        "src/ui/panel_search.rs",
+        "src/ui/panel_search/model.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/scm/panel.rs",
+        "src/ui/search/command.rs",
+        "src/ui/sftp_host.rs",
+        "src/ui/tab_strip.rs",
+        "src/ui/theme.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, Cargo.lock, crates/tty7-core/src/daemon/control.rs, docs/window/search-everywhere.mdx, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/right_panel.rs, src/ui/search/command.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "b063ba97a0a88a741b4a16393377c32767306321",
+      "subject": "refactor(settings): fold Window & Tabs into General, drop two settings (#982)",
+      "files": [
+        "CHANGELOG.md",
+        "assets/icons/settings/window.svg",
+        "crates/tty7-core/src/core/config.rs",
+        "docs/agents/status.mdx",
+        "docs/customization/settings.mdx",
+        "docs/git/diffs.mdx",
+        "docs/reference/configuration.mdx",
+        "docs/window/side-panel.mdx",
+        "docs/window/sidebar.mdx",
+        "docs/window/tabs-and-splits.mdx",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/assets.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/pages.rs",
+        "src/ui/settings/shell.rs",
+        "src/ui/ssh_connect.rs",
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, crates/tty7-core/src/core/config.rs, docs/customization/settings.mdx, docs/reference/configuration.mdx, docs/window/sidebar.mdx, src/terminal/view.rs, src/ui/app.rs, src/ui/assets.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/settings.rs, src/ui/settings/pages.rs, src/ui/settings/shell.rs, src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "bf5149bea00480bf052640b44ac80e0ea744f691",
+      "subject": "fix(editor): stop losing edits, share buffers, add file strip, quick open and go to line (#984)",
+      "files": [
+        ".github/scripts/check-host-boundary.sh",
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/tty7-core/src/host/local.rs",
+        "src/core/actions.rs",
+        "src/terminal/git_data.rs",
+        "src/ui/app.rs",
+        "src/ui/code_editor.rs",
+        "src/ui/editor_session.rs",
+        "src/ui/editor_text.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/keymap.rs",
+        "src/ui/mod.rs",
+        "src/ui/search/command.rs",
+        "src/ui/search/files.rs",
+        "src/ui/search/mod.rs",
+        "src/ui/search/sources.rs",
+        "src/ui/search/view.rs",
+        "src/ui/theme.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: crates/tty7-core/src/host/local.rs, src/ui/app.rs, src/ui/code_editor.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/search/command.rs, src/ui/search/mod.rs, src/ui/search/sources.rs, src/ui/search/view.rs, src/ui/theme.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ed9b8b0a90a7f6e5a63404befda333e50b96bf10",
+      "subject": "fix(ui): one dialog for every confirmation, titled failure toasts, aligned settings controls (#985)",
+      "files": [
+        "src/terminal/git_data.rs",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/code_editor.rs",
+        "src/ui/dialog.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/home.rs",
+        "src/ui/host_ops.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/keymap.rs",
+        "src/ui/prompt.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/scm/actions.rs",
+        "src/ui/scm/detail.rs",
+        "src/ui/scm/panel.rs",
+        "src/ui/search/score.rs",
+        "src/ui/search/sources.rs",
+        "src/ui/search/view.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/hosts.rs",
+        "src/ui/settings/kit.rs",
+        "src/ui/settings/pages.rs",
+        "src/ui/settings/shell.rs",
+        "src/ui/settings_window.rs",
+        "src/ui/ssh_prompt.rs",
+        "src/ui/switcher.rs",
+        "src/ui/tab_strip.rs",
+        "src/ui/worktree_prompt.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/app.rs, src/ui/code_editor.rs, src/ui/dialog.rs, src/ui/home.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/prompt.rs, src/ui/scm/detail.rs, src/ui/scm/panel.rs, src/ui/search/score.rs, src/ui/search/sources.rs, src/ui/search/view.rs, src/ui/settings.rs, src/ui/settings/hosts.rs, src/ui/settings/kit.rs, src/ui/settings/pages.rs, src/ui/settings/shell.rs, src/ui/ssh_prompt.rs, src/ui/switcher.rs, src/ui/tab_strip.rs, src/ui/worktree_prompt.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "28c6f6b11a8b8eab654db49686fbd7cbb22ccd57",
+      "subject": "fix(ui): centre the title bar search over the terminal column off macOS",
+      "files": [
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "bcd0a2939d6c4b71f2806d87253ab7b233847517",
+      "subject": "fix(panel): give the GitHub tab's header room to breathe (#986)",
+      "files": [
+        "src/ui/panel_github.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/panel_github.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d7eece6cf970b4a2a230d9c69c93cffed266a559",
+      "subject": "feat(ui): v5 search — Search Everywhere without Files, one Files search for names and text, word tabs",
+      "files": [
+        "src/ui/app.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/panel_search.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/search/mod.rs",
+        "src/ui/search/sources.rs",
+        "src/ui/search/view.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/panel_search.rs, src/ui/right_panel.rs, src/ui/search/mod.rs, src/ui/search/sources.rs, src/ui/search/view.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "57384032d54e5f5527edb4f9f2a1c90efd67dc4d",
+      "subject": "fix(ui): the title bar search toggles like the switcher, on v5's field fill",
+      "files": [
+        "src/ui/search/view.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/search/view.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "83c659d8bfbc2f0146a952757efaf730f964f7d0",
+      "subject": "fix(ui): paint the title bar search on the sidebar's surface",
+      "files": [
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "99e626db7a629516c68d492d42f3611cc66e1e97",
+      "subject": "fix(ui): the title bar search takes the left rail's fill",
+      "files": [
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "689517a6325953104e7b372d775e874ddd0dc79e",
+      "subject": "feat(search): call the Actions scope Commands",
+      "files": [
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/search/sources.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/zh.rs, src/ui/search/sources.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "23e4ea79f5dfc1863a265b25237e846ec3b60682",
+      "subject": "chore(deps): gpui-component with v5 menus",
+      "files": [
+        "Cargo.lock"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: Cargo.lock; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "1ba9159408e12f58cb4f489da3bc802031366fbb",
+      "subject": "feat(panel): drop the GitHub row from the Info tab",
+      "files": [
+        "src/ui/github/mod.rs",
+        "src/ui/right_panel.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/github/mod.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ce76de975cfaf1c3a90edbce25e44531040125e4",
+      "subject": "fix(search): keep the empty note clear of the scope row",
+      "files": [
+        "src/ui/search/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/search/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "39776012e23a97af8076b2f44f3dbfb76e31d1fc",
+      "subject": "feat(github): read a repository with whichever gh account can see it (#987)",
+      "files": [
+        "crates/tty7-core/src/core/github/accounts.rs",
+        "crates/tty7-core/src/core/github/mod.rs",
+        "crates/tty7-core/src/core/github/token.rs",
+        "src/ui/github/mod.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: crates/tty7-core/src/core/github/mod.rs, crates/tty7-core/src/core/github/token.rs, src/ui/github/mod.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/zh.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "bc08fc49f470f8e5a4c50dc3c54f4f44ee43e999",
+      "subject": "fix(deps): gpui-component paints text selection under the glyphs (#991)",
+      "files": [
+        "Cargo.lock"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: Cargo.lock; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e94c0d39cbfb052c8b97493f18aa4f79780756d0",
+      "subject": "fix(path): read the interactive shell's PATH, not just the login shell's (#989)",
+      "files": [
+        "CHANGELOG.md",
+        "src/main.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "388ddf43038891fa6996174e8180c5d84c6099e3",
+      "subject": "fix(search): label the search entry point \"Search…\" (#990)",
+      "files": [
+        "src/ui/i18n/en.rs",
+        "src/ui/keymap.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/i18n/en.rs, src/ui/keymap.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "643e0f7d9500c1a898b3e24b96b6dbd756ffc0e5",
+      "subject": "feat(agents): add Qoder CN CLI integration (#988)",
+      "files": [
+        "README.md",
+        "README.zh-CN.md",
+        "assets/icons/agents/qoderclicn.svg",
+        "crates/tty7-core/src/core/agent_history.rs",
+        "crates/tty7-core/src/core/agent_hooks.rs",
+        "crates/tty7-core/src/core/cli_agent.rs",
+        "docs/agents/overview.mdx",
+        "docs/agents/sessions.mdx",
+        "docs/agents/status.mdx",
+        "src/ui/assets.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/agents.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: README.md, crates/tty7-core/src/core/agent_history.rs, crates/tty7-core/src/core/agent_hooks.rs, crates/tty7-core/src/core/cli_agent.rs, docs/agents/overview.mdx, docs/agents/status.mdx, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/settings/agents.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "f647a197467edb582f9681860f87e26b8f76c3a4",
+      "subject": "feat(editor): draw the editor's right-click menus like the rest of the window (#992)",
+      "files": [
+        "Cargo.lock",
+        "src/ui/code_editor.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: Cargo.lock, src/ui/code_editor.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ee817bae01b0d73b147368f732274f3b04a844f4",
+      "subject": "feat(ui): v5 modal cards, and an IME crash fix in the code editor (#993)",
+      "files": [
+        "Cargo.lock",
+        "src/ui/dialog.rs",
+        "src/ui/presets.rs",
+        "src/ui/prompt.rs",
+        "src/ui/switcher.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: Cargo.lock, src/ui/dialog.rs, src/ui/prompt.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "4e8a76261b01ac1a50c7494afe82e486ea3c6d92",
+      "subject": "fix(terminal): call the right-click menu's clear item just Clear",
+      "files": [
+        "src/terminal/view.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/terminal/view.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "33d7da60f9ee6fc3e16776dac3e902775e731641",
+      "subject": "fix(sidebar): even group spacing, a pin icon, and a menu under the tabs",
+      "files": [
+        "assets/icons/pin.svg",
+        "src/ui/assets.rs",
+        "src/ui/tab_sidebar.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "2a9c662ad5e1e530cf755d1938696b7fb40fc251",
+      "subject": "docs(readme): cover the side panel, tab hibernation and session resume; resync the Chinese README",
+      "files": [
+        "README.md",
+        "README.zh-CN.md"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: README.md, README.zh-CN.md; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "18109018cecbcc32f9e3a59a0375abbe0b2bc339",
+      "subject": "docs: add a landing page with a live v5 demo",
+      "files": [
+        "docs/docs.json",
+        "docs/home.css",
+        "docs/images/agents/claude.svg",
+        "docs/images/agents/codex.svg",
+        "docs/images/agents/copilot.svg",
+        "docs/images/agents/cursor.svg",
+        "docs/images/agents/gemini.svg",
+        "docs/images/agents/opencode.svg",
+        "docs/index.mdx",
+        "docs/introduction.mdx"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: docs/index.mdx; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e06ba47017e070e64cd6629c6903ba4179f9d879",
+      "subject": "feat(tabs): name the agents you run in the New Tab menu (#994)",
+      "files": [
+        "CHANGELOG.md",
+        "README.md",
+        "README.zh-CN.md",
+        "docs/agents/overview.mdx",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md, README.md, README.zh-CN.md, docs/agents/overview.mdx, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "2938a41a1c9a584f968366a46034e4c8c3d4115f",
+      "subject": "deps: bump the cargo-minor-patch group with 6 updates (#998)",
+      "files": [
+        "Cargo.lock"
+      ],
+      "status": "integrated",
+      "local": "247303c85f61fb9f2dd032d0b77c896f823f5132",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "2e0d4de1363f460007dc11cb484377b6022e1a15",
+      "subject": "feat(github): show a pull request's checks, reviews and merge state (#1000)",
+      "files": [
+        "assets/icons/github/check-failed.svg",
+        "assets/icons/github/check-passed.svg",
+        "assets/icons/github/check-pending.svg",
+        "assets/icons/github/check-skipped.svg",
+        "crates/tty7-core/src/core/github/api.rs",
+        "crates/tty7-core/src/core/github/mod.rs",
+        "crates/tty7-core/src/core/github/model.rs",
+        "src/ui/assets.rs",
+        "src/ui/github/detail.rs",
+        "src/ui/github/mod.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/panel_github.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: assets/icons/check-failed.svg, assets/icons/check-passed.svg, assets/icons/check-pending.svg, assets/icons/check-skipped.svg, crates/tty7-core/src/core/github/api.rs, crates/tty7-core/src/core/github/mod.rs, crates/tty7-core/src/core/github/model.rs, src/ui/assets.rs, src/ui/github/detail.rs, src/ui/github/mod.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/panel_github.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ae38747f698a6722076592a57e541461744b8eb3",
+      "subject": "feat(terminal): follow links a table wrapped inside its cell (#1001)",
+      "files": [
+        "src/terminal/element.rs",
+        "src/terminal/smart_select.rs",
+        "src/terminal/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: src/terminal/element.rs, src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "3ef692b35340889276b560e6dde95429f4fabe92",
+      "subject": "feat(agents): infer interrupted and stale turns, report permission prompts first-hand (#1003)",
+      "files": [
+        "crates/tty7-core/src/core/agent_hooks.rs",
+        "crates/tty7-core/src/core/cli_agent.rs",
+        "crates/tty7-core/src/daemon/control.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "crates/tty7-core/src/daemon/protocol.rs",
+        "crates/tty7-core/src/daemon/server.rs",
+        "src/terminal/remote.rs",
+        "src/terminal/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: crates/tty7-core/src/core/agent_hooks.rs, src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "7016fdb7edbd5a301f111944f94ca4cc40b3252c",
+      "subject": "feat(editor): IDE-level code editor — multi-cursor, LSP, git gutter, symbols, split (#1002)",
+      "files": [
+        ".github/scripts/check-host-boundary.sh",
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/tty7-core/src/core/config.rs",
+        "src/core/actions.rs",
+        "src/terminal/git_data.rs",
+        "src/ui/app.rs",
+        "src/ui/code_editor.rs",
+        "src/ui/code_editor/gutter.rs",
+        "src/ui/code_editor/nav.rs",
+        "src/ui/code_editor/outline.rs",
+        "src/ui/code_editor/problems.rs",
+        "src/ui/code_editor/split.rs",
+        "src/ui/editor_session.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/keymap.rs",
+        "src/ui/lsp/client.rs",
+        "src/ui/lsp/convert.rs",
+        "src/ui/lsp/editor.rs",
+        "src/ui/lsp/locations.rs",
+        "src/ui/lsp/mod.rs",
+        "src/ui/lsp/providers.rs",
+        "src/ui/lsp/rpc.rs",
+        "src/ui/lsp/servers.rs",
+        "src/ui/lsp/signature.rs",
+        "src/ui/lsp/symbols.rs",
+        "src/ui/lsp/tests.rs",
+        "src/ui/mod.rs",
+        "src/ui/search/command.rs",
+        "src/ui/search/mod.rs",
+        "src/ui/search/sources.rs",
+        "src/ui/search/view.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/editor.rs",
+        "src/ui/settings/pages.rs",
+        "src/ui/theme.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: Cargo.lock, crates/tty7-core/src/core/config.rs, src/core/actions.rs, src/terminal/git_data.rs, src/ui/app.rs, src/ui/code_editor.rs, src/ui/editor_session.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/keymap.rs, src/ui/search/command.rs, src/ui/search/mod.rs, src/ui/search/sources.rs, src/ui/search/view.rs, src/ui/settings.rs, src/ui/settings/pages.rs, src/ui/theme.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "afe24f0afc191f205fe4ee733b8e5de09f843fbc",
+      "subject": "feat(terminal): upload pasted and dropped files to remote panes (#1004)",
+      "files": [
+        "src/terminal/view.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "incompatible-or-dependent",
+      "local": null,
+      "reason": "R2: remote file paste bypasses ordered bounded admission and connection generation; no production adaptation authorized.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "5e2b28be679a32d13fe758760cc442cb81bedc3e",
+      "subject": "ci(host-boundary): allow the local stat on paste/drop upload sources",
+      "files": [
+        ".github/scripts/check-host-boundary.sh"
+      ],
+      "status": "incompatible-or-dependent",
+      "local": null,
+      "reason": "Dependency on excluded afe24f0a: upload source stat allowlist is not needed without upload implementation.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "5d8e454949269d5e5efc2930fb1570e06fdc13a6",
+      "subject": "docs: temporary diagnostic pages for the landing page parse error",
+      "files": [
+        "docs/diag/full.mdx",
+        "docs/diag/nocomment.mdx",
+        "docs/diag/nocustom.mdx",
+        "docs/diag/p116.mdx",
+        "docs/diag/p145.mdx",
+        "docs/diag/p190.mdx",
+        "docs/diag/p252.mdx",
+        "docs/diag/p323.mdx",
+        "docs/diag/p372.mdx",
+        "docs/diag/p420.mdx",
+        "docs/diag/p494.mdx",
+        "docs/diag/p591.mdx"
+      ],
+      "status": "incompatible-or-dependent",
+      "local": null,
+      "reason": "R4: temporary MDX diagnostic pages retain known Mintlify parser failure; cleanup successor 591a50a9 conflicts, so documentation dependency group cannot close.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "7e23dd6ff1517684a6ec1187f83b11cbb4760a89",
+      "subject": "fix(ui): widen three-answer prompts so the update dialog's buttons fit",
+      "files": [
+        "src/ui/prompt.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: src/ui/prompt.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "7d3cee4d71a876ff620351c1c3d35abdd8939c41",
+      "subject": "feat(editor): v6 chrome — recency-capped file strip, open-files list, Dock/Fill switch",
+      "files": [
+        "src/ui/code_editor.rs",
+        "src/ui/code_editor/nav.rs",
+        "src/ui/code_editor/strip.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/lsp/editor.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: src/ui/code_editor.rs, src/ui/code_editor/nav.rs, src/ui/lsp/editor.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "591a50a9c1f0df1a860d3fa2fe950577bf46268f",
+      "subject": "docs: fix the landing page failing to parse on the hosted build",
+      "files": [
+        "docs/diag/full.mdx",
+        "docs/diag/nocomment.mdx",
+        "docs/diag/nocustom.mdx",
+        "docs/diag/p116.mdx",
+        "docs/diag/p145.mdx",
+        "docs/diag/p190.mdx",
+        "docs/diag/p252.mdx",
+        "docs/diag/p323.mdx",
+        "docs/diag/p372.mdx",
+        "docs/diag/p420.mdx",
+        "docs/diag/p494.mdx",
+        "docs/diag/p591.mdx",
+        "docs/index.mdx"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: docs/index.mdx; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "9cabeddb14321e40b5454db12b6f43546e89ab82",
+      "subject": "feat(editor): v6 chrome — recency-capped file strip, open-files list, Dock/Fill switch (#1005)",
+      "files": [],
+      "status": "source-empty",
+      "local": null,
+      "reason": "Source tree equals parent tree; no code to apply. Not a delivered feature.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "9e05627ff2fc857f067dfad65de9efe95808751e",
+      "subject": "docs: drop // comments from the landing page; add diagnostic pages",
+      "files": [
+        "docs/diag/a.mdx",
+        "docs/diag/b.mdx",
+        "docs/diag/c.mdx",
+        "docs/diag/d.mdx",
+        "docs/diag/e.mdx",
+        "docs/index.mdx"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: docs/index.mdx; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "4f8237f361a22689b33aa66c478ad76e9be1077c",
+      "subject": "docs: fix the landing page for real — no JS comments in export bodies",
+      "files": [
+        "docs/diag/a.mdx",
+        "docs/diag/b.mdx",
+        "docs/diag/c.mdx",
+        "docs/diag/d.mdx",
+        "docs/diag/e.mdx",
+        "docs/index.mdx"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: docs/index.mdx; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "7f66f69674fa6ecd9f1233ecaf8759956913b7a9",
+      "subject": "fix(ssh): pin russh to our fork with the zlib truncation fixes (#997) (#1006)",
+      "files": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/tty7-core/src/daemon/ssh/connect.rs",
+        "src/core/ssh_config.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: Cargo.toml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "9c1961de392826e4890e210040d75412b324c8b6",
+      "subject": "fix(agent-hooks): make the OpenCode plugin load on OpenCode 2.x (#999) (#1007)",
+      "files": [
+        "crates/tty7-core/src/core/agent_hooks.rs"
+      ],
+      "status": "integrated",
+      "local": "9c17b4f0e3539987d19c50a92215271bb839d7e0",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "4b1336b0893810b70f81156462aa1eb15d81fc6e",
+      "subject": "fix(prompt): set the text prompt in the Interface font (#1008)",
+      "files": [
+        "src/ui/prompt.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: src/ui/prompt.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ff456165e674522d2c4fbc4467cc71e08a8c00b3",
+      "subject": "docs: drop the Customization row from the README feature table",
+      "files": [
+        "README.md",
+        "README.zh-CN.md"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: README.md, README.zh-CN.md; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "c5cdf5382b35d274c3d58584e72a47d995a9ca50",
+      "subject": "feat(editor): redesigned find bar with a replace shortcut",
+      "files": [
+        "Cargo.lock",
+        "src/ui/code_editor/nav.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: Cargo.lock, src/ui/code_editor/nav.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "4e97498e2c726729a066d7cd91e88cf423abb0bb",
+      "subject": "fix(editor): ⌘R / ⌘⌥F no longer crash the app",
+      "files": [
+        "Cargo.lock"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: Cargo.lock; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "241b91d70b31d02fb8659b4f6a709e124d92ad4c",
+      "subject": "chore(release): v26.9.4",
+      "files": [
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: CHANGELOG.md; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8cf31c718d8d896af7d24678206f70e7126a6a4b",
+      "subject": "feat(worktree): setup, .worktreeinclude, agent launch, recoverable removal, and a worktree CLI (#1009)",
+      "files": [
+        "crates/tty7-cli/src/cli.rs",
+        "crates/tty7-cli/src/commands.rs",
+        "crates/tty7-cli/tests/cli_e2e.rs",
+        "crates/tty7-core/src/core/cli_agent.rs",
+        "crates/tty7-core/src/core/config.rs",
+        "crates/tty7-core/src/core/mod.rs",
+        "crates/tty7-core/src/core/shell_quote.rs",
+        "crates/tty7-core/src/core/worktree.rs",
+        "crates/tty7-core/src/core/worktree/include.rs",
+        "crates/tty7-core/src/core/worktree/mod.rs",
+        "crates/tty7-core/src/core/worktree/setup.rs",
+        "docs/cli/reference.mdx",
+        "docs/git/worktrees.mdx",
+        "src/core/mod.rs",
+        "src/core/shell_quote.rs",
+        "src/ui/agent_launch.rs",
+        "src/ui/app.rs",
+        "src/ui/dialog.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/worktree_prompt.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: crates/tty7-cli/src/commands.rs, crates/tty7-cli/tests/cli_e2e.rs, crates/tty7-core/src/core/cli_agent.rs, crates/tty7-core/src/core/config.rs, docs/git/worktrees.mdx, src/ui/agent_launch.rs, src/ui/dialog.rs, src/ui/worktree_prompt.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "12ec0c92a975485ea1c4e47a5cb0deae8a6362f5",
+      "subject": "fix(sidebar): stop ungrouping tabs when a git probe fails (#1011)",
+      "files": [
+        "Cargo.lock",
+        "crates/tty7-core/Cargo.toml",
+        "crates/tty7-core/src/core/git/head.rs",
+        "crates/tty7-core/src/core/git/mod.rs",
+        "crates/tty7-core/src/host/local.rs",
+        "crates/tty7-core/src/host/mod.rs",
+        "crates/tty7-core/src/host/remote.rs",
+        "src/terminal/git_status.rs",
+        "src/terminal/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: Cargo.lock, src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "eec9350ff8fbfd05daf16fa3a76698c1c71a14f3",
+      "subject": "test(git): compare repo roots in one spelling so Windows passes (#1013)",
+      "files": [
+        "crates/tty7-core/src/core/git/head.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: crates/tty7-core/src/core/git/head.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "24cf458e3bd494884a265d48f54e3c2afb5532f1",
+      "subject": "feat(mobile): a phone app to watch and drive tty7 panes (#983)",
+      "files": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "assets/icons/settings/mobile.svg",
+        "crates/tty7-cli/src/backend/real.rs",
+        "crates/tty7-core/src/client/pane.rs",
+        "crates/tty7-core/src/core/config.rs",
+        "crates/tty7-core/src/daemon/control.rs",
+        "crates/tty7-core/src/daemon/mobile.rs",
+        "crates/tty7-core/src/daemon/mod.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "crates/tty7-core/src/daemon/protocol.rs",
+        "crates/tty7-core/src/daemon/server.rs",
+        "crates/tty7-core/src/daemon/spawn.rs",
+        "crates/tty7-gateway/Cargo.toml",
+        "crates/tty7-gateway/src/daemon.rs",
+        "crates/tty7-gateway/src/lib.rs",
+        "crates/tty7-gateway/src/main.rs",
+        "crates/tty7-gateway/src/poller.rs",
+        "crates/tty7-gateway/src/serve.rs",
+        "crates/tty7-gateway/src/service.rs",
+        "crates/tty7-gateway/src/state.rs",
+        "crates/tty7-gateway/src/tree.rs",
+        "crates/tty7-gateway/tests/bridge.rs",
+        "crates/tty7-mobile-client/Cargo.toml",
+        "crates/tty7-mobile-client/examples/probe.rs",
+        "crates/tty7-mobile-client/src/lib.rs",
+        "crates/tty7-mobile-client/tests/mdns.rs",
+        "crates/tty7-mobile-proto/Cargo.toml",
+        "crates/tty7-mobile-proto/src/lib.rs",
+        "mobile/.gitignore",
+        "mobile/.impeccable/design.json",
+        "mobile/DESIGN.md",
+        "mobile/PRODUCT.md",
+        "mobile/README.md",
+        "mobile/index.html",
+        "mobile/package-lock.json",
+        "mobile/package.json",
+        "mobile/src-tauri/Cargo.lock",
+        "mobile/src-tauri/Cargo.toml",
+        "mobile/src-tauri/Info.ios.plist",
+        "mobile/src-tauri/build.rs",
+        "mobile/src-tauri/capabilities/default.json",
+        "mobile/src-tauri/capabilities/mobile.json",
+        "mobile/src-tauri/icons/128x128.png",
+        "mobile/src-tauri/icons/128x128@2x.png",
+        "mobile/src-tauri/icons/32x32.png",
+        "mobile/src-tauri/icons/64x64.png",
+        "mobile/src-tauri/icons/Square107x107Logo.png",
+        "mobile/src-tauri/icons/Square142x142Logo.png",
+        "mobile/src-tauri/icons/Square150x150Logo.png",
+        "mobile/src-tauri/icons/Square284x284Logo.png",
+        "mobile/src-tauri/icons/Square30x30Logo.png",
+        "mobile/src-tauri/icons/Square310x310Logo.png",
+        "mobile/src-tauri/icons/Square44x44Logo.png",
+        "mobile/src-tauri/icons/Square71x71Logo.png",
+        "mobile/src-tauri/icons/Square89x89Logo.png",
+        "mobile/src-tauri/icons/StoreLogo.png",
+        "mobile/src-tauri/icons/android/mipmap-anydpi-v26/ic_launcher.xml",
+        "mobile/src-tauri/icons/android/mipmap-hdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-hdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-hdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/mipmap-mdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-mdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-mdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/mipmap-xhdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-xhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-xhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/mipmap-xxhdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-xxhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-xxhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/values/ic_launcher_background.xml",
+        "mobile/src-tauri/icons/app-icon-ios.svg",
+        "mobile/src-tauri/icons/icon.icns",
+        "mobile/src-tauri/icons/icon.ico",
+        "mobile/src-tauri/icons/icon.png",
+        "mobile/src-tauri/icons/ios/AppIcon-20x20@1x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-20x20@2x-1.png",
+        "mobile/src-tauri/icons/ios/AppIcon-20x20@2x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-20x20@3x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-29x29@1x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-29x29@2x-1.png",
+        "mobile/src-tauri/icons/ios/AppIcon-29x29@2x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-29x29@3x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-40x40@1x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-40x40@2x-1.png",
+        "mobile/src-tauri/icons/ios/AppIcon-40x40@2x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-40x40@3x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-512@2x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-60x60@2x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-60x60@3x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-76x76@1x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-76x76@2x.png",
+        "mobile/src-tauri/icons/ios/AppIcon-83.5x83.5@2x.png",
+        "mobile/src-tauri/src/lib.rs",
+        "mobile/src-tauri/src/main.rs",
+        "mobile/src-tauri/tauri.conf.json",
+        "mobile/src/api.ts",
+        "mobile/src/assets/agents/amp.svg",
+        "mobile/src/assets/agents/claude.svg",
+        "mobile/src/assets/agents/codebuddy.svg",
+        "mobile/src/assets/agents/codex.svg",
+        "mobile/src/assets/agents/copilot.svg",
+        "mobile/src/assets/agents/crush.svg",
+        "mobile/src/assets/agents/cursor.svg",
+        "mobile/src/assets/agents/droid.svg",
+        "mobile/src/assets/agents/gemini.svg",
+        "mobile/src/assets/agents/goose.svg",
+        "mobile/src/assets/agents/grok.svg",
+        "mobile/src/assets/agents/kimi.svg",
+        "mobile/src/assets/agents/omp.svg",
+        "mobile/src/assets/agents/opencode.svg",
+        "mobile/src/assets/agents/pi.svg",
+        "mobile/src/assets/agents/qodercli.svg",
+        "mobile/src/assets/agents/qwen.svg",
+        "mobile/src/assets/agents/traecli.svg",
+        "mobile/src/assets/fonts/Hack-Bold.ttf",
+        "mobile/src/assets/fonts/Hack-Regular.ttf",
+        "mobile/src/assets/fonts/LICENSE.md",
+        "mobile/src/assets/logo.svg",
+        "mobile/src/icons.ts",
+        "mobile/src/main.ts",
+        "mobile/src/style.css",
+        "mobile/src/vite-env.d.ts",
+        "mobile/tsconfig.json",
+        "mobile/vite.config.ts",
+        "src/main.rs",
+        "src/terminal/remote.rs",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/assets.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/remote_workspace.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/mobile.rs",
+        "src/ui/settings/shell.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: Cargo.toml, src/ui/app.rs, src/ui/assets.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/settings.rs, src/ui/settings/shell.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "3f9ae33a28b4d5a9d5e081e6e01d2b10602699fa",
+      "subject": "style(ui): lighter, tint-keeping selection and hover on the side panels",
+      "files": [
+        "src/ui/presets.rs",
+        "src/ui/settings/shell.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: src/ui/presets.rs, src/ui/settings/shell.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8c75722466b4a09d9d511c27ab2859854c7153ac",
+      "subject": "fix(sidebar): elide branch names from the end only (#1014)",
+      "files": [
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "230a023ebf4def157777ea84e3594484f58ec978",
+      "subject": "fix(terminal): stop the git retry check from redrawing every poll tick (#1015)",
+      "files": [
+        "src/terminal/git_status.rs",
+        "src/terminal/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8e9f55173b5b7b4bfcf2986156cf12af51fbd977",
+      "subject": "fix(agents): fork agent sessions in remote workspaces (#1016)",
+      "files": [
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "5542fd5e12997fac08993d9306807658b4a82a5e",
+      "subject": "docs(issues): say the bug template's log needs TTY7_LOG (#1017)",
+      "files": [
+        ".github/ISSUE_TEMPLATE/bug.yml"
+      ],
+      "status": "integrated",
+      "local": "bea96dd462cba75461c7f13083e19a41eac8adbb",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d1b96e1346f339b654c8ef912663beb7aa6dcda4",
+      "subject": "feat(panel): show the author on a hovered GitHub row (#1018)",
+      "files": [
+        "src/ui/panel_github.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bea96dd462cba75461c7f13083e19a41eac8adbb; files: src/ui/panel_github.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e7097bef166bd335a718327162bac235c76fd9d0",
+      "subject": "docs: add a privacy policy for the mobile app",
+      "files": [
+        "PRIVACY.md"
+      ],
+      "status": "integrated",
+      "local": "154449697f65a18549380db62b3d40c4d27ecdbd",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "9f44feed29b03c317152066e163c5eab353d08f8",
+      "subject": "fix(scm): don't hand a new history page the previous page's rows (#1020)",
+      "files": [
+        "src/ui/scm/graph.rs",
+        "src/ui/scm/state.rs"
+      ],
+      "status": "integrated",
+      "local": "dcbe6e3fecd996aa9dfc89812fe3a06269ae07f5",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "5ba588f6d27c3d282c4fcd2d2a6f1ca72c8315ca",
+      "subject": "fix(mobile): let Settings renew a pairing code, and say when one is spent (#1019)",
+      "files": [
+        "crates/tty7-gateway/src/main.rs",
+        "crates/tty7-gateway/src/service.rs",
+        "crates/tty7-gateway/src/state.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings/mobile.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix dcbe6e3fecd996aa9dfc89812fe3a06269ae07f5; files: crates/tty7-gateway/src/main.rs, crates/tty7-gateway/src/service.rs, crates/tty7-gateway/src/state.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/settings/mobile.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e0308bd54fc2ce2921b1e797f034db439a0d62b6",
+      "subject": "fix(terminal): keep output without a trailing newline through a resize",
+      "files": [
+        "src/terminal/mod.rs",
+        "src/terminal/prompt_reflow.rs",
+        "src/terminal/remote.rs",
+        "src/ui/code_editor/nav.rs",
+        "src/ui/code_editor/problems.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix dcbe6e3fecd996aa9dfc89812fe3a06269ae07f5; files: src/terminal/mod.rs, src/terminal/remote.rs, src/ui/code_editor/nav.rs, src/ui/code_editor/problems.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "1aa6e1e35b2554e0dc38d73ce910048c99078ef7",
+      "subject": "fix(daemon): set up integration for the shell a pane actually runs",
+      "files": [
+        "crates/tty7-core/src/daemon/pane.rs"
+      ],
+      "status": "integrated",
+      "local": "791016e0f1139bd4f01bd82d07221809cb1393fb",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e1ab8e26fcd1b5538823c7f3c47a246bc7b4bf99",
+      "subject": "fix(panel): name the shell a default-shell pane is actually running",
+      "files": [
+        "src/ui/right_panel.rs"
+      ],
+      "status": "integrated",
+      "local": "268dadf2ae4c7124482043c269b6cc3f2dae10b8",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "6ac8d3fd64334d2d4ad741849d1431201fa86659",
+      "subject": "fix(switcher): select the suggested workspace name so typing replaces it",
+      "files": [
+        "src/ui/switcher.rs"
+      ],
+      "status": "integrated",
+      "local": "c607abda173642ba8df0e92fe6448afdd7471a4a",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "7e9225e6b0d74763e261aa150ee346e9e2fc09c7",
+      "subject": "fix(search): match a command's description by the words typed",
+      "files": [
+        "src/ui/search/score.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c607abda173642ba8df0e92fe6448afdd7471a4a; files: src/ui/search/score.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "6f29cac8bf7ea7e790b50415e2d38aa37cd2e57e",
+      "subject": "fix(switcher): put the workspace the query names above ones matched by tabs",
+      "files": [
+        "src/ui/switcher.rs"
+      ],
+      "status": "integrated",
+      "local": "e5e3884a462ade4c072ef24b9b7b39fdfc6bf0b3",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "a35800b96def18ab1c3fc082f4b8de0cd26c584e",
+      "subject": "fix(config): read a shell entry with no program as the login shell",
+      "files": [
+        "crates/tty7-core/src/core/config.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix e5e3884a462ade4c072ef24b9b7b39fdfc6bf0b3; files: crates/tty7-core/src/core/config.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "c3fdbe5c774ce588667913d2430a85c2b82f423f",
+      "subject": "fix(settings): focus a new host's first field; name tty7-defined hosts plainly",
+      "files": [
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings.rs"
+      ],
+      "status": "integrated",
+      "local": "4ed2c0be4876922e7c5b5578782d7dc2b5b4fbef",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "31f5d38f3d41d0b8fc4b87b46ebf6b1cd3ef2d25",
+      "subject": "fix(sidebar): back a tab's hover close button for the row's full height",
+      "files": [
+        "src/ui/tab_sidebar.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 4ed2c0be4876922e7c5b5578782d7dc2b5b4fbef; files: src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "186d715ca7503f601b77a127bd0c068b4f2243ce",
+      "subject": "fix(cli): don't take the prompt still being drawn for a refused exec line",
+      "files": [
+        "crates/tty7-cli/src/backend/real.rs",
+        "crates/tty7-cli/src/exec.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 4ed2c0be4876922e7c5b5578782d7dc2b5b4fbef; files: crates/tty7-cli/src/backend/real.rs, crates/tty7-cli/src/exec.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "488017197462118620692d00e4665d619d35b930",
+      "subject": "fix(ui): show macOS's /private/tmp paths as /tmp",
+      "files": [
+        "src/ui/home.rs",
+        "src/ui/path_display.rs",
+        "src/ui/worktree_prompt.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 4ed2c0be4876922e7c5b5578782d7dc2b5b4fbef; files: src/ui/worktree_prompt.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "bf6089945038430522c7de24cf64db0d4b1c1a55",
+      "subject": "fix(cli): capture the newest segment in the modes the ones before it left on",
+      "files": [
+        "crates/tty7-cli/src/backend/real.rs"
+      ],
+      "status": "integrated",
+      "local": "f3c23e462f953ceac400c59e63c004ad3c7b90ec",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "f99fff93fd1210cc28f6b0093e424759f658f699",
+      "subject": "fix(ssh): log in as this machine's user when a host leaves User blank",
+      "files": [
+        "crates/tty7-core/src/core/ssh_profile.rs",
+        "src/ui/ssh_connect.rs"
+      ],
+      "status": "integrated",
+      "local": "c10e5b1fd21d59b3f0e428812b1b16711133bff8",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e66fa4d8818fbf6dd57e5efe6505e6756ac18f3d",
+      "subject": "fix(ssh): never restore an SSH tab as a local shell; show a reattached one as connected",
+      "files": [
+        "crates/tty7-core/src/daemon/pane.rs",
+        "src/ui/app.rs",
+        "src/ui/search/command.rs",
+        "src/ui/search/score.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/app.rs, src/ui/search/command.rs, src/ui/search/score.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "bbc13279e72ba6644dccecc59e03acc8943d769e",
+      "subject": "fix(settings): drop 'Paired with …' once that phone is unpaired",
+      "files": [
+        "src/ui/settings/mobile.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/settings/mobile.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e96cad4858819fc2d82cd03f2e2acec3252b9ff3",
+      "subject": "fix(agents): type a fork or launch command at the new shell's first prompt",
+      "files": [
+        "src/ui/agent_launch.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/agent_launch.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8f044924abae36eb30fc5f2fcea105d1833b8ece",
+      "subject": "feat(a11y): expose the sidebar's tabs and the detail panel's tabs to screen readers",
+      "files": [
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8efbbc4a38cf718bdbe77b740b76800c1396d547",
+      "subject": "feat(a11y): expose Settings navigation and file-tree rows; title the Settings window",
+      "files": [
+        "src/ui/file_tree.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings/shell.rs",
+        "src/ui/settings_window.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/settings/shell.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "420aa33cac69a092c19e85587f16f4f00a0ed891",
+      "subject": "feat(a11y): expose Search Everywhere's results to screen readers",
+      "files": [
+        "src/ui/search/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/search/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "4ae1c8629072cb0c6d366eaa46808495327e0212",
+      "subject": "feat(a11y): expose the Changes panel's groups and files to screen readers",
+      "files": [
+        "src/ui/scm/panel.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/scm/panel.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "6d07ca41b04f697380ef7a0bcc0286665269e0ce",
+      "subject": "feat(a11y): announce the app's own dialogs as dialogs, named by their title",
+      "files": [
+        "src/ui/dialog.rs",
+        "src/ui/prompt.rs",
+        "src/ui/ssh_prompt.rs",
+        "src/ui/worktree_prompt.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/dialog.rs, src/ui/prompt.rs, src/ui/ssh_prompt.rs, src/ui/worktree_prompt.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "cdd3f3c2cd68d15bcb508aa82a4f160854c54a2a",
+      "subject": "feat(a11y): read Settings rows as named groups with their switches' state",
+      "files": [
+        "src/ui/settings/kit.rs",
+        "src/ui/settings/shell.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/settings/kit.rs, src/ui/settings/shell.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "bb0089f43dd36256bc9cb00d09ac41972aabae86",
+      "subject": "feat(a11y): label the remaining lists and let VoiceOver open files from the tree",
+      "files": [
+        "src/ui/code_editor.rs",
+        "src/ui/file_tree.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/settings/hosts.rs",
+        "src/ui/settings/shortcuts.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/code_editor.rs, src/ui/settings/hosts.rs, src/ui/settings/shortcuts.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ef203821b0db5ce8179621ae8992062274d036d9",
+      "subject": "feat(a11y): name the icon buttons and search toggles",
+      "files": [
+        "Cargo.lock",
+        "src/ui/panel_search.rs",
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: Cargo.lock, src/ui/panel_search.rs, src/ui/tab_sidebar.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "0896404634ccc363f57cf0e843166b920763c6f9",
+      "subject": "fix(switcher): require a name for a new workspace, and give the form buttons",
+      "files": [
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/switcher.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix c10e5b1fd21d59b3f0e428812b1b16711133bff8; files: src/ui/switcher.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "cd5bf5508cdfc15d097e92d426943a9500bb270d",
+      "subject": "ci: seed rust-cache from main, skip Rust jobs on docs-only PRs (#1022)",
+      "files": [
+        ".github/workflows/ci.yml"
+      ],
+      "status": "integrated",
+      "local": "2ad1f786fca58f3223c1cc1839ef71d4992f45bd",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "f7e4101992cf4bddf160b2817a7a2bcb03204009",
+      "subject": "feat(daemon): panes set FORCE_HYPERLINK=1 (#1025)",
+      "files": [
+        "crates/tty7-core/src/daemon/pane.rs"
+      ],
+      "status": "integrated",
+      "local": "6f2dee1600f67344371c6625cdb9b3551abf6a78",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "802f9e07926eadfe1fb13bc13ee8d59d1759d0bb",
+      "subject": "fix(agents): a Claude resume that finds no conversation starts fresh under its id (#1024)",
+      "files": [
+        "crates/tty7-core/src/core/cli_agent.rs",
+        "crates/tty7-core/src/core/shell_quote.rs",
+        "src/ui/app.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: src/ui/app.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "2b94fddedc30d52441d5c7aac7f6d4e5ab36ed78",
+      "subject": "fix(ui): refocus the app when focus is lost so global shortcuts answer (#1023)",
+      "files": [
+        "src/ui/app.rs",
+        "src/ui/sftp.rs"
+      ],
+      "status": "incompatible-or-dependent",
+      "local": null,
+      "reason": "R1: tests require missing Tty7App.search / Search Everywhere predecessor; app tests E0609.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "b26c26ca66d0ed9fb5c84efb811d1af447b682e7",
+      "subject": "fix(palette): an open palette keeps workspace keys, and ⌘P answers from the Settings window (#1026)",
+      "files": [
+        "src/ui/app.rs",
+        "src/ui/keymap.rs",
+        "src/ui/mod.rs",
+        "src/ui/palette.rs",
+        "src/ui/search/view.rs",
+        "src/ui/settings_window.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: src/ui/app.rs, src/ui/keymap.rs, src/ui/mod.rs, src/ui/palette.rs, src/ui/search/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "b32cca8266d883ddeb4ab2b2e6bcdc9969cb139f",
+      "subject": "fix(ui): right-aligned text no longer draws through the hover action buttons (#1030)",
+      "files": [
+        "Cargo.lock",
+        "Cargo.toml"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: Cargo.lock, Cargo.toml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8db94666f078e35d6c78cb60b100f59a85b3698e",
+      "subject": "fix(remote): fast, stable remote workspaces with more than ten panes (#1034)",
+      "files": [
+        "crates/tty7-core/src/daemon/install/mod.rs",
+        "crates/tty7-core/src/daemon/install/ssh_ops.rs",
+        "crates/tty7-core/src/daemon/install/tests.rs",
+        "crates/tty7-core/src/daemon/ssh/forward.rs",
+        "crates/tty7-core/src/daemon/ssh/mod.rs",
+        "crates/tty7-core/src/daemon/ssh/session.rs",
+        "src/terminal/git_data.rs",
+        "src/terminal/pane_liveness.rs",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/pending_pane.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: src/ui/app.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e1ee74a379f27a1aee4040683f2ff11a13324955",
+      "subject": "fix(tabs): ⌘T on an SSH tab stays on its host; Switcher says Offline in words (#1031)",
+      "files": [
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/switcher.rs",
+        "src/ui/tab_sidebar.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: src/ui/i18n/en.rs, src/ui/switcher.rs, src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "4c8c317b917770c18fc9744b13dbbe3bfbd68da7",
+      "subject": "feat(mobile): files, changes, a custom key bar, and a steadier connection (#1029)",
+      "files": [
+        "crates/tty7-gateway/src/serve.rs",
+        "crates/tty7-gateway/tests/bridge.rs",
+        "crates/tty7-mobile-client/src/lib.rs",
+        "crates/tty7-mobile-proto/src/lib.rs",
+        "mobile/.gitignore",
+        "mobile/README.md",
+        "mobile/package-lock.json",
+        "mobile/package.json",
+        "mobile/scripts/testflight.sh",
+        "mobile/src-tauri/Cargo.lock",
+        "mobile/src-tauri/Cargo.toml",
+        "mobile/src-tauri/Info.ios.plist",
+        "mobile/src-tauri/capabilities/default.json",
+        "mobile/src-tauri/capabilities/mobile.json",
+        "mobile/src-tauri/src/lib.rs",
+        "mobile/src-tauri/tauri.conf.json",
+        "mobile/src/api.ts",
+        "mobile/src/icons.ts",
+        "mobile/src/main.ts",
+        "mobile/src/style.css"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: crates/tty7-gateway/src/serve.rs, crates/tty7-gateway/tests/bridge.rs, crates/tty7-mobile-client/src/lib.rs, crates/tty7-mobile-proto/src/lib.rs, mobile/.gitignore, mobile/README.md, mobile/package-lock.json, mobile/package.json, mobile/src-tauri/Cargo.lock, mobile/src-tauri/Cargo.toml, mobile/src-tauri/Info.ios.plist, mobile/src-tauri/capabilities/default.json, mobile/src-tauri/capabilities/mobile.json, mobile/src-tauri/src/lib.rs, mobile/src-tauri/tauri.conf.json, mobile/src/api.ts, mobile/src/icons.ts, mobile/src/main.ts, mobile/src/style.css; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "c0c6f902842afb295c50da4775d85e9698cf0a8d",
+      "subject": "fix(chrome): the workspace tile points like the switcher rows it opens",
+      "files": [
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "0277ca67dc89a851dbf93dfa5e828db86805dba1",
+      "subject": "Centre the title-bar search box; bring back auto-hiding title-bar buttons as an Appearance option (#1036)",
+      "files": [
+        "crates/tty7-core/src/core/config.rs",
+        "docs/reference/configuration.mdx",
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/pages.rs",
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: src/ui/i18n/ja.rs, src/ui/settings/pages.rs, src/ui/tab_sidebar.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ab029f5ea1a1eb012eea294995e9387363bca306",
+      "subject": "fix(ssh): start a redialled SSH pane in the remote directory it was in (#1035)",
+      "files": [
+        "crates/tty7-core/src/daemon/pane.rs",
+        "crates/tty7-core/src/daemon/protocol.rs",
+        "crates/tty7-core/src/daemon/server.rs",
+        "crates/tty7-core/src/daemon/shell_integration.rs",
+        "crates/tty7-core/src/daemon/ssh/mod.rs",
+        "src/terminal/remote.rs",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/ssh_connect.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: crates/tty7-core/src/daemon/pane.rs, crates/tty7-core/src/daemon/ssh/mod.rs, src/ui/app.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ed87bd39b6bf77f4ae85ee338899af09bc582b7d",
+      "subject": "fix(mobile): testflight.sh puts the tty7 icon back after ios init (#1038)",
+      "files": [
+        "mobile/scripts/testflight.sh"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: mobile/scripts/testflight.sh; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "0701278fe98521d93bc0ae0fe1afb74a015af1f3",
+      "subject": "fix(mobile): the list fades out under the floating search bar (#1039)",
+      "files": [
+        "mobile/src/style.css"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: mobile/src/style.css; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8efea021e3e341cfae607e1c188f12660b5ff617",
+      "subject": "feat(ssh): shell integration for Windows hosts whose default shell is PowerShell (#1040)",
+      "files": [
+        "crates/tty7-core/src/daemon/shell_integration.rs",
+        "crates/tty7-core/src/daemon/ssh/mod.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: crates/tty7-core/src/daemon/shell_integration.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "53f661e1a1e65e4159bf20b4aa30aa5dbb433fe9",
+      "subject": "feat(remote): let a remote workspace target a Windows host over SSH (#1041)",
+      "files": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/nightly.yml",
+        ".github/workflows/release.yml",
+        "crates/tty7-core/src/core/agent_hooks.rs",
+        "crates/tty7-core/src/daemon/install/asset.rs",
+        "crates/tty7-core/src/daemon/install/mod.rs",
+        "crates/tty7-core/src/daemon/install/ssh_ops.rs",
+        "crates/tty7-core/src/daemon/install/windows_host.rs",
+        "crates/tty7-core/src/daemon/install/windows_tests.rs",
+        "crates/tty7-core/src/daemon/remote_link.rs",
+        "crates/tty7-core/src/daemon/ssh/mod.rs",
+        "crates/tty7-server/src/main.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: crates/tty7-core/src/daemon/install/mod.rs, crates/tty7-core/src/daemon/ssh/mod.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "f0f2b83b6e615faf7968d3414f16dcc05a04a44b",
+      "subject": "feat(workspace): the machine's own window takes part in workspace takeover (#1042)",
+      "files": [
+        "crates/tty7-core/src/host/server.rs",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/local_link.rs",
+        "src/ui/remote_connect.rs",
+        "src/ui/remote_workspace.rs",
+        "src/ui/switcher.rs",
+        "src/ui/tree_sync.rs",
+        "src/ui/windows.rs"
+      ],
+      "status": "incompatible-or-dependent",
+      "local": null,
+      "reason": "R3: stale hydration holder can override successful explicit local takeover ACK and detach panes.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d40233b5721e14daf5ccd9eb226daca4550e3962",
+      "subject": "feat(tabs): keep recently closed tabs in the machine tree, and a confirm-before-closing setting (#1037)",
+      "files": [
+        "crates/tty7-cli/src/testbed.rs",
+        "crates/tty7-core/src/core/config.rs",
+        "crates/tty7-core/src/core/machine.rs",
+        "crates/tty7-core/src/daemon/control.rs",
+        "crates/tty7-core/src/daemon/server.rs",
+        "crates/tty7-core/src/host/server.rs",
+        "docs/reference/configuration.mdx",
+        "src/ui/app.rs",
+        "src/ui/home.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/machine_mirror.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/pages.rs",
+        "src/ui/tree_sync.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: crates/tty7-cli/src/testbed.rs, crates/tty7-core/src/core/config.rs, crates/tty7-core/src/core/machine.rs, crates/tty7-core/src/daemon/control.rs, crates/tty7-core/src/daemon/server.rs, crates/tty7-core/src/host/server.rs, docs/reference/configuration.mdx, src/ui/app.rs, src/ui/home.rs, src/ui/i18n/en.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/settings.rs, src/ui/settings/pages.rs, src/ui/tree_sync.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "0c2033ab0748bcddf065a24eed992ccb894b33a1",
+      "subject": "feat(mobile): run on Android, and release a signed APK (#1044)",
+      "files": [
+        ".github/mobile-install.md",
+        ".github/workflows/mobile.yml",
+        ".github/workflows/nightly.yml",
+        "mobile/README.md",
+        "mobile/src-tauri/Cargo.lock",
+        "mobile/src-tauri/Cargo.toml",
+        "mobile/src-tauri/gen/android/.editorconfig",
+        "mobile/src-tauri/gen/android/.gitignore",
+        "mobile/src-tauri/gen/android/app/.gitignore",
+        "mobile/src-tauri/gen/android/app/build.gradle.kts",
+        "mobile/src-tauri/gen/android/app/proguard-rules.pro",
+        "mobile/src-tauri/gen/android/app/src/main/AndroidManifest.xml",
+        "mobile/src-tauri/gen/android/app/src/main/java/dev/tty7/mobile/MainActivity.kt",
+        "mobile/src-tauri/gen/android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/drawable/ic_launcher_background.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/layout/activity_main.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-hdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-hdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-hdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-mdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-mdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xhdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/values-night/themes.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/values/colors.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/values/strings.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/values/themes.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/xml/file_paths.xml",
+        "mobile/src-tauri/gen/android/build.gradle.kts",
+        "mobile/src-tauri/gen/android/buildSrc/build.gradle.kts",
+        "mobile/src-tauri/gen/android/buildSrc/src/main/java/dev/tty7/mobile/kotlin/BuildTask.kt",
+        "mobile/src-tauri/gen/android/buildSrc/src/main/java/dev/tty7/mobile/kotlin/RustPlugin.kt",
+        "mobile/src-tauri/gen/android/gradle.properties",
+        "mobile/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.jar",
+        "mobile/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties",
+        "mobile/src-tauri/gen/android/gradlew",
+        "mobile/src-tauri/gen/android/gradlew.bat",
+        "mobile/src-tauri/gen/android/settings.gradle",
+        "mobile/src-tauri/src/lib.rs",
+        "mobile/src/api.ts",
+        "mobile/src/main.ts",
+        "mobile/src/style.css"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: mobile/README.md, mobile/src-tauri/Cargo.lock, mobile/src-tauri/Cargo.toml, mobile/src-tauri/src/lib.rs, mobile/src/api.ts, mobile/src/main.ts, mobile/src/style.css; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "c834e728ce1defd33375f015b928a5db36fb5ce6",
+      "subject": "ci(mobile): keep the NDK install from failing on SIGPIPE (#1045)",
+      "files": [
+        ".github/workflows/mobile.yml"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: .github/workflows/mobile.yml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "399ecdf777fc4d06666daa886a1781b5f9d87aa2",
+      "subject": "docs(readme): lead with three pillars instead of a feature list (#1046)",
+      "files": [
+        "README.md",
+        "README.zh-CN.md",
+        "docs/window/search-everywhere.mdx"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: README.md, README.zh-CN.md, docs/window/search-everywhere.mdx; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "0646dc8b828a97fe4a2c889e9e329d1287766bec",
+      "subject": "ci(mobile): match the signing digest whatever apksigner calls the signer (#1047)",
+      "files": [
+        ".github/workflows/mobile.yml"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: .github/workflows/mobile.yml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "0a47cada12200ce4db9535f7b20fb359f65fa3a4",
+      "subject": "ci(mobile): release iOS and Android together from one tag (#1048)",
+      "files": [
+        ".github/workflows/mobile.yml",
+        "mobile/README.md",
+        "mobile/scripts/testflight.sh",
+        "mobile/src-tauri/tauri.conf.json"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: .github/workflows/mobile.yml, mobile/README.md, mobile/scripts/testflight.sh, mobile/src-tauri/tauri.conf.json; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "f85c0fee764d2f2b38df23cfcb4f01001c0e3dfd",
+      "subject": "fix(mobile): number TestFlight builds in UTC (#1050)",
+      "files": [
+        "mobile/scripts/testflight.sh"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: mobile/scripts/testflight.sh; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "1172959e1d1e072e9d9f9347c2472091f45a3438",
+      "subject": "fix(menu): lighten the context menu shadow",
+      "files": [
+        "Cargo.lock"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: Cargo.lock; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "f6c866c53c25ec8edbcf46518b37c4c6e5d8802a",
+      "subject": "fix(mobile): the Android app icon is tty7's, not the placeholder (#1051)",
+      "files": [
+        "mobile/src-tauri/gen/android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/drawable/ic_launcher_background.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-hdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-hdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-hdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-mdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-mdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xhdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/gen/android/app/src/main/res/values/colors.xml",
+        "mobile/src-tauri/icons/android/mipmap-anydpi-v26/ic_launcher.xml",
+        "mobile/src-tauri/icons/android/mipmap-anydpi-v26/ic_launcher_round.xml",
+        "mobile/src-tauri/icons/android/mipmap-hdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-hdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-hdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/mipmap-mdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-mdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-mdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/mipmap-xhdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-xhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-xhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/mipmap-xxhdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-xxhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-xxhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png",
+        "mobile/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher_foreground.png",
+        "mobile/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher_round.png",
+        "mobile/src-tauri/icons/android/values/ic_launcher_background.xml"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: mobile/src-tauri/gen/android/app/src/main/res/mipmap-hdpi/ic_launcher.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-hdpi/ic_launcher_foreground.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-hdpi/ic_launcher_round.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-mdpi/ic_launcher.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-mdpi/ic_launcher_round.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-xhdpi/ic_launcher.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-xhdpi/ic_launcher_round.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png, mobile/src-tauri/gen/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png, mobile/src-tauri/gen/android/app/src/main/res/values/colors.xml, mobile/src-tauri/icons/android/mipmap-anydpi-v26/ic_launcher.xml, mobile/src-tauri/icons/android/mipmap-hdpi/ic_launcher.png, mobile/src-tauri/icons/android/mipmap-hdpi/ic_launcher_foreground.png, mobile/src-tauri/icons/android/mipmap-hdpi/ic_launcher_round.png, mobile/src-tauri/icons/android/mipmap-mdpi/ic_launcher.png, mobile/src-tauri/icons/android/mipmap-mdpi/ic_launcher_foreground.png, mobile/src-tauri/icons/android/mipmap-mdpi/ic_launcher_round.png, mobile/src-tauri/icons/android/mipmap-xhdpi/ic_launcher.png, mobile/src-tauri/icons/android/mipmap-xhdpi/ic_launcher_foreground.png, mobile/src-tauri/icons/android/mipmap-xhdpi/ic_launcher_round.png, mobile/src-tauri/icons/android/mipmap-xxhdpi/ic_launcher.png, mobile/src-tauri/icons/android/mipmap-xxhdpi/ic_launcher_foreground.png, mobile/src-tauri/icons/android/mipmap-xxhdpi/ic_launcher_round.png, mobile/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png, mobile/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher_foreground.png, mobile/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher_round.png, mobile/src-tauri/icons/android/values/ic_launcher_background.xml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ce56e1674a1bf7db863e9ccdea70c6d343e2efcb",
+      "subject": "chore(mobile): 0.1.2 (#1052)",
+      "files": [
+        "mobile/src-tauri/tauri.conf.json"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: mobile/src-tauri/tauri.conf.json; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "fa3d777c291eb37328010a7bf2e2e6284aa80373",
+      "subject": "feat(release): ship a native Windows ARM64 build (#1043)",
+      "files": [
+        ".github/scripts/bundle-windows.ps1",
+        ".github/scripts/windows-installer.iss",
+        ".github/workflows/nightly.yml",
+        ".github/workflows/release.yml",
+        "assets/windows/conpty/README.md",
+        "assets/windows/conpty/arm64/OpenConsole.exe",
+        "assets/windows/conpty/arm64/conpty.dll",
+        "build.rs",
+        "docs/getting-started/installation.mdx",
+        "src/core/update.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: .github/workflows/release.yml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "88bd7ca200d39c5ab761fc0973036684ce734365",
+      "subject": "ci(nightly): a download table in the release notes, as a stable release has (#1054)",
+      "files": [
+        ".github/workflows/nightly.yml"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: .github/workflows/nightly.yml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "96870ebcd4374e1a9e78f221ca27194173f8fed2",
+      "subject": "ci(nightly): the phone app in the download table (#1055)",
+      "files": [
+        ".github/workflows/nightly.yml"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: .github/workflows/nightly.yml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d7dad45fa8d73b4181387157eccf0997728afd50",
+      "subject": "fix(gateway): reach the relay through a proxy when that is the only way out (#1058)",
+      "files": [
+        "Cargo.lock",
+        "crates/tty7-core/src/core/config.rs",
+        "crates/tty7-core/src/daemon/install/proxy.rs",
+        "crates/tty7-gateway/Cargo.toml",
+        "crates/tty7-gateway/src/lib.rs",
+        "crates/tty7-gateway/src/route.rs",
+        "crates/tty7-gateway/src/service.rs",
+        "mobile/src-tauri/Cargo.lock"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: Cargo.lock, crates/tty7-gateway/Cargo.toml, crates/tty7-gateway/src/lib.rs, crates/tty7-gateway/src/service.rs, mobile/src-tauri/Cargo.lock; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "7e918f3a89ff0e6d459b50983e8073cd2dd871a4",
+      "subject": "fix(editor): ⌘W on an empty editor closes the editor, not the terminal (#1056)",
+      "files": [
+        "src/ui/code_editor.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: src/ui/code_editor.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "4e4789a045f03176885388555057ffebb85352b9",
+      "subject": "fix(links): peel a CJK label off a path glued behind it (#1053)",
+      "files": [
+        "src/terminal/search.rs"
+      ],
+      "status": "existing-equivalent",
+      "local": "f5ffe64533c23d0b84b3ea00e7b4f499a0a286a5",
+      "reason": "Existing source mapping; no missing production behavior identified in prior integration records (context/CHANGELOG may differ).",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "b63a4ebbe0b873d9290b7de271ec89257759c3ba",
+      "subject": "fix(ui): selecting a sidebar tab scrolls only as far as the nearest edge (#1060)",
+      "files": [
+        "src/ui/app.rs",
+        "src/ui/tab_sidebar.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: src/ui/app.rs, src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ac5f20dfa754cdbd4048b13d45cba8220a3a7bdb",
+      "subject": "fix(themes): accept integer colour components in .itermcolors files (#1059)",
+      "files": [
+        "src/ui/presets.rs"
+      ],
+      "status": "integrated",
+      "local": "a7aa05801e097b21a14ad6d401fbe5f446ac1163",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "1d7605195931ac78d73c4682805b49fdcc7d82c8",
+      "subject": "feat(terminal): tell a pane's program when the theme turns light or dark (DEC 2031) (#1061)",
+      "files": [
+        "crates/tty7-core/src/core/term_modes.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "src/terminal/color_scheme.rs",
+        "src/terminal/mod.rs",
+        "src/terminal/remote.rs",
+        "src/terminal/view.rs",
+        "src/ui/presets.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a7aa05801e097b21a14ad6d401fbe5f446ac1163; files: crates/tty7-core/src/core/term_modes.rs, src/terminal/remote.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "384a329df7cdac247d1143ab25979a5a546e3437",
+      "subject": "feat(terminal): program notifications follow the policy; read kitty OSC 99 (#1062)",
+      "files": [
+        "crates/tty7-core/src/core/config.rs",
+        "crates/tty7-core/src/core/osc.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "docs/agents/status.mdx",
+        "src/terminal/remote.rs",
+        "src/terminal/view.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a7aa05801e097b21a14ad6d401fbe5f446ac1163; files: crates/tty7-core/src/core/config.rs, src/terminal/remote.rs, src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e1f93704feb744c674b8dc1f2c3018d9a1fd7f09",
+      "subject": "fix(sidebar): Move to Group is a submenu listing every sidebar group (#1063)",
+      "files": [
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a7aa05801e097b21a14ad6d401fbe5f446ac1163; files: src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/zh.rs, src/ui/tab_sidebar.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "c361bd71e80f8eb1d7dc2bdeda1e173ff339aced",
+      "subject": "feat(panel): CPU% and memory per process, and a total, in Info → Processes (#1064)",
+      "files": [
+        "crates/tty7-cli/src/commands.rs",
+        "crates/tty7-cli/src/output.rs",
+        "crates/tty7-core/Cargo.toml",
+        "crates/tty7-core/src/daemon/mod.rs",
+        "crates/tty7-core/src/daemon/procinfo.rs",
+        "crates/tty7-core/src/daemon/procstat.rs",
+        "crates/tty7-core/src/daemon/protocol.rs",
+        "crates/tty7-core/src/host/server.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/mod.rs",
+        "src/ui/proc_usage.rs",
+        "src/ui/right_panel.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a7aa05801e097b21a14ad6d401fbe5f446ac1163; files: src/ui/mod.rs, src/ui/right_panel.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e38f450d1e4e4400b12fdd7074645849614772eb",
+      "subject": "feat(terminal): a message composer that covers agent CLIs' own input (#1066)",
+      "files": [
+        "assets/icons/image.svg",
+        "crates/tty7-core/src/client/pane.rs",
+        "crates/tty7-core/src/core/agent_hooks.rs",
+        "crates/tty7-core/src/core/cli_agent.rs",
+        "crates/tty7-core/src/daemon/control.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "crates/tty7-core/src/daemon/procinfo.rs",
+        "crates/tty7-core/src/daemon/protocol.rs",
+        "crates/tty7-core/src/daemon/server.rs",
+        "crates/tty7-server/tests/agent_hook_report.rs",
+        "src/terminal/composer.rs",
+        "src/terminal/element.rs",
+        "src/terminal/mod.rs",
+        "src/terminal/remote.rs",
+        "src/terminal/view.rs",
+        "src/ui/app.rs",
+        "src/ui/assets.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/keymap.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/search/command.rs",
+        "src/ui/search/files.rs",
+        "src/ui/search/mod.rs",
+        "src/ui/tab_sidebar.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a7aa05801e097b21a14ad6d401fbe5f446ac1163; files: crates/tty7-core/src/core/agent_hooks.rs, crates/tty7-core/src/core/cli_agent.rs, crates/tty7-core/src/daemon/control.rs, crates/tty7-core/src/daemon/pane.rs, crates/tty7-core/src/daemon/protocol.rs, crates/tty7-core/src/daemon/server.rs, src/terminal/remote.rs, src/terminal/view.rs, src/ui/search/command.rs, src/ui/search/files.rs, src/ui/search/mod.rs, src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "99b9327fabc670a4e8e5e695eaad7dcc2c35a54c",
+      "subject": "feat(mobile): the desktop sidebar's groups, and the tab it has in front (#1073)",
+      "files": [
+        "crates/tty7-core/src/core/group_key.rs",
+        "crates/tty7-gateway/src/tree.rs",
+        "crates/tty7-mobile-proto/src/lib.rs",
+        "mobile/src/api.ts",
+        "mobile/src/main.ts",
+        "mobile/src/style.css",
+        "src/ui/tab_sidebar.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a7aa05801e097b21a14ad6d401fbe5f446ac1163; files: crates/tty7-gateway/src/tree.rs, crates/tty7-mobile-proto/src/lib.rs, mobile/src/api.ts, mobile/src/main.ts, mobile/src/style.css, src/ui/tab_sidebar.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "3990a057958182e2243fc03d71fcba09654c7cbe",
+      "subject": "Mobile: an iOS pass from a user's seat (#1075)",
+      "files": [
+        "Cargo.lock",
+        "crates/tty7-gateway/Cargo.toml",
+        "crates/tty7-gateway/src/daemon.rs",
+        "crates/tty7-gateway/src/lib.rs",
+        "crates/tty7-gateway/src/mirror.rs",
+        "crates/tty7-gateway/src/serve.rs",
+        "crates/tty7-gateway/src/tree.rs",
+        "crates/tty7-gateway/tests/bridge.rs",
+        "crates/tty7-mobile-client/src/lib.rs",
+        "crates/tty7-mobile-proto/src/lib.rs",
+        "mobile/package-lock.json",
+        "mobile/package.json",
+        "mobile/src-tauri/Cargo.lock",
+        "mobile/src-tauri/Cargo.toml",
+        "mobile/src-tauri/Info.ios.plist",
+        "mobile/src-tauri/capabilities/mobile.json",
+        "mobile/src-tauri/gen/android/app/src/main/AndroidManifest.xml",
+        "mobile/src-tauri/gen/android/app/src/main/java/dev/tty7/mobile/MainActivity.kt",
+        "mobile/src-tauri/src/lib.rs",
+        "mobile/src-tauri/tauri.conf.json",
+        "mobile/src/api.ts",
+        "mobile/src/assets/fonts/LICENSE-NotoSansSymbols",
+        "mobile/src/assets/fonts/LICENSE-SymbolsNerdFont",
+        "mobile/src/assets/fonts/NotoEmoji-subset.woff2",
+        "mobile/src/assets/fonts/NotoSansSymbols-subset.woff2",
+        "mobile/src/assets/fonts/NotoSansSymbols2-subset.woff2",
+        "mobile/src/assets/fonts/SymbolsNerdFontMono.woff2",
+        "mobile/src/main.ts",
+        "mobile/src/style.css",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/zh.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a7aa05801e097b21a14ad6d401fbe5f446ac1163; files: Cargo.lock, crates/tty7-gateway/Cargo.toml, crates/tty7-gateway/src/daemon.rs, crates/tty7-gateway/src/lib.rs, crates/tty7-gateway/src/serve.rs, crates/tty7-gateway/src/tree.rs, crates/tty7-gateway/tests/bridge.rs, crates/tty7-mobile-client/src/lib.rs, crates/tty7-mobile-proto/src/lib.rs, mobile/package-lock.json, mobile/package.json, mobile/src-tauri/Cargo.lock, mobile/src-tauri/Cargo.toml, mobile/src-tauri/Info.ios.plist, mobile/src-tauri/capabilities/mobile.json, mobile/src-tauri/gen/android/app/src/main/AndroidManifest.xml, mobile/src-tauri/gen/android/app/src/main/java/dev/tty7/mobile/MainActivity.kt, mobile/src-tauri/src/lib.rs, mobile/src-tauri/tauri.conf.json, mobile/src/api.ts, mobile/src/main.ts, mobile/src/style.css, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/zh.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "dd4bd806c6cd7578a63b4d8e945a8eb645725fdf",
+      "subject": "fix(github): a multibyte char after `<` no longer panics the markdown sanitizer (#1076)",
+      "files": [
+        "crates/tty7-core/src/core/github/markdown.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a7aa05801e097b21a14ad6d401fbe5f446ac1163; files: crates/tty7-core/src/core/github/markdown.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "3602daff5bc0ccb89272c1305bf4c30efc371e9d",
+      "subject": "build(macos): bundle name, id and paths overridable; notarize with an App Store Connect key (#1067)",
+      "files": [
+        ".github/scripts/bundle-macos.sh"
+      ],
+      "status": "integrated",
+      "local": "24f1c2da2165dc4055f9c7e77f032661088dd54b",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "5be29e5cf221b0e3c7a05a0a45a30d2fb0b5b115",
+      "subject": "test(scrollback): the sweep test sweeps a directory of its own (#1077)",
+      "files": [
+        "crates/tty7-core/src/daemon/scrollback.rs"
+      ],
+      "status": "integrated",
+      "local": "a2661dac53d6b069c6b0a3da0085b4c25ada0e3b",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "aadd80d4ae2669be0f14a4b96a6344c27033c986",
+      "subject": "fix(macos): timestamp whenever notarizing; always scrub the ASC key, written 0600 (#1082)",
+      "files": [
+        ".github/scripts/bundle-macos.sh"
+      ],
+      "status": "integrated",
+      "local": "bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "528bd12c86360f5ca56f37497f5543862a3d5d83",
+      "subject": "fix(panel): light the side panel's current tab; clicking it no longer closes the panel (#1079)",
+      "files": [
+        "docs/window/side-panel.mdx",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: docs/window/side-panel.mdx, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "24c479c636feba74da464da0730c90f0fb510f99",
+      "subject": "feat(mobile): close a pane; scroll full-screen programs; fix pinyin in the pane (#1065)",
+      "files": [
+        "crates/tty7-gateway/src/daemon.rs",
+        "crates/tty7-gateway/src/serve.rs",
+        "crates/tty7-gateway/tests/bridge.rs",
+        "crates/tty7-mobile-client/src/lib.rs",
+        "crates/tty7-mobile-proto/src/lib.rs",
+        "mobile/DESIGN.md",
+        "mobile/PRODUCT.md",
+        "mobile/src-tauri/src/lib.rs",
+        "mobile/src/api.ts",
+        "mobile/src/main.ts"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: crates/tty7-gateway/src/daemon.rs, crates/tty7-gateway/src/serve.rs, crates/tty7-gateway/tests/bridge.rs, crates/tty7-mobile-client/src/lib.rs, crates/tty7-mobile-proto/src/lib.rs, mobile/DESIGN.md, mobile/PRODUCT.md, mobile/src-tauri/src/lib.rs, mobile/src/api.ts, mobile/src/main.ts; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "02620cfa48d324dbd520a000b8487ac889a13930",
+      "subject": "feat(ui): add ru-RU locale with CLDR few/many plurals (#1072)",
+      "files": [
+        "crates/tty7-core/src/core/config.rs",
+        "docs/customization/settings.mdx",
+        "docs/reference/configuration.mdx",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/ru.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings.rs",
+        "src/ui/sftp.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: src/ui/i18n/mod.rs, src/ui/settings.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "85b739650c5cdec59747edc96f2b0aa4984889d3",
+      "subject": "feat(terminal): an OSC 8 link rests under a faint dotted underline (#1078)",
+      "files": [
+        "src/terminal/element.rs",
+        "src/terminal/element/osc8_underline.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: src/terminal/element.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "162a8e971ae89f93029e8b1724747b9db2dc22ed",
+      "subject": "chore(mobile): 0.1.3 (#1083)",
+      "files": [
+        "mobile/src-tauri/tauri.conf.json"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: mobile/src-tauri/tauri.conf.json; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "73cd3935900dc247caccf2663c3c01393deb8b91",
+      "subject": "docs(readme): back to the minimal keyword layout",
+      "files": [
+        "README.md",
+        "README.zh-CN.md"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: README.md, README.zh-CN.md; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d3f7dadd5d9b41f8a24eb56fa88c2d4556f3244e",
+      "subject": "feat(agents): Muse Code and jcode support, native hooks for Empryo, Muse Code and jcode (#1071)",
+      "files": [
+        "README.md",
+        "README.zh-CN.md",
+        "crates/tty7-core/src/core/agent_hooks.rs",
+        "crates/tty7-core/src/core/cli_agent.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "crates/tty7-core/src/daemon/server.rs",
+        "docs/agents/overview.mdx",
+        "docs/agents/status.mdx",
+        "docs/index.mdx",
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/ru.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/agents.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: README.md, README.zh-CN.md, crates/tty7-core/src/core/agent_hooks.rs, crates/tty7-core/src/core/cli_agent.rs, crates/tty7-core/src/daemon/pane.rs, crates/tty7-core/src/daemon/server.rs, docs/agents/overview.mdx, docs/agents/status.mdx, docs/index.mdx, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/ru.rs, src/ui/i18n/zh.rs, src/ui/settings.rs, src/ui/settings/agents.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "c5fe4741255572bab878cff6f74069155e177426",
+      "subject": "fix(mobile): typing into a pane shows its cursor and what is being composed (#1084)",
+      "files": [
+        "mobile/src/main.ts",
+        "mobile/src/style.css"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: mobile/src/main.ts, mobile/src/style.css; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "54978409c23e73738eef7e9a85e234a46c5741e8",
+      "subject": "chore(mobile): 0.1.4 (#1088)",
+      "files": [
+        "mobile/src-tauri/tauri.conf.json"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: mobile/src-tauri/tauri.conf.json; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e60bf9f12caa154f3e10af4a4299c4fbbe27809c",
+      "subject": "fix(mobile): resolve relays behind DNS that sets an EDNS Z flag (#1092)",
+      "files": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "mobile/src-tauri/Cargo.lock",
+        "mobile/src-tauri/Cargo.toml",
+        "tests/edns_z_flag.rs",
+        "vendor/simple-dns/.cargo_vcs_info.json",
+        "vendor/simple-dns/CHANGELOG.md",
+        "vendor/simple-dns/Cargo.lock",
+        "vendor/simple-dns/Cargo.toml",
+        "vendor/simple-dns/Cargo.toml.orig",
+        "vendor/simple-dns/LICENSE",
+        "vendor/simple-dns/README.md",
+        "vendor/simple-dns/samples/zonefile/A.sample.A",
+        "vendor/simple-dns/samples/zonefile/A.sample.VAXA",
+        "vendor/simple-dns/samples/zonefile/A.sample.VENERA",
+        "vendor/simple-dns/samples/zonefile/AAAA.sample",
+        "vendor/simple-dns/samples/zonefile/AFSDB.sample",
+        "vendor/simple-dns/samples/zonefile/CERT.sample",
+        "vendor/simple-dns/samples/zonefile/DHCID.sample",
+        "vendor/simple-dns/samples/zonefile/DNSKEY.sample",
+        "vendor/simple-dns/samples/zonefile/DS.sample",
+        "vendor/simple-dns/samples/zonefile/EUI48.sample",
+        "vendor/simple-dns/samples/zonefile/EUI64.sample",
+        "vendor/simple-dns/samples/zonefile/HINFO.sample",
+        "vendor/simple-dns/samples/zonefile/HTTPS.sample",
+        "vendor/simple-dns/samples/zonefile/IPSECKEY.sample",
+        "vendor/simple-dns/samples/zonefile/ISDN.sample",
+        "vendor/simple-dns/samples/zonefile/KX.sample",
+        "vendor/simple-dns/samples/zonefile/LOC.sample",
+        "vendor/simple-dns/samples/zonefile/MX.sample",
+        "vendor/simple-dns/samples/zonefile/NS.sample",
+        "vendor/simple-dns/samples/zonefile/NSAP-PTR.sample",
+        "vendor/simple-dns/samples/zonefile/NSAP.sample",
+        "vendor/simple-dns/samples/zonefile/NSEC.sample",
+        "vendor/simple-dns/samples/zonefile/RP.sample",
+        "vendor/simple-dns/samples/zonefile/RRSIG.sample",
+        "vendor/simple-dns/samples/zonefile/RT.sample",
+        "vendor/simple-dns/samples/zonefile/SOA.sample",
+        "vendor/simple-dns/samples/zonefile/SRV.sample",
+        "vendor/simple-dns/samples/zonefile/TXT.sample",
+        "vendor/simple-dns/samples/zonefile/WKS.sample",
+        "vendor/simple-dns/samples/zonefile/ZONEMD.sample",
+        "vendor/simple-dns/src/bytes_buffer.rs",
+        "vendor/simple-dns/src/cursor.rs",
+        "vendor/simple-dns/src/dns/character_string.rs",
+        "vendor/simple-dns/src/dns/header.rs",
+        "vendor/simple-dns/src/dns/header_buffer.rs",
+        "vendor/simple-dns/src/dns/mod.rs",
+        "vendor/simple-dns/src/dns/name.rs",
+        "vendor/simple-dns/src/dns/packet.rs",
+        "vendor/simple-dns/src/dns/question.rs",
+        "vendor/simple-dns/src/dns/rdata/a.rs",
+        "vendor/simple-dns/src/dns/rdata/aaaa.rs",
+        "vendor/simple-dns/src/dns/rdata/afsdb.rs",
+        "vendor/simple-dns/src/dns/rdata/caa.rs",
+        "vendor/simple-dns/src/dns/rdata/cert.rs",
+        "vendor/simple-dns/src/dns/rdata/dhcid.rs",
+        "vendor/simple-dns/src/dns/rdata/dnskey.rs",
+        "vendor/simple-dns/src/dns/rdata/ds.rs",
+        "vendor/simple-dns/src/dns/rdata/eui.rs",
+        "vendor/simple-dns/src/dns/rdata/hinfo.rs",
+        "vendor/simple-dns/src/dns/rdata/ipseckey.rs",
+        "vendor/simple-dns/src/dns/rdata/isdn.rs",
+        "vendor/simple-dns/src/dns/rdata/kx.rs",
+        "vendor/simple-dns/src/dns/rdata/loc.rs",
+        "vendor/simple-dns/src/dns/rdata/macros.rs",
+        "vendor/simple-dns/src/dns/rdata/minfo.rs",
+        "vendor/simple-dns/src/dns/rdata/mod.rs",
+        "vendor/simple-dns/src/dns/rdata/mx.rs",
+        "vendor/simple-dns/src/dns/rdata/naptr.rs",
+        "vendor/simple-dns/src/dns/rdata/nsap.rs",
+        "vendor/simple-dns/src/dns/rdata/nsec.rs",
+        "vendor/simple-dns/src/dns/rdata/null.rs",
+        "vendor/simple-dns/src/dns/rdata/opt.rs",
+        "vendor/simple-dns/src/dns/rdata/route_through.rs",
+        "vendor/simple-dns/src/dns/rdata/rp.rs",
+        "vendor/simple-dns/src/dns/rdata/rrsig.rs",
+        "vendor/simple-dns/src/dns/rdata/soa.rs",
+        "vendor/simple-dns/src/dns/rdata/srv.rs",
+        "vendor/simple-dns/src/dns/rdata/svcb.rs",
+        "vendor/simple-dns/src/dns/rdata/txt.rs",
+        "vendor/simple-dns/src/dns/rdata/wks.rs",
+        "vendor/simple-dns/src/dns/rdata/zonemd.rs",
+        "vendor/simple-dns/src/dns/resource_record.rs",
+        "vendor/simple-dns/src/dns/wire_format.rs",
+        "vendor/simple-dns/src/lib.rs",
+        "vendor/simple-dns/src/seek.rs",
+        "vendor/simple-dns/src/simple_dns_error.rs",
+        "vendor/simple-dns/src/write.rs",
+        "vendor/simple-dns/tests/packet_tests.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: Cargo.lock, Cargo.toml, mobile/src-tauri/Cargo.lock, mobile/src-tauri/Cargo.toml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "b65a3e4efc5c999d2f96d07ca4dbee2dd870a9fb",
+      "subject": "test(git): pin status.showUntrackedFiles in the tests' scratch repositories (#1091)",
+      "files": [
+        "crates/tty7-core/src/core/git/mod.rs",
+        "crates/tty7-core/src/core/worktree/mod.rs",
+        "crates/tty7-core/src/host/conformance.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: crates/tty7-core/src/core/worktree/mod.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "4ed2685d1e04dcc7c1383c25c8eab0a4a6fe0834",
+      "subject": "test(daemon): the reap-guard test spawns /bin/sleep; singleton tests dup with CLOEXEC (#1090)",
+      "files": [
+        "crates/tty7-core/src/daemon/singleton.rs",
+        "crates/tty7-core/src/daemon/spawn.rs"
+      ],
+      "status": "integrated",
+      "local": "b424913a3c380d37ffc17e8455c34e562525addd",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "6b73242b1c89f6066aabc16edfa9092719f92e0e",
+      "subject": "test: history and commit-detail tests ignore the developer's shell history and git config (#1089)",
+      "files": [
+        "src/terminal/history.rs",
+        "src/ui/scm/detail.rs"
+      ],
+      "status": "integrated",
+      "local": "a39d59931145af5645e0d9affea74fe626ce5dd8",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "c84f761783db31118cdd151f893a0834163d8af2",
+      "subject": "fix(mobile): read frames cancel-safely so a slow link can't desync a stream (#1093)",
+      "files": [
+        "crates/tty7-gateway/src/serve.rs",
+        "crates/tty7-mobile-client/src/lib.rs",
+        "crates/tty7-mobile-proto/src/lib.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: crates/tty7-gateway/src/serve.rs, crates/tty7-mobile-client/src/lib.rs, crates/tty7-mobile-proto/src/lib.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "0e22201ee648e70af3cbb65b3292ed480ee51e0d",
+      "subject": "chore(mobile): 0.1.5 (#1094)",
+      "files": [
+        "mobile/src-tauri/tauri.conf.json"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: mobile/src-tauri/tauri.conf.json; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "fe80363e2aefc161166180cf5f4665f35edb2be2",
+      "subject": "fix(titlebar): centre the traffic lights on the chrome row (#1085)",
+      "files": [
+        "CHANGELOG.md",
+        "src/ui/theme.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: CHANGELOG.md, src/ui/theme.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "41a247a14fe9c54affdd80c81a03d024cb7e6707",
+      "subject": "feat(mobile): drop the keyboard key beside the message box (#1096)",
+      "files": [
+        "mobile/DESIGN.md",
+        "mobile/src/icons.ts",
+        "mobile/src/main.ts",
+        "mobile/src/style.css",
+        "src/ui/proc_usage.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: mobile/DESIGN.md, mobile/src/icons.ts, mobile/src/main.ts, mobile/src/style.css, src/ui/proc_usage.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "dc441be0481fa9d6b4e5fbf9cc3ddff57d499570",
+      "subject": "feat(mobile): a long press on the pane opens Select text (#1098)",
+      "files": [
+        "mobile/src/main.ts"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: mobile/src/main.ts; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "cd64038843e47d6a6ab1abcb6544419ccb460371",
+      "subject": "fix(panel): drop the pid column from Info → Processes (#1095)",
+      "files": [],
+      "status": "source-empty",
+      "local": null,
+      "reason": "Source tree equals parent tree; no code to apply. Not a delivered feature.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "739a7769dcfed9954bd03ca637400f270e8e1434",
+      "subject": "Revert \"feat(mobile): drop the keyboard key beside the message box (#1096)\" (#1121)",
+      "files": [
+        "mobile/DESIGN.md",
+        "mobile/src/icons.ts",
+        "mobile/src/main.ts",
+        "mobile/src/style.css"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: mobile/DESIGN.md, mobile/src/icons.ts, mobile/src/main.ts, mobile/src/style.css; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "591368d80bd297c841a53507f400a344e773e2b2",
+      "subject": "fix(pane): don't hand the AppImage runtime's ARGV0 to the pane (#1100) (#1111)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-core/src/daemon/pane.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: CHANGELOG.md; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e9d6e6641ef73067847ab9734511d0703d0a3b07",
+      "subject": "feat(mobile): name machines as the OS does, and recognise a re-paired computer (#1097)",
+      "files": [
+        "Cargo.lock",
+        "crates/tty7-gateway/Cargo.toml",
+        "crates/tty7-gateway/src/daemon.rs",
+        "crates/tty7-gateway/src/identity.rs",
+        "crates/tty7-gateway/src/lib.rs",
+        "crates/tty7-gateway/src/service.rs",
+        "crates/tty7-gateway/tests/bridge.rs",
+        "crates/tty7-mobile-client/src/lib.rs",
+        "crates/tty7-mobile-proto/src/lib.rs",
+        "mobile/src/api.ts",
+        "mobile/src/main.ts"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: Cargo.lock, crates/tty7-gateway/Cargo.toml, crates/tty7-gateway/src/daemon.rs, crates/tty7-gateway/src/lib.rs, crates/tty7-gateway/src/service.rs, crates/tty7-gateway/tests/bridge.rs, crates/tty7-mobile-client/src/lib.rs, crates/tty7-mobile-proto/src/lib.rs, mobile/src/api.ts, mobile/src/main.ts; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "77760989a04729d7eb7f644eac3ece438c6454c5",
+      "subject": "perf(github): a pull request's detail fetches its independent requests in parallel (#1115)",
+      "files": [
+        "crates/tty7-core/src/core/github/api.rs",
+        "crates/tty7-core/src/core/github/model.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: crates/tty7-core/src/core/github/api.rs, crates/tty7-core/src/core/github/model.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "63bf3b885cebeedd0604f457afe8be2ac02efe42",
+      "subject": "perf(github): revalidate the GitHub panel's reads by ETag (#1117)",
+      "files": [
+        "crates/tty7-core/src/core/github/http.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: crates/tty7-core/src/core/github/http.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "0ff68b51727f196874ed0fb882f7778b90973ae0",
+      "subject": "fix(sidebar): keep button size and position when toggled (#1099)",
+      "files": [
+        "CHANGELOG.md",
+        "assets/icons/panel-left-collapsed.svg",
+        "assets/icons/panel-right-collapsed.svg",
+        "docs/design-system.md",
+        "src/ui/assets.rs",
+        "src/ui/right_panel.rs",
+        "src/ui/tab_sidebar.rs",
+        "src/ui/tab_strip.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: CHANGELOG.md, docs/design-system.md, src/ui/assets.rs, src/ui/right_panel.rs, src/ui/tab_sidebar.rs, src/ui/tab_strip.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "4140214c9fd6002d9a1ae98259e526e61daa552d",
+      "subject": "fix(daemon): a phone keeps updating on a pane with a long history (#1105)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "crates/tty7-core/src/daemon/server.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: CHANGELOG.md, crates/tty7-core/src/daemon/pane.rs, crates/tty7-core/src/daemon/server.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "83ef561a36b61b018e556a762e08aff34bf411f1",
+      "subject": "fix(mobile): keep the connection across a screen lock (#1104)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-gateway/tests/bridge.rs",
+        "crates/tty7-mobile-client/src/lib.rs",
+        "mobile/DESIGN.md",
+        "mobile/src-tauri/gen/android/app/src/main/AndroidManifest.xml",
+        "mobile/src-tauri/gen/android/app/src/main/java/dev/tty7/mobile/KeepAliveService.kt",
+        "mobile/src-tauri/gen/android/app/src/main/java/dev/tty7/mobile/MainActivity.kt",
+        "mobile/src-tauri/gen/android/app/src/main/res/drawable/ic_stat_connected.xml",
+        "mobile/src-tauri/src/lib.rs",
+        "mobile/src/api.ts",
+        "mobile/src/main.ts"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: CHANGELOG.md, crates/tty7-gateway/tests/bridge.rs, crates/tty7-mobile-client/src/lib.rs, mobile/DESIGN.md, mobile/src-tauri/gen/android/app/src/main/AndroidManifest.xml, mobile/src-tauri/gen/android/app/src/main/java/dev/tty7/mobile/MainActivity.kt, mobile/src-tauri/src/lib.rs, mobile/src/api.ts, mobile/src/main.ts; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ac4b35685905b85d6e4e0a45730c573ed33d42d0",
+      "subject": "fix(terminal): restore kitty keyboard flags the replay ring dropped (#1074) (#1103)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-core/src/core/term_modes.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "src/terminal/remote.rs"
+      ],
+      "status": "existing-adapted",
+      "local": "c655e9379315644deb284e340c7bec132d42d5bb",
+      "reason": "Existing adaptation: preserves fork replay Sender, omits color protocol; subsequent fork keyboard-stack fixes retained.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e7e53e69c5271fe53d76f38335c2896b5c3e710f",
+      "subject": "fix(tabs): a title that only swaps its status mark no longer repaints the window (#1114)",
+      "files": [
+        "CHANGELOG.md",
+        "crates/tty7-core/src/core/tab_view.rs",
+        "src/terminal/view.rs",
+        "src/ui/machine_mirror.rs",
+        "src/ui/tree_sync.rs"
+      ],
+      "status": "existing-equivalent",
+      "local": "ec8b32dca141f275ef1fbc269cdea8d9ea8ded17",
+      "reason": "Existing source mapping; no missing production behavior identified in prior integration records (context/CHANGELOG may differ).",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e80bde755b9cfc53382a3aefb4814d73333f7804",
+      "subject": "chore(mobile): 0.1.6 (#1123)",
+      "files": [
+        "mobile/src-tauri/tauri.conf.json"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: mobile/src-tauri/tauri.conf.json; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "7b375787f0bd21f118358e6a53b7a9cc9331b27d",
+      "subject": "fix(sync): a tab missing from the window is never closed on the machine (#1125)",
+      "files": [
+        "src/ui/app.rs",
+        "src/ui/tree_sync.rs"
+      ],
+      "status": "existing-adapted",
+      "local": "3e119d0cce12a85f8955a5bd90b8a2380bb65995",
+      "reason": "Existing adaptation: preserves sidebar_group and local close history, omits hibernation/recent server protocol; token ACK fixes retained.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d72b9fa267a7620f60a55d3bca5246c3da3841f1",
+      "subject": "fix(ui): raise the tab-number badges on the tab chord's modifier (#1128)",
+      "files": [
+        "CHANGELOG.md",
+        "src/ui/hints.rs",
+        "src/ui/keymap.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: CHANGELOG.md, src/ui/keymap.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "ad7efe5889cc945c6130c4ba18583aea48ac67e6",
+      "subject": "fix(switcher): make the error band's Try Again and Dismiss do something (#1127)",
+      "files": [
+        "src/ui/remote_workspace.rs",
+        "src/ui/switcher.rs"
+      ],
+      "status": "integrated",
+      "local": "d086a788ebb1e2baa0949e10b40c77df59a0eed0",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "9b2c571fe17038cf9fa8bf885dd82ea80b74aa81",
+      "subject": "fix(settings): put the password and key passphrase back on the SSH host editor (#1130)",
+      "files": [
+        "src/ui/settings.rs",
+        "src/ui/settings/hosts.rs",
+        "src/ui/settings/kit.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix d086a788ebb1e2baa0949e10b40c77df59a0eed0; files: src/ui/settings.rs, src/ui/settings/hosts.rs, src/ui/settings/kit.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "a05b371aee1cfc6aa8203c9a49c1f969160b00f9",
+      "subject": "fix(ssh): a link whose peer stops answering is noticed and redialled (#1129)",
+      "files": [
+        "crates/tty7-core/src/daemon/ssh/connect.rs",
+        "crates/tty7-core/src/daemon/ssh/mod.rs",
+        "crates/tty7-core/src/daemon/ssh/session.rs",
+        "crates/tty7-core/src/daemon/ssh/test_support.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix d086a788ebb1e2baa0949e10b40c77df59a0eed0; files: crates/tty7-core/src/daemon/ssh/mod.rs, crates/tty7-core/src/daemon/ssh/session.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8229c28298e0cb4e9b96187901b8919f0065a6a7",
+      "subject": "fix(titlebar): the traffic lights sit as far in from the left as from the top (#1139)",
+      "files": [
+        "src/ui/theme.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix d086a788ebb1e2baa0949e10b40c77df59a0eed0; files: src/ui/theme.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "45e5bde4ed0294028a6fddccab3d252c496bf0d8",
+      "subject": "fix(diff): a new or deleted file draws unified in the split view (#1138)",
+      "files": [
+        "src/ui/diff_list.rs",
+        "src/ui/diff_overlay.rs"
+      ],
+      "status": "integrated",
+      "local": "2ef6eddc6c8f0d31ae38d7d644d96c878e560318",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d9955df56bc3d088e2238fb7d5e5a713ff94eca2",
+      "subject": "fix(settings): light-theme controls take the page's hue instead of white (#1137)",
+      "files": [
+        "src/ui/settings/kit.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: src/ui/settings/kit.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "b50daebe0b53f1f2082f05fbc92049a634ef8fdc",
+      "subject": "fix(windows): keep ClearType text in an opaque window (#1132)",
+      "files": [
+        "src/ui/theme.rs"
+      ],
+      "status": "existing-equivalent",
+      "local": "094070a1a7993d9b1078c7e50de89b4c526311d6",
+      "reason": "Existing source mapping; no missing production behavior identified in prior integration records (context/CHANGELOG may differ).",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "2f79dccd5be9f71185b727b6e785fe11240417b5",
+      "subject": "feat(terminal): copy rejoins the lines Claude Code wrapped itself (#1141)",
+      "files": [
+        ".gitattributes",
+        "crates/tty7-core/src/core/config.rs",
+        "docs/reference/configuration.mdx",
+        "src/terminal/view.rs",
+        "src/terminal/view/copy_unwrap.rs",
+        "src/terminal/view/fixtures/copy_unwrap_111.txt",
+        "src/terminal/view/fixtures/copy_unwrap_172.txt",
+        "src/terminal/view/fixtures/copy_unwrap_code.txt",
+        "src/ui/app.rs",
+        "src/ui/i18n/en.rs",
+        "src/ui/i18n/ja.rs",
+        "src/ui/i18n/mod.rs",
+        "src/ui/i18n/ru.rs",
+        "src/ui/i18n/zh.rs",
+        "src/ui/search/command.rs",
+        "src/ui/settings.rs",
+        "src/ui/settings/pages.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: src/terminal/view.rs, src/ui/i18n/en.rs, src/ui/i18n/ja.rs, src/ui/i18n/mod.rs, src/ui/i18n/ru.rs, src/ui/i18n/zh.rs, src/ui/search/command.rs, src/ui/settings/pages.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "b54bf5d5a3cb0a4394d198604fd3c89a5a651383",
+      "subject": "fix(terminal): report the wheel at the pointer and keep the IME anchored to the caret (#1134)",
+      "files": [
+        "src/terminal/element.rs",
+        "src/terminal/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: src/terminal/element.rs, src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "273741319ac5821229566b67ea8a0af9eaa51c98",
+      "subject": "fix(daemon): make a full-screen program repaint when its first paint left the ring (#1136)",
+      "files": [
+        "crates/tty7-core/src/core/term_modes.rs",
+        "crates/tty7-core/src/daemon/pane.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: crates/tty7-core/src/daemon/pane.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "e166f82ceda03ebe7fcf0d16655fa79bda7113c3",
+      "subject": "fix(sftp): say why SFTP would not start instead of \"Timeout\" (#1133)",
+      "files": [
+        "crates/tty7-core/src/daemon/ssh/sftp.rs",
+        "crates/tty7-core/src/daemon/ssh/test_support.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: crates/tty7-core/src/daemon/ssh/test_support.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "1cefcc6a4670484ef02a72e907a23d20ac61fc89",
+      "subject": "fix(fonts): turn stroke thickening off in gpui, not through AppleFontSmoothing (#1135)",
+      "files": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/tty7-core/src/core/config.rs",
+        "docs/customization/fonts.mdx",
+        "src/main.rs",
+        "src/ui/app.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: Cargo.lock, Cargo.toml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "2afebab17524e4167996ad5d4cbff6cceec315f6",
+      "subject": "refactor(terminal): copy-unwrap review follow-ups (#1149)",
+      "files": [
+        "src/terminal/view.rs",
+        "src/terminal/view/copy_unwrap.rs",
+        "src/ui/app.rs",
+        "src/ui/keymap.rs",
+        "src/ui/search/command.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: src/terminal/view.rs, src/terminal/view/copy_unwrap.rs, src/ui/app.rs, src/ui/keymap.rs, src/ui/search/command.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "a39d97d5c5a0f422f5a23fee2a96c6003d6089d4",
+      "subject": "fix(daemon): a pane keeps its private modes across a handoff (#1145)",
+      "files": [
+        "crates/tty7-core/src/daemon/handoff.rs",
+        "crates/tty7-core/src/daemon/pane.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: crates/tty7-core/src/daemon/pane.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "f1847b70b29a804c4b27b6049d6bda4907a73ff4",
+      "subject": "fix(terminal): a double click on the prompt selects the word under it (#1143)",
+      "files": [
+        "src/terminal/view.rs"
+      ],
+      "status": "existing-adapted",
+      "local": "1fbb802466d566079799d57b6e48886ffc2378e1",
+      "reason": "Source patch applied, then fork snapshot adaptation f24e43b6 retained to avoid blocking Term lock.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "009e1d515891ba05679eeeac2e27388782e632d1",
+      "subject": "fix: retain daemon diagnostics and preserve live sessions during recovery (#1153)",
+      "files": [
+        "crates/tty7-cli/src/server.rs",
+        "crates/tty7-core/src/core/crash.rs",
+        "crates/tty7-core/src/core/logfile.rs",
+        "crates/tty7-core/src/daemon/pane.rs",
+        "crates/tty7-core/src/daemon/scrollback.rs",
+        "crates/tty7-core/src/daemon/server.rs",
+        "crates/tty7-core/src/daemon/spawn.rs",
+        "docs/cli/reference.mdx",
+        "docs/reference/troubleshooting.mdx",
+        "src/main.rs",
+        "src/terminal/remote.rs",
+        "src/ui/app.rs",
+        "src/ui/tree_sync.rs"
+      ],
+      "status": "existing-equivalent",
+      "local": "f49bb586c1506268611d81f47e37446566427997",
+      "reason": "Existing source mapping; no missing production behavior identified in prior integration records (context/CHANGELOG may differ).",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "559672614f5ac5eb1670e237131f18f6e002a10d",
+      "subject": "fix(updater): skip mobile releases when checking desktop updates (#1156)",
+      "files": [
+        "src/core/update.rs"
+      ],
+      "status": "existing-equivalent",
+      "local": "fd4bec6bdcf0477487e7aca2c88194f85c3aecd2",
+      "reason": "Existing source mapping; no missing production behavior identified in prior integration records (context/CHANGELOG may differ).",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "0a55c33b72571f6e9886546b376bd5db2c38be72",
+      "subject": "chore(release): v26.10.0",
+      "files": [
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: CHANGELOG.md, Cargo.lock, Cargo.toml; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "5c45d17513a80fd5f6428f58effc0b5488e2aab2",
+      "subject": "fix(sidebar): retry negative repository probes for idle panes (#1157)",
+      "files": [
+        "src/terminal/git_status.rs",
+        "src/terminal/view.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix 2ef6eddc6c8f0d31ae38d7d644d96c878e560318; files: src/terminal/git_status.rs, src/terminal/view.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "f995a069028f038d52b846da592360390a4e7836",
+      "subject": "fix(daemon): keep mobile input working with many open panes (#1159)",
+      "files": [
+        "crates/tty7-core/src/daemon/server.rs",
+        "crates/tty7-server/tests/pane_send_input.rs"
+      ],
+      "status": "integrated",
+      "local": "a7b417c928ea91d572cc7737dae2f304070ac547",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "523d834eb8ffdd155b85a176c8fe6fbc282099bd",
+      "subject": "fix(switcher): defer host-menu disconnect so it cannot abort the app (#1162)",
+      "files": [
+        "src/ui/switcher.rs"
+      ],
+      "status": "existing-equivalent",
+      "local": "751e223ca2d1ddde450b2558223727c9a11dd13e",
+      "reason": "Existing source mapping; no missing production behavior identified in prior integration records (context/CHANGELOG may differ).",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "d2d3793f50c99e79282ca6bf01f3982022bcedff",
+      "subject": "test(daemon): a dead pane's refusal may come after it is reaped (#1170)",
+      "files": [
+        "crates/tty7-server/tests/pane_send_input.rs"
+      ],
+      "status": "integrated",
+      "local": "d38c663991ad10a27e478a57e27017fa69d1463b",
+      "reason": "Automatically applied unchanged; production/build/test inputs identical to tested 790e1e51; delivered code d38c663991ad10a27e478a57e27017fa69d1463b excludes diagnostic MDX pages; final independent review passed and main fast-forward completed. Linux/macOS-only paths statically checked, not executed.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    },
+    {
+      "sha": "8c5ea523b34a08362da54221ffb6246f43cebfc5",
+      "subject": "fix(titlebar): the title bar's lead moves with the traffic lights (#1146)",
+      "files": [
+        "src/ui/app.rs",
+        "src/ui/tab_strip.rs",
+        "src/ui/theme.rs"
+      ],
+      "status": "text-conflict",
+      "local": null,
+      "reason": "Automatic cherry-pick conflict at prefix d38c663991ad10a27e478a57e27017fa69d1463b; files: src/ui/tab_strip.rs, src/ui/theme.rs; not manually resolved.",
+      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+    }
+  ]
+}

@@ -90,7 +90,19 @@
 - 未执行真实桌面 Disconnect 点击、SSH 对端测试、性能帧数测量或 Linux/macOS 验证；未安装、推送、重启真实应用或 daemon。测试证明分流和状态保留，不等于已量化实际重绘收益。
 - 本轮不重跑已在第二批基线复现失败的 CLI capture-tail e2e；既有测试限制仍按第二批记录保留。
 
-## 后续高价值候选：尚未合入
+## 第四批：全范围兼容跟进（已合入）
+
+本轮不再按价值筛选：冻结上游 `main@8c5ea523`，从本地 `b11abb66` 对共同基点之后全部215个提交逐项扫描，并在独立 worktree 按上游原顺序自动 `cherry-pick -x`。最终28个提交经验证、完整独立评审及复评通过，使用 `--ff-only` 合入本地 `main`，代码交付点 `d38c6639`。备份为 `backup/pre-upstream-bulk-20261014`。
+
+完整结果及映射见 [全范围台账](upstream-integration-ledger.md) 与 [JSON](upstream-integration-ledger.json)：28本轮合入、9此前已有（6等效、3适配）、171文本冲突、5不兼容/依赖排除、2源空提交。包括CHANGELOG在内的文本冲突均未手解；本轮没有生产适配。以下旧“高价值/暂缓”分类仅保留为历史调查记录，不再决定跟进范围。
+
+实际引入：空IME预编辑与Nerd Font回退渲染、Agent切换清除旧session ID、OpenCode 2.x桥接、实际shell集成及名称、CLI capture模式继承、整数主题颜色、switcher名称/排序/重试按钮、split diff新增/删除文件、SSH默认用户名、macOS进程枚举与文件描述符上限、依赖锁文件、CI缓存与macOS签名脚本以及测试/文档。用户批准的远端粘贴上传最终仍因不满足fork输入顺序/generation合同排除，未启用；手机功能没有因隐私文档入库而变为已实现。
+
+验证：Windows locked workspace build通过；应用2191通过/2忽略、core1337通过/3忽略、CLI单元161、updater18；managed Pi SDK 1.1.0完整套件37通过/无跳过。Tester隔离CLI e2e两轮16/16，当前基线同环境16/16；server Windows集成16与main1通过。实测SHA为 `790e1e51`，最终 `d38c6639` 仅排除12个诊断MDX，其他产品/测试/构建输入完全一致，因此沿用结果而非宣称新SHA重跑。26个Rust文件格式、差异空白、macOS脚本语法与Windows无VC runtime检查通过。
+
+独立评审R1缺失搜索前置、R2上传输入生命周期、R3接管旧快照、R4已知MDX解析问题均通过移出对应源提交关闭，最终复评通过。不是声称修复了上游缺陷。host-boundary候选及基线均失败、归一化输出相同；全仓旧格式限制保留。Linux/macOS、Unix cfg测试、真实GUI/SSH/公证及live全屏capture没有验证。历史Starship tail超时本轮隔离环境未复现，不宣称已修复。未推送、安装、重启真实应用或daemon，未执行签名发布。
+
+## 历史候选：尚未合入
 
 这些候选需要检查前序提交与 fork 的接口差异；不能因为某个三方合并没有文本冲突，就省略编译、行为与回归验证。
 
