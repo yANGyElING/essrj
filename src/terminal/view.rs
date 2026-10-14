@@ -7475,14 +7475,16 @@ impl TerminalView {
     /// Whether a click on `row`/`col` lands on the prompt the shell drew,
     /// ahead of where the input bar's text begins.
     fn click_on_prompt(&self, col: usize, row: usize) -> bool {
-        let Some((srow, scol)) = self.cursor_cell() else {
-            return false;
-        };
-        if row < srow {
+        // Fork adaptation: use one coherent publication rather than waiting
+        // for the parser's Term lock during input hit-testing.
+        let snapshot = self.terminal.published.snapshot();
+        let srow = snapshot.cursor.point.line.0 + self.projected_offset(&snapshot) as i32;
+        if srow < 0 || row < srow as usize {
             return false;
         }
-        let cols = self.terminal.term.lock().columns().max(1);
-        before_input(input_start(scol, cols), col, row - srow)
+        let scol = snapshot.cursor.point.column.0;
+        let cols = snapshot.columns.max(1);
+        before_input(input_start(scol, cols), col, row - srow as usize)
     }
 
     pub fn editor_click(
@@ -17224,6 +17226,28 @@ mod gpui_tests {
         assert_eq!(next_input(&mut daemon), b"\x1b[<32;5;4M");
         assert_eq!(next_input(&mut daemon), b"\x1b[<0;5;4m");
         assert!(term.lock().selection.is_none());
+    }
+
+    #[gpui::test]
+    fn prompt_hit_testing_does_not_wait_for_the_parser_lock(cx: &mut TestAppContext) {
+        let (_window, view, mut daemon) = rooted_harness(cx);
+        DaemonMsg::Output(b"prompt> ".to_vec())
+            .encode(&mut daemon)
+            .unwrap();
+        wait_for_publication(cx, &view, |snapshot| {
+            snapshot.ready && snapshot.cursor.point.column.0 == 8
+        });
+        let term = view.update(cx, |view, _| view.terminal.term.clone());
+        let held = term.lock();
+        view.update(cx, |view, cx| {
+            assert!(view.click_on_prompt(2, 0));
+            assert!(!view.click_on_prompt(8, 0));
+            assert!(!view.click_on_prompt(2, 1));
+            assert!(!view.editor_click(2, 0, 2, false, cx));
+            assert!(!view.editor_selecting);
+            assert!(!view.editor_select_gesture);
+        });
+        drop(held);
     }
 
     fn harness(cx: &mut TestAppContext) -> (gpui::WindowHandle<TerminalView>, Stream) {
