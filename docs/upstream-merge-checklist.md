@@ -68,6 +68,28 @@
 - token 修复后应用完整 Windows 串行测试 2172 通过/2 忽略，Windows workspace 再次构建通过；updater 显式 Windows target 测试 18 通过。
 - 未验证 Linux/macOS、真实用户会话重启或 GUI 点击；没有重启真实应用/daemon、安装或推送。
 
+## 第三批：Disconnect 与标题重绘（已合入）
+
+基线 `e7477bd9`；备份分支 `backup/pre-upstream-ui-fixes-20261014`。本轮只包含以下两项，不扩入全屏重绘或其他 SSH 更新。
+
+| 内容 | 上游提交 | 本地提交 | 合入方式 |
+|---|---|---|---|
+| 主机菜单 Disconnect 延迟到窗口更新结束，避免重复借用导致整个应用中止 | `523d834e` / #1162 | `751e223c` | 保留上游源代码与原回归测试；仅解决测试插入点冲突，不引入上下文中的无关布局测试 |
+| Agent 标题仅改变旋转状态符时不触发 pane/root 无效重绘 | `e7e53e69` / #1114 | `ec8b32dc` | Rust 代码原样合入；CHANGELOG 仅搬入该修复描述，不引入其他未合入发布记录 |
+| 保护 fork 的 Agent 状态与镜像更新 | — | `2a9d7823` | 只增加回归测试，覆盖 Pi Working/Waiting/Error/Done 不被抑制，spinner-only facts 仍落入镜像 |
+
+两个上游提交都保留原作者、正文、共同作者（若有）及 `cherry-pick -x` 来源；没有修改上游生产逻辑。range-diff 的 Rust 差异只涉及 fork 原有上下文，所有 Rust 增删行与上游一致；稳定 patch-id 因上下文不同并不一致，不据此声称 patch-id 相同。没有修改 managed Pi、Emma RECENT、侧栏状态规则、终端快照或本地 vendor/Cargo 补丁。
+
+### 第三批验证
+
+- Windows 应用完整串行测试：2177 通过、2 忽略，包括上游 Disconnect 回归、标题去重测试与新增 Pi 状态保护测试。
+- Windows core 完整串行测试：1333 通过、3 忽略；CLI 单元测试 160 通过，updater 测试 18 通过。
+- Windows workspace 编译通过；app 与 CLI 的 assert-no-vcruntime 检查通过。
+- 本轮五个 Rust 文件 rustfmt 检查与提交差异 whitespace 检查通过；未重排无关文件。
+- 独立 Reviewer 静态评审通过，无阻断问题；核验上游代码/来源、Disconnect 延迟调用链、真实 Agent 状态不被去重、镜像和 sync_window 仍更新。评审未独立执行测试；上述回归数量为主代理实际运行结果。受审新增测试与 `2a9d7823` 提交内容相同。
+- 未执行真实桌面 Disconnect 点击、SSH 对端测试、性能帧数测量或 Linux/macOS 验证；未安装、推送、重启真实应用或 daemon。测试证明分流和状态保留，不等于已量化实际重绘收益。
+- 本轮不重跑已在第二批基线复现失败的 CLI capture-tail e2e；既有测试限制仍按第二批记录保留。
+
 ## 后续高价值候选：尚未合入
 
 这些候选需要检查前序提交与 fork 的接口差异；不能因为某个三方合并没有文本冲突，就省略编译、行为与回归验证。
@@ -76,7 +98,6 @@
 |---|---|---|---|
 | P1 | daemon handoff 保留终端 private modes | `a39d97d5` / #1145 | 与 kitty flags/replay 状态修复一起核对依赖；平台适用范围 |
 | P1 | 全屏程序首屏被历史环淘汰后重新挂接时触发重绘 | `27374131` / #1136 | PTY resize、限流与多客户端行为 |
-| P2 | 标题只变状态符时不重绘整个窗口 | `e7e53e69` / #1114 | 仍须同步真实 Agent 状态及 fork 未读状态 |
 | P2 | Git 重试检查不在每个 poll tick 触发重绘 | `230a023e` / #1015 | 依赖 Git 探测重试逻辑，不能单独机械摘取 |
 | P2 | Git 探测失败不把标签页移出分组 | `12ec0c92` / #1011 | discovery、host 接口与 fork 自有分组规则 |
 | P2 | 中断与陈旧 turn 推断、直接报告权限请求 | `3ef692b3` / #1003 | 必须适配未读、计时、通知与 managed Pi hooks |
@@ -89,7 +110,6 @@
 | 对端不响应时检测并重连 | `a05b371a` / #1129 | 与前序 SSH session/forward 改动的依赖 |
 | 大型远程工作区（十多个 panes）响应与稳定性 | `8db94666` / #1034 | SSH 通道、安装、存活探测和 UI 初始化 |
 | SFTP 失败显示实际原因 | `e166f82c` / #1133 | 先核对相关 SSH 测试基础设施 |
-| 主机菜单 Disconnect 不再因重入读取而中止进程 | `523d834e` / #1162 | **稳定版之后的 main 修复**；fork 仍有同类直接调用路径，需保留回归测试 |
 
 ## 暂缓整块引入
 
