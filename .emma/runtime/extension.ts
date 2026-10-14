@@ -27,6 +27,7 @@ import {
   MAX_LABEL_LENGTH,
 } from "./questionnaire/tool/types.js";
 import { createGoalAutonomy } from "./goal-autonomy.js";
+import { registerResume } from "./resume.js";
 
 const require = createRequire(import.meta.url);
 const helper = require("./helper.cjs") as {
@@ -1058,6 +1059,8 @@ export default async function emmaExtension(pi: PiExtensionApi): Promise<void> {
       };
     },
   });
+
+  registerResume(pi as unknown as ExtensionAPI, emmaRoot);
 
   pi.on("session_start", (event, context) => {
     initializeQuestionnaireLocale();

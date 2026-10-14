@@ -10,9 +10,9 @@ const workflowFile = fs.existsSync(path.join(ownDir, "../workflow.cjs"))
 	? path.resolve(ownDir, "../workflow.cjs")
 	: path.resolve(ownDir, "../../emma/runtime/workflow.cjs");
 const workflow = createRequire(import.meta.url)(workflowFile) as {
-	hasStatusFile(dir: string): boolean;
-	readStatus(dir: string, root: string): { status: string; command: string };
-	readResumeState(dir: string, root: string): { status: string; lastCommand: string };
+	readStatus(dir: string): { status: string; command: string };
+	validateSessionState(state: unknown, dir: string, root: string): unknown;
+	piIdFromSessionName(name: string): string;
 };
 const commandRoot = path.resolve(path.dirname(workflowFile), "..");
 
@@ -157,21 +157,21 @@ export function collectEmmaData(projectDir: string, stdin: PiPayload, emmaRoot =
 		sessionId = latestPiSessionDirectory(sessionsDir, stdin.session_id);
 		if (!sessionId) return noSession;
 		const sessionDir = path.join(sessionsDir, sessionId);
-		const active = workflow.hasStatusFile(sessionDir);
-		const state = active ? workflow.readStatus(sessionDir, emmaRoot) : workflow.readResumeState(sessionDir, emmaRoot);
+		const state = workflow.readStatus(sessionDir);
+		if (["completed", "released"].includes(state.status)) return noSession;
+		workflow.validateSessionState(state, sessionDir, emmaRoot);
 		return { sessionId, workflowStatus: state.status };
 	} catch { return { sessionId, workflowStatus: "unsupported" }; }
 }
 
 function latestPiSessionDirectory(sessionsDir: string, piSessionId: string): string {
-	const suffix = `_${piSessionId}`;
 	return fs
 		.readdirSync(sessionsDir, { withFileTypes: true })
 		.filter(
 			(entry) =>
 				entry.isDirectory() &&
 				/^\d{14}_/.test(entry.name) &&
-				entry.name.endsWith(suffix),
+				workflow.piIdFromSessionName(entry.name) === piSessionId,
 		)
 		.map((entry) => entry.name)
 		.sort()

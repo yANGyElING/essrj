@@ -1751,11 +1751,12 @@ impl Tty7App {
     ) {
         let mut changed = self.recent_sessions != sessions;
         self.recent_sessions = sessions;
-        if self
-            .recent_selected
-            .as_ref()
-            .is_some_and(|id| !self.recent_sessions.iter().any(|session| &session.id == id))
-        {
+        if self.recent_selected.as_ref().is_some_and(|task_dir| {
+            !self
+                .recent_sessions
+                .iter()
+                .any(|session| &session.task_dir == task_dir)
+        }) {
             self.recent_selected = None;
             changed = true;
         }
@@ -1814,26 +1815,31 @@ impl Tty7App {
         .detach();
     }
 
-    pub(crate) fn select_recent_session(&mut self, id: String, cx: &mut Context<Self>) {
-        self.recent_selected = Some(id);
+    pub(crate) fn select_recent_session(&mut self, task_dir: String, cx: &mut Context<Self>) {
+        self.recent_selected = Some(task_dir);
         cx.notify();
+    }
+
+    fn recent_session_for_task(
+        &self,
+        task_dir: &str,
+    ) -> Option<crate::ui::recent_sessions::RecentSession> {
+        self.recent_sessions
+            .iter()
+            .find(|session| session.task_dir == task_dir)
+            .cloned()
     }
 
     pub(crate) fn open_recent_session(
         &mut self,
-        id: String,
+        task_dir: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self
-            .recent_sessions
-            .iter()
-            .find(|session| session.id == id)
-            .cloned()
-        else {
+        let Some(session) = self.recent_session_for_task(&task_dir) else {
             return;
         };
-        if !crate::ui::recent_sessions::valid_session_id(&session.id)
+        if crate::ui::recent_sessions::resume_command(&session, None).is_none()
             || !matches!(
                 crate::terminal::PaneRoute::for_workspace(self.window_workspace(cx).as_ref()),
                 crate::terminal::PaneRoute::Local
@@ -1869,8 +1875,16 @@ impl Tty7App {
             }
         };
         if let PaneSlot::Ready(view) = &pane {
-            view.read(cx)
-                .run_command_line(&format!("pi --session {}", session.id));
+            let view = view.read(cx);
+            let shell = view.shell_spec();
+            let Some(command) = crate::ui::recent_sessions::resume_command(
+                &session,
+                shell.as_ref().map(|shell| shell.program.as_str()),
+            ) else {
+                window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
+                return;
+            };
+            view.run_command_line(&command);
         } else {
             window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
             return;
@@ -11251,6 +11265,7 @@ mod tests {
             });
             let stale = crate::ui::recent_sessions::RecentSession {
                 id: "old-session".into(),
+                task_dir: "20261001000000_old-session".into(),
                 title: "Old workspace".into(),
                 stage: crate::ui::recent_sessions::EmmaStage::Plan,
                 stashed_from: None,
@@ -11268,8 +11283,58 @@ mod tests {
             // Even if a stale row survives an asynchronous workspace change,
             // opening it must not create a tab in the new workspace.
             app.recent_sessions = vec![stale];
-            app.open_recent_session("old-session".into(), window, cx);
+            app.open_recent_session("20261001000000_old-session".into(), window, cx);
             assert_eq!(app.tabs.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn recent_selection_and_open_lookup_distinguish_tasks_sharing_a_pi_session(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::recent_sessions::{EmmaStage, RecentSession, resume_command};
+        let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+        app.update_in(&mut vcx, |app, window, cx| {
+            let first = RecentSession {
+                id: "shared_pi".into(),
+                task_dir: "20261001000000_shared_pi".into(),
+                title: "Older paused task".into(),
+                stage: EmmaStage::Stashed,
+                stashed_from: Some(EmmaStage::Shape),
+                updated_at: 1,
+            };
+            let second = RecentSession {
+                task_dir: "20261002000000_shared_pi".into(),
+                title: "Newer completed task".into(),
+                stage: EmmaStage::Completed,
+                stashed_from: None,
+                updated_at: 2,
+                ..first.clone()
+            };
+            app.show_recent_sessions(vec![first.clone(), second.clone()], cx);
+            for row in [&first, &second] {
+                app.select_recent_session(row.task_dir.clone(), cx);
+                assert_eq!(app.recent_selected.as_deref(), Some(row.task_dir.as_str()));
+                // Double-click opens via this same lookup, not the shared Pi id.
+                let target = app.recent_session_for_task(&row.task_dir).unwrap();
+                assert_eq!(&target, row);
+                assert!(
+                    resume_command(&target, Some("pwsh"))
+                        .unwrap()
+                        .contains(&row.task_dir)
+                );
+            }
+            app.show_recent_sessions(vec![second.clone(), first.clone()], cx);
+            assert_eq!(
+                app.recent_selected.as_deref(),
+                Some(second.task_dir.as_str())
+            );
+            app.show_recent_sessions(vec![first.clone()], cx);
+            assert!(app.recent_selected.is_none());
+            let tab_count = app.tabs.len();
+            app.open_recent_session(second.task_dir, window, cx);
+            app.open_recent_session(first.id, window, cx);
+            assert_eq!(app.tabs.len(), tab_count);
         });
     }
 

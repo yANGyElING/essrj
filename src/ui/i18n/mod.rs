@@ -1119,6 +1119,7 @@ l10n_keys! {
     SidebarStageHunt,
     SidebarStageDirect,
     SidebarStageStashed,
+    SidebarOrdinarySession,
     SidebarStageCompleted,
     SidebarManageWorkspaces,
     SidebarManageModels,

@@ -8,8 +8,56 @@ use gpui_component::{
 
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
+use crate::ui::recent_sessions::{EmmaStage, RecentSession};
 use crate::ui::sidebar_rules::compact_time_ago;
 use crate::ui::sidebar_tabs::row_metrics;
+
+fn stage_label(stage: EmmaStage) -> &'static str {
+    t(match stage {
+        EmmaStage::Shape => L10nKey::SidebarStageShape,
+        EmmaStage::Plan => L10nKey::SidebarStagePlan,
+        EmmaStage::Build => L10nKey::SidebarStageBuild,
+        EmmaStage::Hunt => L10nKey::SidebarStageHunt,
+        EmmaStage::Direct => L10nKey::SidebarStageDirect,
+        EmmaStage::Stashed => L10nKey::SidebarStageStashed,
+        EmmaStage::Released => L10nKey::SidebarOrdinarySession,
+        EmmaStage::Completed => L10nKey::SidebarStageCompleted,
+    })
+}
+
+fn stage_icon_path(stage: EmmaStage) -> &'static str {
+    match stage {
+        EmmaStage::Shape => "icons/compass.svg",
+        EmmaStage::Plan => "icons/list-checks.svg",
+        EmmaStage::Build => "icons/package.svg",
+        EmmaStage::Hunt => "icons/search.svg",
+        EmmaStage::Direct => "icons/zap.svg",
+        EmmaStage::Stashed => "icons/archive.svg",
+        // `released` is historical runtime metadata, not an Emma stage.
+        EmmaStage::Released => "icons/terminal.svg",
+        EmmaStage::Completed => "icons/circle-check.svg",
+    }
+}
+
+fn stage_tooltip(session: &RecentSession) -> String {
+    let label = stage_label(session.stage);
+    if session.stage == EmmaStage::Released {
+        return label.to_owned();
+    }
+    if session.stage == EmmaStage::Stashed {
+        if let Some(
+            from @ (EmmaStage::Shape
+            | EmmaStage::Plan
+            | EmmaStage::Build
+            | EmmaStage::Hunt
+            | EmmaStage::Direct),
+        ) = session.stashed_from
+        {
+            return format!("Emma · {label} · {}", stage_label(from));
+        }
+    }
+    format!("Emma · {label}")
+}
 
 impl Tty7App {
     pub(crate) fn toggle_sidebar_recent(&mut self, cx: &mut Context<Self>) {
@@ -32,7 +80,7 @@ impl Tty7App {
         let stages = cx.global::<crate::ui::presets::ActiveEmmaStages>().0;
         let mono = self.font_family.clone();
         let rem = window.rem_size().as_f32();
-        // Recent is a persisted Pi-session history, not a list of closed tabs.
+        // Recent lists persisted Emma tasks, not closed tabs or raw Pi history.
         // Keep the section mounted even when empty so it remains discoverable.
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -59,75 +107,35 @@ impl Tty7App {
                 .iter()
                 .enumerate()
                 .map(|(index, session)| {
-                    let id = session.id.clone();
-                    let selected = self.recent_selected.as_deref() == Some(session.id.as_str());
+                    let task_dir = session.task_dir.clone();
+                    let selected = self.recent_selected.as_deref() == Some(task_dir.as_str());
                     let row_bg = if selected {
                         cx.theme().list_active
                     } else {
                         cx.theme().transparent
                     };
-                    use crate::ui::recent_sessions::EmmaStage;
-                    // The stage glyph and its ink, decided by the row's data:
-                    // the five in-progress stages keep their own hue from the
-                    // theme's ANSI seeds, stashed drops to the neutral the
-                    // graph's overflow uses, and completed is the same green
-                    // "done" is everywhere else — the glyph (zap vs
-                    // circle-check) tells direct and completed apart within
-                    // the green family.
-                    let (icon_path, ink): (&str, gpui::Hsla) = match session.stage {
-                        EmmaStage::Shape => ("icons/compass.svg", gpui::rgb(stages.shape).into()),
-                        EmmaStage::Plan => ("icons/list-checks.svg", gpui::rgb(stages.plan).into()),
-                        EmmaStage::Build => ("icons/package.svg", gpui::rgb(stages.build).into()),
-                        EmmaStage::Hunt => ("icons/search.svg", gpui::rgb(stages.hunt).into()),
-                        EmmaStage::Direct => ("icons/zap.svg", gpui::rgb(stages.direct).into()),
-                        EmmaStage::Stashed => {
-                            ("icons/archive.svg", gpui::rgb(stages.stashed).into())
+                    // Current stages retain their hues; historical Plan / Direct
+                    // keep their glyphs and are explicitly labelled as legacy.
+                    // Released is parsed for lifecycle completeness, but the
+                    // scanner excludes it before rows reach this view.
+                    let icon_path = stage_icon_path(session.stage);
+                    let ink: gpui::Hsla = match session.stage {
+                        EmmaStage::Shape => gpui::rgb(stages.shape).into(),
+                        EmmaStage::Plan => gpui::rgb(stages.plan).into(),
+                        EmmaStage::Build => gpui::rgb(stages.build).into(),
+                        EmmaStage::Hunt => gpui::rgb(stages.hunt).into(),
+                        EmmaStage::Direct => gpui::rgb(stages.direct).into(),
+                        EmmaStage::Stashed | EmmaStage::Released => {
+                            gpui::rgb(stages.stashed).into()
                         }
-                        EmmaStage::Completed => ("icons/circle-check.svg", cx.theme().success),
+                        EmmaStage::Completed => cx.theme().success,
                     };
                     // The icon is the row's status, not its label: the tooltip
                     // carries the stage's name (plus where a stashed row was
                     // shelved from) because a bare glyph cannot say it itself.
-                    let stage_tip = match session.stage {
-                        EmmaStage::Shape => t(L10nKey::SidebarStageShape).to_owned(),
-                        EmmaStage::Plan => t(L10nKey::SidebarStagePlan).to_owned(),
-                        EmmaStage::Build => t(L10nKey::SidebarStageBuild).to_owned(),
-                        EmmaStage::Hunt => t(L10nKey::SidebarStageHunt).to_owned(),
-                        EmmaStage::Direct => t(L10nKey::SidebarStageDirect).to_owned(),
-                        EmmaStage::Stashed => match session.stashed_from {
-                            Some(EmmaStage::Shape) => format!(
-                                "{} · {}",
-                                t(L10nKey::SidebarStageStashed),
-                                t(L10nKey::SidebarStageShape)
-                            ),
-                            Some(EmmaStage::Plan) => format!(
-                                "{} · {}",
-                                t(L10nKey::SidebarStageStashed),
-                                t(L10nKey::SidebarStagePlan)
-                            ),
-                            Some(EmmaStage::Build) => format!(
-                                "{} · {}",
-                                t(L10nKey::SidebarStageStashed),
-                                t(L10nKey::SidebarStageBuild)
-                            ),
-                            Some(EmmaStage::Hunt) => format!(
-                                "{} · {}",
-                                t(L10nKey::SidebarStageStashed),
-                                t(L10nKey::SidebarStageHunt)
-                            ),
-                            Some(EmmaStage::Direct) => format!(
-                                "{} · {}",
-                                t(L10nKey::SidebarStageStashed),
-                                t(L10nKey::SidebarStageDirect)
-                            ),
-                            Some(EmmaStage::Stashed) | Some(EmmaStage::Completed) | None => {
-                                t(L10nKey::SidebarStageStashed).to_owned()
-                            }
-                        },
-                        EmmaStage::Completed => t(L10nKey::SidebarStageCompleted).to_owned(),
-                    };
+                    let stage_tip = stage_tooltip(session);
                     h_flex()
-                        .id(("sidebar-recent", index))
+                        .id(SharedString::from(format!("sidebar-recent-{task_dir}")))
                         .w_full()
                         .min_h(px(32.))
                         .py(px(4.))
@@ -145,7 +153,9 @@ impl Tty7App {
                         // happens to measure.
                         .child(
                             div()
-                                .id(("sidebar-recent-stage", index))
+                                .id(SharedString::from(format!(
+                                    "sidebar-recent-stage-{task_dir}"
+                                )))
                                 .flex()
                                 .flex_shrink_0()
                                 .w(px(18.))
@@ -165,7 +175,9 @@ impl Tty7App {
                                         // clock it replaced was.
                                         .text_color(ink)
                                         .with_animation(
-                                            ("sidebar-recent-icon", index),
+                                            SharedString::from(format!(
+                                                "sidebar-recent-icon-{task_dir}"
+                                            )),
                                             Animation::new(std::time::Duration::from_millis(180)),
                                             |icon, delta| icon.opacity(0.72 + 0.28 * delta),
                                         ),
@@ -196,30 +208,31 @@ impl Tty7App {
                                 .child(compact_time_ago(now, session.updated_at)),
                         )
                         .on_click(cx.listener({
-                            let id = id.clone();
+                            let task_dir = task_dir.clone();
                             move |this, _, _window, cx| {
                                 cx.stop_propagation();
-                                this.select_recent_session(id.clone(), cx);
+                                this.select_recent_session(task_dir.clone(), cx);
                             }
                         }))
-                        .on_double_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_recent_session(id.clone(), window, cx);
+                        .on_double_click(cx.listener({
+                            let task_dir = task_dir.clone();
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_recent_session(task_dir.clone(), window, cx);
+                            }
                         }))
                         // Rows emerge the way the model dropdown's do — a 6px
                         // slide out of the left edge plus the fade, one house
                         // transition, staggered a little per row so a long
                         // history cascades rather than flashes. The identity
                         // carries the toggle's generation: an ordinary
-                        // re-render does not replay it, and a session that is
-                        // new since the last expand mounts under an index
-                        // this generation never used — it cascades on arrival
-                        // for its own reason.
+                        // re-render does not replay it. The full task identity
+                        // survives sorting and distinguishes tasks sharing a Pi
+                        // conversation; a newly arrived task mounts separately.
                         .with_animation(
-                            (
-                                SharedString::from(format!("sidebar-recent-row-{reveal_gen}")),
-                                index,
-                            ),
+                            SharedString::from(format!(
+                                "sidebar-recent-row-{reveal_gen}-{task_dir}"
+                            )),
                             Animation::new(std::time::Duration::from_millis(
                                 crate::ui::tab_strip::TRANSITION_MS,
                             ))
@@ -348,6 +361,60 @@ mod tests {
     use crate::ui::app::test_window::harness_with_tabs;
     use crate::ui::recent_sessions::{EmmaStage, RecentSession};
 
+    #[test]
+    fn tooltips_distinguish_paused_released_and_historical_stages() {
+        crate::ui::i18n::set_locale("zh-CN");
+        let mut session = RecentSession {
+            id: "test".into(),
+            task_dir: "20261001000000_test".into(),
+            title: "Test".into(),
+            stage: EmmaStage::Stashed,
+            stashed_from: Some(EmmaStage::Shape),
+            updated_at: 0,
+        };
+        assert_eq!(super::stage_tooltip(&session), "Emma · 已暂停 · 方案与计划");
+        session.stashed_from = Some(EmmaStage::Direct);
+        assert_eq!(
+            super::stage_tooltip(&session),
+            "Emma · 已暂停 · 直接执行（旧版）"
+        );
+        session.stashed_from = None;
+        assert_eq!(super::stage_tooltip(&session), "Emma · 已暂停");
+        session.stage = EmmaStage::Released;
+        assert_eq!(super::stage_tooltip(&session), "普通会话");
+        assert_eq!(super::stage_icon_path(session.stage), "icons/terminal.svg");
+        session.stage = EmmaStage::Completed;
+        assert_eq!(super::stage_tooltip(&session), "Emma · 已完成");
+    }
+
+    #[test]
+    fn released_rows_have_no_emma_identity_in_any_locale() {
+        let mut session = RecentSession {
+            id: "released".into(),
+            task_dir: "20261001000000_released".into(),
+            title: "Continued outside Emma".into(),
+            stage: EmmaStage::Released,
+            stashed_from: Some(EmmaStage::Hunt),
+            updated_at: 0,
+        };
+        for (locale, label) in [
+            ("en", "Regular session"),
+            ("zh-CN", "普通会话"),
+            ("ja-JP", "通常のセッション"),
+        ] {
+            crate::ui::i18n::set_locale(locale);
+            assert_eq!(super::stage_tooltip(&session), label);
+            assert_eq!(super::stage_icon_path(session.stage), "icons/terminal.svg");
+            session.stage = EmmaStage::Completed;
+            assert!(super::stage_tooltip(&session).starts_with("Emma · "));
+            assert_eq!(
+                super::stage_icon_path(session.stage),
+                "icons/circle-check.svg"
+            );
+            session.stage = EmmaStage::Released;
+        }
+    }
+
     #[gpui::test]
     fn recent_toggle_ends_at_last_requested_state_with_and_without_rows(cx: &mut TestAppContext) {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
@@ -356,8 +423,18 @@ mod tests {
                 app.recent_sessions = (0..count)
                     .map(|index| RecentSession {
                         id: index.to_string(),
+                        task_dir: format!("20261001000000_{index}"),
                         title: format!("Recent {index}"),
-                        stage: EmmaStage::Completed,
+                        stage: [
+                            EmmaStage::Shape,
+                            EmmaStage::Build,
+                            EmmaStage::Hunt,
+                            EmmaStage::Plan,
+                            EmmaStage::Direct,
+                            EmmaStage::Stashed,
+                            EmmaStage::Released,
+                            EmmaStage::Completed,
+                        ][index % 8],
                         stashed_from: None,
                         updated_at: 0,
                     })

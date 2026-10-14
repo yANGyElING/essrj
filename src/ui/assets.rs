@@ -124,6 +124,14 @@ mod tests {
     fn every_sidebar_icon_resolves() {
         for path in [
             "icons/clock.svg",
+            "icons/compass.svg",
+            "icons/list-checks.svg",
+            "icons/package.svg",
+            "icons/search.svg",
+            "icons/zap.svg",
+            "icons/archive.svg",
+            "icons/terminal.svg",
+            "icons/circle-check.svg",
             "icons/pencil.svg",
             "icons/settings.svg",
             "icons/split-right.svg",

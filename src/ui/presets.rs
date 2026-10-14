@@ -304,10 +304,9 @@ pub fn badge_fill(
     }
 }
 
-/// Inks for the sidebar's Emma session stages — the five in-progress stages
-/// seeded from the theme's ANSI palette the way the lanes are, stashed dropped
-/// to the resting text colour, completed left to the caller (it is the theme's
-/// `success`, the same green "done" means everywhere else in the UI).
+/// Inks for current and historical Emma stages, seeded from the ANSI palette.
+/// Paused and released use the resting text colour; completed uses the theme's
+/// success colour at the call site.
 #[derive(Debug, Clone, Copy)]
 pub struct EmmaStages {
     pub shape: u32,
@@ -559,11 +558,9 @@ impl Theme {
 
     /// Inks for the sidebar's Emma stage glyphs. Seeded from the ANSI palette
     /// through `clear_ink` so all thirteen built-ins — light and dark — keep
-    /// the glyphs legible on the sidebar fill. The five in-progress stages
-    /// take five distinct hues (magenta, blue, cyan, yellow, green); direct
-    /// and completed share the green family and are told apart by glyph
-    /// (zap vs circle-check); stashed is the neutral the graph's overflow
-    /// uses, because being shelved is not a hue.
+    /// the glyphs legible on the sidebar fill. Shape, Build and Hunt take
+    /// magenta, cyan and yellow; historical Plan / Direct retain blue / green.
+    /// Paused and released use a neutral: leaving is not completion.
     pub fn emma_stages(&self) -> EmmaStages {
         let bg = self.background_color();
         let fg = legible_foreground(bg, self.foreground);

@@ -213,7 +213,7 @@ function workflowPrompt(info, projectDir) {
 		"- Answer first: lead with the answer or recommendation, hold the detail, offer to expand. No preamble, no filler.",
 	];
 	if (info.error) {
-		lines.push("- Emma session unavailable: " + info.error + "; direct writes and workflow changes are blocked; shell commands remain subject to task scope and host permissions. Inspect the session state; no automatic migration is supported.");
+		lines.push("- Emma session unavailable: " + info.error + "; direct writes and workflow changes are blocked; shell commands remain subject to task scope and host permissions. Inspect the session state; historical conversion uses the explicit state-migration.cjs dry-run/apply CLI, never automatic authorization.");
 	} else if (!info.status) {
 		lines.push(`- ${noSessionRouteRule()}`);
 	} else {
@@ -305,7 +305,7 @@ function guardToolCall(event, projectDir, piSessionId, emmaRoot) {
 	if (info.error) {
 		if (tool === "continue" && input.action === "list") return undefined;
 		if (["write", "edit", "next", "handoff", "continue"].includes(tool))
-			return denial("unsupported", targetFromInput(input) || tool, info.error, "inspect or archive unsupported state manually; no automatic migration");
+			return denial("unsupported", targetFromInput(input) || tool, info.error, "inspect state or run the explicitly authorized migration CLI; never infer authorization");
 		return undefined;
 	}
 	if (!info.status) {

@@ -17,10 +17,10 @@ pub(crate) fn cache_is_fresh(cached_at: Instant, now: Instant) -> bool {
         .is_some_and(|age| age < RECENT_CACHE_TTL)
 }
 
-/// The stages an Emma session can be in, aligned with `.emma/runtime/workflow.cjs`:
-/// the five in-progress stages from `status.json` (`command` first, `status`
-/// as fallback), `stashed` from `resume.json`, and `completed` from a closed
-/// `status.json`.
+/// Emma's current stages (Shape, Build, Hunt), historical Plan / Direct,
+/// and lifecycle records. Closed states override the retained command.
+/// `Released` is retained for protocol parsing, but excluded from Recent:
+/// leaving the workflow must not occupy a visible row or the twenty-row cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EmmaStage {
     Shape,
@@ -29,16 +29,27 @@ pub(crate) enum EmmaStage {
     Hunt,
     Direct,
     Stashed,
+    Released,
     Completed,
 }
 
 impl EmmaStage {
     fn from_status(status: &str, command: Option<&str>) -> Option<Self> {
-        if status == "completed" {
-            return Some(EmmaStage::Completed);
+        // A retained command is required even for paused/closed history. Never
+        // turn an unknown status or a mismatched active record into an active row.
+        let command = command?;
+        Self::from_command(command)?;
+        match status {
+            "stashed" => Some(Self::Stashed),
+            "completed" => Some(Self::Completed),
+            "released" => Some(Self::Released),
+            _ if status == command => Self::from_command(status),
+            _ => None,
         }
-        let stage = command.unwrap_or(status);
-        match stage {
+    }
+
+    fn from_command(command: &str) -> Option<Self> {
+        match command {
             "shape" => Some(EmmaStage::Shape),
             "plan" => Some(EmmaStage::Plan),
             "build" => Some(EmmaStage::Build),
@@ -51,23 +62,25 @@ impl EmmaStage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecentSession {
-    /// The pi session id — the `_` suffix of the Emma directory name. Double
-    /// click resumes it with `pi --session <id>` and the Emma runtime
-    /// rebinds the session on startup, which is the adopt entry point.
+    /// The native Pi session id: everything after the directory's first `_`.
+    /// Opening the conversation does not adopt or activate the Emma task.
     pub id: String,
+    /// Full Emma task directory name. Multiple tasks may share one Pi id;
+    /// this is the row identity and the explicit recovery target.
+    pub task_dir: String,
     pub title: String,
     pub stage: EmmaStage,
     /// For stashed rows only: the stage the session was shelved from, shown
-    /// in the tooltip ("Stashed · Planning") the way the `continue` listing
-    /// reports `lastCommand`.
+    /// in the tooltip ("Paused · Design & planning") the way the `continue` listing
+    /// reports `command`.
     pub stashed_from: Option<EmmaStage>,
     pub updated_at: u64,
 }
 
 /// Scans `<workspace>/.emma/sessions` — Emma's own sessions, not Pi's raw
 /// conversation history. One directory per session, named
-/// `<14-digit timestamp>_<pi-session-id>`, with `status.json` while active
-/// and `resume.json` once stashed.
+/// `<14-digit UTC timestamp>_<pi-session-id>`. All lifecycle states are read
+/// from `status.json`; old resume records must be migrated by the runtime.
 pub(crate) fn scan_for_workspace(workspace_cwd: Option<&Path>) -> Vec<RecentSession> {
     let Some(workspace_cwd) = workspace_cwd else {
         return Vec::new();
@@ -87,13 +100,17 @@ pub(crate) fn scan_for_workspace(workspace_cwd: Option<&Path>) -> Vec<RecentSess
             continue;
         }
         if let Some(session) = scan_session(&entry.path(), &name) {
-            sessions.push(session);
+            // Filter before sorting/capping so exited workflows cannot displace
+            // active, paused or completed Emma history. Never alter disk records.
+            if session.stage != EmmaStage::Released {
+                sessions.push(session);
+            }
         }
     }
     sessions.sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
-            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.task_dir.cmp(&b.task_dir))
     });
     sessions.truncate(MAX_RECENT_SESSIONS);
     sessions
@@ -107,55 +124,44 @@ fn is_session_dir_name(name: &str) -> bool {
 }
 
 fn scan_session(dir: &Path, name: &str) -> Option<RecentSession> {
+    // Any legacy residue means migration is incomplete, even when equivalent.
+    if fs::symlink_metadata(dir.join("resume.json")).is_ok() {
+        return None;
+    }
     let pi_id = name.split_once('_')?.1.to_owned();
     // The third-tier time fallback: the directory's own 14-digit stamp.
     let dir_stamp = name
         .split_once('_')
         .and_then(|(stamp, _)| stamp.parse::<u64>().ok())
         .map(dir_stamp_to_unix);
-    let (stage, intent, updated_at, stashed_from) =
-        if let Some(status) = read_json(dir.join("status.json")) {
-            let stage = EmmaStage::from_status(
-                status.get("status").and_then(Value::as_str)?,
-                status.get("command").and_then(Value::as_str),
-            )?;
-            let updated_at = iso_unix_seconds(status.get("updatedAt").and_then(Value::as_str)?)
-                .or_else(|| file_mtime(&dir.join("status.json")))
-                .or(dir_stamp)
-                .unwrap_or(0);
-            let intent = status
-                .get("intent")
-                .and_then(Value::as_str)
-                .and_then(|text| first_line(text))
-                .map(|text| text.chars().take(120).collect::<String>());
-            (stage, intent, updated_at, None)
-        } else if let Some(resume) = read_json(dir.join("resume.json")) {
-            let updated_at = iso_unix_seconds(resume.get("stashedAt").and_then(Value::as_str)?)
-                .or_else(|| file_mtime(&dir.join("resume.json")))
-                .or(dir_stamp)
-                .unwrap_or(0);
-            // A stashed row shows one archive glyph regardless of where it was
-            // shelved from; the tooltip carries the `lastCommand` so the colour
-            // does not have to.
-            let stashed_from = resume
-                .get("lastCommand")
-                .and_then(Value::as_str)
-                .and_then(|cmd| EmmaStage::from_status(cmd, None));
-            let intent = resume
-                .get("intent")
-                .and_then(Value::as_str)
-                .and_then(|text| first_line(text))
-                .map(|text| text.chars().take(120).collect::<String>());
-            (EmmaStage::Stashed, intent, updated_at, stashed_from)
-        } else {
-            // Neither file: the directory is mid-adoption or mid-migration —
-            // skip it; the 60s cache refresh picks it up once it settles.
-            return None;
-        };
+    let status = read_json(dir.join("status.json"))?;
+    let (stage, intent, updated_at, stashed_from) = {
+        let stage = EmmaStage::from_status(
+            status.get("status").and_then(Value::as_str)?,
+            status.get("command").and_then(Value::as_str),
+        )?;
+        let updated_at = status
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .and_then(iso_unix_seconds)
+            .or_else(|| file_mtime(&dir.join("status.json")))
+            .or(dir_stamp)
+            .unwrap_or(0);
+        let intent = status
+            .get("intent")
+            .and_then(Value::as_str)
+            .and_then(|text| first_line(text))
+            .map(|text| text.chars().take(120).collect::<String>());
+        let stashed_from = (stage == EmmaStage::Stashed)
+            .then(|| EmmaStage::from_command(status.get("command")?.as_str()?))
+            .flatten();
+        (stage, intent, updated_at, stashed_from)
+    };
 
     let title = title_from(intent.as_deref(), &dir.join("prd.md"), stage);
     Some(RecentSession {
         id: pi_id,
+        task_dir: name.to_owned(),
         title,
         stage,
         stashed_from,
@@ -201,12 +207,13 @@ fn title_from(intent: Option<&str>, prd: &Path, stage: EmmaStage) -> String {
 impl EmmaStage {
     pub fn label_en(self) -> &'static str {
         match self {
-            EmmaStage::Shape => "Shaping",
-            EmmaStage::Plan => "Planning",
-            EmmaStage::Build => "Building",
-            EmmaStage::Hunt => "Hunting",
-            EmmaStage::Direct => "Direct edit",
-            EmmaStage::Stashed => "Stashed",
+            EmmaStage::Shape => "Design & planning",
+            EmmaStage::Plan => "Planning (legacy)",
+            EmmaStage::Build => "Implementation & verification",
+            EmmaStage::Hunt => "Investigation",
+            EmmaStage::Direct => "Direct edit (legacy)",
+            EmmaStage::Stashed => "Paused",
+            EmmaStage::Released => "Regular session",
             EmmaStage::Completed => "Completed",
         }
     }
@@ -234,7 +241,7 @@ fn read_prefix(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
 }
 
 /// Parses the `2026-09-29T10:21:05.623Z` shape Emma writes into
-/// `updatedAt`/`stashedAt`. Kept local for the same reason the Pi scanner's
+/// `updatedAt`. Kept local for the same reason the Pi scanner's
 /// parser was: a relative timestamp does not need a date/time dependency.
 fn iso_unix_seconds(value: &str) -> Option<u64> {
     let value = value.strip_suffix('Z')?;
@@ -243,17 +250,43 @@ fn iso_unix_seconds(value: &str) -> Option<u64> {
     let year: i64 = date.next()?.parse().ok()?;
     let month: i64 = date.next()?.parse().ok()?;
     let day: i64 = date.next()?.parse().ok()?;
+    if date.next().is_some() {
+        return None;
+    }
     let mut time = time.split(':');
     let hour: u64 = time.next()?.parse().ok()?;
     let minute: u64 = time.next()?.parse().ok()?;
-    let second: u64 = time.next()?.split('.').next()?.parse().ok()?;
+    let seconds = time.next()?;
+    let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
+    if seconds.contains('.')
+        && (fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let second: u64 = whole.parse().ok()?;
+    if time.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
     let days = days_from_civil(year, month, day)?;
     Some((days * 86_400 + hour * 3_600 + minute * 60 + second) as u64)
 }
 
 // Howard Hinnant's proleptic-Gregorian conversion.
 fn days_from_civil(year: i64, month: i64, day: i64) -> Option<u64> {
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = match month {
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return None,
+    };
+    if !(1..=month_days).contains(&day) {
         return None;
     }
     let year = year - i64::from(month <= 2);
@@ -274,8 +307,8 @@ fn file_mtime(path: &Path) -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
-/// A session directory's 14-digit stamp (`YYYYMMDDhhmmss`, local time when
-/// Emma minted it) interpreted as UTC — a coarse last-resort ordering key
+/// A session directory's 14-digit UTC stamp (`YYYYMMDDhhmmss`) — a coarse
+/// last-resort ordering key
 /// that only has to rank sibling sessions, not match wall-clock truth.
 fn dir_stamp_to_unix(stamp: u64) -> u64 {
     let (year, month, day, hour, minute, second) = (
@@ -288,6 +321,28 @@ fn dir_stamp_to_unix(stamp: u64) -> u64 {
     );
     let days = days_from_civil(year, month, day).unwrap_or(0);
     days * 86400 + hour * 3600 + minute * 60 + second
+}
+
+/// Build only arguments, never a positional prompt. Both identifiers are
+/// validated before quoting, including the exact Pi suffix of the task target.
+/// Quote the entire flag (not just its value) for PowerShell as well as POSIX.
+/// The caller supplies the new pane's actual shell, not the global preference.
+pub(crate) fn resume_command(
+    session: &RecentSession,
+    shell_program: Option<&str>,
+) -> Option<String> {
+    if !valid_session_id(&session.id)
+        || !is_session_dir_name(&session.task_dir)
+        || session.task_dir.split_once('_')?.1 != session.id
+    {
+        return None;
+    }
+    let quote = |arg: &str| crate::core::shell_quote::quote_for_shell(arg, shell_program);
+    Some(format!(
+        "pi --session {} {}",
+        quote(&session.id),
+        quote(&format!("--emma-resume={}", session.task_dir)),
+    ))
 }
 
 pub(crate) fn valid_session_id(id: &str) -> bool {
@@ -315,6 +370,17 @@ mod tests {
     fn write_status(dir: &Path, body: serde_json::Value) {
         let mut merged = serde_json::Map::new();
         merged.insert("status".into(), serde_json::json!(""));
+        // Fixtures default to a consistent retained stage; explicit commands
+        // below can still exercise malformed combinations.
+        merged.insert(
+            "command".into(),
+            body.get("status")
+                .filter(|value| {
+                    !matches!(value.as_str(), Some("stashed" | "completed" | "released"))
+                })
+                .cloned()
+                .unwrap_or(serde_json::json!("build")),
+        );
         merged.insert(
             "updatedAt".into(),
             serde_json::json!("2026-09-29T10:21:05.000Z"),
@@ -342,7 +408,7 @@ mod tests {
         write_status(
             &shape,
             serde_json::json!({
-                "status": "plan",
+                "status": "shape",
                 "command": "shape",
                 "intent": "shape 已确认：RECENT 改读 Emma sessions\n第二行不应出现",
                 "updatedAt": "2026-09-29T10:21:05.000Z",
@@ -360,23 +426,20 @@ mod tests {
                 "updatedAt": "2026-09-28T08:00:00.000Z",
             }),
         );
-        // A stashed session: no status.json, resume.json carries the shelved
-        // stage in lastCommand.
+        // A paused task retains its original command in the same status file.
         let stashed = session_dir(
             workspace.path(),
             "20260928144046_01a0e874-95db-7766-a61f-ea98e52728c7",
         );
-        fs::write(
-            stashed.join("resume.json"),
+        write_status(
+            &stashed,
             serde_json::json!({
                 "status": "stashed",
-                "lastCommand": "direct",
+                "command": "direct",
                 "intent": "执行 issue.md 已批准的修复",
-                "stashedAt": "2026-09-28T23:58:01.000Z",
-            })
-            .to_string(),
-        )
-        .unwrap();
+                "updatedAt": "2026-09-28T23:58:01.000Z",
+            }),
+        );
         // No intent anywhere: falls back to the prd heading.
         let prd_only = session_dir(
             workspace.path(),
@@ -437,7 +500,7 @@ mod tests {
         assert_eq!(found[2].stage, EmmaStage::Completed);
         assert_eq!(found[2].title, "把 tab 活动徽章移到图标右下角");
         assert_eq!(found[3].title, "Diff overlay over the terminal pane");
-        assert_eq!(found[4].title, "Hunting");
+        assert_eq!(found[4].title, "Investigation");
         // The id is the pi session id, not the directory name.
         assert_eq!(found[0].id, "01a0ebb1-97d5-7551-8e41-02c0821274c8");
     }
@@ -468,7 +531,75 @@ mod tests {
     }
 
     #[test]
-    fn command_beats_status_and_legacy_stage_names_are_mapped() {
+    fn legacy_residue_is_hidden_until_migration_finishes() {
+        let workspace = emma_workspace();
+        let name = "20261013102000_conflict";
+        let dir = session_dir(workspace.path(), name);
+        write_status(
+            &dir,
+            serde_json::json!({ "status": "hunt", "command": "hunt", "intent": "Task" }),
+        );
+        assert_eq!(scan_for_workspace(Some(workspace.path())).len(), 1);
+        for legacy in [
+            r#"{"status":"stashed","lastCommand":"hunt"}"#,
+            r#"{"status":"hunt","command":"hunt"}"#,
+        ] {
+            fs::write(dir.join("resume.json"), legacy).unwrap();
+            assert!(scan_for_workspace(Some(workspace.path())).is_empty());
+        }
+        fs::remove_file(dir.join("resume.json")).unwrap();
+        assert_eq!(scan_for_workspace(Some(workspace.path())).len(), 1);
+    }
+
+    #[test]
+    fn released_records_are_hidden_before_the_cap_without_modifying_history() {
+        let workspace = emma_workspace();
+        let mut originals = Vec::new();
+        for n in 0..25 {
+            let dir = session_dir(workspace.path(), &format!("20261001000000_released-{n}"));
+            write_status(
+                &dir,
+                serde_json::json!({
+                    "status": "released", "command": "hunt", "intent": "Exited workflow",
+                    "closedAt": "2026-10-01T00:00:00Z",
+                }),
+            );
+            // Even stale handoff metadata must not revive an exited workflow.
+            fs::write(
+                dir.join("resume.json"),
+                r#"{"status":"stashed","lastCommand":"build"}"#,
+            )
+            .unwrap();
+            originals.push((
+                dir.join("status.json"),
+                fs::read(dir.join("status.json")).unwrap(),
+            ));
+            originals.push((
+                dir.join("resume.json"),
+                fs::read(dir.join("resume.json")).unwrap(),
+            ));
+        }
+        assert!(scan_for_workspace(Some(workspace.path())).is_empty());
+        for n in 0..20 {
+            let dir = session_dir(workspace.path(), &format!("20260901000000_visible-{n}"));
+            write_status(
+                &dir,
+                serde_json::json!({
+                    "status": (["shape", "build", "hunt", "plan", "direct", "completed"][n % 6]),
+                    "intent": format!("Visible {n}"), "updatedAt": "2026-09-01T00:00:00Z",
+                }),
+            );
+        }
+        let found = scan_for_workspace(Some(workspace.path()));
+        assert_eq!(found.len(), 20);
+        assert!(found.iter().all(|row| row.id.starts_with("visible-")));
+        for (path, contents) in originals {
+            assert_eq!(fs::read(path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn malformed_states_cannot_fall_back_to_a_supported_command() {
         let workspace = emma_workspace();
         let dir = session_dir(
             workspace.path(),
@@ -484,7 +615,19 @@ mod tests {
             }),
         );
         let found = scan_for_workspace(Some(workspace.path()));
-        assert_eq!(found[0].stage, EmmaStage::Build);
+        assert!(found.is_empty());
+        for (status, command) in [
+            ("future", Some("build")),
+            ("build.ready", Some("build")),
+            ("shape", Some("build")),
+            ("build", None),
+            ("stashed", None),
+            ("completed", Some("future")),
+            ("released", Some("future")),
+            ("stashed", Some("stashed")),
+        ] {
+            assert_eq!(EmmaStage::from_status(status, command), None);
+        }
 
         // A retired legacy stage (define) has no glyph: `from_status`
         // returns None rather than guessing, and the scan skips the row
@@ -492,6 +635,245 @@ mod tests {
         assert!(EmmaStage::from_status("define", None).is_none());
         assert!(EmmaStage::from_status("completed", Some("build")) == Some(EmmaStage::Completed));
         assert!(EmmaStage::from_status("build.ready", None).is_none());
+    }
+
+    #[test]
+    fn current_and_historical_stages_and_closed_states_are_distinct() {
+        for (command, expected) in [
+            ("shape", EmmaStage::Shape),
+            ("build", EmmaStage::Build),
+            ("hunt", EmmaStage::Hunt),
+            ("plan", EmmaStage::Plan),
+            ("direct", EmmaStage::Direct),
+        ] {
+            assert_eq!(
+                EmmaStage::from_status(command, Some(command)),
+                Some(expected)
+            );
+            assert_eq!(
+                EmmaStage::from_status("completed", Some(command)),
+                Some(EmmaStage::Completed)
+            );
+            assert_eq!(
+                EmmaStage::from_status("released", Some(command)),
+                Some(EmmaStage::Released)
+            );
+        }
+        assert_eq!(EmmaStage::from_status("released", None), None);
+        assert_eq!(EmmaStage::from_status("released", Some("future")), None);
+        assert_eq!(EmmaStage::from_status("future", None), None);
+    }
+
+    #[test]
+    fn updated_at_orders_closed_and_legacy_rows_ignoring_retired_closed_at() {
+        let workspace = emma_workspace();
+        for (id, status, updated, closed) in [
+            (
+                "released",
+                "released",
+                "2026-09-28T10:00:00Z",
+                "2026-09-30T10:00:00Z",
+            ),
+            (
+                "completed",
+                "completed",
+                "2026-09-29T10:00:00Z",
+                "2026-09-25T10:00:00Z",
+            ),
+            (
+                "active",
+                "build",
+                "2026-09-28T10:00:00Z",
+                "2026-10-01T10:00:00Z",
+            ),
+            (
+                "legacy-plan",
+                "plan",
+                "2026-09-27T10:00:00Z",
+                "2026-09-30T99:00:00Z",
+            ),
+        ] {
+            let dir = session_dir(workspace.path(), &format!("20260928000000_{id}"));
+            write_status(
+                &dir,
+                serde_json::json!({
+                    "status": status,
+                    "command": (if status == "plan" { "plan" } else { "build" }),
+                    "updatedAt": updated, "closedAt": closed,
+                }),
+            );
+        }
+        let found = scan_for_workspace(Some(workspace.path()));
+        assert_eq!(
+            found.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["completed", "active", "legacy-plan"]
+        );
+        assert_eq!(found[0].stage, EmmaStage::Completed);
+        assert_eq!(found[1].stage, EmmaStage::Build);
+        assert_eq!(
+            found[2].updated_at,
+            iso_unix_seconds("2026-09-27T10:00:00Z").unwrap()
+        );
+    }
+
+    #[test]
+    fn paused_rows_retain_current_and_historical_origins() {
+        let workspace = emma_workspace();
+        for (command, expected) in [
+            ("shape", Some(EmmaStage::Shape)),
+            ("build", Some(EmmaStage::Build)),
+            ("hunt", Some(EmmaStage::Hunt)),
+            ("plan", Some(EmmaStage::Plan)),
+            ("direct", Some(EmmaStage::Direct)),
+        ] {
+            let name = format!("20260928000000_{command}");
+            let dir = session_dir(workspace.path(), &name);
+            write_status(
+                &dir,
+                serde_json::json!({
+                    "status": "stashed", "command": command, "updatedAt": "2026-09-29T10:00:00Z",
+                    "lastCommand": "hunt",
+                }),
+            );
+            let row = scan_session(&dir, &name).unwrap();
+            assert_eq!(row.stage, EmmaStage::Stashed);
+            assert_eq!(row.stashed_from, expected);
+        }
+    }
+
+    #[test]
+    fn missing_timestamps_use_file_mtime_instead_of_hiding_rows() {
+        let workspace = emma_workspace();
+        let name = "20260928000000_missing-time";
+        let dir = session_dir(workspace.path(), name);
+        fs::write(
+            dir.join("status.json"),
+            r#"{"status":"released","command":"shape"}"#,
+        )
+        .unwrap();
+        let row = scan_session(&dir, name).unwrap();
+        assert_eq!(
+            row.updated_at,
+            file_mtime(&dir.join("status.json")).unwrap()
+        );
+        fs::write(
+            dir.join("status.json"),
+            r#"{"status":"stashed","command":"hunt"}"#,
+        )
+        .unwrap();
+        let row = scan_session(&dir, name).unwrap();
+        assert_eq!(
+            row.updated_at,
+            file_mtime(&dir.join("status.json")).unwrap()
+        );
+        assert_eq!(row.stashed_from, Some(EmmaStage::Hunt));
+    }
+
+    #[test]
+    fn resume_only_and_damaged_records_are_skipped_without_legacy_fallback() {
+        let workspace = emma_workspace();
+        for (index, status) in [
+            None,
+            Some("not json"),
+            Some(r#"{"status":"future","command":"build"}"#),
+            Some(r#"{"status":"stashed","lastCommand":"build"}"#),
+            Some(r#"{"status":"build","command":42}"#),
+            Some(r#"{"status":"completed"}"#),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("20261001000000_damaged-{index}");
+            let dir = session_dir(workspace.path(), &name);
+            fs::write(
+                dir.join("resume.json"),
+                r#"{"status":"stashed","lastCommand":"build"}"#,
+            )
+            .unwrap();
+            if let Some(status) = status {
+                fs::write(dir.join("status.json"), status).unwrap();
+            }
+            assert!(scan_session(&dir, &name).is_none());
+        }
+        assert!(scan_for_workspace(Some(workspace.path())).is_empty());
+    }
+
+    #[test]
+    fn same_pi_tasks_keep_full_directory_identity_and_deterministic_sorting() {
+        let workspace = emma_workspace();
+        for (name, title, status) in [
+            ("20261001000000_shared_pi", "Older paused task", "stashed"),
+            ("20261002000000_shared_pi", "Newer closed task", "completed"),
+        ] {
+            write_status(
+                &session_dir(workspace.path(), name),
+                serde_json::json!({
+                    "status": status, "command": "shape", "intent": title,
+                    "updatedAt": "2026-10-02T00:00:00Z",
+                }),
+            );
+        }
+        let rows = scan_for_workspace(Some(workspace.path()));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "shared_pi");
+        assert_eq!(rows[1].id, rows[0].id);
+        assert_eq!(rows[0].task_dir, "20261001000000_shared_pi");
+        assert_eq!(rows[1].task_dir, "20261002000000_shared_pi");
+        assert_eq!(rows[0].stashed_from, Some(EmmaStage::Shape));
+        assert_ne!(rows[0].title, rows[1].title);
+    }
+
+    #[test]
+    fn resume_command_uses_only_flags_and_quotes_for_the_actual_pane_shell() {
+        let row = RecentSession {
+            id: "shared_pi-123".into(),
+            task_dir: "20261001000000_shared_pi-123".into(),
+            title: "Not a prompt; $(danger)".into(),
+            stage: EmmaStage::Stashed,
+            stashed_from: Some(EmmaStage::Build),
+            updated_at: 0,
+        };
+        for shell in [
+            "/bin/bash",
+            "/bin/zsh",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            "powershell.exe",
+        ] {
+            assert_eq!(
+                resume_command(&row, Some(shell)).unwrap(),
+                "pi --session shared_pi-123 '--emma-resume=20261001000000_shared_pi-123'"
+            );
+        }
+        assert_eq!(
+            resume_command(&row, Some(r"C:\Windows\System32\CMD.EXE")).unwrap(),
+            "pi --session shared_pi-123 \"--emma-resume=20261001000000_shared_pi-123\""
+        );
+        for unsafe_id in [
+            "", "a b", "a'b", "a\"b", "a;b", "$(id)", "a&b", "%PATH%", "a`b", "a\nb",
+        ] {
+            let unsafe_row = RecentSession {
+                id: unsafe_id.into(),
+                task_dir: format!("20261001000000_{unsafe_id}"),
+                ..row.clone()
+            };
+            assert!(
+                resume_command(&unsafe_row, Some("pwsh")).is_none(),
+                "{unsafe_id:?}"
+            );
+            assert!(resume_command(&unsafe_row, Some("cmd.exe")).is_none());
+            assert!(resume_command(&unsafe_row, Some("/bin/sh")).is_none());
+        }
+        for invalid_target in [
+            "20261001000000_other_shared_pi-123",
+            "../20261001000000_shared_pi-123",
+            "shared_pi-123",
+        ] {
+            let invalid_row = RecentSession {
+                task_dir: invalid_target.into(),
+                ..row.clone()
+            };
+            assert!(resume_command(&invalid_row, Some("pwsh")).is_none());
+        }
     }
 
     #[test]
@@ -506,6 +888,20 @@ mod tests {
         );
         assert_eq!(iso_unix_seconds("not-a-date"), None);
         assert_eq!(iso_unix_seconds("2026-13-01T00:00:00Z"), None);
+        for invalid in [
+            "2026-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2026-09-30T99:00:00Z",
+            "2026-09-30T00:60:00Z",
+            "2026-09-30T00:00:60Z",
+            "2026-09-30T00:00:00:00Z",
+            "2026-09-30T00:00:00.badZ",
+            "2026-09-30T00:00:00.Z",
+            "2026-09-30-extraT00:00:00Z",
+        ] {
+            assert_eq!(iso_unix_seconds(invalid), None, "{invalid}");
+        }
+        assert!(iso_unix_seconds("2024-02-29T23:59:59.999Z").is_some());
     }
 
     #[test]
@@ -525,15 +921,19 @@ mod tests {
         );
         assert_eq!(
             title_from(Some(""), Path::new("/none"), EmmaStage::Hunt),
-            "Hunting"
+            "Investigation"
         );
         assert_eq!(
             title_from(Some(" \n "), Path::new("/none"), EmmaStage::Stashed),
-            "Stashed"
+            "Paused"
         );
         assert_eq!(
             title_from(None, Path::new("/none"), EmmaStage::Stashed),
-            "Stashed"
+            "Paused"
+        );
+        assert_eq!(
+            title_from(None, Path::new("/none"), EmmaStage::Released),
+            "Regular session"
         );
     }
 
