@@ -42,17 +42,40 @@
 - 独立 Reviewer 静态评审：通过，无阻断问题；独立核验了 patch-id、调用链与 fork 适配。非阻断建议：后续补充激活 shell prompt 的完整鼠标交互测试，验证最终网格选词、编辑器光标不变及输入文本点击仍由编辑器处理。当前持锁回归测试只覆盖无阻塞与分流，不代表该完整交互已做端到端验证。
 - 未进行真实桌面点击、ClearType 视觉比较或在线自动更新安装；未运行 Linux/macOS 验证。
 
-## 第二批：高价值，尚未合入
+## 第二批：会话可靠性（2026-10-14 已合入三项）
+
+基线 `dd9b0d95`；备份分支 `backup/pre-upstream-reliability-20261014`。继续保留原作者、提交正文及 `cherry-pick -x` 上游来源。
+
+| 内容 | 上游提交 | 本地提交 | 合入方式 |
+|---|---|---|---|
+| daemon 自动恢复保留活会话与诊断日志 | `009e1d51` / #1153 | `f49bb586` | 无手工改动自动合入，新增/删除行与上游一致；range-diff 仅显示 fork 原有 native SSH 参数上下文差异 |
+| 长会话重挂接恢复 kitty keyboard flags | `ac4b3568` / #1103 | `c655e937` | 保留 KeyboardStacks、ring head tracker、replay prelude 与测试；冲突处沿用 fork 的 Sender replay 接口，补入上游 is_on 查询，不带入颜色协议 |
+| 窗口缺失 tab 不再推断成用户关闭 | `7b375787` / #1125 | `3e119d0c` | 保留上游 explicit close intent、unaccounted 保护与三个回归测试；沿用 fork 的 closing_id、本地关闭历史与 kill 路径，不带入休眠/服务端最近关闭协议 |
+| 上游测试与 fork Tab 字段适配 | — | `fdff2e60` | 新测试使用现有 sidebar_group 字段，不引入 group/last_auto/hibernated 持久化结构 |
+
+冲突解决只针对本次补丁，未用上游完整文件替换 fork。CHANGELOG 的 Unreleased 只增加实际合入的 kitty 修复描述，没有复制其他未合入功能的发布记录。
+
+### 第二批验证
+
+- `cargo test --locked -p tty7-core --lib -- --test-threads=1`：1332 通过、3 忽略，包含活但无响应 daemon 的隔离进程保护测试、日志轮转测试与 kitty 栈/回放测试。
+- `cargo test --locked -p tty7 --bin tty7-app --target x86_64-pc-windows-msvc -- --test-threads=1`：2171 通过、2 忽略，包含清空窗口不关 tab、主动关闭仅关指定 tab，以及实际本地 Alacritty 对 kitty 回放的比较测试。
+- `cargo build --locked --workspace --target x86_64-pc-windows-msvc`：通过。
+- CLI 单元测试：160 通过；CLI 隔离 daemon 端到端测试：15 通过、1 失败，重跑仍为 capture_tail_trims_a_real_panes_answer 的超时。合入前 dd9b0d95 的独立 worktree 复现相同失败；抓取内容显示六次 echo 均已执行，测试使用的真实 shell 含多行 Starship 提示符。这是已在基线复现的测试限制，本轮未修改 shell 配置、capture 逻辑或测试断言，不能将 CLI e2e 标为全绿。
+- 本轮 12 个 Rust 文件的独立 rustfmt 检查通过；diff whitespace 检查通过。全仓此前 workload.rs 格式问题未处理。
+- Windows app 与 CLI 的 assert-no-vcruntime 检查通过。
+- 初次独立评审发现上游补丁两个边界：R1 关闭意图被乐观 mirror 提前清除，发送失败后无法重试；R2 ring 头位于备用屏、后续退出再进入时未恢复备用屏 kitty 栈。后续独立本地修复保留意图直到关闭 ACK 或权威拉取确认不存在；重建两套 keyboard stack 和 ring 头屏幕，并取消 emulator 测试跳过切点，新增退出再进入场景。修复提交 `1c842e86`。复评确认 R1/R2 已关闭，另发现 R3：旧重建批次的关闭 ACK 可清除较晚的用户关闭意图；独立提交 `3b50daf3` 为每次 CloseIntent 分配 token 并在批次派发时冻结身份，仅清理匹配身份的 ACK，新增晚到关闭意图重试测试。上游提交保留不改写。最终独立复评通过，R3 已关闭；非阻断建议是补充实际 intend_close/pump ACK 路径的交互测试，当前 token 测试覆盖身份保留和重拉 diff，但没有模拟真实异步发送回调。
+- 边界修复后的显式 Windows target core 串行测试再次 1332 通过/3 忽略，CLI 单元测试 160 通过；应用套件首次 2170 通过/1 input_active 就绪断言失败/2 忽略，无并发完整重跑 2171 通过/2 忽略。未修改输入就绪测试，也不据重跑声称它没有时序风险。
+- token 修复后应用完整 Windows 串行测试 2172 通过/2 忽略，Windows workspace 再次构建通过；updater 显式 Windows target 测试 18 通过。
+- 未验证 Linux/macOS、真实用户会话重启或 GUI 点击；没有重启真实应用/daemon、安装或推送。
+
+## 后续高价值候选：尚未合入
 
 这些候选需要检查前序提交与 fork 的接口差异；不能因为某个三方合并没有文本冲突，就省略编译、行为与回归验证。
 
 | 优先级 | 内容 | 上游提交 | 移植关注点 |
 |---|---|---|---|
-| P1 | 新建 pane 断连后探测并恢复 daemon，避免强制重启牵连其他会话；保留诊断日志 | `009e1d51` / #1153 | daemon 生命周期、日志与 spawn 重试；fork 当前仍有强制 restart 分支 |
-| P1 | 长会话重新挂接时恢复 kitty 键盘 flags，避免 Escape 等按键失效 | `ac4b3568` / #1103 | `TerminalModes`、replay ring 头部状态及本地终端补丁 |
 | P1 | daemon handoff 保留终端 private modes | `a39d97d5` / #1145 | 与 kitty flags/replay 状态修复一起核对依赖；平台适用范围 |
 | P1 | 全屏程序首屏被历史环淘汰后重新挂接时触发重绘 | `27374131` / #1136 | PTY resize、限流与多客户端行为 |
-| P1 | 同步时不把窗口未显示的标签页误认为用户关闭 | `7b375787` / #1125 | 显式关闭意图与 fork 的关闭确认、恢复流程 |
 | P2 | 标题只变状态符时不重绘整个窗口 | `e7e53e69` / #1114 | 仍须同步真实 Agent 状态及 fork 未读状态 |
 | P2 | Git 重试检查不在每个 poll tick 触发重绘 | `230a023e` / #1015 | 依赖 Git 探测重试逻辑，不能单独机械摘取 |
 | P2 | Git 探测失败不把标签页移出分组 | `12ec0c92` / #1011 | discovery、host 接口与 fork 自有分组规则 |
