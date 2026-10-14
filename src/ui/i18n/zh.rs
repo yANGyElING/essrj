@@ -92,52 +92,70 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::ProvidersAdd => "＋ 添加供应商",
         L10nKey::ProvidersAdded => "已添加",
         L10nKey::ProvidersAddModel => "＋ 添加「{model}」",
-        L10nKey::ProvidersApiAnthropicHint => {
-            "Anthropic Messages API，适用于支持 Anthropic 协议的工具。"
-        }
-        L10nKey::ProvidersApiChatHint => {
-            "Chat Completions，多数支持 OpenAI base URL 的工具都能用。"
-        }
-        L10nKey::ProvidersApiResponsesHint => {
-            "OpenAI Responses API，适用于支持 Responses 协议的工具。"
-        }
         L10nKey::ProvidersBadge => "新增",
         L10nKey::ProvidersCancel => "取消",
-        L10nKey::ProvidersCapacityHint => "以上容量均以 token 计，仅展示配置选项。",
         L10nKey::ProvidersChooseIcon => "选择图标",
         L10nKey::ProvidersCompression => "压缩阈值",
         L10nKey::ProvidersCopied => "已复制。",
         L10nKey::ProvidersCount => "{count} 个供应商",
         L10nKey::ProvidersDefaultIcon => "默认",
-        L10nKey::ProvidersDemoNote => "原生设置布局预览\n所有数据均为演示数据",
         L10nKey::ProvidersDirty => "有未保存的修改。",
         L10nKey::ProvidersDuplicateModel => "该模型已在列表中。",
-        L10nKey::ProvidersEmptyCandidates => "暂无候选，输入模型名称后按 Enter 添加。",
+        L10nKey::ProvidersEmptyCandidates => "暂无候选模型。",
         L10nKey::ProvidersInvalidName => "请填写供应商名称。",
         L10nKey::ProvidersInvalidUrl => "请输入有效的 http:// 或 https:// 地址。",
         L10nKey::ProvidersKey => "API 密钥",
-        L10nKey::ProvidersKeyHint => "示例密钥，不用于真实请求。列表中始终脱敏显示。",
         L10nKey::ProvidersListNote => "点击供应商查看配置。开关只控制启用状态，不打开配置。",
         L10nKey::ProvidersMissingKey => "未配置密钥",
         L10nKey::ProvidersMissingUrl => "尚未配置地址",
         L10nKey::ProvidersModelCount => "{count} 个模型",
-        L10nKey::ProvidersModelHint => {
-            "输入搜索并选择模型；没有匹配时按 Enter 添加。刷新仅更新演示候选，不覆盖已选模型。"
-        }
         L10nKey::ProvidersModels => "模型 ID",
         L10nKey::ProvidersModelSearch => "搜索或输入模型名称…",
         L10nKey::ProvidersName => "名称",
         L10nKey::ProvidersNew => "新供应商",
-        L10nKey::ProvidersNewHint => "填写连接信息后保存配置。",
         L10nKey::ProvidersNoMatches => "没有匹配的供应商，请更换关键词。",
         L10nKey::ProvidersNoModels => "还没有模型，请在下方添加。",
         L10nKey::ProvidersOutput => "最大输出",
         L10nKey::ProvidersRefresh => "↻ 刷新",
-        L10nKey::ProvidersRefreshed => "已刷新演示候选模型（未请求 API），已选模型保持不变。",
+        L10nKey::ProvidersRefreshed => "模型已刷新。",
         L10nKey::ProvidersSave => "保存配置",
-        L10nKey::ProvidersSaved => "已保存到 Demo，重新打开设置后恢复初始数据。",
+        L10nKey::ProvidersSaved => "已保存。",
+        L10nKey::ProvidersSyncFailed => "已保存，但同步失败。请重试同步。",
+        L10nKey::ProvidersRetrySync => "重试同步",
+        L10nKey::ProvidersSyncPublished => "已发布，待会话采纳。",
+        L10nKey::ProvidersSyncRetryFailed => "暂无法同步，请求仍被阻止。",
+        L10nKey::ProvidersSaveFailed => "保存失败，配置未改变，草稿已保留。",
+        L10nKey::ProvidersConflict => {
+            "供应商已被其他位置修改。草稿已保留；取消并重新打开可载入已保存版本。"
+        }
+        L10nKey::ProvidersResolveDraft => "请先保存或取消此供应商的草稿，再修改启用状态。",
+        L10nKey::ProvidersReadOnly => "内置连接元数据只读，可另存为自定义后修改。",
+        L10nKey::ProvidersKeyRequired => "启用供应商前请填写 API 密钥。",
+        L10nKey::ProvidersModelRequired => "启用供应商前请至少选择一个模型。",
+        L10nKey::ProvidersInvalidCapacity => {
+            "容量组合无效：输出须为正数，压缩阈值不得超过上下文减输出再减 16,384 tokens。"
+        }
+        L10nKey::ProvidersDeleteTitle => "删除供应商？",
+        L10nKey::ProvidersDisableTitle => "禁用供应商？",
+        L10nKey::ProvidersDisable => "禁用",
+        L10nKey::ProvidersGlobalImpact => {
+            "这会影响所有窗口中使用此供应商的受管会话。已发出的模型请求和执行中的工具可完成，之后不再向其发送新模型请求，不自动切换供应商。"
+        }
+        L10nKey::ProvidersSaveCustom => "另存自定义",
+        L10nKey::ProvidersAuto => "自动",
+        L10nKey::ProvidersCurrentValue => "当前：{value}",
+        L10nKey::ProvidersQueryLoading => "正在查询模型…",
+        L10nKey::ProvidersQueryEmpty => "未返回模型，已选模型保持不变。",
+        L10nKey::ProvidersDiscardBody => "放弃未保存的供应商草稿？不会自动保存。",
+        L10nKey::ProvidersRemoveModel => "移除模型",
+        L10nKey::ModelRouteUnmanaged => "当前客户端未受管，请使用支持的受管 Pi 入口重新打开。",
+        L10nKey::ModelRouteWaiting => "已保存，等待当前会话采纳路由。",
+        L10nKey::ModelRouteAdopted => "当前会话已采纳配置。",
+        L10nKey::ModelRouteSent => "当前会话已使用所选配置发送请求。",
+        L10nKey::ModelRouteUnavailable => "路由不可用或同步失败，已阻止新的受管模型请求。",
+        L10nKey::ModelDefaultSaved => "已保存为新会话默认模型。",
+
         L10nKey::ProvidersSearch => "搜索名称或域名…",
-        L10nKey::ProvidersUrlHint => "填入 API 服务的基础地址。",
         L10nKey::SettingsNavWindowTabs => "窗口与标签页",
         L10nKey::SettingsNavKeybindings => "快捷键",
         L10nKey::SettingsNavAbout => "关于",

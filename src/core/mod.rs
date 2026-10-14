@@ -9,6 +9,8 @@ pub mod config;
 pub mod default_terminal;
 pub mod explorer_context_menu;
 pub mod keychain;
+pub mod provider_models;
+pub mod provider_runtime;
 pub mod rate_meter;
 pub mod session;
 pub mod shell_quote;

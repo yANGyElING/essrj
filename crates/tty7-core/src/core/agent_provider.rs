@@ -95,6 +95,13 @@ pub struct AgentProvider {
     #[serde(default = "new_id")]
     pub id: Uuid,
     pub name: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub compression_threshold: CompressionThreshold,
+    /// Missing in older records: retain the bridge's original 64,000 limit.
+    #[serde(default = "default_max_output")]
+    pub max_output: u64,
     /// Which entry of [`BUILTIN_PROVIDERS`] this record *is*, or `None` for one
     /// the user added.
     ///
@@ -127,8 +134,8 @@ pub struct AgentProvider {
     pub api_key: String,
     #[serde(default, deserialize_with = "crate::core::config::de_lenient")]
     pub format: ApiFormat,
-    /// The context window as a human wrote it (`1m`, `200k`). Display only —
-    /// nothing computes with it, and no endpoint reliably reports it.
+    /// The requested context budget (`1m`, `200k`, or an absolute token count).
+    /// Unknown legacy values survive editing, but cannot be activated.
     ///
     /// A free string rather than an enum because the form is a fixed set of
     /// buckets ([`CONTEXTS`]) but a config written by hand — or by an older
@@ -153,8 +160,7 @@ pub struct AgentProvider {
     /// falls back to [`models`](Self::models), so an upgrade changes nothing
     /// until the user checks something. `Some(v)` is the curation proper —
     /// the picker draws exactly `v`, and `Some([])` (everything unchecked)
-    /// hides the provider's group entirely. The panel never pre-checks:
-    /// materializing starts from the EMPTY set, inclusion not exclusion.
+    /// hides the provider's group entirely. Do not materialize `None` on load.
     ///
     /// Deliberately not intersected with `models` or the live `/models`
     /// answer: a checked id the gateway never lists is still checkable (a
@@ -168,12 +174,154 @@ fn new_id() -> Uuid {
     Uuid::new_v4()
 }
 
+fn default_enabled() -> bool {
+    true
+}
+
+fn default_max_output() -> u64 {
+    64_000
+}
+
+pub const NEW_PROVIDER_MAX_OUTPUT: u64 = 16_000;
+pub const COMPRESSION_HEADROOM: u64 = 16_384;
+/// The managed Node client must consume every token count without rounding.
+pub const MAX_SAFE_TOKEN_COUNT: u64 = (1 << 53) - 1;
+
+/// Serialized as `"auto"` or an absolute number of tokens, never a percentage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompressionThreshold {
+    #[default]
+    Auto,
+    Absolute(u64),
+}
+
+impl Serialize for CompressionThreshold {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::Absolute(tokens) => serializer.serialize_u64(*tokens),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CompressionThreshold {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ThresholdVisitor;
+        impl serde::de::Visitor<'_> for ThresholdVisitor {
+            type Value = CompressionThreshold;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("\"auto\" or an unsigned integer token count")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(CompressionThreshold::Absolute(value))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value == "auto" {
+                    Ok(CompressionThreshold::Auto)
+                } else {
+                    Err(E::invalid_value(serde::de::Unexpected::Str(value), &self))
+                }
+            }
+        }
+        deserializer.deserialize_any(ThresholdVisitor)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderCapacityError {
+    ContextInvalid,
+    MaxOutputInvalid,
+    NoCompressionBudget,
+    ThresholdInvalid,
+}
+
+impl std::fmt::Display for ProviderCapacityError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::ContextInvalid => "context must be a positive integer token count, 200k, or 1m",
+            Self::MaxOutputInvalid => "maximum output must be positive and smaller than context",
+            Self::NoCompressionBudget => "context must exceed maximum output plus 16,384 tokens",
+            Self::ThresholdInvalid => {
+                "compression threshold must be positive and within the remaining context budget"
+            }
+        })
+    }
+}
+
+impl std::error::Error for ProviderCapacityError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderCapacity {
+    pub context_window: u64,
+    pub max_output: u64,
+    /// Largest permitted absolute threshold: C - O - 16,384.
+    pub compression_budget: u64,
+    /// Resolved threshold, including the automatic policy.
+    pub compression_threshold: u64,
+    /// Pi's native reserve setting: C - T.
+    pub reserve_tokens: u64,
+}
+
+/// Only complete ASCII integers in Node's safe range and the two historical
+/// bucket spellings are accepted. No decimals, scientific notation, partial
+/// parses or fallback.
+pub fn parse_context_tokens(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case(CONTEXT_200K) {
+        return Some(200_000);
+    }
+    if value.eq_ignore_ascii_case(CONTEXT_1M) {
+        return Some(1_000_000);
+    }
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|tokens| *tokens > 0 && *tokens <= MAX_SAFE_TOKEN_COUNT)
+}
+
+pub fn validate_provider_capacity(
+    context: &str,
+    threshold: CompressionThreshold,
+    max_output: u64,
+) -> Result<ProviderCapacity, ProviderCapacityError> {
+    let context_window =
+        parse_context_tokens(context).ok_or(ProviderCapacityError::ContextInvalid)?;
+    if max_output == 0 || max_output > MAX_SAFE_TOKEN_COUNT || max_output >= context_window {
+        return Err(ProviderCapacityError::MaxOutputInvalid);
+    }
+    let compression_budget = context_window
+        .checked_sub(max_output)
+        .and_then(|tokens| tokens.checked_sub(COMPRESSION_HEADROOM))
+        .filter(|tokens| *tokens > 0)
+        .ok_or(ProviderCapacityError::NoCompressionBudget)?;
+    let compression_threshold = match threshold {
+        CompressionThreshold::Auto => compression_budget,
+        CompressionThreshold::Absolute(tokens)
+            if tokens > 0 && tokens <= MAX_SAFE_TOKEN_COUNT && tokens <= compression_budget =>
+        {
+            tokens
+        }
+        CompressionThreshold::Absolute(_) => return Err(ProviderCapacityError::ThresholdInvalid),
+    };
+    Ok(ProviderCapacity {
+        context_window,
+        max_output,
+        compression_budget,
+        compression_threshold,
+        reserve_tokens: context_window - compression_threshold,
+    })
+}
+
 /// The context sizes the settings form offers, smallest first.
 ///
-/// Two buckets and not a free-text box because nothing computes with this — it
-/// is a label on a provider, and the only distinction anyone was recording is
-/// "is this the long-context variant". A stored value matching neither is kept
-/// and shown in a cell of its own; see [`AgentProvider::context`].
+/// A stored value matching neither is kept and shown in a cell of its own;
+/// legal absolute token counts are consumed without rounding to these buckets.
 pub const CONTEXTS: &[&str] = &[CONTEXT_200K, CONTEXT_1M];
 
 /// The two spellings [`CONTEXTS`] writes.
@@ -229,6 +377,9 @@ impl Default for AgentProvider {
         Self {
             id: new_id(),
             name: String::new(),
+            enabled: default_enabled(),
+            compression_threshold: CompressionThreshold::Auto,
+            max_output: default_max_output(),
             builtin: None,
             icon: String::new(),
             homepage: String::new(),
@@ -243,8 +394,7 @@ impl Default for AgentProvider {
 }
 
 impl AgentProvider {
-    /// Whether tty7 ships this record's configuration, which is what makes
-    /// everything but the API key read-only in the settings form.
+    /// Whether tty7 ships this record's connection metadata.
     pub fn is_builtin(&self) -> bool {
         self.builtin.is_some()
     }
@@ -310,7 +460,7 @@ impl AgentProvider {
     pub fn pane_env(&self) -> Vec<(String, String)> {
         let base = self.base_url.trim();
         let key = self.api_key.trim();
-        if base.is_empty() || key.is_empty() {
+        if !self.routable() {
             return Vec::new();
         }
         let (base_var, key_var) = self.format.env_vars();
@@ -320,12 +470,41 @@ impl AgentProvider {
         ]
     }
 
-    /// Whether this record has everything a request needs — a base URL and a
-    /// key. This is the sidebar's gate: a provider without both cannot be
-    /// routed, so it is hidden from the model menu, and a stored selection
-    /// pointing at it is inert rather than wrong.
+    /// Request gate, independent of model curation. Unknown legacy capacity
+    /// and disabled records remain stored, but must never reach a client.
     pub fn routable(&self) -> bool {
-        !self.pane_env().is_empty()
+        self.enabled
+            && is_http_url(self.base_url.trim())
+            && !self.api_key.trim().is_empty()
+            && self.capacity().is_ok()
+    }
+
+    pub fn capacity(&self) -> Result<ProviderCapacity, ProviderCapacityError> {
+        validate_provider_capacity(&self.context, self.compression_threshold, self.max_output)
+    }
+
+    /// Use before enabling a record or selecting it as an active route.
+    pub fn validate_activation(&self) -> Result<ProviderCapacity, ProviderFormError> {
+        if !self.enabled {
+            return Err(ProviderFormError::Disabled);
+        }
+        if self.name.trim().is_empty() {
+            return Err(ProviderFormError::NameRequired);
+        }
+        if !is_http_url(self.base_url.trim()) {
+            return Err(ProviderFormError::BaseUrlNotHttp);
+        }
+        if self.api_key.trim().is_empty() {
+            return Err(ProviderFormError::ApiKeyRequired);
+        }
+        if !self
+            .picker_models()
+            .iter()
+            .any(|model| !model.trim().is_empty())
+        {
+            return Err(ProviderFormError::ModelRequired);
+        }
+        self.capacity().map_err(ProviderFormError::Capacity)
     }
 
     /// The models the sidebar's picker draws for this provider: the checked
@@ -339,44 +518,14 @@ impl AgentProvider {
         self.visible_models.as_deref().unwrap_or(&self.models)
     }
 
-    /// The context window as a token count for the pane-local model spec.
-    /// The stored string is a display bucket (`200k`, `1m`); anything unknown
-    /// takes the smaller bucket, because an over-reported window is a lie a
-    /// provider cannot take back mid-conversation.
-    pub fn context_window_tokens(&self) -> u64 {
-        if self.is_1m_context() {
-            1_000_000
-        } else {
-            200_000
-        }
+    /// Strictly parsed tokens, with no fallback for unknown legacy strings.
+    pub fn context_window_tokens(&self) -> Option<u64> {
+        parse_context_tokens(&self.context)
     }
 
-    /// The id this provider registers under inside a Pi pane: namespaced
-    /// with `tty7-` so it can never collide with a provider Pi already
-    /// knows — a built-in vendor, a hand-added models.json entry — while
-    /// still mapping back to this row when Pi confirms the switch.
-    ///
-    /// Builtins are a fixed, unique set, so their stem is used as-is. A
-    /// custom name is not: "OpenAI 副本" and "OpenAI" both slug to
-    /// "openai" (non-ASCII folds away), and two customs colliding here
-    /// would publish over each other in the models.json catalog and
-    /// silently route traffic to the wrong endpoint. A stable suffix —
-    /// the first 6 hex of the row's own Uuid, constant across restarts
-    /// — keeps every custom id unique while staying greppable to its row.
+    /// Full UUID identity is independent of editable names and builtin keys.
     pub fn pi_provider_id(&self) -> String {
-        let stem = match self
-            .builtin
-            .as_deref()
-            .map(str::trim)
-            .filter(|b| !b.is_empty())
-        {
-            Some(builtin) => builtin.to_ascii_lowercase(),
-            None => {
-                let suffix = &self.id.as_simple().to_string()[..6];
-                format!("{}-{}", slug_stem(&self.name), suffix)
-            }
-        };
-        format!("tty7-{stem}")
+        format!("tty7-{}", self.id)
     }
 
     /// The pane-local model file payload (bridge protocol v2): the whole
@@ -385,43 +534,33 @@ impl AgentProvider {
     /// to it. The sidebar's choice is the routing authority; Pi's own
     /// provider table is never consulted for it. `None` when the record
     /// is not routable, so a half-filled provider is simply never written.
+    /// An empty model is permitted for a shared provider registration snapshot;
+    /// the pane-local selection layer must require a nonempty model id.
     pub fn pi_model_payload(&self, model: &str) -> Option<String> {
-        self.routable().then(|| {
+        if !self.routable() {
+            return None;
+        }
+        let capacity = self.capacity().ok()?;
+        Some(
             serde_json::json!({
                 "v": 2,
                 "provider": self.pi_provider_id(),
+                "providerUuid": self.id,
+                "enabled": self.enabled,
                 "id": model,
                 "name": model,
                 "baseUrl": self.base_url.trim(),
                 "apiKey": self.api_key.trim(),
                 "api": self.format.pi_api(),
-                "contextWindow": self.context_window_tokens(),
+                "contextWindow": capacity.context_window,
+                "compressionThreshold": self.compression_threshold,
+                "compressionThresholdTokens": capacity.compression_threshold,
+                "maxOutput": self.max_output,
+                "maxTokens": self.max_output,
+                "reserveTokens": capacity.reserve_tokens,
             })
-            .to_string()
-        })
-    }
-}
-
-/// The stem half of [`AgentProvider::pi_provider_id`]: lowercase
-/// alphanumeric with runs of anything else collapsed to one `-`, and never
-/// empty — a named provider still needs a registrable stem.
-fn slug_stem(name: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            dash = false;
-        } else if !out.is_empty() && !dash {
-            out.push('-');
-            dash = true;
-        }
-    }
-    let out = out.trim_end_matches('-');
-    if out.is_empty() {
-        "custom".to_string()
-    } else {
-        out.to_string()
+            .to_string(),
+        )
     }
 }
 
@@ -432,6 +571,10 @@ pub enum ProviderFormError {
     /// A base URL was typed but is not an absolute http(s) URL. Empty is fine —
     /// that just means "no live model query for this one".
     BaseUrlNotHttp,
+    ApiKeyRequired,
+    ModelRequired,
+    Disabled,
+    Capacity(ProviderCapacityError),
 }
 
 /// The provider form as plain text, lifted out of the `InputState` entities it
@@ -441,7 +584,7 @@ pub enum ProviderFormError {
 /// turn typed text into a record are the part worth testing, and a GPUI entity
 /// is not something a unit test can hand them. The window layer's job stops at
 /// reading the strings out.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProviderDraft {
     /// `None` for a provider being added, so saving cannot silently overwrite
     /// an existing one.
@@ -452,6 +595,9 @@ pub struct ProviderDraft {
     /// this one.
     pub builtin: Option<String>,
     pub name: String,
+    pub enabled: bool,
+    pub compression_threshold: CompressionThreshold,
+    pub max_output: u64,
     pub icon: String,
     pub homepage: String,
     pub base_url: String,
@@ -469,12 +615,30 @@ pub struct ProviderDraft {
     pub visible_models: Option<Vec<String>>,
 }
 
+impl Default for ProviderDraft {
+    fn default() -> Self {
+        Self::of(&AgentProvider {
+            context: CONTEXT_200K.to_string(),
+            ..AgentProvider::default()
+        })
+        .without_id()
+    }
+}
+
 impl ProviderDraft {
+    fn without_id(mut self) -> Self {
+        self.id = None;
+        self
+    }
+
     pub fn of(p: &AgentProvider) -> Self {
         Self {
             id: Some(p.id),
             builtin: p.builtin.clone(),
             name: p.name.clone(),
+            enabled: p.enabled,
+            compression_threshold: p.compression_threshold,
+            max_output: p.max_output,
             icon: p.icon.clone(),
             homepage: p.homepage.clone(),
             base_url: p.base_url.clone(),
@@ -486,12 +650,38 @@ impl ProviderDraft {
         }
     }
 
+    /// Validate a settings save against its actual stored predecessor. Enabled
+    /// records require a complete route; only unchanged, unparseable or oversized
+    /// legacy capacity may be preserved without activation.
+    pub fn validate_for_save(
+        &self,
+        previous: Option<&AgentProvider>,
+    ) -> Result<AgentProvider, ProviderFormError> {
+        let candidate = self.validate()?;
+        if candidate.context_window_tokens().is_none() || self.has_oversized_capacity() {
+            let unchanged_legacy = previous.is_some_and(|old| {
+                self.id == Some(old.id)
+                    && self.context == old.context
+                    && self.compression_threshold == old.compression_threshold
+                    && self.max_output == old.max_output
+                    && (!self.enabled || old.enabled)
+            });
+            if (self.enabled || self.has_oversized_capacity()) && !unchanged_legacy {
+                return Err(ProviderFormError::Capacity(
+                    candidate.capacity().unwrap_err(),
+                ));
+            }
+        } else if candidate.enabled {
+            candidate.validate_activation()?;
+        }
+        Ok(candidate)
+    }
+
     /// The typed form as a record, or the first reason it is not one yet.
     ///
-    /// Only the name is mandatory. A provider with no base URL is legitimate —
-    /// it just never gets a live model list and shows whatever was typed — and
-    /// a provider with no key is a half-finished one the picker will show but
-    /// `pane_env` refuses to inject.
+    /// Storage validation is separate from activation: disabled incomplete
+    /// drafts and unparseable or oversized legacy capacity can be preserved. Call
+    /// `validate_activation` when enabling or selecting the saved candidate.
     pub fn validate(&self) -> Result<AgentProvider, ProviderFormError> {
         let name = self.name.trim();
         if name.is_empty() {
@@ -501,19 +691,38 @@ impl ProviderDraft {
         if !base_url.is_empty() && !is_http_url(base_url) {
             return Err(ProviderFormError::BaseUrlNotHttp);
         }
+        match validate_provider_capacity(&self.context, self.compression_threshold, self.max_output)
+        {
+            Ok(_) => {}
+            Err(ProviderCapacityError::ContextInvalid) if self.id.is_some() || !self.enabled => {}
+            Err(_) if self.id.is_some() && self.has_oversized_capacity() => {}
+            Err(error) => return Err(ProviderFormError::Capacity(error)),
+        }
         Ok(AgentProvider {
             id: self.id.unwrap_or_else(new_id),
             name: name.to_string(),
+            enabled: self.enabled,
+            compression_threshold: self.compression_threshold,
+            max_output: self.max_output,
             builtin: self.builtin.clone(),
             icon: self.icon.trim().to_string(),
             homepage: self.homepage.trim().to_string(),
             base_url: base_url.to_string(),
             api_key: self.api_key.trim().to_string(),
             format: self.format,
-            context: self.context.trim().to_string(),
+            context: self.context.clone(),
             models: parse_models(&self.models),
             visible_models: self.visible_models.as_ref().map(|list| clean_checked(list)),
         })
+    }
+
+    fn has_oversized_capacity(&self) -> bool {
+        self.context
+            .trim()
+            .parse::<u64>()
+            .is_ok_and(|tokens| tokens > MAX_SAFE_TOKEN_COUNT)
+            || self.max_output > MAX_SAFE_TOKEN_COUNT
+            || matches!(self.compression_threshold, CompressionThreshold::Absolute(tokens) if tokens > MAX_SAFE_TOKEN_COUNT)
     }
 }
 
@@ -551,12 +760,25 @@ pub fn parse_models(text: &str) -> Vec<String> {
 }
 
 fn is_http_url(value: &str) -> bool {
+    // Keep the form's strict spelling/path rules: the standard parser otherwise
+    // repairs missing authority slashes and normalizes whitespace/backslashes.
     let rest = value
         .strip_prefix("https://")
         .or_else(|| value.strip_prefix("http://"));
-    // A scheme with nothing after it is not a URL, and neither is a bare host
-    // — the CLIs this feeds want an absolute base.
-    rest.is_some_and(|rest| !rest.trim().is_empty() && !rest.starts_with('/'))
+    if !rest.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        || value.chars().any(char::is_whitespace)
+        || value.contains(['@', '?', '#', '\\'])
+    {
+        return false;
+    }
+    url::Url::parse(value).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
 }
 
 /// a vendor's current line-up, so a user picking "this relay serves Anthropic"
@@ -680,6 +902,9 @@ impl BuiltinProvider {
         AgentProvider {
             id: Uuid::from_u128(self.uuid),
             name: self.name.to_string(),
+            enabled: default_enabled(),
+            compression_threshold: CompressionThreshold::Auto,
+            max_output: default_max_output(),
             builtin: Some(self.id.to_string()),
             icon: self.icon.to_string(),
             homepage: self.homepage.to_string(),
@@ -701,10 +926,8 @@ pub fn builtin(id: &str) -> Option<&'static BuiltinProvider> {
 /// build ships: add the ones it has never seen, and re-derive the vendor-owned
 /// fields of the ones it has.
 ///
-/// Only the API key survives from the stored record, because only the API key
-/// was ever the user's — everything else on a built-in is read-only in the UI,
-/// so a difference here means tty7 changed the vendor's details (a moved
-/// endpoint, a renamed brand) and the stored copy is the stale one.
+/// Credentials, UUID, enabled state and capacity policy survive from the stored
+/// record. Vendor-owned connection metadata is refreshed from the template.
 ///
 /// `models` and `visible_models` are the exceptions: `models` is left alone
 /// once seeded (the static list is a snapshot that rots, and the user's
@@ -724,7 +947,14 @@ pub fn seed_builtins(providers: &mut Vec<AgentProvider>) {
                 .iter()
                 .find(|p| p.builtin.as_deref() == Some(b.id) || p.id == fresh.id)
             {
+                fresh.id = old.id;
                 fresh.api_key = old.api_key.clone();
+                fresh.enabled = old.enabled;
+                // Context is persisted capacity policy too: preserve even an
+                // unknown legacy spelling rather than silently making it routable.
+                fresh.context = old.context.clone();
+                fresh.compression_threshold = old.compression_threshold;
+                fresh.max_output = old.max_output;
                 if !old.models.is_empty() {
                     fresh.models = old.models.clone();
                 }
@@ -746,6 +976,10 @@ pub fn seed_builtins(providers: &mut Vec<AgentProvider>) {
     }
     *providers = merged;
 }
+
+#[cfg(test)]
+#[path = "agent_provider_capacity_tests.rs"]
+mod capacity_tests;
 
 #[cfg(test)]
 mod tests {
@@ -811,6 +1045,7 @@ mod tests {
             name: "relay".into(),
             base_url: "https://h/v1".into(),
             format: ApiFormat::AnthropicMessages,
+            context: CONTEXT_200K.into(),
             ..Default::default()
         };
         // Base URL but no key: injecting the URL alone would point a working
@@ -845,7 +1080,14 @@ mod tests {
         let payload = p.pi_model_payload("claude-opus-5").unwrap();
         let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(v["v"], 2);
-        assert_eq!(v["provider"], "tty7-relay-3fa2b1");
+        assert_eq!(v["provider"], "tty7-3fa2b100-0000-0000-0000-000000000000");
+        assert_eq!(v["providerUuid"], p.id.to_string());
+        assert_eq!(v["enabled"], true);
+        assert_eq!(v["maxOutput"], 64_000);
+        assert_eq!(v["maxTokens"], 64_000);
+        assert_eq!(v["compressionThreshold"], "auto");
+        assert_eq!(v["compressionThresholdTokens"], 919_616);
+        assert_eq!(v["reserveTokens"], 80_384);
         assert_eq!(v["id"], "claude-opus-5");
         assert_eq!(v["baseUrl"], "https://h/v1");
         assert_eq!(v["apiKey"], "sk-x");
@@ -859,61 +1101,16 @@ mod tests {
     }
 
     #[test]
-    fn pi_provider_id_never_collides_with_pi_or_a_namesake() {
-        let builtin = AgentProvider {
-            name: "Anthropic".into(),
-            builtin: Some("anthropic".into()),
-            ..Default::default()
-        };
-        // Namespaced under `tty7-`, so it can neither be mistaken for Pi's
-        // own `anthropic` nor for a hand-added catalog entry of the same
-        // stem. Builtins are a fixed unique set, so no suffix is needed.
-        assert_eq!(builtin.pi_provider_id(), "tty7-anthropic");
-        let named = |name: &str, builtin: Option<String>, id: &str| {
-            let mut p = AgentProvider {
-                name: name.to_string(),
-                builtin,
-                ..Default::default()
-            };
-            p.id = id.parse().unwrap();
-            p
-        };
-        // A custom provider slugs its name and carries a stable suffix —
-        // the first 6 hex of its own Uuid — because the slug alone is
-        // not unique: a forked "OpenAI 副本" slugs to the same stem as
-        // "OpenAI" (non-ASCII folds away), and two rows sharing an id
-        // would publish over each other in the models.json catalog and
-        // silently route traffic to the wrong endpoint.
-        assert_eq!(
-            named(
-                "BAI 中转 -- One",
-                None,
-                "11111100-0000-0000-0000-000000000000"
-            )
-            .pi_provider_id(),
-            "tty7-bai-one-111111"
-        );
-        assert_ne!(
-            named("OpenAI 副本", None, "22222200-0000-0000-0000-000000000000").pi_provider_id(),
-            named("OpenAI", None, "11111100-0000-0000-0000-000000000000").pi_provider_id(),
-            "a namesake fork must not share its id"
-        );
-        // Junk collapses to single dashes and never yields an empty stem.
-        assert_eq!(
-            named("!!!", None, "33333300-0000-0000-0000-000000000000").pi_provider_id(),
-            "tty7-custom-333333"
-        );
-        // A blank builtin key falls back to the name slug rather than
-        // registering as bare "tty7-".
-        assert_eq!(
-            named(
-                "Relay",
-                Some("  ".into()),
-                "44444400-0000-0000-0000-000000000000"
-            )
-            .pi_provider_id(),
-            "tty7-relay-444444"
-        );
+    fn pi_provider_identity_survives_rename_and_uses_the_entire_uuid() {
+        let mut provider = builtin("anthropic").unwrap().to_provider();
+        let identity = provider.pi_provider_id();
+        assert_eq!(identity, format!("tty7-{}", provider.id));
+        provider.name = "Renamed 中转".into();
+        provider.builtin = None;
+        assert_eq!(provider.pi_provider_id(), identity);
+        let mut namesake = provider.clone();
+        namesake.id = Uuid::from_u128(provider.id.as_u128() + 1);
+        assert_ne!(namesake.pi_provider_id(), identity);
     }
 
     #[test]
@@ -921,12 +1118,13 @@ mod tests {
         assert_eq!(ApiFormat::OpenAiChat.pi_api(), "openai-completions");
         assert_eq!(ApiFormat::OpenAiResponses.pi_api(), "openai-responses");
         assert_eq!(ApiFormat::AnthropicMessages.pi_api(), "anthropic-messages");
-        // An unknown context bucket reports the smaller one.
+        // Unknown context is retained, never converted to a guessed window.
         let p = AgentProvider {
             context: "??".into(),
             ..Default::default()
         };
-        assert_eq!(p.context_window_tokens(), 200_000);
+        assert_eq!(p.context_window_tokens(), None);
+        assert!(!p.routable());
     }
 
     #[test]

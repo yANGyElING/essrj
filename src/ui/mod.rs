@@ -42,7 +42,6 @@ pub mod settings_window;
 pub mod sftp;
 pub mod sftp_host;
 pub mod sidebar_brand;
-pub mod sidebar_providers;
 pub mod sidebar_recent;
 pub mod sidebar_rules;
 pub mod sidebar_tabs;

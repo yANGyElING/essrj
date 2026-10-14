@@ -1,13 +1,9 @@
 //! The sidebar footer: which model an agent is launched with, and how hard it
 //! is told to think.
 //!
-//! tty7 does not talk to any of these APIs — it starts a CLI in a pane and the
-//! CLI does the talking. So everything here is a *display* taxonomy over a
-//! string that reaches a running agent through a pane-local file the tty7
-//! bridge polls, not a client for anybody's SDK. That is why a model is a
-//! `String` all the way down: the set of real models turns over faster than
-//! this app ships, and a value tty7 has never heard of still has to survive a
-//! round trip through the picker.
+//! Selections are pane-local; the saved default is only for future sessions.
+//! Managed Pi confirms adoption independently of model_select, under a stable
+//! pane, process instance, selection revision and configuration revision.
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, MouseButton, SharedString, Window, canvas,
@@ -19,6 +15,13 @@ use crate::core::config::Config;
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
 use tty7_core::core::agent_provider::AgentProvider;
+
+/// Stable local pane captured at click time, with an explicit running/startup
+/// distinction. `None` as a whole means no local managed destination.
+struct ModelSelectionTarget {
+    pane_id: u64,
+    instance_id: Option<String>,
+}
 
 /// One dropdown group, lifted out of the config so the render is not holding a
 /// borrow of it while it builds click handlers that need `cx` mutably.
@@ -121,7 +124,191 @@ pub(crate) const EFFORTS: &[Effort] = &[
     },
 ];
 
+/// Sample only this window's local panes. The ACK transport never changes focus
+/// or a route, and a late result cannot become another pane's state.
+pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let (epoch, panes) = match this.update(cx, |this, cx| {
+                let panes = this
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| tab.pane.terminals())
+                    .filter_map(|pane| {
+                        let pane = pane.read(cx);
+                        pane.remote_context().is_none().then_some(pane.pane_id)
+                    })
+                    .collect::<Vec<_>>();
+                (this.model_route_epoch, panes)
+            }) {
+                Ok(panes) => panes,
+                Err(_) => break,
+            };
+            let states = cx
+                .background_executor()
+                .spawn(async move {
+                    panes
+                        .into_iter()
+                        .map(|pane| {
+                            let state = crate::core::provider_runtime::read_state(pane)
+                                .unwrap_or(crate::core::provider_runtime::RouteState::Unavailable);
+                            (pane, state)
+                        })
+                        .collect()
+                })
+                .await;
+            if this
+                .update(cx, |this, cx| {
+                    if this.model_route_epoch != epoch {
+                        return;
+                    }
+                    if this.model_route_states != states {
+                        this.model_route_states = states;
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 impl Tty7App {
+    fn managed_model_target(
+        &self,
+        pane: u64,
+    ) -> Option<&crate::core::provider_runtime::RouteTarget> {
+        use crate::core::provider_runtime::RouteState;
+        match self.model_route_states.get(&pane)? {
+            RouteState::Waiting(target) | RouteState::Confirmed(target, _) => Some(target),
+            _ => None,
+        }
+    }
+
+    /// Capture the local pane even before Pi runs. An existing process is
+    /// identified independently of its possibly unavailable route/ACK.
+    fn model_instance_target_at(
+        &self,
+        directory: &std::path::Path,
+        cx: &gpui::App,
+    ) -> anyhow::Result<Option<ModelSelectionTarget>> {
+        let Some(pane) = self.active_pane_id(cx) else {
+            return Ok(None);
+        };
+        let local = self.tabs.get(self.active).is_some_and(|tab| {
+            tab.pane.terminals().iter().any(|terminal| {
+                let terminal = terminal.read(cx);
+                terminal.pane_id == pane && terminal.remote_context().is_none()
+            })
+        });
+        if !local {
+            return Ok(None);
+        }
+        let instance = crate::core::provider_runtime::read_instance_target_at(pane, directory)?;
+        if instance.is_none() && self.active_agent_session(cx).is_some() {
+            return Ok(None); // An unmanaged agent is not a shell startup destination.
+        }
+        Ok(Some(ModelSelectionTarget {
+            pane_id: pane,
+            instance_id: instance.map(|target| target.instance_id),
+        }))
+    }
+
+    fn model_route_status(&self, cx: &gpui::App) -> Option<&'static str> {
+        use crate::core::provider_runtime::RouteState;
+        let pane = self.active_pane_id(cx)?;
+        let key = match self.model_route_states.get(&pane) {
+            Some(RouteState::Waiting(_)) => L10nKey::ModelRouteWaiting,
+            Some(RouteState::Confirmed(_, ack)) => match ack.status.as_str() {
+                "adopted" => L10nKey::ModelRouteAdopted,
+                "sent" => L10nKey::ModelRouteSent,
+                "error" => L10nKey::ModelRouteUnavailable,
+                _ => L10nKey::ModelRouteWaiting,
+            },
+            Some(RouteState::Unavailable) => L10nKey::ModelRouteUnavailable,
+            _ if self.active_agent_session(cx).is_some() => L10nKey::ModelRouteUnmanaged,
+            _ => return None,
+        };
+        Some(t(key))
+    }
+
+    /// One selection transaction, shared by the click handler and window tests.
+    /// The target is already captured; this function never consults focus.
+    fn save_model_selection_at(
+        &mut self,
+        from: uuid::Uuid,
+        pick: &str,
+        target: Option<&ModelSelectionTarget>,
+        directory: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<bool> {
+        // Block this pane before any persistent selection/default change. Hold
+        // its lifecycle guard until publication so start/close cannot retarget
+        // a shell click or let an old click unlock a replacement process.
+        let update = if let Some(target) = target {
+            self.model_route_epoch = self.model_route_epoch.wrapping_add(1);
+            self.model_route_states.insert(
+                target.pane_id,
+                crate::core::provider_runtime::RouteState::Unavailable,
+            );
+            Some(crate::core::provider_runtime::begin_selection_update_at(
+                target.pane_id,
+                target.instance_id.as_deref(),
+                directory,
+            )?)
+        } else {
+            None
+        };
+        let previous = cx.global::<Config>().clone();
+        let cfg = cx.global_mut::<Config>();
+        if cfg.agent_model.as_deref() != Some(pick) || cfg.agent_provider != Some(from) {
+            cfg.agent_model = Some(pick.to_owned());
+            cfg.agent_provider = Some(from);
+            if let Err(error) = cfg.try_save() {
+                *cfg = previous;
+                return Err(error.into());
+            }
+        }
+        let Some(target) = target else {
+            return Ok(false);
+        };
+        // A pre-click background read cannot restore the old selection/ACK.
+        self.model_route_epoch = self.model_route_epoch.wrapping_add(1);
+        let provider = cx
+            .global::<Config>()
+            .agent_providers
+            .iter()
+            .find(|provider| provider.id == from)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Provider is no longer available"))?;
+        let result = (|| {
+            crate::core::provider_runtime::publish_providers_at(cx.global::<Config>(), directory)?;
+            update
+                .expect("a local target has a selection barrier")
+                .commit(&provider, pick)?;
+            crate::core::provider_runtime::read_state_at(target.pane_id, directory)
+        })();
+        match result {
+            Ok(state) => {
+                self.model_route_states.insert(target.pane_id, state);
+                Ok(true)
+            }
+            Err(error) => {
+                self.model_route_states.insert(
+                    target.pane_id,
+                    crate::core::provider_runtime::RouteState::Unavailable,
+                );
+                Err(error)
+            }
+        }
+    }
+
     /// Every routable provider that has at least one model to offer.
     ///
     /// The list is the user's curation — `picker_models`: the checked set
@@ -164,12 +351,14 @@ impl Tty7App {
     /// route (see `Config::effective_agent_model`): one left half-filled, key
     /// not typed yet, counts as no selection until the key arrives.
     pub(crate) fn current_model(&self, cx: &gpui::App) -> Option<String> {
-        if let Some(model) = self
-            .active_agent_session(cx)
-            .and_then(|(_, state)| state.model)
-            .filter(|model| !model.trim().is_empty())
-        {
-            return Some(model);
+        if let Some(pane) = self.active_pane_id(cx) {
+            if let Some(target) = self.managed_model_target(pane) {
+                return Some(target.id.clone());
+            }
+            return self
+                .active_agent_session(cx)
+                .and_then(|(_, state)| state.model)
+                .filter(|model| !model.trim().is_empty());
         }
         if let Some((_, model)) = cx.global::<Config>().effective_agent_model() {
             return Some(model.to_string());
@@ -198,6 +387,19 @@ impl Tty7App {
         rows: &'a [ProviderRow],
         cx: &gpui::App,
     ) -> Option<(&'a ProviderRow, String)> {
+        if let Some(pane) = self.active_pane_id(cx)
+            && let Some(target) = self.managed_model_target(pane)
+        {
+            // A pending selection is not an adopted radio marker.
+            if !matches!(self.model_route_states.get(&pane), Some(crate::core::provider_runtime::RouteState::Confirmed(_, ack)) if matches!(ack.status.as_str(), "adopted" | "sent"))
+            {
+                return None;
+            }
+            return rows
+                .iter()
+                .find(|row| row.id.to_string() == target.provider_uuid)
+                .map(|row| (row, target.id.clone()));
+        }
         if let Some((_, state)) = self.active_agent_session(cx)
             && let Some(model) = state.model.filter(|m| !m.trim().is_empty())
         {
@@ -215,13 +417,14 @@ impl Tty7App {
             {
                 self.live_provider_row(rows, cx)
             } else {
-                // Pi did not say which provider: the id is all there is,
-                // and the first row serving it keeps the marker — the
-                // information to place it better does not exist.
-                rows.iter()
-                    .find(|row| row.models.iter().any(|m| *m == model))
+                // An ID alone cannot identify a relay. Do not mark a
+                // look-alike provider as the running route.
+                None
             };
             return row.map(|row| (row, model));
+        }
+        if self.active_pane_id(cx).is_some() {
+            return None;
         }
         if let Some((provider, model)) = cx.global::<Config>().effective_agent_model() {
             // The stored selection wins even when its row is not offerable
@@ -241,6 +444,13 @@ impl Tty7App {
         rows: &'a [ProviderRow],
         cx: &gpui::App,
     ) -> Option<&'a ProviderRow> {
+        if let Some(pane) = self.active_pane_id(cx)
+            && let Some(target) = self.managed_model_target(pane)
+        {
+            return rows
+                .iter()
+                .find(|row| row.id.to_string() == target.provider_uuid);
+        }
         let provider = self.active_agent_session(cx)?.1.provider?;
         // A v2 switch reports the registered id back verbatim (`tty7-…`);
         // full-string compare first, because the tail under `tty7-` is a
@@ -265,7 +475,10 @@ impl Tty7App {
         if let Some(row) = self.live_provider_row(&rows, cx) {
             return row.mark.clone();
         }
-        let has_live_state = self.active_agent_session(cx).is_some();
+        let has_live_state = self.active_pane_id(cx).is_some();
+        if has_live_state {
+            return "··".into();
+        }
         if !has_live_state
             && let Some((provider, _)) = cx.global::<Config>().effective_agent_model()
             && let Some(row) = rows.iter().find(|r| r.id == provider.id)
@@ -285,13 +498,16 @@ impl Tty7App {
     pub(crate) fn current_icon(&self, cx: &gpui::App) -> Option<String> {
         let rows = self.provider_rows(cx);
         let row = self.live_provider_row(&rows, cx).or_else(|| {
-            if self.active_agent_session(cx).is_some() {
+            if self.active_pane_id(cx).is_some() {
                 return None;
             }
             let (provider, _) = cx.global::<Config>().effective_agent_model()?;
             rows.iter().find(|r| r.id == provider.id)
         });
         let row = row.or_else(|| {
+            if self.active_pane_id(cx).is_some() {
+                return None;
+            }
             let model = self.current_model(cx)?;
             rows.iter().find(|r| r.models.iter().any(|m| *m == model))
         })?;
@@ -425,38 +641,6 @@ pub(crate) fn sync_pi_effort(effort: &Effort, pane_id: Option<u64>) {
     }
 }
 
-/// Write the chosen model route for one running Pi pane. The file carries
-/// the bridge's v2 payload — the whole route: provider id, endpoint, key,
-/// wire shape, context window — because the sidebar's choice is the routing
-/// authority. The bridge registers the provider inside the Pi process
-/// (pane-local, in-memory) and switches to it, rather than resolving a bare
-/// id against whatever Pi happens to authenticate — its own defaults, a
-/// cc-switch relay. A provider that cannot route (no key yet) is never
-/// written: such rows are not pickable in the first place.
-pub(crate) fn sync_pi_model(provider: &AgentProvider, model: &str, pane_id: Option<u64>) {
-    if cfg!(test) {
-        return;
-    }
-    let (Some(dir), Some(pane_id), Some(payload)) = (
-        pi_tty7_extension_dir(),
-        pane_id,
-        provider.pi_model_payload(model),
-    ) else {
-        return;
-    };
-    // Private like config.json itself (write_atomic_private): the payload
-    // carries the key in the clear. Atomic temp+rename, so the bridge never
-    // reads a half-written route — and the rename bumps the mtime the
-    // poller keys on just the same.
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let _ = crate::core::config::write_atomic_private(
-        &dir.join(format!("model-{pane_id}")),
-        payload.as_bytes(),
-    );
-}
-
 impl Tty7App {
     /// The sidebar's last row: the model trigger, and the thinking pill beside
     /// it. Sized from the demo's `.model` block — 10px of air above, 14px
@@ -479,8 +663,16 @@ impl Tty7App {
         // Nothing configured yet. The trigger becomes the way in rather than
         // showing a model that does not exist: with no provider there is no
         // list to open, so the click goes straight to where one is made.
-        let unconfigured = model.is_none();
-        let label = model.unwrap_or_else(|| t(L10nKey::SidebarAddProvider).to_string());
+        let unconfigured = self.provider_rows(cx).is_empty();
+        let label = model.unwrap_or_else(|| {
+            t(if unconfigured {
+                L10nKey::SidebarAddProvider
+            } else {
+                L10nKey::SidebarManageModels
+            })
+            .to_string()
+        });
+        let route_status = self.model_route_status(cx);
 
         // Use the provider's brand mark, or its monogram for an unknown brand.
         let trigger_mark = icon
@@ -536,7 +728,15 @@ impl Tty7App {
                     .text_size(px(0.78125 * rem))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(if unconfigured { muted } else { text })
-                    .child(label),
+                    .child(label)
+                    .when_some(route_status, |label, status| {
+                        label.child(
+                            div()
+                                .text_size(px(0.59375 * rem))
+                                .text_color(muted)
+                                .child(status),
+                        )
+                    }),
             )
             .child(Icon::new(IconName::ChevronUp).size(px(12.)).text_color(dim))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -544,7 +744,11 @@ impl Tty7App {
                 // No provider yet: open the place one is made, not an empty
                 // dropdown that explains nothing.
                 if unconfigured {
-                    this.open_sidebar_provider_editor(None, window, cx);
+                    this.open_settings_section(
+                        crate::ui::settings::SettingsSection::Providers,
+                        window,
+                        cx,
+                    );
                     return;
                 }
                 // One at a time: the two cards would otherwise overlap in the
@@ -568,13 +772,11 @@ impl Tty7App {
                 // inside it is a runtime panic the compiler cannot see.
                 let unseeded = this.model_open_providers.borrow().is_empty();
                 if this.model_menu_open && unseeded {
-                    let seed = cx.global::<Config>().agent_provider.or_else(|| {
-                        let model = this.current_model(cx)?;
-                        this.provider_rows(cx)
-                            .into_iter()
-                            .find(|r| r.models.iter().any(|m| *m == model))
-                            .map(|r| r.id)
-                    });
+                    let rows = this.provider_rows(cx);
+                    let seed = this
+                        .current_route(&rows, cx)
+                        .map(|(row, _)| row.id)
+                        .or_else(|| rows.first().map(|row| row.id));
                     if let Some(id) = seed {
                         this.model_open_providers.borrow_mut().insert(id);
                     }
@@ -723,8 +925,9 @@ impl Tty7App {
                             .child(t(L10nKey::SidebarManageModels)),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_sidebar_provider_editor(
-                            cx.global::<Config>().agent_provider,
+                        this.close_model_menu(cx);
+                        this.open_settings_section(
+                            crate::ui::settings::SettingsSection::Providers,
                             window,
                             cx,
                         );
@@ -910,38 +1113,49 @@ impl Tty7App {
                 let model_row = model_row
                     .cursor_pointer()
                     .hover(|s| s.bg(hover).text_color(text))
-                    .on_click(cx.listener(move |this, _, _window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        // Capture the real process before save/publication, not its
+                        // possibly unavailable route. Never retarget after this click.
+                        let captured =
+                            crate::core::provider_runtime::control_dir().and_then(|directory| {
+                                let target = this.model_instance_target_at(&directory, cx)?;
+                                Ok((directory, target))
+                            });
                         this.close_model_menu(cx);
-                        let cfg = cx.global_mut::<Config>();
-                        // The provider is recorded alongside the model: the
-                        // same model id can be served by several relays, so
-                        // the name alone does not say where to send it.
-                        let changed = cfg.agent_model.as_deref() != Some(pick.as_str())
-                            || cfg.agent_provider != Some(from);
-                        if changed {
-                            cfg.agent_model = Some(pick.clone());
-                            cfg.agent_provider = Some(from);
-                            cfg.save();
-                        }
-                        // A live Pi reads this within a second (see
-                        // `sync_pi_model`): picking here moves the running
-                        // agent, not just the next launch. Unconditional
-                        // on `changed` — a re-pick of the stored default
-                        // can still differ from the model the pane is on.
-                        let pane_id = this.active_pane_id(cx);
-                        // The whole route goes with the pick (v2): the
-                        // running Pi registers this provider inside its
-                        // own process and switches to it — the sidebar's
-                        // choice is where the traffic goes.
-                        let record = cx
-                            .global::<Config>()
-                            .agent_providers
-                            .iter()
-                            .find(|p| p.id == from)
-                            .cloned();
-                        if let Some(record) = record {
-                            sync_pi_model(&record, &pick, pane_id);
+                        use gpui_component::WindowExt as _;
+                        let result = captured.and_then(|(directory, target)| {
+                            this.save_model_selection_at(
+                                from,
+                                &pick,
+                                target.as_ref(),
+                                &directory,
+                                cx,
+                            )
+                        });
+                        match result {
+                            Ok(true) => {}
+                            Ok(false) => window.push_notification(
+                                t(if this.active_agent_session(cx).is_some() {
+                                    L10nKey::ModelRouteUnmanaged
+                                } else {
+                                    L10nKey::ModelDefaultSaved
+                                }),
+                                cx,
+                            ),
+                            Err(_) => {
+                                let saved = cx.global::<Config>().agent_provider == Some(from)
+                                    && cx.global::<Config>().agent_model.as_deref()
+                                        == Some(pick.as_str());
+                                window.push_notification(
+                                    t(if saved {
+                                        L10nKey::ProvidersSyncFailed
+                                    } else {
+                                        L10nKey::ProvidersSaveFailed
+                                    }),
+                                    cx,
+                                )
+                            }
                         }
                         cx.notify();
                     }))
@@ -1208,6 +1422,10 @@ impl Tty7App {
 }
 
 #[cfg(test)]
+#[path = "model_bar_runtime_tests.rs"]
+mod runtime_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1218,6 +1436,7 @@ mod tests {
             let provider = |base: &str, key: &str| AgentProvider {
                 base_url: base.into(),
                 api_key: key.into(),
+                context: "200k".into(),
                 models: vec!["model".into()],
                 ..Default::default()
             };
@@ -1275,6 +1494,7 @@ mod tests {
             name: "Test provider".into(),
             base_url: "https://example.test/v1".into(),
             api_key: "test-key".into(),
+            context: "200k".into(),
             models: vec!["first".into(), "second".into()],
             ..Default::default()
         };
@@ -1319,6 +1539,7 @@ mod tests {
                 name: "Relay A".into(),
                 base_url: "https://a.test/v1".into(),
                 api_key: "key-a".into(),
+                context: "200k".into(),
                 models: vec!["gpt-5.6-sol".into()],
                 ..Default::default()
             };
@@ -1326,6 +1547,7 @@ mod tests {
                 name: "Relay B".into(),
                 base_url: "https://b.test/v1".into(),
                 api_key: "key-b".into(),
+                context: "200k".into(),
                 models: vec!["gpt-5.6-sol".into()],
                 ..Default::default()
             };

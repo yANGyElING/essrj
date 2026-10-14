@@ -9,8 +9,8 @@ use clap::{ArgGroup, Args, Parser, Subcommand};
                   tty7-server.\n\n\
                   The GUI and this CLI are both clients of the server on each machine —\n\
                   neither needs the other to be running. This CLI is built for coding\n\
-                  agents: every verb is non-interactive, and --json makes the output\n\
-                  machine-readable.\n\n\
+                  agents: workbench verbs are non-interactive, and --json makes their\n\
+                  output machine-readable. `tty7 pi` is the interactive managed Pi entry.\n\n\
                   An agent reaches the server through this binary, not through a wire\n\
                   protocol of its own. Inside a tty7 shell, $TTY7_CONFIG_DIR points at\n\
                   the server, and $TTY7_PANE / $TTY7_WS let the address-taking verbs run\n\
@@ -46,6 +46,35 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+impl Cli {
+    /// After the managed verb, even flags also known by tty7 belong to Pi.
+    /// Keep tty7's own --help reachable without making callers insert `--`.
+    pub fn managed_argv(
+        args: impl IntoIterator<Item = std::ffi::OsString>,
+    ) -> Vec<std::ffi::OsString> {
+        let mut args: Vec<_> = args.into_iter().collect();
+        let mut index = 1;
+        while index < args.len() {
+            match args[index].to_str() {
+                Some("-m" | "--machine") => index += 2,
+                Some("--json" | "--quiet" | "-q") => index += 1,
+                Some(flag) if flag.starts_with("--machine=") => index += 1,
+                Some("pi") => {
+                    if args
+                        .get(index + 1)
+                        .is_some_and(|arg| arg != "--" && arg != "--help" && arg != "-h")
+                    {
+                        args.insert(index + 1, "--".into());
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        args
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     #[command(about = "This machine on one screen (= tty7 ws ls)")]
@@ -53,6 +82,18 @@ pub enum Command {
 
     #[command(about = "Start a pane running a command, stream it, pass through the exit code")]
     Run(RunArgs),
+
+    #[command(
+        about = "Run tty7-managed Pi in this pane (Pi SDK 1.1.0 and Node.js required)",
+        long_about = "Run Pi with pane-local model selection and shared tty7 provider policy.\n\
+                      Requires $TTY7_PANE in a tty7 pane, Node.js, and\n\
+                      @earendil-works/pi-coding-agent 1.1.0. Set TTY7_PI_SDK to its\n\
+                      package directory if it cannot be discovered. System pi and shared\n\
+                      Pi settings are not changed. Remaining arguments go to Pi;\n\
+                      unsupported overrides and management commands fail explicitly.\n\
+                      Use `tty7 pi -- --help` for managed Pi help."
+    )]
+    Pi(PiArgs),
 
     #[command(about = "Create a workspace and its first tab, print the id")]
     New {
@@ -131,6 +172,17 @@ pub enum Command {
 
     #[command(subcommand, about = "The tty7-server process on this machine")]
     Server(ServerCmd),
+}
+
+#[derive(Debug, Args)]
+pub struct PiArgs {
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "PI_ARGS",
+        help = "Remaining Pi arguments, e.g. --continue or --session ID"
+    )]
+    pub args: Vec<std::ffi::OsString>,
 }
 
 #[derive(Debug, Args)]
@@ -630,6 +682,41 @@ mod tests {
             parse(&["tty7", "procs", "%3"]).command,
             Some(Command::Procs { target: Some(t) }) if t == "%3"
         ));
+    }
+
+    #[test]
+    fn pi_preserves_remaining_arguments() {
+        for args in [
+            vec!["tty7", "pi"],
+            vec![
+                "tty7",
+                "pi",
+                "--continue",
+                "--session",
+                "id",
+                "--model",
+                "custom",
+                "hello world",
+            ],
+            vec!["tty7", "pi", "--", "--help"],
+            vec!["tty7", "pi", "--model", "custom", "--json", "-m", "other"],
+            vec!["tty7", "pi", "-m", "custom", "--json"],
+        ] {
+            let argv = Cli::managed_argv(args.iter().map(std::ffi::OsString::from));
+            let Some(Command::Pi(pi)) = Cli::try_parse_from(argv).unwrap().command else {
+                panic!("pi did not parse");
+            };
+            let expected = args[2..]
+                .iter()
+                .copied()
+                .filter(|arg| *arg != "--")
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>();
+            assert_eq!(pi.args, expected);
+        }
+        let err = Cli::try_parse_from(["tty7", "pi", "--help"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("TTY7_PI_SDK"));
     }
 
     #[test]

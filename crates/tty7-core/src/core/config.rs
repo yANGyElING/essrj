@@ -1448,6 +1448,157 @@ mod tests {
     use super::*;
 
     #[test]
+    fn agent_provider_config_preserves_legacy_values_and_defaults_through_sanitize() {
+        let id = uuid::Uuid::new_v4();
+        let mut cfg: Config = serde_json::from_value(serde_json::json!({
+            "agent_provider": id,
+            "agent_model": "manual-model",
+            "agent_providers": [{
+                "id": id, "name": "Legacy relay",
+                "base_url": "https://example.test/v1",
+                "api_key": "fictional-config-key",
+                "context": "  legacy unknown  ",
+                "models": ["manual-model"], "visible_models": []
+            }]
+        }))
+        .unwrap();
+        cfg.sanitize();
+        cfg.sanitize();
+        let provider = cfg.agent_providers.iter().find(|p| p.id == id).unwrap();
+        assert!(provider.enabled);
+        assert_eq!(provider.max_output, 64_000);
+        assert_eq!(provider.context, "  legacy unknown  ");
+        assert_eq!(provider.visible_models, Some(vec![]));
+        assert_eq!(cfg.agent_provider, Some(id));
+        assert_eq!(cfg.agent_model.as_deref(), Some("manual-model"));
+        assert!(cfg.effective_agent_model().is_none());
+        let back: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.agent_providers, cfg.agent_providers);
+        assert_eq!(back.agent_provider, cfg.agent_provider);
+    }
+
+    #[test]
+    fn builtin_capacity_and_uuid_survive_sanitize_and_temporary_config_reload() {
+        use crate::core::agent_provider::{BUILTIN_PROVIDERS, CompressionThreshold};
+
+        let _guard = lock_config_file();
+        pin_config_dir();
+        // Use only the test-pinned temporary directory, never the user's file.
+        let expected_dir =
+            std::env::temp_dir().join(format!("tty7-covtest-{}", std::process::id()));
+        assert_eq!(Config::path().unwrap(), expected_dir.join("config.json"));
+        for context in [" 128000 ", "  legacy unknown  ", "9007199254740992", ""] {
+            for builtin in BUILTIN_PROVIDERS {
+                let mut provider = builtin.to_provider();
+                provider.id = uuid::Uuid::new_v4();
+                provider.api_key = "fictional-reload-key".into();
+                provider.context = context.into();
+                provider.max_output = 16_000;
+                provider.compression_threshold = CompressionThreshold::Absolute(70_000);
+                provider.models = vec!["manual-model".into()];
+                provider.visible_models = Some(vec!["manual-model".into()]);
+                let mut cfg = Config {
+                    agent_provider: Some(provider.id),
+                    agent_model: Some("manual-model".into()),
+                    agent_providers: vec![provider.clone()],
+                    ..Default::default()
+                };
+                // Repeated sanitation and real Config loads exercise both the
+                // live refresh and restart paths, including persisted seeding.
+                for _ in 0..3 {
+                    cfg.sanitize();
+                    cfg.sanitize();
+                    cfg.try_save().unwrap();
+                    cfg = Config::load();
+                    let stored = cfg
+                        .agent_providers
+                        .iter()
+                        .find(|entry| entry.id == provider.id)
+                        .unwrap();
+                    assert_eq!(stored, &provider, "{}: {context:?}", builtin.id);
+                    assert_eq!(cfg.agent_provider, Some(provider.id));
+                    assert_eq!(cfg.agent_model.as_deref(), Some("manual-model"));
+                    assert_eq!(cfg.agent_providers.len(), BUILTIN_PROVIDERS.len());
+                    if context == " 128000 " {
+                        assert!(cfg.effective_agent_model().is_some());
+                        assert_eq!(
+                            stored.validate_activation().unwrap().context_window,
+                            128_000
+                        );
+                        let payload: serde_json::Value =
+                            serde_json::from_str(&stored.pi_model_payload("manual-model").unwrap())
+                                .unwrap();
+                        assert_eq!(payload["contextWindow"], 128_000);
+                    } else {
+                        assert!(cfg.effective_agent_model().is_none());
+                        assert!(stored.validate_activation().is_err());
+                        assert!(!stored.routable());
+                        assert!(stored.pane_env().is_empty());
+                        assert!(stored.pi_model_payload("manual-model").is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agent_provider_default_selection_is_inert_when_disabled_or_capacity_is_invalid() {
+        let provider = crate::core::agent_provider::AgentProvider {
+            name: "Test relay".into(),
+            base_url: "http://127.0.0.1:3000/v1".into(),
+            api_key: "fictional-config-key".into(),
+            context: "200k".into(),
+            ..Default::default()
+        };
+        let mut cfg = Config {
+            agent_provider: Some(provider.id),
+            agent_model: Some("manual-model".into()),
+            agent_providers: vec![provider],
+            ..Default::default()
+        };
+        assert!(cfg.effective_agent_model().is_some());
+        cfg.agent_providers[0].enabled = false;
+        assert!(cfg.effective_agent_model().is_none());
+        cfg.agent_providers[0].enabled = true;
+        cfg.agent_providers[0].max_output = 0;
+        assert!(cfg.effective_agent_model().is_none());
+        assert!(
+            cfg.agent_provider.is_some(),
+            "disabling does not clear the default reference"
+        );
+    }
+
+    #[test]
+    fn agent_provider_config_writes_only_fictional_data_to_a_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let cfg = Config {
+            agent_providers: vec![crate::core::agent_provider::AgentProvider {
+                name: "Fixture".into(),
+                api_key: "fictional-test-key".into(),
+                enabled: false,
+                max_output: 16_000,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        write_atomic_private(&path, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let back: Config = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(back.agent_providers, cfg.agent_providers);
+        let quarantined = Config {
+            quarantined: true,
+            ..cfg
+        };
+        assert!(
+            quarantined.try_save().is_err(),
+            "refusal occurs before resolving real config paths"
+        );
+        let missing_parent = dir.path().join("missing/config.json");
+        assert!(write_atomic_private(&missing_parent, b"fixture").is_err());
+        assert!(!missing_parent.exists());
+    }
+
+    #[test]
     fn profile_usage_score_ranks_frequency_and_recency() {
         let now = 100_000_000u64;
         let day = 86_400u64;

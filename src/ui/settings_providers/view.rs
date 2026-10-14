@@ -3,7 +3,7 @@ use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::settings::SettingsSection;
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable as _, FontWeight, Hsla, MouseButton, SharedString,
+    AnyElement, App, Context, Div, Entity, Focusable as _, FontWeight, Hsla, SharedString,
     Stateful, Window, div, prelude::*, px, rgb,
 };
 use gpui_component::input::{Input, InputState};
@@ -13,7 +13,6 @@ use std::time::Instant;
 #[derive(Clone, Copy)]
 pub(super) struct Colors {
     pub bg: Hsla,
-    pub nav: Hsla,
     pub raised: Hsla,
     pub hover: Hsla,
     pub selected: Hsla,
@@ -33,28 +32,27 @@ pub(super) struct Colors {
     pub dark: bool,
 }
 impl Colors {
-    fn new(dark: bool) -> Self {
-        let c = |dark_value, light_value| rgb(if dark { dark_value } else { light_value }).into();
+    fn new(cx: &App) -> Self {
+        let theme = cx.theme();
         Self {
-            bg: c(0x191b20, 0xfafbfc),
-            nav: c(0x16181c, 0xf1f2f5),
-            raised: c(0x22262c, 0xf2f3f6),
-            hover: c(0x292e36, 0xeceef2),
-            selected: c(0x303944, 0xe0e7ee),
-            line: c(0x383e47, 0xd7dce3),
-            fg: c(0xe2e5eb, 0x242931),
-            muted: c(0xa5aeb9, 0x626c79),
-            accent: c(0x93c1da, 0x345e7b),
-            on: c(0xa9c9dc, 0x345e7b),
-            on_fg: c(0x15212a, 0xfafbfc),
-            ok: c(0x85bd9b, 0x28754e),
-            danger: c(0xe5a3a3, 0xaa3333),
-            segment: c(0x424852, 0xffffff),
-            segment_fg: c(0xf0f2f5, 0x19191c),
-            tile: c(0x252b34, 0xf2f5f8),
-            edge: c(0x495362, 0xc9d2dc),
-            icon_hover: c(0x354252, 0xe3eaf2),
-            dark,
+            bg: theme.background,
+            raised: theme.secondary,
+            hover: theme.secondary_hover,
+            selected: theme.list_active,
+            line: theme.border,
+            fg: theme.foreground,
+            muted: theme.muted_foreground,
+            accent: theme.primary,
+            on: theme.primary,
+            on_fg: theme.primary_foreground,
+            ok: theme.success,
+            danger: theme.danger,
+            segment: theme.secondary_active,
+            segment_fg: theme.secondary_foreground,
+            tile: theme.secondary,
+            edge: theme.input,
+            icon_hover: theme.secondary_hover,
+            dark: theme.is_dark(),
         }
     }
     pub(super) fn symbol(self, icon: &str) -> Hsla {
@@ -73,7 +71,7 @@ impl Colors {
         .into()
     }
     pub(super) fn utility_icon(self) -> Hsla {
-        rgb(if self.dark { 0xb3b3b3 } else { 0x666666 }).into()
+        self.muted
     }
     pub(super) fn icon(self, icon: &str) -> Hsla {
         rgb(match (self.dark, icon) {
@@ -204,7 +202,7 @@ pub(super) fn input(entity: &Entity<InputState>, mono: bool, disabled: bool, c: 
         .py(px(9.))
         .text_size(px(13.))
         .line_height(px(19.5))
-        .font_family(if mono { "Consolas" } else { "Segoe UI" })
+        .when(mono, |input| input.font_family("Consolas"))
         .text_color(c.fg)
         .map(|input| gpui::Styled::h(input, px(37.5)))
 }
@@ -291,20 +289,13 @@ impl Tty7App {
 
     pub(crate) fn render_settings_providers(
         &self,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let c = Colors::new(cx.theme().is_dark());
-        let width = window.viewport_size().width.as_f32();
-        let small = width <= 767.;
-        let compact = width <= 1050.;
-        let nav_width = if small {
-            136.
-        } else if compact {
-            176.
-        } else {
-            220.
-        };
+        let c = Colors::new(cx);
+        let small = width <= 600.;
+        let compact = width <= 850.;
         let list_width = if compact { 210. } else { 280. };
         let Some(state) = self.active_settings().and_then(|s| s.providers.as_ref()) else {
             return div();
@@ -325,153 +316,6 @@ impl Tty7App {
         {
             window.request_animation_frame();
         }
-        let nav_items = [
-            (SettingsSection::General, "⚙\u{fe0e}", None),
-            (SettingsSection::Appearance, "◐", None),
-            (SettingsSection::Terminal, "›_", None),
-            (SettingsSection::KeyboardMouse, "Aa", None),
-            (
-                SettingsSection::WindowTabs,
-                "",
-                Some("icons/panel-left.svg"),
-            ),
-            (SettingsSection::Ssh, "◎", None),
-            (SettingsSection::Agents, "", Some("icons/agents/pi.svg")),
-            (SettingsSection::Providers, "", Some("icons/package.svg")),
-            (SettingsSection::About, "", Some("icons/circle-info.svg")),
-        ];
-        let navigation = div()
-            .w(px(nav_width))
-            .flex_shrink_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(c.nav)
-            .border_r_1()
-            .border_color(c.line)
-            .px(px(if small {
-                7.
-            } else if compact {
-                8.
-            } else {
-                12.
-            }))
-            .py(px(if small {
-                20.
-            } else if compact {
-                24.
-            } else {
-                26.
-            }))
-            .child(
-                text(t(L10nKey::SettingsHeader), if small { 18. } else { 21. })
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .mx(px(if small { 8. } else { 12. }))
-                    .mb(px(if small { 20. } else { 24. })),
-            )
-            .child(
-                div()
-                    .id("providers-nav-scroll")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex_1()
-                    .child(div().flex().flex_col().gap(px(4.)).children(
-                        nav_items.into_iter().map(|(section, glyph, icon)| {
-                            let active = section == SettingsSection::Providers;
-                            div()
-                                .id(("providers-nav", section as usize))
-                                .flex()
-                                .items_center()
-                                .gap(px(if small { 8. } else { 12. }))
-                                .px(px(if small { 8. } else { 13. }))
-                                .py(px(if small { 9. } else { 10. }))
-                                .rounded(px(6.))
-                                .text_size(px(if small { 12. } else { 14. }))
-                                .line_height(px(if small { 18. } else { 21. }))
-                                .text_color(if active { c.fg } else { c.muted })
-                                .when(active, |el| el.bg(c.selected))
-                                .map(|el| {
-                                    self.provider_hover(
-                                        el,
-                                        format!("nav-{}", section as usize),
-                                        [
-                                            if active {
-                                                c.selected
-                                            } else {
-                                                gpui::transparent_black()
-                                            },
-                                            if active { c.fg } else { c.muted },
-                                            gpui::transparent_black(),
-                                        ],
-                                        [c.hover, c.fg, gpui::transparent_black()],
-                                        cx,
-                                    )
-                                })
-                                .role(gpui::Role::Button)
-                                .aria_label(t(section.title()))
-                                .aria_selected(active)
-                                .cursor_pointer()
-                                .focusable()
-                                .child(
-                                    div()
-                                        .w(px(if icon.is_some() {
-                                            17.
-                                        } else if small {
-                                            14.
-                                        } else {
-                                            18.
-                                        }))
-                                        .text_size(px(15.))
-                                        .line_height(px(22.5))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .justify_center()
-                                        .when_some(icon, |el, path| {
-                                            el.child(
-                                                Icon::empty()
-                                                    .path(path)
-                                                    .size(px(17.))
-                                                    .text_color(c.utility_icon())
-                                                    .opacity(0.8),
-                                            )
-                                        })
-                                        .when(icon.is_none(), |el| el.child(glyph)),
-                                )
-                                .child(
-                                    text(
-                                        t(if section == SettingsSection::Agents {
-                                            L10nKey::ProvidersAgents
-                                        } else {
-                                            section.title()
-                                        }),
-                                        if small { 12. } else { 14. },
-                                    )
-                                    .min_w_0(),
-                                )
-                                .when(active && !small, |el| {
-                                    el.child(
-                                        text(t(L10nKey::ProvidersBadge), 10.)
-                                            .ml_auto()
-                                            .px(px(4.))
-                                            .py(px(1.))
-                                            .border_1()
-                                            .border_color(c.line)
-                                            .rounded(px(4.))
-                                            .text_color(c.accent),
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.navigate_settings(section, None, window, cx)
-                                }))
-                        }),
-                    )),
-            )
-            .child(
-                text(t(L10nKey::ProvidersDemoNote), 11.)
-                    .text_color(c.muted)
-                    .pt(px(20.))
-                    .px(px(if small { 8. } else { 12. })),
-            );
         let query = state.search.read(cx).value().trim().to_lowercase();
         let records: Vec<_> = state
             .store
@@ -504,11 +348,7 @@ impl Tty7App {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(if small {
-                                width - nav_width - 34.
-                            } else {
-                                list_width - 32.
-                            }))
+                            .when(!small, |el| el.max_w(px(list_width - 32.)))
                             .h(px(34.))
                             .border_1()
                             .border_color(c.line)
@@ -539,6 +379,7 @@ impl Tty7App {
             .child(
                 div()
                     .id("providers-list")
+                    .debug_selector(|| "providers-list".into())
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -573,7 +414,6 @@ impl Tty7App {
                         .overflow_hidden(),
                 )
             });
-        let settings_focus = self.active_settings().unwrap().focus_handle.clone();
         let body = div()
             .id("provider-body-scroll")
             .relative()
@@ -585,76 +425,84 @@ impl Tty7App {
             .when(!small, |el| el.overflow_hidden())
             .child(list)
             .when(state.store.editor.is_some(), |el| {
-                el.child(self.provider_detail(small, compact, list_width, c, window, cx))
+                el.child(self.provider_detail(small, compact, list_width, width, c, window, cx))
             });
         div()
-            .track_focus(&settings_focus)
-            .key_context("Settings")
-            .size_full()
             .flex()
             .flex_col()
-            .font_family("Segoe UI")
-            .text_size(px(14.))
-            .line_height(px(21.))
-            .text_color(c.fg)
-            .bg(c.bg)
-            .border_1()
-            .border_color(c.line)
-            .rounded(px(12.))
-            .overflow_hidden()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    if !this.escape_settings_providers(window, cx) {
-                        this.close_settings_checked(window, cx);
-                    }
+                let key = event.keystroke.key.as_str();
+                let model_focused = this
+                    .active_settings()
+                    .and_then(|s| s.providers.as_ref())
+                    .is_some_and(|state| state.model.focus_handle(cx).is_focused(window));
+                if model_focused && matches!(key, "up" | "down" | "home" | "end") {
+                    this.move_settings_provider_model(key, window, cx);
                     cx.stop_propagation();
-                } else if matches!(event.keystroke.key.as_str(), "up" | "down" | "home" | "end") {
-                    let model_focused = this
-                        .active_settings()
-                        .and_then(|s| s.providers.as_ref())
-                        .is_some_and(|state| state.model.focus_handle(cx).is_focused(window));
-                    if model_focused {
-                        this.move_settings_provider_model(&event.keystroke.key, window, cx);
-                        cx.stop_propagation();
-                    }
                 }
             }))
-            .child(self.provider_titlebar(c, cx))
+            .when(
+                state.store.editor.is_none() && state.message.is_some(),
+                |el| {
+                    el.child(
+                        text(state.message.clone().unwrap_or_default(), 12.)
+                            .text_color(c.accent)
+                            .px(px(16.))
+                            .py(px(8.)),
+                    )
+                },
+            )
             .child(
-                div().flex().flex_1().min_h_0().child(navigation).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(16.))
-                                .px(px(if small {
-                                    14.
-                                } else if compact {
-                                    22.
-                                } else {
-                                    24.
-                                }))
-                                .py(px(if compact && !small { 22. } else { 20. }))
-                                .flex_shrink_0()
-                                .child(
-                                    text(t(SettingsSection::Providers.title()), 12.)
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                )
-                                .child(
-                                    action(
-                                        "providers-add",
-                                        t(L10nKey::ProvidersAdd),
-                                        true,
-                                        c,
-                                        false,
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .px(px(if small {
+                        14.
+                    } else if compact {
+                        22.
+                    } else {
+                        24.
+                    }))
+                    .py(px(20.))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t(SettingsSection::Providers.title())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .when(
+                                state.store.editor.is_none() && self.provider_sync_blocked(),
+                                |el| {
+                                    el.child(
+                                        action(
+                                            "providers-retry-sync",
+                                            t(L10nKey::ProvidersRetrySync),
+                                            false,
+                                            c,
+                                            false,
+                                        )
+                                        .debug_selector(|| "providers-retry-sync".into())
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.retry_settings_provider_sync(cx);
+                                            }),
+                                        ),
                                     )
+                                },
+                            )
+                            .child(
+                                action("providers-add", t(L10nKey::ProvidersAdd), true, c, false)
+                                    .debug_selector(|| "providers-add".into())
                                     .map(|el| {
                                         self.provider_hover(
                                             el,
@@ -664,96 +512,23 @@ impl Tty7App {
                                             cx,
                                         )
                                     })
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            let Some(state) = this
-                                                .active_settings_mut()
-                                                .and_then(|s| s.providers.as_mut())
-                                            else {
-                                                return;
-                                            };
-                                            let id = state.store.add(t(L10nKey::ProvidersNew));
-                                            state.search.update(cx, |input, cx| {
-                                                input.set_value("", window, cx)
-                                            });
-                                            this.open_settings_provider(&id, window, cx);
-                                            if let Some(state) = this
-                                                .active_settings_mut()
-                                                .and_then(|s| s.providers.as_mut())
-                                            {
-                                                state.feedback = Some(L10nKey::ProvidersNewHint);
-                                            }
-                                        },
-                                    )),
-                                ),
-                        )
-                        .child(body),
-                ),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let Some(state) = this
+                                            .active_settings_mut()
+                                            .and_then(|s| s.providers.as_mut())
+                                        else {
+                                            return;
+                                        };
+                                        let id = state.store.add(t(L10nKey::ProvidersNew));
+                                        state.search.update(cx, |input, cx| {
+                                            input.set_value("", window, cx)
+                                        });
+                                        this.open_settings_provider(&id, window, cx);
+                                    })),
+                            ),
+                    ),
             )
-    }
-
-    fn provider_titlebar(&self, c: Colors, cx: &mut Context<Self>) -> Div {
-        div()
-            .h(px(42.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(17.))
-            .border_b_1()
-            .border_color(c.line)
-            .text_color(c.muted)
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .child(text(format!("tty7 · {}", t(L10nKey::SettingsHeader)), 12.))
-            .child(
-                div().flex().gap(px(12.)).children(
-                    [
-                        ("provider-minimize", "−"),
-                        ("provider-maximize", "□"),
-                        ("provider-close", "×"),
-                    ]
-                    .into_iter()
-                    .map(|(id, label)| {
-                        div()
-                            .id(id)
-                            .size(px(20.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .role(gpui::Role::Button)
-                            .aria_label(id)
-                            .focusable()
-                            .focus_visible(move |style| style.bg(c.hover))
-                            .map(|el| {
-                                self.provider_hover(
-                                    el,
-                                    id,
-                                    [
-                                        gpui::transparent_black(),
-                                        c.muted,
-                                        gpui::transparent_black(),
-                                    ],
-                                    [c.hover, c.muted, gpui::transparent_black()],
-                                    cx,
-                                )
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| match id {
-                                "provider-minimize" => window.minimize_window(),
-                                "provider-maximize" => window.zoom_window(),
-                                _ => this.close_settings_checked(window, cx),
-                            }))
-                            .child(text(label, 14.))
-                    }),
-                ),
-            )
+            .child(body)
     }
 
     fn provider_row(
@@ -903,9 +678,8 @@ impl Tty7App {
                     } else {
                         gpui::Toggled::False
                     })
-                    .when(state.store.editor.is_none(), |el| {
-                        el.cursor_pointer().focusable()
-                    })
+                    .cursor_pointer()
+                    .focusable()
                     .child(
                         div()
                             .size(px(if small { 12. } else { 14. }))
@@ -915,25 +689,7 @@ impl Tty7App {
                             .bg(blend(c.muted, c.on_fg, toggle_progress)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(state) = this
-                            .active_settings_mut()
-                            .and_then(|s| s.providers.as_mut())
-                        {
-                            state.store.toggle(&toggle_id);
-                            if let Some(provider) =
-                                state.store.records.iter().find(|p| p.id == toggle_id)
-                            {
-                                if let Some(motion) =
-                                    state.switch_motion.borrow_mut().get_mut(&toggle_id)
-                                {
-                                    motion.retarget(
-                                        provider.enabled,
-                                        !crate::ui::tab_strip::badge_motion_enabled(),
-                                        Instant::now(),
-                                    );
-                                }
-                            }
-                        }
+                        this.change_settings_provider(toggle_id.clone(), false, window, cx);
                         this.animate_settings_providers(window, cx);
                         cx.notify();
                     })),

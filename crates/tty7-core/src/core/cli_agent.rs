@@ -622,6 +622,12 @@ impl CLIAgent {
         let launcher = rest.next()?;
         let launcher_stem = base_stem(launcher);
 
+        if launcher_stem.eq_ignore_ascii_case("tty7")
+            && rest.next().is_some_and(|argument| argument == "pi")
+        {
+            return Some(CLIAgent::Pi);
+        }
+
         if let Some(agent) = CLIAgent::match_token(launcher_stem) {
             return Some(agent);
         }
@@ -1090,6 +1096,23 @@ mod tests {
             None
         );
         assert_eq!(CLIAgent::detect_from_argv(&argv(&["less", "aider"])), None);
+    }
+
+    #[test]
+    fn managed_pi_command_has_pi_identity() {
+        for command in [
+            vec!["tty7", "pi"],
+            vec!["TTY7=1", "C:\\bin\\tty7.exe", "pi", "--resume", "example"],
+        ] {
+            assert_eq!(
+                CLIAgent::detect_from_argv(&argv(&command)),
+                Some(CLIAgent::Pi)
+            );
+        }
+        assert_eq!(
+            CLIAgent::detect_from_argv(&argv(&["tty7", "capture", "pi"])),
+            None
+        );
     }
 
     #[test]

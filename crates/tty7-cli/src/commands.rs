@@ -74,6 +74,26 @@ pub fn execute(cli: Cli, ctx: &Context, backend: &mut dyn Backend) -> Result<Out
         Some(Command::Ws(WsCmd::Detach { ws })) => ws_detach(&ws, backend),
         Some(Command::New { path, open }) => new_workspace(path, open, backend),
         Some(Command::Run(args)) => run(args, ctx, backend),
+        Some(Command::Pi(args)) => {
+            if machine.is_some() || cli.json || cli.quiet {
+                bail!(
+                    "`tty7 pi` inherits this pane's terminal and cannot use -m, --json, or --quiet"
+                );
+            }
+            let pane = ctx
+                .pane
+                .as_deref()
+                .context("`tty7 pi` must run inside a tty7 pane ($TTY7_PANE is missing)")?;
+            let pane = address::parse_pane(pane)?;
+            let code = tty7_core::core::managed_pi::run(pane, &args.args)?;
+            Ok(Outcome::Exit(
+                code,
+                Report {
+                    human: String::new(),
+                    json: Value::Null,
+                },
+            ))
+        }
         Some(Command::Split(args)) | Some(Command::Pane(PaneCmd::Split(args))) => {
             pane_split(args, ctx, backend)
         }
@@ -1894,6 +1914,21 @@ mod tests {
             osc_title: None,
             alive: true,
             owner: owner.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn pi_rejects_missing_pane_and_nonterminal_cli_modes_before_startup() {
+        let mut backend = mock();
+        let error = execute(cli(&["tty7", "pi"]), &Context::default(), &mut backend).unwrap_err();
+        assert!(error.to_string().contains("TTY7_PANE"));
+        for args in [
+            vec!["tty7", "-m", "remote", "pi"],
+            vec!["tty7", "--json", "pi"],
+            vec!["tty7", "--quiet", "pi"],
+        ] {
+            let error = execute(cli(&args), &Context::default(), &mut backend).unwrap_err();
+            assert!(error.to_string().contains("inherits this pane's terminal"));
         }
     }
 

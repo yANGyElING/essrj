@@ -2497,12 +2497,6 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        if self
-            .active_settings()
-            .is_some_and(|s| s.section == SettingsSection::Providers && !s.search_active)
-        {
-            return self.render_settings_providers(window, cx);
-        }
         let theme = cx.theme();
         // The settings panel covers the whole window. Paint it on an opaque
         // surface so the workspace translucency (window opacity / backdrop
@@ -2627,6 +2621,7 @@ impl Tty7App {
                     .pb_1()
                     .child(
                         div()
+                            .debug_selector(|| "settings-header".into())
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(header_muted)
@@ -2675,7 +2670,9 @@ impl Tty7App {
                 SettingsSection::KeyboardMouse => self.render_settings_input(cx),
                 SettingsSection::Ssh => self.render_settings_ssh(cx),
                 SettingsSection::Agents => self.render_settings_agents(cx),
-                SettingsSection::Providers => div().into_any_element(),
+                SettingsSection::Providers => self
+                    .render_settings_providers((viewport_w - cols.nav).max(0.), window, cx)
+                    .into_any_element(),
                 SettingsSection::WindowTabs => self.render_window_preferences(false, cx),
                 SettingsSection::Keybindings => self.render_settings_keybindings(cx),
                 SettingsSection::About => self.render_settings_about(cx),
@@ -2742,6 +2739,18 @@ impl Tty7App {
                         )
                     },
                 )
+                .child(content)
+                .into_any_element()
+        } else if !searching && section == SettingsSection::Providers {
+            // Providers owns its list/detail scrolling, like SSH, but not the
+            // window chrome, navigation, theme surface or keyboard context.
+            v_flex()
+                .id("settings-content")
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .pt(px(TITLE_BAR_HEIGHT))
                 .child(content)
                 .into_any_element()
         } else {
@@ -2889,6 +2898,8 @@ impl Tty7App {
         };
 
         let root = div()
+            .debug_selector(|| "settings-root".into())
+            .key_context("Settings")
             .size_full()
             .relative()
             .flex()
@@ -2901,6 +2912,13 @@ impl Tty7App {
             // panel the user had opened a moment ago, and left them to walk
             // back to Appearance to try again.
             .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                if !searching && section == SettingsSection::Providers {
+                    let key = ev.keystroke.key.as_str();
+                    if key == "escape" && this.escape_settings_providers(window, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if searching
                     && this
                         .active_settings()
@@ -3005,12 +3023,19 @@ impl Tty7App {
                 this.close_settings_checked(window, cx);
             }))
             .children(background_layers)
-            .child(sidebar)
+            .child(
+                div()
+                    .debug_selector(|| "settings-navigation".into())
+                    .h_full()
+                    .flex_shrink_0()
+                    .child(sidebar),
+            )
             .child(content_pane)
             .child(
                 crate::ui::app::window_move_gesture(
                     div()
                         .id("settings-titlebar-drag")
+                        .debug_selector(|| "settings-titlebar-drag".into())
                         .absolute()
                         .top_0()
                         .left_0()
@@ -5384,6 +5409,38 @@ impl Tty7App {
     /// closes as the tail of something they explicitly chose, and has already
     /// saved or does not care.
     pub(crate) fn close_settings_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_settings_provider_inputs(cx);
+        if self
+            .active_settings()
+            .and_then(|settings| settings.providers.as_ref())
+            .is_some_and(|providers| providers.has_unsaved())
+        {
+            let answer = window.prompt(
+                gpui::PromptLevel::Warning,
+                t(L10nKey::SettingsUnsavedTitle),
+                Some(t(L10nKey::ProvidersDiscardBody)),
+                &crate::ui::confirm_answers(
+                    t(L10nKey::EditorDiscard),
+                    t(L10nKey::SettingsKeepEditing),
+                ),
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                if !matches!(answer.await, Ok(0)) {
+                    return;
+                }
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if let Some(settings) = this.active_settings_mut() {
+                        settings.providers = None;
+                    }
+                    this.with_settings_edits_resolved(window, cx, |this, window, cx| {
+                        this.close_settings(window, cx)
+                    });
+                });
+            })
+            .detach();
+            return;
+        }
         self.with_settings_edits_resolved(window, cx, |this, window, cx| {
             this.close_settings(window, cx)
         });
@@ -10594,6 +10651,78 @@ mod gpui_tests {
             );
         });
         vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn providers_reuses_settings_chrome_and_keeps_its_controls_reachable(cx: &mut TestAppContext) {
+        let (app, mut vcx) = harness(cx);
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.open_settings_section(SettingsSection::General, window, cx);
+        });
+        vcx.simulate_resize(size(px(1100.), px(800.)));
+        vcx.run_until_parked();
+        let root = vcx.debug_bounds("settings-root").expect("shared root");
+        let navigation = vcx
+            .debug_bounds("settings-navigation")
+            .expect("shared navigation");
+        let header = vcx.debug_bounds("settings-header").expect("shared header");
+        let titlebar = vcx
+            .debug_bounds("settings-titlebar-drag")
+            .expect("shared titlebar");
+
+        for viewport in [size(px(1100.), px(800.)), size(px(720.), px(560.))] {
+            app.update_in(&mut vcx, |app, window, cx| {
+                app.navigate_settings(SettingsSection::Providers, None, window, cx);
+                // The detached settings window initializes this in its render;
+                // this harness renders the in-window settings overlay instead.
+                if app.active_settings().unwrap().providers.is_none() {
+                    let providers =
+                        crate::ui::settings_providers::ProviderSettingsState::new(window, cx);
+                    app.active_settings_mut().unwrap().providers = Some(providers);
+                }
+            });
+            vcx.simulate_resize(viewport);
+            vcx.run_until_parked();
+            assert!(vcx.debug_bounds("settings-root").is_some());
+            assert!(vcx.debug_bounds("settings-navigation").is_some());
+            assert!(vcx.debug_bounds("settings-header").is_some());
+            assert!(vcx.debug_bounds("settings-titlebar-drag").is_some());
+            if viewport.width == px(1100.) {
+                assert_eq!(vcx.debug_bounds("settings-root"), Some(root));
+                assert_eq!(vcx.debug_bounds("settings-navigation"), Some(navigation));
+                assert_eq!(vcx.debug_bounds("settings-header"), Some(header));
+                assert_eq!(vcx.debug_bounds("settings-titlebar-drag"), Some(titlebar));
+            }
+            let add = vcx
+                .debug_bounds("providers-add")
+                .expect("provider add control");
+            let list = vcx.debug_bounds("providers-list").expect("provider list");
+            assert!(add.size.width > px(0.) && add.size.height > px(0.));
+            assert!(list.size.width > px(0.) && list.size.height > px(0.));
+            assert!(add.origin.x >= px(0.) && add.right() <= viewport.width);
+            assert!(add.origin.y >= titlebar.bottom() && add.bottom() <= viewport.height);
+            vcx.simulate_click(add.center(), gpui::Modifiers::none());
+            vcx.run_until_parked();
+            app.update_in(&mut vcx, |app, window, cx| {
+                assert!(
+                    app.active_settings()
+                        .unwrap()
+                        .providers
+                        .as_ref()
+                        .unwrap()
+                        .has_unsaved()
+                );
+                // Escape peels the provider editor without closing settings.
+                assert!(app.escape_settings_providers(window, cx));
+                app.navigate_settings(SettingsSection::General, None, window, cx);
+            });
+            vcx.run_until_parked();
+            assert!(vcx.debug_bounds("settings-header").is_some());
+        }
+        let view = include_str!("settings_providers/view.rs");
+        assert!(!view.contains("providers-nav"));
+        assert!(!view.contains("provider_titlebar"));
+        assert!(!view.contains("provider-minimize"));
     }
 
     #[gpui::test]

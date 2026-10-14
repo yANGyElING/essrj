@@ -137,6 +137,10 @@ fn apply_reloaded_config(
     // drag has no business touching the registry.
     let language_changed = cx.global::<Config>().gui_language != config.gui_language;
     crate::ui::i18n::set_locale(&config.gui_language);
+    #[cfg(not(test))]
+    if let Err(error) = crate::core::provider_runtime::publish_providers(&config) {
+        log::warn!("Provider configuration reloaded, but Pi synchronization failed: {error}");
+    }
     cx.set_global(config);
     reload_themes(cx);
     crate::ui::theme::apply_cursor_hide_mode(cx);
@@ -719,6 +723,11 @@ fn main() {
         crate::ui::i18n::set_locale(&gui_language);
         // The load above is reused rather than re-read: reading the same
         // file twice at launch would report the same failure twice.
+        if !config_outcome.failed() {
+            if let Err(error) = crate::core::provider_runtime::publish_providers(&config) {
+                log::warn!("Cannot publish initial provider configuration: {error}");
+            }
+        }
         cx.set_global(config);
         crate::ui::theme::refresh_system_appearance(cx);
         crate::core::session::WorkspaceStore::init(cx);

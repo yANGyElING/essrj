@@ -992,7 +992,10 @@ pub struct Tty7App {
     pub(crate) ws_head_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) ws_menu_scroll: gpui::ScrollHandle,
     pub(crate) model_menu_open: bool,
-    pub(crate) sidebar_provider_editor: Option<crate::ui::sidebar_providers::ProviderEditor>,
+    pub(crate) model_route_states:
+        std::collections::HashMap<u64, crate::core::provider_runtime::RouteState>,
+    pub(crate) model_route_epoch: u64,
+    pending_pane_commands: std::collections::HashMap<gpui::EntityId, String>,
     pub(crate) think_menu_open: bool,
     pub(crate) menu_anim_gen: u64,
     pub(crate) model_menu_gen: u64,
@@ -1637,7 +1640,9 @@ impl Tty7App {
             ws_head_bounds: Rc::new(Cell::new(None)),
             ws_menu_scroll: gpui::ScrollHandle::new(),
             model_menu_open: false,
-            sidebar_provider_editor: None,
+            model_route_states: Default::default(),
+            model_route_epoch: 0,
+            pending_pane_commands: Default::default(),
             think_menu_open: false,
             menu_anim_gen: 0,
             model_menu_gen: 0,
@@ -1679,6 +1684,9 @@ impl Tty7App {
             crate::ui::tray::init(cx);
         }
         app.refresh_shells(cx);
+        if !cfg!(test) {
+            crate::ui::model_bar::watch_model_routes(cx);
+        }
         cx.on_app_quit(|app, cx| {
             app.save_session(cx);
             crate::core::window_state::WindowState::from_bounds(app.window_bounds).save();
@@ -1884,6 +1892,9 @@ impl Tty7App {
                 window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
                 return;
             };
+            // Recent Emma rows are Pi sessions. Keep its validated, shell-quoted
+            // arguments while choosing the tty7-owned entry point only here.
+            let command = format!("tty7 {command}");
             view.run_command_line(&command);
         } else {
             window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
@@ -4099,6 +4110,7 @@ impl Tty7App {
             .iter()
             .any(|tab| tab.pane.leaves().iter().any(|l| l.entity_id() == slot_id));
         if !still_there {
+            self.pending_pane_commands.remove(&slot_id);
             log::info!(
                 "pane {} arrived after its slot closed; killing it",
                 parts.pane_id
@@ -4115,6 +4127,7 @@ impl Tty7App {
                     &spawn.agent,
                     spawn.agent_session_id.as_deref(),
                     spawn.agent_launch_argv.as_deref(),
+                    spawn.shell.as_ref().map(|shell| shell.program.as_str()),
                     cx,
                 )
             })
@@ -4123,8 +4136,34 @@ impl Tty7App {
         if let Some(cmd) = resume {
             view.read(cx).run_command_line(&cmd);
         }
+        self.complete_pane_landing(slot_id, view, was_focused, window, cx);
+    }
+
+    /// Consume a slot-bound command only after its terminal exists. A retry or
+    /// late completion cannot send it twice or type into the newly focused pane.
+    fn complete_pane_landing(
+        &mut self,
+        slot_id: gpui::EntityId,
+        view: Entity<TerminalView>,
+        was_focused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let still_there = self.tabs.iter().any(|tab| {
+            tab.pane
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.entity_id() == slot_id)
+        });
+        let command = self.pending_pane_commands.remove(&slot_id);
+        if !still_there {
+            return;
+        }
         let slot = PaneSlot::Ready(view.clone());
         replace_leaf_in(&mut self.tabs, slot_id, slot.clone());
+        if let Some(command) = command {
+            view.read(cx).run_command_line(&command);
+        }
         if was_focused {
             self.focus_leaf(&slot, window, cx);
         }
@@ -4157,6 +4196,44 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         self.new_tab_with_cwd(Some(cwd), None, window, cx);
+    }
+
+    /// The existing new-tab menu can offer Pi without changing the user's shell
+    /// or global pi executable. Remote panes deliberately do not use this entry.
+    pub(crate) fn new_managed_pi_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(
+            crate::terminal::PaneRoute::for_workspace(self.window_workspace(cx).as_ref()),
+            crate::terminal::PaneRoute::Local
+        ) {
+            window.push_notification(t(L10nKey::ModelRouteUnmanaged), cx);
+            return;
+        }
+        let before = self.tabs.len();
+        self.new_tab(window, cx);
+        if self.tabs.len() > before {
+            let slot = self
+                .tabs
+                .get(self.active)
+                .and_then(|tab| tab.pane.leaves().into_iter().next());
+            if let Some(slot) = slot {
+                self.run_when_pane_lands(&slot, "tty7 pi".into(), cx);
+            }
+        }
+    }
+
+    fn run_when_pane_lands(&mut self, slot: &PaneSlot, command: String, cx: &App) {
+        match slot {
+            PaneSlot::Ready(view) => view.read(cx).run_command_line(&command),
+            PaneSlot::Connecting(_) => {
+                // Commands for closed slots are discarded, not reassigned.
+                self.pending_pane_commands.retain(|id, _| {
+                    self.tabs
+                        .iter()
+                        .any(|tab| tab.pane.leaves().iter().any(|leaf| leaf.entity_id() == *id))
+                });
+                self.pending_pane_commands.insert(slot.entity_id(), command);
+            }
+        }
     }
 
     /// Opens a new local shell in `cwd`, then types a command only after the
@@ -9758,7 +9835,6 @@ impl Render for Tty7App {
                 .children(self.render_ws_menu(window, cx))
                 .children(self.render_model_menu(window, cx))
                 .children(self.render_think_menu(window, cx))
-                .children(self.render_sidebar_provider_editor(window, cx))
                 .when_some(self.palette.clone(), |this, palette| this.child(palette))
                 .children(gpui_component::Root::render_notification_layer(window, cx));
 
@@ -9814,6 +9890,7 @@ fn agent_resume_command(
     agent: &Option<crate::core::cli_agent::CLIAgent>,
     session_id: Option<&str>,
     launch_argv: Option<&[String]>,
+    shell_program: Option<&str>,
     cx: &App,
 ) -> Option<String> {
     if !cx.global::<Config>().restore_agent_sessions {
@@ -9827,7 +9904,178 @@ fn agent_resume_command(
         );
         return None;
     };
+    if *agent == crate::core::cli_agent::CLIAgent::Pi {
+        return managed_pi_session_command(session_id, launch_argv, shell_program);
+    }
     agent.resume_command(session_id, launch_argv)
+}
+
+/// Replay captured Pi options as separate shell arguments, replacing only old
+/// session selectors. The managed launcher explicitly rejects unsupported flags
+/// rather than silently resuming with a different configuration.
+fn managed_pi_session_command(
+    session_id: &str,
+    argv: Option<&[String]>,
+    shell: Option<&str>,
+) -> Option<String> {
+    if !crate::ui::recent_sessions::valid_session_id(session_id) {
+        return None;
+    }
+    let mut args = Vec::new();
+    if let Some(argv) = argv {
+        let named = argv.iter().position(|token| {
+            let name = token.rsplit(['/', '\\']).next().unwrap_or(token);
+            matches!(name, "pi" | "pi.cmd" | "pi.exe" | "pi.mjs")
+                || (token.contains("pi-coding-agent") && name == "cli.js")
+        });
+        // Unknown capture shape is an explicit managed launch error, not loss
+        // of every original option under a bare resume.
+        let Some(named) = named else {
+            return Some("tty7 pi --tty7-unsupported-captured-argv".into());
+        };
+        let mut tail = argv[named + 1..].iter();
+        while let Some(arg) = tail.next() {
+            let flag = arg.split('=').next().unwrap_or(arg);
+            if flag == "--no-session" {
+                return None;
+            }
+            if matches!(flag, "--continue" | "-c" | "--resume" | "-r") {
+                continue;
+            }
+            if matches!(flag, "--session" | "--session-id" | "--fork") {
+                if !arg.contains('=') {
+                    tail.next();
+                }
+                continue;
+            }
+            args.push(arg.clone());
+        }
+    }
+    args.extend(["--session".into(), session_id.into()]);
+    Some(args.iter().fold("tty7 pi".to_owned(), |mut command, arg| {
+        command.push(' ');
+        command.push_str(&crate::core::shell_quote::quote_for_shell(arg, shell));
+        command
+    }))
+}
+
+#[cfg(test)]
+mod managed_pi_restore_tests {
+    use super::managed_pi_session_command;
+
+    #[gpui::test]
+    fn managed_pi_command_waits_for_its_pending_slot_and_is_sent_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{Pane, PaneSlot, Tab};
+        use crate::ui::pending_pane::{PendingPane, PendingSpawn};
+        use gpui::AppContext as _;
+        let (app, mut vcx, mut unrelated_stream) = super::test_window::harness_with_pane(cx);
+        let (pending, view, mut target_stream) = app.update_in(&mut vcx, |app, window, cx| {
+            let pending = cx.new(|cx| {
+                PendingPane::new(
+                    "fixture",
+                    PendingSpawn {
+                        workspace: None,
+                        working_directory: None,
+                        restore_pane: None,
+                        shell: None,
+                        agent: None,
+                        agent_session_id: None,
+                        agent_launch_argv: None,
+                        owner: None,
+                        font_size: 14.,
+                    },
+                    cx,
+                )
+            });
+            let slot = PaneSlot::Connecting(pending.clone());
+            app.tabs.push(Tab::new(Pane::leaf(slot.clone())));
+            app.run_when_pane_lands(&slot, "tty7 pi".into(), cx);
+            assert!(app.tabs[1].pane.terminals().is_empty(), "still connecting");
+            assert_eq!(
+                app.pending_pane_commands
+                    .get(&pending.entity_id())
+                    .map(String::as_str),
+                Some("tty7 pi")
+            );
+            let (view, stream) = crate::terminal::view::quiet_test_pane(99, window, cx);
+            (pending, view, stream)
+        });
+        // The user switches back before shell arrival. The production landing
+        // tail receives the slot identity, never the current tab/focus.
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.active = 0;
+            app.focus_active(window, cx);
+            app.complete_pane_landing(pending.entity_id(), view.clone(), false, window, cx);
+            assert_eq!(
+                app.tabs[1].pane.terminals()[0].entity_id(),
+                view.entity_id()
+            );
+            assert!(app.pending_pane_commands.is_empty());
+            // Duplicate completion/retry cannot resend or touch the active pane.
+            app.complete_pane_landing(pending.entity_id(), view.clone(), false, window, cx);
+            assert_eq!(app.active, 0);
+        });
+        fn inputs(stream: &mut crate::daemon::transport::Stream) -> Vec<Vec<u8>> {
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_millis(300)))
+                .unwrap();
+            let mut inputs = Vec::new();
+            loop {
+                match crate::daemon::protocol::ClientMsg::read(stream) {
+                    Ok(crate::daemon::protocol::ClientMsg::Input(bytes)) => inputs.push(bytes),
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(error) => panic!("fixture transport: {error}"),
+                }
+            }
+            inputs
+        }
+        assert_eq!(inputs(&mut target_stream), vec![b"tty7 pi\r".to_vec()]);
+        assert!(
+            inputs(&mut unrelated_stream).is_empty(),
+            "focused unrelated pane gets no command"
+        );
+    }
+
+    #[test]
+    fn restore_keeps_quoted_arguments_and_replaces_session_only() {
+        let argv = [
+            "node",
+            "/fixture/pi-coding-agent/dist/cli.js",
+            "--session",
+            "old",
+            "--extension",
+            "C:/fixture with space/extension.ts",
+            "--thinking",
+            "high",
+            "--no-mcp",
+        ]
+        .map(str::to_owned);
+        let command = managed_pi_session_command("new-id", Some(&argv), Some("pwsh")).unwrap();
+        assert_eq!(
+            command,
+            "tty7 pi --extension 'C:/fixture with space/extension.ts' --thinking high --no-mcp --session new-id"
+        );
+        let unsupported = ["unknown-launcher".into(), "--option".into()];
+        assert_eq!(
+            managed_pi_session_command("new-id", Some(&unsupported), None).as_deref(),
+            Some("tty7 pi --tty7-unsupported-captured-argv")
+        );
+        assert!(managed_pi_session_command("unsafe;id", None, None).is_none());
+        assert!(
+            managed_pi_session_command("id", Some(&["pi".into(), "--no-session".into()]), None)
+                .is_none()
+        );
+    }
 }
 
 fn pane_to_session(pane: &Pane, cx: &App) -> SessionPane {
@@ -10082,6 +10330,7 @@ fn session_to_pane(
                         agent,
                         agent_session_id.as_deref(),
                         agent_launch_argv.as_deref(),
+                        shell.as_ref().map(|shell| shell.program.as_str()),
                         cx,
                     ) {
                         terminal.read(cx).run_command_line(&cmd);

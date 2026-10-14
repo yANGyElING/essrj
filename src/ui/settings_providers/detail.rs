@@ -10,12 +10,86 @@ use gpui_component::Icon;
 use gpui_component::input::InputState;
 use std::time::Instant;
 
+fn model_hue(id: &str, assigned: &mut std::collections::HashMap<String, f32>) -> f32 {
+    if let Some(hue) = assigned.get(id) {
+        return *hue;
+    }
+    let hash = id.bytes().fold(2_166_136_261u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
+    });
+    let start = (hash % 360) as f32 / 360.;
+    let hue = (0..360)
+        .map(|step| (start + step as f32 / 360.) % 1.)
+        .max_by(|a, b| {
+            let distance = |candidate: f32| {
+                assigned
+                    .values()
+                    .map(|used| {
+                        let delta = (candidate - used).abs();
+                        delta.min(1. - delta)
+                    })
+                    .fold(1_f32, f32::min)
+            };
+            distance(*a).total_cmp(&distance(*b))
+        })
+        .unwrap_or(start);
+    assigned.insert(id.into(), hue);
+    hue
+}
+
+#[cfg(test)]
+mod color_tests {
+    #[test]
+    fn short_ids_have_distinct_stable_colors() {
+        let mut hues = std::collections::HashMap::new();
+        let values: Vec<_> = ["a", "b", "c"]
+            .map(|id| super::model_hue(id, &mut hues))
+            .into();
+        for (index, a) in values.iter().enumerate() {
+            for b in &values[index + 1..] {
+                let difference = (a - b).abs();
+                assert!(difference.min(1. - difference) > 0.2);
+            }
+        }
+        assert_eq!(super::model_hue("a", &mut hues), values[0]);
+    }
+}
+
+fn capacity_labels(draft: &super::model::Provider, field: &str) -> Vec<String> {
+    let standard = match field {
+        "context" => 2,
+        "compression" => 4,
+        _ => 3,
+    };
+    draft
+        .segment_values(field)
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            if index >= standard {
+                return t_fmt(L10nKey::ProvidersCurrentValue, &[("value", &value)]);
+            }
+            match value.as_str() {
+                "auto" => t(L10nKey::ProvidersAuto).into(),
+                "200000" => "200k".into(),
+                "400000" => "400k".into(),
+                "1000000" => "1m".into(),
+                "16000" => "16k".into(),
+                "32000" => "32k".into(),
+                "64000" => "64k".into(),
+                _ => value,
+            }
+        })
+        .collect()
+}
+
 impl Tty7App {
     pub(super) fn provider_detail(
         &self,
         small: bool,
         compact: bool,
         list_width: f32,
+        pane_width: f32,
         c: Colors,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -28,6 +102,7 @@ impl Tty7App {
             return div().into_any_element();
         };
         let disabled = state.store.closing;
+        let builtin = draft.source.is_builtin();
         let (opacity, offset) = state.detail_motion.sample(Instant::now());
         let name = div()
             .relative()
@@ -65,7 +140,10 @@ impl Tty7App {
                             cx,
                         )
                     })
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if builtin {
+                            return;
+                        }
                         if let Some(state) = this
                             .active_settings_mut()
                             .and_then(|s| s.providers.as_mut())
@@ -111,7 +189,7 @@ impl Tty7App {
                             c,
                         )
                     })
-                    .child(input(&state.name, false, disabled, c)),
+                    .child(input(&state.name, false, disabled || builtin, c)),
             )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if let Some(state) = this
@@ -127,13 +205,13 @@ impl Tty7App {
                     self.provider_icons(c, cx),
                 ))
             });
-        let content_width = window.viewport_size().width.as_f32()
+        let content_width = pane_width
             - if small {
-                136. + 2. + 26.
+                26.
             } else if compact {
-                176. + 2. + list_width + 32. + 1.
+                list_width + 32. + 1.
             } else {
-                220. + 2. + list_width + 56. + 1.
+                list_width + 56. + 1.
             };
         let control_width = content_width
             - if small {
@@ -148,41 +226,45 @@ impl Tty7App {
             &["Chat Completions", "OpenAi Response", "Anthropic Message"],
             draft.api,
             false,
-            disabled,
+            disabled || builtin,
             control_width,
             c,
             window,
             cx,
         );
-        let api_hint = match draft.api {
-            1 => L10nKey::ProvidersApiResponsesHint,
-            2 => L10nKey::ProvidersApiAnthropicHint,
-            _ => L10nKey::ProvidersApiChatHint,
-        };
         let models = div()
             .flex()
-            .flex_col()
+            .flex_wrap()
             .gap(px(6.))
             .when(draft.models.is_empty(), |el| {
                 el.child(hint(L10nKey::ProvidersNoModels, c))
             })
             .children(draft.models.iter().enumerate().map(|(index, model)| {
+                let hue = model_hue(model, &mut state.model_hues.borrow_mut());
+                let color = gpui::hsla(hue, 0.55, if c.dark { 0.73 } else { 0.36 }, 1.);
+                let tooltip_model = model.clone();
                 div()
+                    .id(("provider-model-tag", index))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .h(px(43.))
-                    .px(px(10.))
-                    .py(px(7.))
+                    .max_w_full()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(3.))
                     .border_1()
-                    .border_color(c.line)
-                    .rounded(px(6.))
-                    .bg(c.raised)
+                    .border_color(gpui::Hsla { a: 0.35, ..color })
+                    .rounded(px(5.))
+                    .bg(gpui::Hsla { a: 0.10, ..color })
+                    .text_color(color)
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tooltip_model.clone())
+                            .build(window, cx)
+                    })
                     .child(
                         text(model.clone(), 12.)
                             .font_family("Consolas")
                             .line_height(px(19.2))
-                            .flex_1()
+                            .text_ellipsis()
                             .min_w_0(),
                     )
                     .child(
@@ -190,7 +272,7 @@ impl Tty7App {
                             .id(("provider-remove-model", index))
                             .cursor_pointer()
                             .role(gpui::Role::Button)
-                            .aria_label(format!("{} {model}", t(L10nKey::ProvidersModels)))
+                            .aria_label(format!("{} {model}", t(L10nKey::ProvidersRemoveModel)))
                             .when(!disabled, |el| {
                                 el.focusable()
                                     .focus_visible(move |style| style.text_color(c.accent))
@@ -223,6 +305,7 @@ impl Tty7App {
                                         if let Some(draft) = state.store.draft_mut() {
                                             if index < draft.models.len() {
                                                 draft.models.remove(index);
+                                                draft.models_edited = true;
                                             }
                                             state.feedback = Some(L10nKey::ProvidersDirty);
                                         }
@@ -404,25 +487,7 @@ impl Tty7App {
                             })
                             .child(t(L10nKey::ProvidersRefresh))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                let Some(state) = this
-                                    .active_settings_mut()
-                                    .and_then(|s| s.providers.as_mut())
-                                else {
-                                    return;
-                                };
-                                if state.store.closing {
-                                    return;
-                                }
-                                if state.store.refresh() {
-                                    state.feedback = Some(L10nKey::ProvidersRefreshed);
-                                    state.model.update(cx, |input, cx| input.focus(window, cx));
-                                    state.open_models();
-                                } else {
-                                    state.feedback = Some(L10nKey::ProvidersInvalidUrl);
-                                    state.url.update(cx, |input, cx| input.focus(window, cx));
-                                }
-                                this.animate_settings_providers(window, cx);
-                                cx.notify();
+                                this.refresh_settings_provider_models(window, cx);
                             })),
                     ),
             )
@@ -455,20 +520,19 @@ impl Tty7App {
                 compact,
                 c,
             ))
-            .child(field(
-                "API",
-                div().child(api).child(hint(api_hint, c)).into_any_element(),
-                small,
-                compact,
-                c,
-            ))
+            .child(field("API", api.into_any_element(), small, compact, c))
             .child(field(
                 "Base URL",
                 div()
-                    .child(
-                        self.provider_input_box(&state.url, "url", false, disabled, c, window, cx),
-                    )
-                    .child(hint(L10nKey::ProvidersUrlHint, c))
+                    .child(self.provider_input_box(
+                        &state.url,
+                        "url",
+                        false,
+                        disabled || builtin,
+                        c,
+                        window,
+                        cx,
+                    ))
                     .into_any_element(),
                 small,
                 compact,
@@ -480,7 +544,6 @@ impl Tty7App {
                     .child(
                         self.provider_input_box(&state.key, "key", true, disabled, c, window, cx),
                     )
-                    .child(hint(L10nKey::ProvidersKeyHint, c))
                     .into_any_element(),
                 small,
                 compact,
@@ -488,11 +551,7 @@ impl Tty7App {
             ))
             .child(field(
                 t(L10nKey::ProvidersModels),
-                div()
-                    .child(models)
-                    .child(picker)
-                    .child(hint(L10nKey::ProvidersModelHint, c))
-                    .into_any_element(),
+                div().child(models).child(picker).into_any_element(),
                 small,
                 compact,
                 c,
@@ -501,10 +560,13 @@ impl Tty7App {
                 "Context size",
                 self.provider_segments(
                     "context",
-                    &["200K", "1M"],
-                    draft.context,
+                    &capacity_labels(draft, "context")
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    draft.segment_index("context"),
                     true,
-                    disabled,
+                    disabled || builtin,
                     control_width,
                     c,
                     window,
@@ -519,8 +581,11 @@ impl Tty7App {
                 t(L10nKey::ProvidersCompression),
                 self.provider_segments(
                     "compression",
-                    &["200k", "400k", "1m"],
-                    draft.compression,
+                    &capacity_labels(draft, "compression")
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    draft.segment_index("compression"),
                     true,
                     disabled,
                     control_width,
@@ -536,18 +601,22 @@ impl Tty7App {
             .child(field(
                 t(L10nKey::ProvidersOutput),
                 div()
-                    .child(self.provider_segments(
-                        "output",
-                        &["16k", "32k", "64k"],
-                        draft.output,
-                        true,
-                        disabled,
-                        control_width,
-                        c,
-                        window,
-                        cx,
-                    ))
-                    .child(hint(L10nKey::ProvidersCapacityHint, c))
+                    .child(
+                        self.provider_segments(
+                            "output",
+                            &capacity_labels(draft, "output")
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>(),
+                            draft.segment_index("output"),
+                            true,
+                            disabled,
+                            control_width,
+                            c,
+                            window,
+                            cx,
+                        ),
+                    )
                     .into_any_element(),
                 small,
                 compact,
@@ -556,6 +625,7 @@ impl Tty7App {
         let footer =
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.))
                 .px(px(if small { 12. } else { 24. }))
@@ -564,11 +634,67 @@ impl Tty7App {
                 .border_t_1()
                 .border_color(c.line)
                 .child(
-                    text(state.feedback.map(t).unwrap_or(""), 11.)
-                        .line_height(px(16.5))
-                        .text_color(c.accent)
-                        .flex_1()
-                        .min_w_0(),
+                    text(
+                        state
+                            .message
+                            .clone()
+                            .unwrap_or_else(|| state.feedback.map(t).unwrap_or("").to_string()),
+                        11.,
+                    )
+                    .line_height(px(16.5))
+                    .text_color(c.accent)
+                    .flex_1()
+                    .min_w_0(),
+                )
+                .when(self.provider_sync_blocked(), |el| {
+                    el.child(
+                        action(
+                            "provider-retry-sync",
+                            t(L10nKey::ProvidersRetrySync),
+                            false,
+                            c,
+                            disabled,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.retry_settings_provider_sync(cx);
+                        })),
+                    )
+                })
+                .child(
+                    action(
+                        "provider-secondary",
+                        t(if builtin {
+                            L10nKey::ProvidersSaveCustom
+                        } else {
+                            L10nKey::Delete
+                        }),
+                        false,
+                        c,
+                        disabled,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if disabled {
+                            return;
+                        }
+                        if builtin {
+                            this.sync_settings_provider_inputs(cx);
+                            let id = this
+                                .active_settings_mut()
+                                .and_then(|s| s.providers.as_mut())
+                                .and_then(|state| state.store.copy_custom());
+                            if let Some(id) = id {
+                                this.open_settings_provider(&id, window, cx);
+                            }
+                        } else {
+                            let id = this
+                                .active_settings()
+                                .and_then(|s| s.providers.as_ref())
+                                .and_then(|state| state.store.editor.clone());
+                            if let Some(id) = id {
+                                this.change_settings_provider(id, true, window, cx);
+                            }
+                        }
+                    })),
                 )
                 .child(
                     action(
@@ -609,37 +735,7 @@ impl Tty7App {
                         )
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.sync_settings_provider_inputs(cx);
-                        let Some(state) = this
-                            .active_settings_mut()
-                            .and_then(|s| s.providers.as_mut())
-                        else {
-                            return;
-                        };
-                        if state.store.closing {
-                            return;
-                        }
-                        match state.store.save() {
-                            Ok(()) => {
-                                state.feedback = Some(L10nKey::ProvidersSaved);
-                                state.invalid = None;
-                            }
-                            Err(field) => {
-                                state.invalid = Some(field);
-                                state.feedback = Some(if field == "name" {
-                                    L10nKey::ProvidersInvalidName
-                                } else {
-                                    L10nKey::ProvidersInvalidUrl
-                                });
-                                let input = if field == "name" {
-                                    &state.name
-                                } else {
-                                    &state.url
-                                };
-                                input.update(cx, |input, cx| input.focus(window, cx));
-                            }
-                        }
-                        cx.notify();
+                        this.save_settings_provider(window, cx);
                     })),
                 );
         div()
@@ -659,7 +755,7 @@ impl Tty7App {
                     .border_color(c.line)
             })
             .when(small, |el| {
-                el.relative().left(px(offset)).flex_1().min_h(px(160.))
+                el.relative().left(px(offset)).flex_1().min_h_0()
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll_wheel(move |_, window, cx| {
@@ -668,7 +764,7 @@ impl Tty7App {
                     cx.stop_propagation();
                 }
             })
-            .when(small, |el| el.min_h(px(500.)).flex_shrink_0())
+            .when(small, |el| el.h(px(480.)).flex_shrink_0())
             .child(detail_fields)
             .child(footer)
             .when(disabled, |el| {
@@ -816,7 +912,7 @@ impl Tty7App {
     fn provider_segments(
         &self,
         field: &'static str,
-        labels: &[&'static str],
+        labels: &[&str],
         selected: usize,
         capacity: bool,
         disabled: bool,
@@ -919,7 +1015,7 @@ impl Tty7App {
                     })
                     .cursor_pointer()
                     .role(gpui::Role::RadioButton)
-                    .aria_label(*label)
+                    .aria_label(label.to_string())
                     .aria_toggled(if index == selected {
                         gpui::Toggled::True
                     } else {
@@ -930,9 +1026,11 @@ impl Tty7App {
                             .tab_index(if index == selected { 0 } else { -1 })
                             .focus_visible(move |el| el.border_color(c.accent))
                     })
-                    .child(*label)
+                    .child(label.to_string())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_settings_provider_segment(field, index, window, cx)
+                        if !disabled {
+                            this.select_settings_provider_segment(field, index, window, cx);
+                        }
                     }))
                     .on_key_down(cx.listener(
                         move |this, event: &gpui::KeyDownEvent, window, cx| {
@@ -966,17 +1064,20 @@ impl Tty7App {
         if state.store.closing {
             return;
         }
-        if let Some(draft) = state.store.draft_mut() {
-            match field {
-                "api" => draft.api = index,
-                "context" => draft.context = index,
-                "compression" => draft.compression = index,
-                "output" => draft.output = index,
-                _ => return,
+        if field == "api" {
+            if let Some(id) = state.store.editor.as_ref() {
+                state.queries.remove(id);
             }
+        }
+        if let Some(draft) = state.store.draft_mut() {
+            if draft.source.is_builtin() && matches!(field, "api" | "context") {
+                return;
+            }
+            draft.select_segment(field, index);
         }
         state.segment_focus[field][index].focus(window, cx);
         state.feedback = Some(L10nKey::ProvidersDirty);
+        state.message = None;
         self.animate_settings_providers(window, cx);
         cx.notify();
     }

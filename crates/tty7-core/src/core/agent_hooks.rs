@@ -814,42 +814,11 @@ pub fn prewrite_pane_selection(pane: u64) {
     if outcome.failed() {
         return;
     }
-    let route = config
-        .effective_agent_model()
-        .and_then(|(provider, model)| provider.pi_model_payload(model));
-    let effort = config
-        .agent_effort
-        .as_deref()
-        .map(str::trim)
-        .filter(|level| matches!(*level, "off" | "low" | "medium" | "high" | "xhigh" | "max"));
-    let Some(home) = home_dir() else {
+    let Ok(dir) = crate::core::managed_pi::control_dir() else {
         return;
     };
-    let dir = home
-        .join(".pi")
-        .join("agent")
-        .join("extensions")
-        .join("tty7");
-    if (route.is_some() || effort.is_some()) && std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let model_file = dir.join(format!("model-{pane}"));
-    match route {
-        Some(payload) => {
-            let _ = crate::core::config::write_atomic_private(&model_file, payload.as_bytes());
-        }
-        None => {
-            let _ = std::fs::remove_file(model_file);
-        }
-    }
-    let effort_file = dir.join(format!("effort-{pane}"));
-    match effort {
-        Some(level) => {
-            let _ = crate::core::config::write_atomic_private(&effort_file, level.as_bytes());
-        }
-        None => {
-            let _ = std::fs::remove_file(effort_file);
-        }
+    if let Err(error) = crate::core::managed_pi::initialize_pane_at(&config, pane, &dir) {
+        log::warn!("could not initialize Pi pane selection: {error:#}");
     }
 }
 
@@ -1706,6 +1675,7 @@ let modelCurrent: string | undefined;
  *  which the handler below forwards as state-changed, so the sidebar
  *  follows the confirmation, not the request. */
 function watchModel(pi: ExtensionAPI): void {{
+  if (process.env["TTY7_MANAGED_PI"] === "1") return;
   let modified = 0;
   const apply = () => {{
     if (!existsSync(MODEL_FILE)) return;
@@ -1728,6 +1698,10 @@ function watchModel(pi: ExtensionAPI): void {{
         spec = JSON.parse(raw);
       }} catch {{
         spec = undefined;
+      }}
+      if (spec?.v === 3) {{
+        sessionCtx?.ui?.notify?.("tty7: this pane uses managed provider settings; reopen Pi with `tty7 pi`", "warning");
+        return;
       }}
       if (
         spec &&

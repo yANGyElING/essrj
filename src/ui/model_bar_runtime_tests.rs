@@ -1,0 +1,546 @@
+use super::*;
+use crate::core::provider_runtime::{self as runtime, RouteAck, RouteState};
+
+fn put(directory: &std::path::Path, name: &str, value: serde_json::Value) {
+    std::fs::write(directory.join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+fn acknowledge(directory: &std::path::Path, pane: u64) -> RouteAck {
+    let RouteState::Waiting(target) = runtime::read_state_at(pane, directory).unwrap() else {
+        panic!("new route must await a matching ACK");
+    };
+    let ack = RouteAck {
+        v: 3,
+        pane_id: pane,
+        instance_id: target.instance_id,
+        selection_revision: target.selection_revision,
+        config_revision: target.config_revision,
+        provider_uuid: target.provider_uuid,
+        id: target.id,
+        status: "adopted".into(),
+        error: None,
+    };
+    put(
+        directory,
+        &format!("ack-{pane}"),
+        serde_json::to_value(&ack).unwrap(),
+    );
+    ack
+}
+
+#[gpui::test]
+fn two_windows_three_panes_keep_routes_and_reject_stale_ack(cx: &mut gpui::TestAppContext) {
+    let (left, mut left_cx, _left_streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+    let (right, mut right_cx) = crate::ui::app::test_window::harness(cx);
+    let _right_stream = right.update_in(&mut right_cx, |app, window, cx| {
+        let (view, stream) = crate::terminal::view::quiet_test_pane(3, window, cx);
+        app.tabs
+            .push(crate::ui::app::Tab::new(crate::ui::pane::Pane::leaf(
+                crate::ui::pane::PaneSlot::Ready(view),
+            )));
+        app.active = 0;
+        stream
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let provider = AgentProvider {
+        name: "Loopback fixture".into(),
+        base_url: "http://127.0.0.1:1234/v1".into(),
+        api_key: "fictional-key".into(),
+        context: "200k".into(),
+        models: vec!["a".into(), "b".into(), "c".into(), "new-a".into()],
+        ..Default::default()
+    };
+    left.update(&mut left_cx, |_, cx| {
+        let cfg = cx.global_mut::<Config>();
+        cfg.agent_providers = vec![provider.clone()];
+        cfg.agent_provider = Some(provider.id);
+        cfg.agent_model = Some("a".into());
+        cfg.try_save().unwrap();
+        runtime::publish_providers_at(cfg, dir).unwrap();
+    });
+    let unrelated = AgentProvider {
+        id: uuid::Uuid::new_v4(),
+        name: "Unrelated fixture".into(),
+        ..provider.clone()
+    };
+    for (pane, model) in [(1, "a"), (2, "b"), (3, "c")] {
+        put(
+            dir,
+            &format!("instance-{pane}"),
+            serde_json::json!({
+                "v": 3, "paneId": pane, "instanceId": format!("process-{pane}"),
+            }),
+        );
+        runtime::select_model_at(&provider, model, pane, dir).unwrap();
+        acknowledge(dir, pane);
+    }
+    left.update(&mut left_cx, |app, cx| {
+        for pane in [1, 2] {
+            app.model_route_states
+                .insert(pane, runtime::read_state_at(pane, dir).unwrap());
+        }
+        assert_eq!(app.current_model(cx).as_deref(), Some("a"));
+    });
+    right.update(&mut right_cx, |app, cx| {
+        app.model_route_states
+            .insert(3, runtime::read_state_at(3, dir).unwrap());
+        assert_eq!(app.current_model(cx).as_deref(), Some("c"));
+    });
+    let b_before = std::fs::read(dir.join("model-2")).unwrap();
+    let c_before = std::fs::read(dir.join("model-3")).unwrap();
+    left.update(&mut left_cx, |app, cx| {
+        let target = app.model_instance_target_at(dir, cx).unwrap().unwrap();
+        app.active = 1; // focus moved after the click captured A
+        assert!(
+            app.save_model_selection_at(provider.id, "new-a", Some(&target), dir, cx)
+                .unwrap()
+        );
+        assert_eq!(app.current_model(cx).as_deref(), Some("b"));
+        assert_eq!(cx.global::<Config>().agent_model.as_deref(), Some("new-a"));
+        app.active = 0;
+        assert_eq!(app.current_model(cx).as_deref(), Some("new-a"));
+        assert!(
+            app.current_route(&app.provider_rows(cx), cx).is_none(),
+            "pending is not adopted"
+        );
+    });
+    right.update(&mut right_cx, |app, cx| {
+        assert_eq!(app.current_model(cx).as_deref(), Some("c"))
+    });
+    assert_eq!(std::fs::read(dir.join("model-2")).unwrap(), b_before);
+    assert_eq!(std::fs::read(dir.join("model-3")).unwrap(), c_before);
+    assert!(
+        matches!(
+            runtime::read_state_at(1, dir).unwrap(),
+            RouteState::Waiting(_)
+        ),
+        "old selection ACK rejected"
+    );
+    let current = acknowledge(dir, 1);
+    let mut stale_instance = current.clone();
+    stale_instance.instance_id = "previous-process".into();
+    put(dir, "ack-1", serde_json::to_value(stale_instance).unwrap());
+    assert!(matches!(
+        runtime::read_state_at(1, dir).unwrap(),
+        RouteState::Waiting(_)
+    ));
+    put(dir, "ack-1", serde_json::to_value(&current).unwrap());
+
+    // A different provider's edit must not invalidate these route ACKs.
+    left.update(&mut left_cx, |_, cx| {
+        let cfg = cx.global_mut::<Config>();
+        cfg.agent_providers.push(unrelated);
+        runtime::publish_providers_at(cfg, dir).unwrap();
+        cfg.agent_providers[1].base_url = "http://127.0.0.1:9876/v1".into();
+        cfg.try_save().unwrap();
+        runtime::publish_providers_at(cfg, dir).unwrap();
+    });
+    for pane in [1, 2, 3] {
+        assert!(matches!(
+            runtime::read_state_at(pane, dir).unwrap(),
+            RouteState::Confirmed(_, _)
+        ));
+    }
+
+    // Same UUID/IDs, changed connection: every user waits for the new config
+    // revision, while each pane's chosen model and selection remain intact.
+    let a_before = std::fs::read(dir.join("model-1")).unwrap();
+    left.update(&mut left_cx, |_, cx| {
+        let cfg = cx.global_mut::<Config>();
+        cfg.agent_providers[0].api_key = "fictional-updated-key".into();
+        cfg.agent_providers[0].base_url = "http://127.0.0.1:5678/v1".into();
+        cfg.try_save().unwrap();
+        runtime::publish_providers_at(cfg, dir).unwrap();
+    });
+    for pane in [1, 2, 3] {
+        assert!(
+            matches!(
+                runtime::read_state_at(pane, dir).unwrap(),
+                RouteState::Waiting(_)
+            ),
+            "old config ACK rejected"
+        );
+    }
+    left.update(&mut left_cx, |app, cx| {
+        for pane in [1, 2] {
+            app.model_route_states
+                .insert(pane, runtime::read_state_at(pane, dir).unwrap());
+        }
+        assert_eq!(app.current_model(cx).as_deref(), Some("new-a"));
+        app.active = 1;
+        assert_eq!(app.current_model(cx).as_deref(), Some("b"));
+    });
+    right.update(&mut right_cx, |app, cx| {
+        app.model_route_states
+            .insert(3, runtime::read_state_at(3, dir).unwrap());
+        assert_eq!(app.current_model(cx).as_deref(), Some("c"));
+    });
+    assert_eq!(std::fs::read(dir.join("model-1")).unwrap(), a_before);
+    assert_eq!(std::fs::read(dir.join("model-2")).unwrap(), b_before);
+    assert_eq!(std::fs::read(dir.join("model-3")).unwrap(), c_before);
+    for pane in [1, 2, 3] {
+        let mut ack = acknowledge(dir, pane);
+        ack.status = "sent".into();
+        put(
+            dir,
+            &format!("sent-{pane}"),
+            serde_json::to_value(&ack).unwrap(),
+        );
+        assert!(
+            matches!(runtime::read_state_at(pane, dir).unwrap(), RouteState::Confirmed(_, ack) if ack.status == "sent")
+        );
+        // Later watcher adoption does not erase the independent send receipt.
+        ack.status = "adopted".into();
+        put(
+            dir,
+            &format!("ack-{pane}"),
+            serde_json::to_value(&ack).unwrap(),
+        );
+        assert!(
+            matches!(runtime::read_state_at(pane, dir).unwrap(), RouteState::Confirmed(_, ack) if ack.status == "sent")
+        );
+    }
+    put(
+        dir,
+        "providers.block",
+        serde_json::json!({"v": 3, "blocked": true}),
+    );
+    assert_eq!(
+        runtime::read_state_at(1, dir).unwrap(),
+        RouteState::Unavailable
+    );
+}
+
+#[gpui::test]
+fn unavailable_current_route_can_switch_provider_without_changing_other_panes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let current = AgentProvider {
+        name: "Current fixture".into(),
+        base_url: "http://127.0.0.1:1234/v1".into(),
+        api_key: "fictional-key".into(),
+        context: "200k".into(),
+        models: vec!["current".into()],
+        ..Default::default()
+    };
+    let available = AgentProvider {
+        id: uuid::Uuid::new_v4(),
+        name: "Available fixture".into(),
+        models: vec!["available".into()],
+        ..current.clone()
+    };
+    for pane in [1, 2] {
+        put(
+            dir,
+            &format!("instance-{pane}"),
+            serde_json::json!({"v": 3, "paneId": pane, "instanceId": format!("process-{pane}")}),
+        );
+    }
+    for failure in ["disabled", "deleted", "barrier", "bad-config"] {
+        app.update(&mut vcx, |app, cx| {
+            app.active = 0;
+            let cfg = cx.global_mut::<Config>();
+            cfg.agent_providers = vec![current.clone(), available.clone()];
+            cfg.agent_provider = Some(current.id);
+            cfg.agent_model = Some("current".into());
+            cfg.try_save().unwrap();
+            runtime::publish_providers_at(cfg, dir).unwrap();
+            runtime::select_model_at(&current, "current", 1, dir).unwrap();
+            runtime::select_model_at(&available, "available", 2, dir).unwrap();
+            acknowledge(dir, 1);
+            acknowledge(dir, 2);
+            match failure {
+                "disabled" => cfg.agent_providers[0].enabled = false,
+                "deleted" => {
+                    cfg.agent_providers.remove(0);
+                }
+                _ => {}
+            }
+            cfg.try_save().unwrap();
+            runtime::publish_providers_at(cfg, dir).unwrap();
+            match failure {
+                "barrier" => tty7_core::core::managed_pi::begin_provider_update(dir).unwrap(),
+                "bad-config" => {
+                    std::fs::write(dir.join("providers.json"), b"invalid").unwrap();
+                }
+                _ => {}
+            }
+            let state = runtime::read_state_at(1, dir).unwrap_or(RouteState::Unavailable);
+            assert_eq!(state, RouteState::Unavailable, "{failure}");
+            app.model_route_states.insert(1, state);
+            assert!(app.managed_model_target(1).is_none());
+            let target = app.model_instance_target_at(dir, cx).unwrap().unwrap();
+            assert_eq!(target.pane_id, 1);
+            assert_eq!(target.instance_id.as_deref(), Some("process-1"));
+            let other_selection = std::fs::read(dir.join("model-2")).unwrap();
+            let other_ack = std::fs::read(dir.join("ack-2")).unwrap();
+            app.active = 1; // transport must use the click's pane, not current focus
+            if failure == "barrier" {
+                let before = std::fs::read(dir.join("model-1")).unwrap();
+                assert!(
+                    app.save_model_selection_at(available.id, "available", Some(&target), dir, cx)
+                        .is_err()
+                );
+                assert_eq!(std::fs::read(dir.join("model-1")).unwrap(), before);
+                assert!(
+                    dir.join("providers.block").exists(),
+                    "a click cannot steal a publication barrier"
+                );
+                tty7_core::core::managed_pi::cancel_provider_update(dir).unwrap();
+            }
+            assert!(
+                app.save_model_selection_at(available.id, "available", Some(&target), dir, cx)
+                    .unwrap()
+            );
+            assert_eq!(std::fs::read(dir.join("model-2")).unwrap(), other_selection);
+            assert_eq!(std::fs::read(dir.join("ack-2")).unwrap(), other_ack);
+            if failure != "bad-config" {
+                assert!(matches!(
+                    runtime::read_state_at(2, dir).unwrap(),
+                    RouteState::Confirmed(_, _)
+                ));
+            }
+            app.active = 0;
+            assert_eq!(app.current_model(cx).as_deref(), Some("available"));
+            assert!(matches!(
+                app.model_route_states.get(&1),
+                Some(RouteState::Waiting(_))
+            ));
+            let ack = acknowledge(dir, 1);
+            assert_eq!(ack.provider_uuid, available.id.to_string());
+            app.model_route_states
+                .insert(1, runtime::read_state_at(1, dir).unwrap());
+            assert_eq!(
+                app.current_route(&app.provider_rows(cx), cx).unwrap().0.id,
+                available.id
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn captured_instance_rejects_exit_and_replacement_even_with_selection_alias(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let provider = AgentProvider {
+        name: "Fixture".into(),
+        base_url: "http://127.0.0.1:1234/v1".into(),
+        api_key: "fictional".into(),
+        context: "200k".into(),
+        models: vec!["before".into(), "after".into()],
+        ..Default::default()
+    };
+    app.update(&mut vcx, |app, cx| {
+        let cfg = cx.global_mut::<Config>();
+        cfg.agent_providers = vec![provider.clone()];
+        cfg.agent_provider = Some(provider.id);
+        cfg.agent_model = Some("before".into());
+        cfg.try_save().unwrap();
+        runtime::publish_providers_at(cfg, dir).unwrap();
+        for pane in [1, 2] {
+            put(dir, &format!("instance-{pane}"), serde_json::json!({
+                "v": 3, "paneId": pane, "instanceId": format!("process-{pane}"),
+            }));
+            runtime::select_model_at(&provider, "before", pane, dir).unwrap();
+            acknowledge(dir, pane);
+            app.model_route_states.insert(pane, runtime::read_state_at(pane, dir).unwrap());
+        }
+        let target = app.model_instance_target_at(dir, cx).unwrap().unwrap();
+        let before = std::fs::read(dir.join("model-1")).unwrap();
+        let other = std::fs::read(dir.join("model-2")).unwrap();
+        put(dir, "instance-1", serde_json::json!({
+            "v": 3, "paneId": 1, "instanceId": "replacement", "selectionInstanceId": "process-1",
+        }));
+        assert!(matches!(runtime::read_state_at(1, dir).unwrap(), RouteState::Waiting(_)), "restart alias preserves the old selection, but not its ACK");
+        app.active = 1;
+        assert!(app.save_model_selection_at(provider.id, "after", Some(&target), dir, cx).is_err());
+        assert_eq!(std::fs::read(dir.join("model-1")).unwrap(), before);
+        assert_eq!(std::fs::read(dir.join("model-2")).unwrap(), other);
+        std::fs::remove_file(dir.join("instance-1")).unwrap();
+        assert!(app.save_model_selection_at(provider.id, "after", Some(&target), dir, cx).is_err());
+        assert_eq!(std::fs::read(dir.join("model-1")).unwrap(), before);
+        assert_eq!(std::fs::read(dir.join("model-2")).unwrap(), other);
+        app.active = 0;
+        assert!(app.model_instance_target_at(dir, cx).unwrap().unwrap().instance_id.is_none());
+    });
+}
+
+#[gpui::test]
+fn shell_selection_replaces_preseeded_startup_model_on_captured_pane(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let provider = AgentProvider {
+        name: "Startup fixture".into(),
+        base_url: "http://127.0.0.1:1234/v1".into(),
+        api_key: "fictional".into(),
+        context: "200k".into(),
+        models: vec!["a".into(), "b".into()],
+        ..Default::default()
+    };
+    app.update(&mut vcx, |app, cx| {
+        let cfg = cx.global_mut::<Config>();
+        cfg.agent_providers = vec![provider.clone()];
+        cfg.agent_provider = Some(provider.id);
+        cfg.agent_model = Some("a".into());
+        cfg.try_save().unwrap();
+        runtime::publish_providers_at(cfg, dir).unwrap();
+        for pane in [1, 2] {
+            runtime::select_model_at(&provider, "a", pane, dir).unwrap();
+        }
+        let other = std::fs::read(dir.join("model-2")).unwrap();
+        let target = app.model_instance_target_at(dir, cx).unwrap().unwrap();
+        assert_eq!(target.pane_id, 1);
+        assert!(
+            target.instance_id.is_none(),
+            "ordinary shell has a startup target"
+        );
+        app.active = 1;
+        assert!(
+            app.save_model_selection_at(provider.id, "b", Some(&target), dir, cx)
+                .unwrap()
+        );
+        let selection: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("model-1")).unwrap()).unwrap();
+        assert_eq!(
+            selection["id"], "b",
+            "first Pi launch reads B, not daemon-preseeded A"
+        );
+        assert!(selection.get("instanceId").is_none());
+        assert_eq!(std::fs::read(dir.join("model-2")).unwrap(), other);
+        assert!(!dir.join("selection-block-1").exists());
+        // A captured shell must never turn into a click for an instance
+        // started after capture, nor release that new instance's barrier.
+        put(
+            dir,
+            "instance-1",
+            serde_json::json!({"v": 3, "paneId": 1, "instanceId": "new-process"}),
+        );
+        put(
+            dir,
+            "selection-block-1",
+            serde_json::json!({"selectionRevision": "new-process-barrier"}),
+        );
+        let before = std::fs::read(dir.join("model-1")).unwrap();
+        let barrier = std::fs::read(dir.join("selection-block-1")).unwrap();
+        assert!(
+            app.save_model_selection_at(provider.id, "a", Some(&target), dir, cx)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(dir.join("model-1")).unwrap(), before);
+        assert_eq!(
+            std::fs::read(dir.join("selection-block-1")).unwrap(),
+            barrier
+        );
+    });
+}
+
+#[gpui::test]
+fn failed_selection_write_keeps_old_file_blocked_until_retry(cx: &mut gpui::TestAppContext) {
+    let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let provider = AgentProvider {
+        name: "Failure fixture".into(),
+        base_url: "http://127.0.0.1:1234/v1".into(),
+        api_key: "fictional".into(),
+        context: "200k".into(),
+        models: vec!["a".into(), "b".into()],
+        ..Default::default()
+    };
+    app.update(&mut vcx, |app, cx| {
+        let cfg = cx.global_mut::<Config>();
+        cfg.agent_providers = vec![provider.clone()];
+        cfg.agent_provider = Some(provider.id);
+        cfg.agent_model = Some("a".into());
+        cfg.try_save().unwrap();
+        runtime::publish_providers_at(cfg, dir).unwrap();
+        for pane in [1, 2] {
+            put(
+                dir,
+                &format!("instance-{pane}"),
+                serde_json::json!({
+                    "v": 3, "paneId": pane, "instanceId": format!("process-{pane}"),
+                }),
+            );
+            runtime::select_model_at(&provider, "a", pane, dir).unwrap();
+            acknowledge(dir, pane);
+        }
+        let target = app.model_instance_target_at(dir, cx).unwrap().unwrap();
+        let old = std::fs::read(dir.join("model-1")).unwrap();
+        let other = std::fs::read(dir.join("model-2")).unwrap();
+        // Real filesystem failure at atomic-write open, retaining a valid old
+        // model file. No mocked runtime result or user configuration involved.
+        let obstruction = dir.join(format!(".model-1.tmp.{}", std::process::id()));
+        std::fs::create_dir(&obstruction).unwrap();
+        assert!(
+            app.save_model_selection_at(provider.id, "b", Some(&target), dir, cx)
+                .is_err()
+        );
+        assert_eq!(cx.global::<Config>().agent_model.as_deref(), Some("b"));
+        assert_eq!(std::fs::read(dir.join("model-1")).unwrap(), old);
+        assert!(dir.join("selection-block-1").exists());
+        assert!(!dir.join("instance-guard-1").exists());
+        assert_eq!(
+            runtime::read_state_at(1, dir).unwrap(),
+            RouteState::Unavailable
+        );
+        assert!(matches!(
+            runtime::read_state_at(2, dir).unwrap(),
+            RouteState::Confirmed(_, _)
+        ));
+        std::fs::remove_dir(obstruction).unwrap();
+        assert!(
+            app.save_model_selection_at(provider.id, "b", Some(&target), dir, cx)
+                .unwrap()
+        );
+        assert!(!dir.join("selection-block-1").exists());
+        assert!(matches!(
+            runtime::read_state_at(1, dir).unwrap(),
+            RouteState::Waiting(_)
+        ));
+        assert_eq!(std::fs::read(dir.join("model-2")).unwrap(), other);
+
+        // Barrier creation itself fails: neither persistent default nor model
+        // selection may commit, and the previous file remains complete.
+        let before = std::fs::read(dir.join("model-1")).unwrap();
+        let obstruction = dir.join(format!(".selection-block-1.tmp.{}", std::process::id()));
+        std::fs::create_dir(&obstruction).unwrap();
+        assert!(
+            app.save_model_selection_at(provider.id, "a", Some(&target), dir, cx)
+                .is_err()
+        );
+        assert_eq!(cx.global::<Config>().agent_model.as_deref(), Some("b"));
+        assert_eq!(std::fs::read(dir.join("model-1")).unwrap(), before);
+        assert!(!dir.join("instance-guard-1").exists());
+    });
+}
+
+#[gpui::test]
+fn running_pane_without_live_model_never_shows_future_default(cx: &mut gpui::TestAppContext) {
+    let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+    app.update(&mut vcx, |app, cx| {
+        let provider = AgentProvider {
+            base_url: "https://fixture.test/v1".into(),
+            api_key: "fictional".into(),
+            context: "200k".into(),
+            models: vec!["future".into()],
+            ..Default::default()
+        };
+        let cfg = cx.global_mut::<Config>();
+        cfg.agent_provider = Some(provider.id);
+        cfg.agent_model = Some("future".into());
+        cfg.agent_providers = vec![provider];
+        assert_eq!(app.current_model(cx), None);
+        assert!(app.current_route(&app.provider_rows(cx), cx).is_none());
+    });
+}

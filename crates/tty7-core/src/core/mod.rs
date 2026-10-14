@@ -13,6 +13,7 @@ pub mod keychain;
 pub mod kitty_graphics;
 pub mod logfile;
 pub mod machine;
+pub mod managed_pi;
 pub mod osc;
 pub mod path_spelling;
 pub mod proc;

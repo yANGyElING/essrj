@@ -102,60 +102,90 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::ProvidersAdd => "＋ プロバイダーを追加",
         L10nKey::ProvidersAdded => "追加済み",
         L10nKey::ProvidersAddModel => "＋ 「{model}」を追加",
-        L10nKey::ProvidersApiAnthropicHint => "Anthropic プロトコル対応ツール向けの Messages API。",
-        L10nKey::ProvidersApiChatHint => {
-            "OpenAI base URL を設定できるツール向けの Chat Completions。"
-        }
-        L10nKey::ProvidersApiResponsesHint => {
-            "Responses プロトコル対応ツール向けの OpenAI Responses API。"
-        }
         L10nKey::ProvidersBadge => "新規",
         L10nKey::ProvidersCancel => "キャンセル",
-        L10nKey::ProvidersCapacityHint => "容量の単位は token です。デモ用の設定です。",
         L10nKey::ProvidersChooseIcon => "アイコンを選択",
         L10nKey::ProvidersCompression => "圧縮しきい値",
         L10nKey::ProvidersCopied => "コピーしました。",
         L10nKey::ProvidersCount => "{count} プロバイダー",
         L10nKey::ProvidersDefaultIcon => "既定",
-        L10nKey::ProvidersDemoNote => "ネイティブ設定のプレビュー\nすべてデモデータです",
         L10nKey::ProvidersDirty => "未保存の変更があります。",
         L10nKey::ProvidersDuplicateModel => "このモデルは追加済みです。",
-        L10nKey::ProvidersEmptyCandidates => {
-            "候補はありません。モデル名を入力し Enter で追加します。"
-        }
+        L10nKey::ProvidersEmptyCandidates => "候補モデルはありません。",
         L10nKey::ProvidersInvalidName => "プロバイダー名を入力してください。",
         L10nKey::ProvidersInvalidUrl => "有効な http:// または https:// URL を入力してください。",
         L10nKey::ProvidersKey => "API キー",
-        L10nKey::ProvidersKeyHint => {
-            "リクエストには使用しないサンプルキーです。一覧では常に伏せ字です。"
-        }
         L10nKey::ProvidersListNote => {
             "プロバイダーを選択して設定します。スイッチは有効状態のみを変更します。"
         }
         L10nKey::ProvidersMissingKey => "キー未設定",
         L10nKey::ProvidersMissingUrl => "URL 未設定",
         L10nKey::ProvidersModelCount => "{count} モデル",
-        L10nKey::ProvidersModelHint => {
-            "検索してモデルを選択します。一致がなければ Enter で追加できます。更新はデモ候補のみを変更し、選択済みモデルを保持します。"
-        }
         L10nKey::ProvidersModels => "モデル ID",
         L10nKey::ProvidersModelSearch => "モデル名を検索または入力…",
         L10nKey::ProvidersName => "名前",
         L10nKey::ProvidersNew => "新しいプロバイダー",
-        L10nKey::ProvidersNewHint => "接続情報を入力して保存してください。",
         L10nKey::ProvidersNoMatches => {
             "一致するプロバイダーがありません。検索語を変更してください。"
         }
         L10nKey::ProvidersNoModels => "モデルがありません。下で追加してください。",
         L10nKey::ProvidersOutput => "最大出力",
         L10nKey::ProvidersRefresh => "↻ 更新",
-        L10nKey::ProvidersRefreshed => {
-            "API を呼び出さずデモ候補を更新しました。選択済みモデルは変更されません。"
-        }
+        L10nKey::ProvidersRefreshed => "モデルを更新しました。",
         L10nKey::ProvidersSave => "設定を保存",
-        L10nKey::ProvidersSaved => "メモリに保存しました。設定を開き直すと初期データに戻ります。",
+        L10nKey::ProvidersSaved => "保存しました。",
+        L10nKey::ProvidersSyncFailed => {
+            "保存済みですが同期に失敗しました。同期を再試行してください。"
+        }
+        L10nKey::ProvidersRetrySync => "同期を再試行",
+        L10nKey::ProvidersSyncPublished => "公開済み。セッションへの適用は確認待ちです。",
+        L10nKey::ProvidersSyncRetryFailed => "同期できません。リクエストは引き続き停止中です。",
+        L10nKey::ProvidersSaveFailed => {
+            "保存できませんでした。設定は変更されず、下書きは保持されます。"
+        }
+        L10nKey::ProvidersConflict => {
+            "このプロバイダーは外部で変更されました。下書きを保持しました。キャンセルして開き直すと保存済みの設定を読み込みます。"
+        }
+        L10nKey::ProvidersResolveDraft => {
+            "有効状態を変更する前に下書きを保存またはキャンセルしてください。"
+        }
+        L10nKey::ProvidersReadOnly => {
+            "組み込み接続情報は読み取り専用です。カスタムとして保存して編集できます。"
+        }
+        L10nKey::ProvidersKeyRequired => "有効にする前に API キーを入力してください。",
+        L10nKey::ProvidersModelRequired => "有効にする前にモデルを選択してください。",
+        L10nKey::ProvidersInvalidCapacity => {
+            "容量が無効です。出力は正の数、圧縮閾値はコンテキストから出力と 16,384 tokens を引いた値以下にしてください。"
+        }
+        L10nKey::ProvidersDeleteTitle => "プロバイダーを削除しますか？",
+        L10nKey::ProvidersDisableTitle => "プロバイダーを無効にしますか？",
+        L10nKey::ProvidersDisable => "無効にする",
+        L10nKey::ProvidersGlobalImpact => {
+            "全ウィンドウのこのプロバイダーを使用する管理セッションに影響します。送信済みのリクエストと実行中のツールは完了できますが、新しいモデルリクエストは送信されません。自動切替は行いません。"
+        }
+        L10nKey::ProvidersSaveCustom => "カスタムとして保存",
+        L10nKey::ProvidersAuto => "自動",
+        L10nKey::ProvidersCurrentValue => "現在：{value}",
+        L10nKey::ProvidersQueryLoading => "モデルを取得中…",
+        L10nKey::ProvidersQueryEmpty => {
+            "モデルが返されませんでした。選択済みモデルは変更されません。"
+        }
+        L10nKey::ProvidersDiscardBody => {
+            "プロバイダーの未保存の下書きを破棄しますか？自動保存はされません。"
+        }
+        L10nKey::ProvidersRemoveModel => "モデルを削除",
+        L10nKey::ModelRouteUnmanaged => {
+            "実行中のクライアントは管理されていません。対応する管理 Pi ランチャーで開き直してください。"
+        }
+        L10nKey::ModelRouteWaiting => "保存済み。このセッションのルート適用を待っています。",
+        L10nKey::ModelRouteAdopted => "このセッションに設定を適用しました。",
+        L10nKey::ModelRouteSent => "このセッションは選択した設定でリクエストを送信しました。",
+        L10nKey::ModelRouteUnavailable => {
+            "ルートが利用できないか同期に失敗しました。新しい管理リクエストは停止されます。"
+        }
+        L10nKey::ModelDefaultSaved => "新規セッションの既定として保存しました。",
+
         L10nKey::ProvidersSearch => "名前またはドメインを検索…",
-        L10nKey::ProvidersUrlHint => "API サービスのベース URL を入力します。",
         L10nKey::SettingsNavWindowTabs => "ウィンドウとタブ",
         L10nKey::SettingsNavKeybindings => "キーボードショートカット",
         L10nKey::SettingsNavAbout => "情報",

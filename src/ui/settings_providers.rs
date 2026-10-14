@@ -1,4 +1,4 @@
-//! Isolated, window-lifetime demonstration data. No Config or network access.
+//! Config-backed provider editing with window-local, unsaved drafts.
 mod clipped_overlay;
 #[cfg(test)]
 mod clipped_overlay_tests;
@@ -17,6 +17,61 @@ use model::Store;
 use motion::Surface;
 use std::time::Instant;
 use std::{cell::RefCell, collections::HashMap};
+
+/// Owns only a barrier established by this commit's persistence closure.
+#[derive(Default)]
+struct ProviderUpdate {
+    committed_directory: Option<std::path::PathBuf>,
+    #[cfg(test)]
+    scratch: Option<tempfile::TempDir>,
+}
+
+impl ProviderUpdate {
+    fn persist(&mut self, config: &crate::core::config::Config) -> std::io::Result<()> {
+        #[cfg(not(test))]
+        let directory = crate::core::provider_runtime::control_dir()
+            .map_err(|_| std::io::Error::other("Cannot locate Pi provider control directory"))?;
+        #[cfg(test)]
+        let directory = {
+            // GUI tests must never publish to the real managed-Pi control directory.
+            self.scratch = Some(tempfile::tempdir()?);
+            self.scratch.as_ref().unwrap().path().to_path_buf()
+        };
+        self.persist_with(config, &directory, |config| config.try_save())
+    }
+
+    fn persist_with(
+        &mut self,
+        config: &crate::core::config::Config,
+        directory: &std::path::Path,
+        save: impl FnOnce(&crate::core::config::Config) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use tty7_core::core::managed_pi::{begin_provider_update, cancel_provider_update};
+        begin_provider_update(directory)
+            .map_err(|_| std::io::Error::other("Cannot establish Pi provider update barrier"))?;
+        if let Err(error) = save(config) {
+            // Never cancel a barrier unless this closure successfully established it.
+            // Cancellation failure remains fail-closed and must not discard the draft.
+            if cancel_provider_update(directory).is_err() {
+                log::warn!(
+                    "failed to release Pi provider update barrier after configuration save failed"
+                );
+            }
+            return Err(error);
+        }
+        self.committed_directory = Some(directory.to_path_buf());
+        Ok(())
+    }
+
+    fn finish(&self, config: &crate::core::config::Config) -> anyhow::Result<()> {
+        if let Some(directory) = &self.committed_directory {
+            // Do not use ordinary publication: it would try to claim our own barrier.
+            tty7_core::core::managed_pi::finish_provider_update(config, directory)?;
+        }
+        // Pending-only deletions and rejected edits never ran persistence.
+        Ok(())
+    }
+}
 
 pub(crate) struct ProviderSettingsState {
     store: Store,
@@ -39,6 +94,7 @@ pub(crate) struct ProviderSettingsState {
     icon_focus: Vec<gpui::FocusHandle>,
     icon_group: gpui::FocusHandle,
     model_group: gpui::FocusHandle,
+    model_hues: RefCell<HashMap<String, f32>>,
     hover_motion: RefCell<HashMap<String, motion::Toggle>>,
     switch_motion: RefCell<HashMap<String, motion::Toggle>>,
     segments: RefCell<HashMap<&'static str, motion::Segment>>,
@@ -46,6 +102,9 @@ pub(crate) struct ProviderSettingsState {
     revealed: bool,
     feedback: Option<L10nKey>,
     invalid: Option<&'static str>,
+    message: Option<String>,
+    sync_update: Option<ProviderUpdate>,
+    queries: HashMap<String, uuid::Uuid>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -81,6 +140,18 @@ impl ProviderSettingsState {
                 cx.notify();
             }),
         ];
+        subscriptions.push(
+            cx.observe_global::<crate::core::config::Config>(|this, cx| {
+                let config = cx.global::<crate::core::config::Config>().clone();
+                if let Some(state) = this
+                    .active_settings_mut()
+                    .and_then(|settings| settings.providers.as_mut())
+                {
+                    state.store.reconcile(&config);
+                }
+                cx.notify();
+            }),
+        );
         for (field, input) in [
             ("search", &search),
             ("name", &name),
@@ -118,6 +189,11 @@ impl ProviderSettingsState {
                     if field == "model" {
                         state.open_models();
                     } else if field != "search" && !state.store.closing {
+                        if matches!(field, "url" | "key") {
+                            if let Some(id) = state.store.editor.as_ref() {
+                                state.queries.remove(id);
+                            }
+                        }
                         if let Some(draft) = state.store.draft_mut() {
                             match field {
                                 "name" => draft.name = value,
@@ -126,6 +202,7 @@ impl ProviderSettingsState {
                                 _ => {}
                             }
                             state.feedback = Some(L10nKey::ProvidersDirty);
+                            state.message = None;
                             state.invalid = None;
                         }
                     }
@@ -134,7 +211,7 @@ impl ProviderSettingsState {
             ));
         }
         Self {
-            store: Store::new(),
+            store: Store::new(cx.global::<crate::core::config::Config>()),
             exit_snapshot: None,
             search,
             name,
@@ -154,14 +231,15 @@ impl ProviderSettingsState {
             icon_focus: (0..10).map(|_| cx.focus_handle().tab_index(0)).collect(),
             icon_group,
             model_group,
+            model_hues: RefCell::new(HashMap::new()),
             hover_motion: RefCell::new(HashMap::new()),
             switch_motion: RefCell::new(HashMap::new()),
             segments: RefCell::new(HashMap::new()),
             segment_focus: [
                 ("api", 3),
-                ("context", 2),
-                ("compression", 3),
-                ("output", 3),
+                ("context", 3),
+                ("compression", 5),
+                ("output", 4),
             ]
             .into_iter()
             .map(|(field, count)| {
@@ -174,8 +252,15 @@ impl ProviderSettingsState {
             revealed: false,
             feedback: None,
             invalid: None,
+            message: None,
+            sync_update: None,
+            queries: HashMap::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn has_unsaved(&self) -> bool {
+        self.store.has_unsaved()
     }
 
     pub(crate) fn hide_for_navigation(&mut self) {
@@ -204,6 +289,331 @@ impl ProviderSettingsState {
 }
 
 impl Tty7App {
+    fn provider_commit_feedback(
+        &mut self,
+        result: Result<(), model::StoreError>,
+        config: crate::core::config::Config,
+        update: ProviderUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        let mut failed_update = None;
+        let mut synchronized = false;
+        let message = match result {
+            Ok(()) => {
+                cx.set_global(config.clone());
+                // A synchronization failure cannot undo an already committed Config.
+                match update.finish(&config) {
+                    Ok(()) => {
+                        synchronized = update.committed_directory.is_some();
+                        t(L10nKey::ProvidersSaved).to_string()
+                    }
+                    Err(_) => {
+                        failed_update = Some(update);
+                        t(L10nKey::ProvidersSyncFailed).to_string()
+                    }
+                }
+            }
+            Err(model::StoreError::Persistence) => t(L10nKey::ProvidersSaveFailed).to_string(),
+            Err(model::StoreError::Conflict) => t(L10nKey::ProvidersConflict).to_string(),
+            Err(model::StoreError::Unsaved) => t(L10nKey::ProvidersResolveDraft).to_string(),
+            Err(model::StoreError::ReadOnly) => t(L10nKey::ProvidersReadOnly).to_string(),
+            Err(model::StoreError::Validation(error)) => {
+                use crate::core::agent_provider::ProviderFormError;
+                t(match error {
+                    ProviderFormError::NameRequired => L10nKey::ProvidersInvalidName,
+                    ProviderFormError::BaseUrlNotHttp => L10nKey::ProvidersInvalidUrl,
+                    ProviderFormError::ApiKeyRequired => L10nKey::ProvidersKeyRequired,
+                    ProviderFormError::ModelRequired => L10nKey::ProvidersModelRequired,
+                    _ => L10nKey::ProvidersInvalidCapacity,
+                })
+                .to_string()
+            }
+        };
+        if let Some(state) = self
+            .active_settings_mut()
+            .and_then(|s| s.providers.as_mut())
+        {
+            // Keep recovery available across pending-only deletes or rejected edits.
+            if synchronized {
+                state.sync_update = None;
+            }
+            if let Some(update) = failed_update {
+                state.sync_update = Some(update);
+            }
+            state.feedback = None;
+            state.message = Some(message);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn provider_sync_blocked(&self) -> bool {
+        if self
+            .active_settings()
+            .and_then(|settings| settings.providers.as_ref())
+            .is_some_and(|state| state.sync_update.is_some())
+        {
+            return true;
+        }
+        #[cfg(not(test))]
+        {
+            let Ok(directory) = crate::core::provider_runtime::control_dir() else {
+                return false;
+            };
+            match std::fs::symlink_metadata(directory.join("providers.block")) {
+                Ok(_) => true,
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            }
+        }
+        #[cfg(test)]
+        false
+    }
+
+    pub(super) fn retry_settings_provider_sync(&mut self, cx: &mut Context<Self>) {
+        let saved = cx.global::<crate::core::config::Config>().clone();
+        let directory = self
+            .active_settings()
+            .and_then(|settings| settings.providers.as_ref())
+            .and_then(|state| state.sync_update.as_ref())
+            .and_then(|update| update.committed_directory.clone());
+        #[cfg(test)]
+        let scratch = tempfile::tempdir();
+        let result = (|| -> anyhow::Result<()> {
+            let directory = match directory {
+                Some(directory) => directory,
+                #[cfg(not(test))]
+                None => crate::core::provider_runtime::control_dir()?,
+                #[cfg(test)]
+                None => scratch
+                    .as_ref()
+                    .map_err(|_| anyhow::anyhow!("No test control directory"))?
+                    .path()
+                    .to_path_buf(),
+            };
+            tty7_core::core::managed_pi::recover_provider_update(&saved, &directory)?;
+            Ok(())
+        })();
+        if let Some(state) = self
+            .active_settings_mut()
+            .and_then(|settings| settings.providers.as_mut())
+        {
+            if result.is_ok() {
+                state.sync_update = None;
+            }
+            state.feedback = None;
+            state.message = Some(
+                t(if result.is_ok() {
+                    L10nKey::ProvidersSyncPublished
+                } else {
+                    L10nKey::ProvidersSyncRetryFailed
+                })
+                .to_string(),
+            );
+        }
+        // Do not save inputs, reconcile the Store, or claim any pane adopted this revision.
+        cx.notify();
+    }
+
+    fn save_settings_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_settings_provider_inputs(cx);
+        let mut config = cx.global::<crate::core::config::Config>().clone();
+        let Some(state) = self
+            .active_settings_mut()
+            .and_then(|s| s.providers.as_mut())
+        else {
+            return;
+        };
+        if state.store.closing {
+            return;
+        }
+        let mut update = ProviderUpdate::default();
+        let result = state
+            .store
+            .save_with(&mut config, |config| update.persist(config));
+        if result.is_ok() {
+            if let Some(draft) = state.store.draft() {
+                let values = [
+                    (&state.name, draft.name.clone()),
+                    (&state.url, draft.url.clone()),
+                    (&state.key, draft.key.clone()),
+                ];
+                for (input, value) in values {
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+            }
+        }
+        self.provider_commit_feedback(result, config, update, cx);
+    }
+
+    fn change_settings_provider(
+        &mut self,
+        id: String,
+        delete: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_settings_provider_inputs(cx);
+        let expected = cx
+            .global::<crate::core::config::Config>()
+            .agent_providers
+            .iter()
+            .find(|provider| provider.id.to_string() == id)
+            .map(|provider| provider.enabled);
+        let disabling = expected == Some(true);
+        if delete || disabling {
+            let answer = window.prompt(
+                gpui::PromptLevel::Warning,
+                t(if delete {
+                    L10nKey::ProvidersDeleteTitle
+                } else {
+                    L10nKey::ProvidersDisableTitle
+                }),
+                Some(t(L10nKey::ProvidersGlobalImpact)),
+                &crate::ui::confirm_answers(
+                    t(if delete {
+                        L10nKey::Delete
+                    } else {
+                        L10nKey::ProvidersDisable
+                    }),
+                    t(L10nKey::Cancel),
+                ),
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                if !matches!(answer.await, Ok(0)) {
+                    return;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.change_settings_provider_confirmed(&id, delete, expected, cx)
+                });
+            })
+            .detach();
+        } else {
+            self.change_settings_provider_confirmed(&id, false, expected, cx);
+        }
+    }
+
+    fn change_settings_provider_confirmed(
+        &mut self,
+        id: &str,
+        delete: bool,
+        expected: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut config = cx.global::<crate::core::config::Config>().clone();
+        if config
+            .agent_providers
+            .iter()
+            .find(|provider| provider.id.to_string() == id)
+            .map(|provider| provider.enabled)
+            != expected
+        {
+            self.provider_commit_feedback(
+                Err(model::StoreError::Conflict),
+                config,
+                ProviderUpdate::default(),
+                cx,
+            );
+            return;
+        }
+        let Some(state) = self
+            .active_settings_mut()
+            .and_then(|s| s.providers.as_mut())
+        else {
+            return;
+        };
+        let mut update = ProviderUpdate::default();
+        let result = if delete {
+            state
+                .store
+                .delete_with(id, &mut config, |config| update.persist(config))
+        } else {
+            state
+                .store
+                .toggle_with(id, &mut config, |config| update.persist(config))
+        };
+        self.provider_commit_feedback(result, config, update, cx);
+    }
+
+    fn refresh_settings_provider_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::core::provider_models::{ModelListRequest, fetch_models};
+        self.sync_settings_provider_inputs(cx);
+        let Some(state) = self
+            .active_settings_mut()
+            .and_then(|s| s.providers.as_mut())
+        else {
+            return;
+        };
+        if state.store.closing {
+            return;
+        }
+        let Some(draft) = state.store.draft() else {
+            return;
+        };
+        let id = draft.id.clone();
+        let connection = (draft.url.clone(), draft.key.clone(), draft.api);
+        let request = ModelListRequest {
+            base_url: connection.0.clone(),
+            api_key: connection.1.clone(),
+            format: crate::core::agent_provider::ApiFormat::ALL[connection.2],
+        };
+        let generation = uuid::Uuid::new_v4();
+        state.queries.insert(id.clone(), generation);
+        state.message = Some(t(L10nKey::ProvidersQueryLoading).to_string());
+        let task = cx.background_executor().spawn(fetch_models(request));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(state) = this
+                    .active_settings_mut()
+                    .and_then(|s| s.providers.as_mut())
+                else {
+                    return;
+                };
+                if state.queries.get(&id) != Some(&generation) {
+                    return;
+                }
+                state.queries.remove(&id);
+                let current = state.store.drafts.get(&id).or_else(|| {
+                    state
+                        .store
+                        .records
+                        .iter()
+                        .find(|provider| provider.id == id)
+                });
+                if !current.is_some_and(|draft| {
+                    draft.url == connection.0
+                        && draft.key == connection.1
+                        && draft.api == connection.2
+                }) {
+                    return;
+                }
+                let message = match result {
+                    Ok(models) => {
+                        let empty = models.is_empty();
+                        state.store.replace_catalog(&id, models);
+                        t(if empty {
+                            L10nKey::ProvidersQueryEmpty
+                        } else {
+                            L10nKey::ProvidersRefreshed
+                        })
+                        .to_string()
+                    }
+                    Err(error) => error.to_string(), // ModelListError contains only sanitized diagnostics.
+                };
+                if state.store.editor.as_deref() == Some(&id) {
+                    state.message = Some(message);
+                    if !state.store.closing {
+                        state.open_models();
+                        state.model.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(crate) fn sync_settings_provider_inputs(&mut self, cx: &mut Context<Self>) {
         let Some(state) = self
             .active_settings_mut()
@@ -217,6 +627,15 @@ impl Tty7App {
         let name = state.name.read(cx).value().to_string();
         let url = state.url.read(cx).value().to_string();
         let key = state.key.read(cx).value().to_string();
+        let connection_changed = state
+            .store
+            .draft()
+            .is_some_and(|draft| draft.url != url || draft.key != key);
+        if connection_changed {
+            if let Some(id) = state.store.editor.as_ref() {
+                state.queries.remove(id);
+            }
+        }
         if let Some(draft) = state.store.draft_mut() {
             draft.name = name;
             draft.url = url;
@@ -226,12 +645,14 @@ impl Tty7App {
 
     fn open_settings_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_settings_provider_inputs(cx);
+        let config = cx.global::<crate::core::config::Config>().clone();
         let Some(state) = self
             .active_settings_mut()
             .and_then(|s| s.providers.as_mut())
         else {
             return;
         };
+        state.store.reconcile(&config);
         let switching = state.store.editor.is_some();
         if !state.store.open(id) {
             return;
@@ -243,6 +664,7 @@ impl Tty7App {
         state.model_open = false;
         state.revealed = false;
         state.feedback = None;
+        state.message = None;
         state.invalid = None;
         state.detail_motion.retarget(
             true,
@@ -285,8 +707,8 @@ impl Tty7App {
         }
         state.exit_snapshot = state.store.draft().cloned();
         if discard {
-            if let Some(id) = state.store.editor.as_ref() {
-                state.store.drafts.remove(id);
+            if let Some(id) = state.store.editor.clone() {
+                state.store.discard(&id);
             }
         }
         // Keep the visible editor's InputStates during exit even when the draft was discarded.
@@ -479,6 +901,7 @@ impl Tty7App {
             return;
         }
         let added = state.store.add_model(value);
+        state.message = None;
         state.feedback = Some(if added {
             L10nKey::ProvidersDirty
         } else {

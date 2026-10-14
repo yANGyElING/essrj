@@ -1,4 +1,9 @@
-use std::collections::HashMap;
+use crate::core::agent_provider::{
+    AgentProvider, ApiFormat, CompressionThreshold, NEW_PROVIDER_MAX_OUTPUT, ProviderDraft,
+    ProviderFormError,
+};
+use crate::core::config::Config;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Provider {
@@ -11,12 +16,139 @@ pub(super) struct Provider {
     pub enabled: bool,
     pub icon: String,
     pub mark: String,
-    pub context: usize,
-    pub compression: usize,
-    pub output: usize,
+    pub context: String,
+    pub compression: CompressionThreshold,
+    pub output: u64,
+    pub source: AgentProvider,
+    pub models_edited: bool,
 }
 
 impl Provider {
+    pub fn of(source: &AgentProvider) -> Self {
+        Self {
+            id: source.id.to_string(),
+            name: source.name.clone(),
+            url: source.base_url.clone(),
+            key: source.api_key.clone(),
+            api: ApiFormat::ALL
+                .iter()
+                .position(|format| *format == source.format)
+                .unwrap_or(0),
+            models: source
+                .visible_models
+                .as_ref()
+                .unwrap_or(&source.models)
+                .clone(),
+            enabled: source.enabled,
+            icon: source.icon.clone(),
+            mark: source.mark(),
+            context: source.context.clone(),
+            compression: source.compression_threshold,
+            output: source.max_output,
+            source: source.clone(),
+            models_edited: false,
+        }
+    }
+
+    pub fn candidate(&self) -> Result<AgentProvider, ProviderFormError> {
+        let mut draft = ProviderDraft::of(&self.source);
+        if self.source.builtin.is_none() {
+            draft.name = self.name.clone();
+            draft.base_url = self.url.clone();
+            draft.format = ApiFormat::ALL[self.api];
+            draft.icon = self.icon.clone();
+            draft.context = self.context.clone();
+        }
+        draft.api_key = self.key.clone();
+        draft.enabled = self.enabled;
+        draft.compression_threshold = self.compression;
+        draft.max_output = self.output;
+        if self.models_edited {
+            draft.visible_models = Some(self.models.clone());
+        }
+        let mut candidate = draft.validate_for_save(Some(&self.source))?;
+        // These fields have no editor in this page. Validation must not normalize
+        // or replace legacy metadata or materialize None as Some([]).
+        candidate.homepage = self.source.homepage.clone();
+        candidate.models = self.source.models.clone();
+        if !self.models_edited {
+            candidate.visible_models = self.source.visible_models.clone();
+        }
+        Ok(candidate)
+    }
+
+    pub fn segment_values(&self, field: &str) -> Vec<String> {
+        let (mut values, current) = match field {
+            "context" => (vec!["200k".into(), "1m".into()], self.context.clone()),
+            "compression" => (
+                vec![
+                    "auto".into(),
+                    "200000".into(),
+                    "400000".into(),
+                    "1000000".into(),
+                ],
+                match self.compression {
+                    CompressionThreshold::Auto => "auto".into(),
+                    CompressionThreshold::Absolute(value) => value.to_string(),
+                },
+            ),
+            "output" => (
+                vec!["16000".into(), "32000".into(), "64000".into()],
+                self.output.to_string(),
+            ),
+            _ => return vec![],
+        };
+        if !values.contains(&current) {
+            values.push(current);
+        }
+        values
+    }
+
+    pub fn segment_index(&self, field: &str) -> usize {
+        let current = match field {
+            "context" => self.context.clone(),
+            "compression" => match self.compression {
+                CompressionThreshold::Auto => "auto".into(),
+                CompressionThreshold::Absolute(value) => value.to_string(),
+            },
+            "output" => self.output.to_string(),
+            _ => return self.api,
+        };
+        self.segment_values(field)
+            .iter()
+            .position(|value| *value == current)
+            .unwrap_or(0)
+    }
+
+    pub fn select_segment(&mut self, field: &str, index: usize) {
+        if self.source.is_builtin() && matches!(field, "api" | "context") {
+            return;
+        }
+        if field == "api" {
+            self.api = index;
+            return;
+        }
+        let Some(value) = self.segment_values(field).get(index).cloned() else {
+            return;
+        };
+        match field {
+            "context" => self.context = value,
+            "compression" => {
+                self.compression = if value == "auto" {
+                    CompressionThreshold::Auto
+                } else {
+                    CompressionThreshold::Absolute(value.parse().unwrap_or(0))
+                }
+            }
+            "output" => self.output = value.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        Self::of(&self.source) != *self
+    }
+
     pub fn domain(&self) -> Option<String> {
         url::Url::parse(&self.url).ok().and_then(|url| {
             let host = url.host_str()?;
@@ -25,11 +157,6 @@ impl Provider {
                 None => host.to_string(),
             })
         })
-    }
-
-    pub fn valid_url(&self) -> bool {
-        url::Url::parse(self.url.trim())
-            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
     }
 
     pub fn mask(&self) -> Option<String> {
@@ -55,15 +182,15 @@ pub(super) struct Store {
     pub selection: Option<String>,
     pub editor: Option<String>,
     pub closing: bool,
-    next_id: usize,
+    pending: HashSet<String>,
 }
 
 impl Store {
-    pub fn new() -> Self {
-        let records = fixtures();
+    pub fn new(config: &Config) -> Self {
+        let records: Vec<_> = config.agent_providers.iter().map(Provider::of).collect();
         let catalogs = records
             .iter()
-            .map(|p| (p.id.clone(), p.models.clone()))
+            .map(|p| (p.id.clone(), p.source.models.clone()))
             .collect();
         Self {
             records,
@@ -72,7 +199,7 @@ impl Store {
             selection: None,
             editor: None,
             closing: false,
-            next_id: 0,
+            pending: HashSet::new(),
         }
     }
 
@@ -104,56 +231,196 @@ impl Store {
         self.closing = false;
     }
 
-    pub fn save(&mut self) -> Result<(), &'static str> {
-        let Some(draft) = self.draft_mut() else {
+    pub fn has_unsaved(&self) -> bool {
+        !self.pending.is_empty() || self.drafts.values().any(Provider::dirty)
+    }
+
+    pub fn discard(&mut self, id: &str) {
+        self.drafts.remove(id);
+        if self.pending.remove(id) {
+            self.records.retain(|provider| provider.id != id);
+            self.catalogs.remove(id);
+            if self.selection.as_deref() == Some(id) {
+                self.selection = None;
+            }
+        }
+    }
+
+    /// Refresh clean records only. Dirty drafts retain their original predecessor,
+    /// so a later save detects a same-UUID external update instead of overwriting it.
+    pub fn reconcile(&mut self, config: &Config) {
+        let mut records: Vec<_> = config.agent_providers.iter().map(Provider::of).collect();
+        for record in &self.records {
+            if self.pending.contains(&record.id) {
+                records.push(record.clone());
+            }
+        }
+        self.drafts.retain(|id, draft| {
+            if self.pending.contains(id) || draft.dirty() || self.editor.as_ref() == Some(id) {
+                return true;
+            }
+            if let Some(record) = records.iter().find(|record| &record.id == id) {
+                *draft = record.clone();
+                true
+            } else {
+                false
+            }
+        });
+        self.records = records;
+    }
+
+    pub fn save_with(
+        &mut self,
+        config: &mut Config,
+        persist: impl FnOnce(&Config) -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
+        let Some(draft) = self.draft() else {
             return Ok(());
         };
-        if draft.name.trim().is_empty() {
-            return Err("name");
+        let candidate = draft.candidate().map_err(StoreError::Validation)?;
+        self.commit(candidate, config, persist)
+    }
+
+    fn commit(
+        &mut self,
+        candidate: AgentProvider,
+        config: &mut Config,
+        persist: impl FnOnce(&Config) -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
+        let id = candidate.id.to_string();
+        let baseline = self
+            .drafts
+            .get(&id)
+            .or_else(|| self.records.iter().find(|p| p.id == id))
+            .ok_or(StoreError::Conflict)?;
+        let current = config
+            .agent_providers
+            .iter()
+            .position(|p| p.id == candidate.id);
+        if self.pending.contains(&id) {
+            if current.is_some() {
+                return Err(StoreError::Conflict);
+            }
+        } else if current.is_none_or(|index| config.agent_providers[index] != baseline.source) {
+            return Err(StoreError::Conflict);
         }
-        if !draft.valid_url() {
-            return Err("url");
+        // Copy the latest Config, never the page's whole record snapshot.
+        let mut next = config.clone();
+        if let Some(index) = current {
+            next.agent_providers[index] = candidate.clone();
+        } else {
+            next.agent_providers.push(candidate.clone());
         }
-        draft.name = draft.name.trim().to_string();
-        draft.url = draft.url.trim().to_string();
-        let candidate = draft.clone();
-        if let Some(saved) = self.records.iter_mut().find(|p| p.id == candidate.id) {
-            *saved = candidate;
+        persist(&next).map_err(|_| StoreError::Persistence)?;
+        *config = next;
+        self.pending.remove(&id);
+        self.drafts.insert(id, Provider::of(&candidate));
+        self.reconcile(config);
+        Ok(())
+    }
+
+    pub fn toggle_with(
+        &mut self,
+        id: &str,
+        config: &mut Config,
+        persist: impl FnOnce(&Config) -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
+        if self.pending.contains(id) {
+            return Err(StoreError::Unsaved);
         }
+        if self.drafts.get(id).is_some_and(Provider::dirty) {
+            return Err(StoreError::Unsaved);
+        }
+        self.reconcile(config);
+        let mut candidate = self
+            .records
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or(StoreError::Conflict)?
+            .source
+            .clone();
+        candidate.enabled = !candidate.enabled;
+        if candidate.enabled {
+            candidate
+                .validate_activation()
+                .map_err(StoreError::Validation)?;
+        }
+        self.commit(candidate, config, persist)
+    }
+
+    pub fn delete_with(
+        &mut self,
+        id: &str,
+        config: &mut Config,
+        persist: impl FnOnce(&Config) -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
+        if self.pending.contains(id) {
+            self.discard(id);
+            self.hide();
+            return Ok(());
+        }
+        let baseline = self
+            .drafts
+            .get(id)
+            .or_else(|| self.records.iter().find(|p| p.id == id))
+            .ok_or(StoreError::Conflict)?;
+        let current = config
+            .agent_providers
+            .iter()
+            .find(|p| p.id.to_string() == id)
+            .ok_or(StoreError::Conflict)?;
+        if *current != baseline.source {
+            return Err(StoreError::Conflict);
+        }
+        if current.is_builtin() {
+            return Err(StoreError::ReadOnly);
+        }
+        let mut next = config.clone();
+        next.agent_providers.retain(|p| p.id.to_string() != id);
+        if next
+            .agent_provider
+            .is_some_and(|provider| provider.to_string() == id)
+        {
+            next.agent_provider = None;
+            next.agent_model = None;
+        }
+        persist(&next).map_err(|_| StoreError::Persistence)?;
+        *config = next;
+        self.drafts.remove(id);
+        self.selection = None;
+        self.hide();
+        self.reconcile(config);
         Ok(())
     }
 
     pub fn add(&mut self, name: &str) -> String {
-        self.next_id += 1;
-        let id = format!("custom-{}", self.next_id);
-        self.records.push(Provider {
-            id: id.clone(),
+        let record = AgentProvider {
             name: name.into(),
-            url: String::new(),
-            key: String::new(),
-            api: 0,
-            models: vec![],
             enabled: false,
-            icon: String::new(),
-            mark: "自定义".into(),
-            context: 0,
-            compression: 0,
-            output: 0,
-        });
-        self.catalogs.insert(id.clone(), vec![]);
-        id
+            context: "200k".into(),
+            max_output: NEW_PROVIDER_MAX_OUTPUT,
+            ..AgentProvider::default()
+        };
+        self.add_record(record)
     }
 
-    pub fn toggle(&mut self, id: &str) {
-        if self.editor.is_some() {
-            return;
-        }
-        if let Some(p) = self.records.iter_mut().find(|p| p.id == id) {
-            p.enabled = !p.enabled;
-            if let Some(draft) = self.drafts.get_mut(id) {
-                draft.enabled = p.enabled;
-            }
-        }
+    pub fn copy_custom(&mut self) -> Option<String> {
+        let mut custom = self.draft()?.clone();
+        custom.source.builtin = None;
+        custom.enabled = false;
+        let mut record = custom.candidate().ok()?;
+        record.id = uuid::Uuid::new_v4();
+        record.builtin = None;
+        record.enabled = false;
+        Some(self.add_record(record))
+    }
+
+    fn add_record(&mut self, record: AgentProvider) -> String {
+        let id = record.id.to_string();
+        self.records.push(Provider::of(&record));
+        self.pending.insert(id.clone());
+        self.catalogs.insert(id.clone(), record.models);
+        id
     }
 
     pub fn add_model(&mut self, value: &str) -> bool {
@@ -168,6 +435,7 @@ impl Store {
             return false;
         }
         draft.models.push(value.into());
+        draft.models_edited = true;
         true
     }
 
@@ -182,6 +450,7 @@ impl Store {
             .get(&draft.id)
             .into_iter()
             .flatten()
+            .chain(&draft.source.models)
             .chain(&draft.models)
         {
             if model.to_lowercase().contains(&query)
@@ -193,208 +462,182 @@ impl Store {
         result
     }
 
-    pub fn refresh(&mut self) -> bool {
-        let Some(draft) = self.draft() else {
-            return false;
-        };
-        if !draft.valid_url() {
-            return false;
-        }
-        let api = draft.api;
-        let id = draft.id.clone();
-        let models = match api {
-            1 => &["gpt-5", "gpt-5-codex", "gpt-5-mini"][..],
-            2 => &["claude-opus-4-1", "claude-sonnet-4", "claude-haiku-4-5"][..],
-            _ => &["gpt-5", "gpt-5-mini", "gpt-5-codex", "deepseek-chat"][..],
-        };
-        let catalog = self.catalogs.entry(id).or_default();
-        for model in models {
-            if !catalog.iter().any(|m| m == model) {
-                catalog.push((*model).into());
-            }
-        }
-        true
+    pub fn replace_catalog(&mut self, id: &str, models: Vec<String>) {
+        self.catalogs.insert(id.to_string(), models);
     }
 }
 
-fn fixtures() -> Vec<Provider> {
-    [
-        (
-            "local",
-            "本地网关",
-            "http://127.0.0.1:3425/v1",
-            "magpie",
-            0,
-            &["group/auto-gpt-6-astra"][..],
-            true,
-            "",
-            "本地",
-        ),
-        (
-            "bai",
-            "BAI",
-            "https://api.b.ai/v1",
-            "sk-demo-bai-prth",
-            0,
-            &["gpt-5", "gpt-5-mini", "gpt-5-codex"][..],
-            true,
-            "",
-            "BAI",
-        ),
-        (
-            "mint",
-            "薄荷API",
-            "https://x666.me/v1",
-            "sk-demo-mint-I7Ag",
-            2,
-            &["claude-opus-4-1", "claude-sonnet-4", "claude-haiku-4-5"][..],
-            true,
-            "claude",
-            "薄荷",
-        ),
-        (
-            "sense",
-            "商汤日日新",
-            "https://token.sensenova.cn/v1",
-            "sk-demo-sense-iOrX",
-            0,
-            &["SenseChat-5", "SenseChat-Turbo"][..],
-            true,
-            "",
-            "商汤",
-        ),
-        (
-            "jun",
-            "君",
-            "https://muyuan.do/v1",
-            "sk-demo-jun-Pqlv",
-            1,
-            &["gpt-5", "gpt-5-codex"][..],
-            true,
-            "",
-            "君",
-        ),
-        (
-            "router",
-            "AnyRouter",
-            "https://anyrouter.top/v1",
-            "sk-demo-router-su1P",
-            2,
-            &["claude-opus-4-1", "claude-sonnet-4", "gpt-5", "gpt-5-codex"][..],
-            true,
-            "claude",
-            "AR",
-        ),
-        (
-            "wong",
-            "Wong（签到）",
-            "https://wzw.pp.ua/v1",
-            "demo-wong-bZdn",
-            0,
-            &[
-                "gpt-5",
-                "gpt-5-mini",
-                "gpt-5-codex",
-                "gemini-2.5-pro",
-                "claude-sonnet-4",
-                "deepseek-chat",
-            ][..],
-            false,
-            "",
-            "W",
-        ),
-        (
-            "gemini",
-            "Google Gemini",
-            "https://generativelanguage.googleapis.com/v1beta/openai",
-            "",
-            0,
-            &["gemini-2.5-pro", "gemini-2.5-flash"][..],
-            false,
-            "gemini",
-            "G",
-        ),
-    ]
-    .into_iter()
-    .map(
-        |(id, name, url, key, api, models, enabled, icon, mark)| Provider {
-            id: id.into(),
-            name: name.into(),
-            url: url.into(),
-            key: key.into(),
-            api,
-            models: models.iter().map(|m| (*m).into()).collect(),
-            enabled,
-            icon: icon.into(),
-            mark: mark.into(),
-            context: 0,
-            compression: 0,
-            output: 0,
-        },
-    )
-    .collect()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StoreError {
+    Validation(ProviderFormError),
+    Persistence,
+    Conflict,
+    Unsaved,
+    ReadOnly,
+}
+
+#[cfg(test)]
+pub(super) fn test_config() -> Config {
+    let mut config = Config::default();
+    config.agent_providers = (1..=2)
+        .map(|id| AgentProvider {
+            id: uuid::Uuid::from_u128(id),
+            name: format!("Test {id}"),
+            base_url: "https://example.invalid/v1".into(),
+            api_key: "test-only-key".into(),
+            context: "200k".into(),
+            models: vec!["test-model".into()],
+            ..AgentProvider::default()
+        })
+        .collect();
+    config
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn selection_and_drafts_outlive_editor() {
-        let mut store = Store::new();
-        assert!(store.open("local"));
-        store.draft_mut().unwrap().name = "changed".into();
-        assert!(!store.open("local"));
-        store.open("bai");
-        store.open("local");
-        assert_eq!(store.draft().unwrap().name, "changed");
+    fn drafts_transactions_conflicts_and_curation() {
+        let mut config = test_config();
+        let ids: Vec<_> = config
+            .agent_providers
+            .iter()
+            .map(|p| p.id.to_string())
+            .collect();
+        let mut store = Store::new(&config);
+        store.open(&ids[0]);
+        store.draft_mut().unwrap().name = "  changed  ".into();
+        assert!(!store.open(&ids[0]));
+        store.open(&ids[1]);
+        store.draft_mut().unwrap().name = "other draft".into();
+        store.open(&ids[0]);
         store.hide();
-        assert_eq!(store.selection.as_deref(), Some("local"));
-        store.open("local");
-        assert_eq!(store.draft().unwrap().name, "changed");
+        assert_eq!(store.selection.as_ref(), Some(&ids[0]));
+        store.open(&ids[0]);
+        let before = config.agent_providers.clone();
+        assert_eq!(
+            store.save_with(&mut config, |_| Err(std::io::Error::other("test"))),
+            Err(StoreError::Persistence)
+        );
+        assert_eq!(config.agent_providers, before);
+        assert_eq!(store.draft().unwrap().name, "  changed  ");
+        // An update to another UUID must survive saving this record.
+        config.agent_providers[1].homepage = "https://other.invalid".into();
+        store.save_with(&mut config, |_| Ok(())).unwrap();
+        assert_eq!(config.agent_providers[0].name, "changed");
+        assert_eq!(config.agent_providers[0].visible_models, None);
+        assert_eq!(config.agent_providers[1].homepage, "https://other.invalid");
+        assert_eq!(store.drafts[&ids[1]].name, "other draft");
+        store.draft_mut().unwrap().models.clear();
+        store.draft_mut().unwrap().models_edited = true;
+        // Disable to allow an intentionally empty visible model list.
+        store.draft_mut().unwrap().enabled = false;
+        store.save_with(&mut config, |_| Ok(())).unwrap();
+        assert_eq!(config.agent_providers[0].visible_models, Some(vec![]));
+        assert_eq!(config.agent_providers[0].models, vec!["test-model"]);
+        store.draft_mut().unwrap().key = "new-test-key".into();
+        config.agent_providers[0].homepage = "https://external.invalid".into();
+        store.reconcile(&config);
+        assert_eq!(
+            store.save_with(&mut config, |_| Ok(())),
+            Err(StoreError::Conflict)
+        );
+        assert_eq!(store.draft().unwrap().key, "new-test-key");
+        let new_id = store.add("new");
+        store.open(&new_id);
+        assert!(uuid::Uuid::parse_str(&new_id).is_ok());
+        store.discard(&new_id);
+        store.hide();
+        assert!(!store.records.iter().any(|p| p.id == new_id));
+        assert!(store.drafts.contains_key(&ids[1]));
     }
+
     #[test]
-    fn save_stays_open_cancel_only_discards_current_draft() {
-        let mut store = Store::new();
-        store.open("local");
-        store.draft_mut().unwrap().name = "  saved  ".into();
-        store.save().unwrap();
-        assert_eq!(store.editor.as_deref(), Some("local"));
-        assert_eq!(store.records[0].name, "saved");
-        store.draft_mut().unwrap().name = "discard".into();
-        store.drafts.remove("local");
-        store.hide();
-        store.open("local");
-        assert_eq!(store.draft().unwrap().name, "saved");
-        let id = store.add("new");
+    fn enabling_deleting_and_new_save_are_transactional() {
+        let mut config = test_config();
+        let mut store = Store::new(&config);
+        let id = config.agent_providers[0].id.to_string();
+        config.agent_provider = Some(config.agent_providers[0].id);
+        config.agent_model = Some("test-model".into());
+        store.toggle_with(&id, &mut config, |_| Ok(())).unwrap();
+        assert!(!config.agent_providers[0].enabled);
+        assert!(config.agent_provider.is_some());
+        let before = config.agent_providers.clone();
+        assert_eq!(
+            store.delete_with(&id, &mut config, |_| Err(std::io::Error::other("test"))),
+            Err(StoreError::Persistence)
+        );
+        assert_eq!(config.agent_providers, before);
+        assert!(config.agent_model.is_some());
+        store.delete_with(&id, &mut config, |_| Ok(())).unwrap();
+        assert_eq!(config.agent_provider, None);
+        assert_eq!(config.agent_model, None);
+        let id = store.add("incomplete disabled");
         store.open(&id);
-        store.drafts.remove(&id);
-        store.hide();
-        assert!(store.records.iter().any(|p| p.id == id));
+        store.save_with(&mut config, |_| Ok(())).unwrap();
+        assert!(
+            config
+                .agent_providers
+                .iter()
+                .any(|provider| provider.id.to_string() == id)
+        );
+        assert!(!store.has_unsaved());
+        assert_eq!(
+            store.toggle_with(&id, &mut config, |_| panic!("invalid route must not write")),
+            Err(StoreError::Validation(ProviderFormError::BaseUrlNotHttp))
+        );
     }
+
     #[test]
-    fn models_are_deduplicated_and_refresh_keeps_selection() {
-        let mut store = Store::new();
-        store.open("local");
-        assert!(store.add_model(" custom "));
-        assert!(!store.add_model("custom"));
-        let models = store.draft().unwrap().models.clone();
-        assert!(store.refresh());
-        assert_eq!(store.draft().unwrap().models, models);
-        assert_eq!(store.candidates("GPT-5").len(), 3);
-        assert_eq!(store.records[0].models.len(), 1);
+    fn builtin_copy_and_current_segments_preserve_metadata() {
+        let mut config = test_config();
+        config.agent_providers[0].builtin = Some("test-template".into());
+        config.agent_providers[0].homepage = "  https://metadata.invalid  ".into();
+        config.agent_providers[0].context = "262144".into();
+        config.agent_providers[0].max_output = 8192;
+        config.agent_providers[0].compression_threshold = CompressionThreshold::Absolute(100_000);
+        let id = config.agent_providers[0].id.to_string();
+        let mut store = Store::new(&config);
+        store.open(&id);
+        let draft = store.draft_mut().unwrap();
+        draft.select_segment("context", 0);
+        assert_eq!(draft.context, "262144");
+        assert_eq!(draft.segment_index("context"), 2);
+        assert_eq!(draft.segment_index("output"), 3);
+        assert_eq!(draft.segment_index("compression"), 4);
+        draft.key = "updated-test-key".into();
+        store.save_with(&mut config, |_| Ok(())).unwrap();
+        assert_eq!(
+            config.agent_providers[0].homepage,
+            "  https://metadata.invalid  "
+        );
+        let copy = store.copy_custom().unwrap();
+        assert_ne!(copy, id);
+        store.open(&copy);
+        let draft = store.draft_mut().unwrap();
+        assert_eq!(draft.source.builtin, None);
+        assert!(!draft.enabled);
+        draft.select_segment("context", 0);
+        assert_eq!(draft.context, "200k");
     }
+
     #[test]
-    fn fixture_masking_validation_and_toggle_isolation() {
-        let mut store = Store::new();
-        assert_eq!(store.records.len(), 8);
-        assert_eq!(store.records[0].domain().as_deref(), Some("127.0.0.1:3425"));
-        assert_eq!(store.records[0].mask().as_deref(), Some("••••••"));
-        assert_eq!(store.records[1].mask().as_deref(), Some("sk-…prth"));
-        store.open("local");
-        store.toggle("bai");
-        assert!(store.records[1].enabled);
-        store.draft_mut().unwrap().url = "file:///tmp/test".into();
-        assert_eq!(store.save(), Err("url"));
-        assert!(!store.refresh());
+    fn catalogs_do_not_replace_selection_and_legacy_values_survive() {
+        let mut config = test_config();
+        config.agent_providers[0].context = "legacy-unknown".into();
+        config.agent_providers[1].visible_models = Some(vec![]);
+        let mut store = Store::new(&config);
+        let id = config.agent_providers[0].id.to_string();
+        store.open(&id);
+        store.replace_catalog(&id, vec!["remote-model".into()]);
+        assert_eq!(store.draft().unwrap().models, vec!["test-model"]);
+        store.draft_mut().unwrap().name = "renamed".into();
+        store.save_with(&mut config, |_| Ok(())).unwrap();
+        assert_eq!(config.agent_providers[0].context, "legacy-unknown");
+        assert_eq!(config.agent_providers[1].visible_models, Some(vec![]));
+        assert!(store.add_model(" manual "));
+        assert!(!store.add_model("manual"));
+        assert_eq!(store.candidates("REMOTE").len(), 1);
     }
 }

@@ -17,7 +17,7 @@ use clap::Parser;
 fn main() -> std::process::ExitCode {
     // Before the first byte goes out, and before clap can print a usage error.
     stdio::end_pipelines_quietly();
-    let cli = cli::Cli::parse();
+    let cli = cli::Cli::parse_from(cli::Cli::managed_argv(std::env::args_os()));
     let json = cli.json;
     let quiet = cli.quiet;
     let ctx = address::Context::from_env();

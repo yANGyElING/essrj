@@ -1,10 +1,10 @@
 ---
 title: "Coding agents"
-description: "What tty7 does around Claude Code, Codex, TraeCode, and 20 others — without ever wrapping them."
+description: "Agent detection, live status, and managed Pi provider settings."
 ---
 
 tty7 recognises coding agents running in a pane and builds around them. It does
-not wrap them, proxy them, or replace their interface: the agent you start is
+not replace their interface: the agent you start is
 the agent you get, running in a normal PTY, with its own UI. tty7 adds the
 things a terminal is in a position to add — who is running where, what they
 need, and what changed.
@@ -65,6 +65,52 @@ The key is your command's name; the value is one of the slugs above (`claude`,
 `codex`, `traecli`, `gemini`, `aider`, `amp`, `opencode`, `copilot`, `cursor`, `goose`,
 `droid`, `pi`, `auggie`, `hermes`, `vibe`, `antigravity`, `grok`, `qwen`,
 `omp`, `kimi`, `qodercli`, `crush`, `codebuddy`).
+
+## Managed Pi provider settings
+
+Configure connections under **Settings → Providers**, then choose **Pi** in the
+new-tab menu or run `tty7 pi` inside a local tty7 pane. This entry uses the
+standard Pi terminal interface with tty7's session-local routing policy. The
+system `pi` command and its installation remain unchanged. An ordinary Pi
+process that was already running must be closed and reopened through this
+entry to use the full policy.
+
+The first supported SDK is `@earendil-works/pi-coding-agent` **1.1.0**, with
+Node.js **22.19 or newer**. Installation is detected from PATH/npm; set
+`TTY7_PI_SDK` to its package directory when automatic detection cannot find it.
+Unsupported versions and arguments fail explicitly rather than silently
+running without the policy.
+
+- Selecting a model changes only the active pane, before its next model
+  request, and remembers the selection for future sessions. Other running
+  panes keep their model. An already-sent request or running tool is not
+  restarted.
+- Saving a provider's connection or capacity settings updates every managed
+  session using that provider before its next request. Disabling or deleting
+  a provider requires confirmation and prevents new managed requests to it;
+  no replacement provider is chosen automatically.
+- Model discovery uses the configured endpoint and authentication. Failed or
+  empty discovery does not remove selected or manually entered model IDs.
+- Context, maximum output, and native compaction are request policies, not
+  proof of a gateway's actual token capacity. When Magic Context or another
+  extension owns compaction, that extension remains in control; tty7 does not
+  override its threshold or disable it.
+- Runtime feedback separates waiting, adopted configuration, and a request
+  dispatched with that configuration. A saved configuration alone is not
+  evidence that a running Pi has adopted it.
+
+Pi preferences are inherited, but changes inside a managed process remain
+local to that process rather than writing shared settings. Common interaction
+and session recovery are supported; top-level package/configuration commands
+continue to use the original `pi`. Plugin-owned connections, other CLIs, and
+independent subagent processes are not automatically managed by this policy.
+API keys retain the existing cleartext `config.json` storage policy; this is
+not encryption or an operating-system keychain.
+
+Pi 1.1.0 does not automatically warm the physical model's cache while the
+selected model is a virtual route. tty7 does not add a separate warming
+scheduler. If a plugin or another Pi mechanism sends a warming request through
+the managed provider, the same current-configuration and disable checks apply.
 
 ## What you get for free
 

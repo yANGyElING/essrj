@@ -846,6 +846,12 @@ impl NewTabMenu {
             ));
         }
 
+        let app = self.app.clone();
+        menu = menu.item(PopupMenuItem::new("Pi").on_click(move |_, window, cx| {
+            if let Some(app) = app.upgrade() {
+                app.update(cx, |this, cx| this.new_managed_pi_tab(window, cx));
+            }
+        }));
         menu = menu
             .item(PopupMenuItem::separator())
             .item(PopupMenuItem::label(t(L10nKey::CmdGroupSsh)));
