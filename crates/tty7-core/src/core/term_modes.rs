@@ -235,11 +235,26 @@ impl TerminalModes {
         head: &TerminalModes,
         replayed: &TerminalModes,
     ) -> Option<Vec<u8>> {
-        let missing = self.missing_from(replayed);
-        let dec = Self::bytes_for(&missing).unwrap_or_default();
-        let bytes = head
-            .keyboard
-            .rebuild_around(dec, missing.contains(&ALT_SCREEN));
+        let mut missing = self.missing_from(replayed);
+        // Replaying starts on the screen at the ring's head, not the final
+        // screen. A retained exit/re-entry must find both keyboard stacks.
+        missing.retain(|mode| *mode != ALT_SCREEN);
+        let mut bytes = Vec::new();
+        push_flags(&mut bytes, &head.keyboard.primary);
+        if head.keyboard.on_alt || !head.keyboard.alternate.is_empty() {
+            bytes.extend_from_slice(b"\x1b[?1049h");
+            push_flags(&mut bytes, &head.keyboard.alternate);
+            if !head.keyboard.on_alt {
+                bytes.extend_from_slice(b"\x1b[?1049l");
+            }
+        }
+        let active_stack = if head.keyboard.on_alt {
+            &head.keyboard.alternate
+        } else {
+            &head.keyboard.primary
+        };
+        head.keyboard.set_active(&mut bytes, active_stack);
+        bytes.extend(Self::bytes_for(&missing).unwrap_or_default());
         (!bytes.is_empty()).then_some(bytes)
     }
 

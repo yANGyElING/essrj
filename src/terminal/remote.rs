@@ -6713,7 +6713,7 @@ mod replayed_mode_tests {
             seen
         }
 
-        let streams: [&[u8]; 5] = [
+        let streams: [&[u8]; 6] = [
             // An agent CLI: one push at startup, a pop and push around a
             // subprocess later on.
             b"\x1b[>1uhello\r\n\x1b[<u$ ls\r\n\x1b[>1uback\r\n",
@@ -6721,6 +6721,7 @@ mod replayed_mode_tests {
             b"\x1b[>1uidle\x1b[=0;1u\x1b[=1;2utyping",
             b"\x1b[>1u\x1b[>3u\x1b[?1049h\x1b[>7u\x1b[<u\x1b[?1049l\x1b[<u\x1b[>2u",
             b"\x1b[>1u\x1bc\x1b[>4uafter a reset",
+            b"\x1b[>1u\x1b[?1049h\x1b[>7u\x1b[?1049l\x1b[?1049h",
         ];
         let probes: [&[u8]; 7] = [
             b"\x1b[<u",
@@ -6743,13 +6744,6 @@ mod replayed_mode_tests {
                 let (mut head, mut ring) = (TerminalModes::new(), TerminalModes::new());
                 head.feed(dropped);
                 ring.feed(kept);
-                // A ring that starts inside an alternate screen it later leaves
-                // is replayed onto the primary one — the DEC restore's own
-                // limit, not the keyboard's; there is no stack to push it to.
-                let restores_alt = whole.is_on(1049) && !ring.is_on(1049);
-                if head.is_on(1049) && !restores_alt {
-                    continue;
-                }
                 let prelude = whole.replay_prelude(&head, &ring).unwrap_or_default();
                 assert_eq!(
                     kitty_after(&[&prelude, kept], &probes),

@@ -74,11 +74,9 @@ pub(crate) fn intend_close(cx: &mut App, client_ws: WorkspaceId, tab: TabId) {
 }
 
 /// The machine's tabs a sync must leave alone: every one the window is not
-/// showing that the user did not close here. `closing` is pruned on the way to
-/// the intents the mirror still has a tab for — the rest have been carried out,
-/// or were never the machine's to begin with.
-fn unaccounted(mirror: &WsMirror, desired: &[DesiredTab], closing: &mut Vec<TabId>) -> Vec<TabId> {
-    closing.retain(|id| mirror.tabs.iter().any(|t| t.id == *id));
+/// showing that the user did not close here. The mirror is optimistic: only
+/// an acknowledged close or an authoritative pull may retire a close intent.
+fn unaccounted(mirror: &WsMirror, desired: &[DesiredTab], closing: &[TabId]) -> Vec<TabId> {
     mirror
         .tabs
         .iter()
@@ -1553,6 +1551,9 @@ fn finish_prime(
     let was_dirty = matches!(state.sync, SyncPhase::Unprimed { dirty: true, .. });
     let landed = match outcome {
         Ok((mirror, name, arrival)) => {
+            state
+                .closing
+                .retain(|id| mirror.tabs.iter().any(|tab| tab.id == *id));
             state.informed |= mirror.tabs.is_empty();
             // The machine answered, which is the only thing the retry was
             // waiting to find out, so the next failure starts its backoff over.
@@ -1618,17 +1619,23 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
         let result = cx
             .background_executor()
             .spawn(async move {
+                let mut closed = Vec::new();
                 for op in batch {
                     if let Err(e) = client.call(op.clone()) {
-                        return Err((op, e));
+                        return (closed, Err((op, e)));
+                    }
+                    if let ControlRequest::TabClose { tab, .. } = op {
+                        closed.push(tab);
                     }
                 }
-                Ok(())
+                (closed, Ok(()))
             })
             .await;
         cx.update(|cx| {
+            let (closed, result) = result;
             if let Some(state) = cx.default_global::<TreeSync>().windows.get_mut(&client_ws) {
                 state.inflight = false;
+                state.closing.retain(|id| !closed.contains(id));
             }
             match result {
                 Ok(()) => pump(cx, client_ws),
@@ -3575,20 +3582,20 @@ mod tests {
             ..Default::default()
         };
         let (a, b) = (mirror.tabs[0].id, mirror.tabs[1].id);
-        let sync = |closing: &mut Vec<TabId>| {
+        let sync = |closing: &[TabId]| {
             let mut mirror = mirror.clone();
             let held = unaccounted(&mirror, &[], closing);
             diff(ws, &mut mirror, &[], None, SyncScope::Full, &held)
         };
 
         assert!(
-            sync(&mut Vec::new()).is_empty(),
+            sync(&[]).is_empty(),
             "this is the regression: an emptied window closed every tab on the machine"
         );
 
-        let mut closing = vec![b];
+        let closing = vec![b];
         assert_eq!(
-            sync(&mut closing),
+            sync(&closing),
             vec![ControlRequest::TabClose {
                 workspace: ws,
                 tab: b
@@ -3597,12 +3604,21 @@ mod tests {
         );
         assert_ne!(a, b);
 
-        let mut closing = vec![TabId::new(), b];
-        let _ = sync(&mut closing);
+        // diff optimistically removes b before the queued close is sent.
+        // Another sync must not spend the intent: a failed send re-pulls b.
+        let mut optimistic = mirror.clone();
+        let held = unaccounted(&optimistic, &[], &closing);
+        let _ = diff(ws, &mut optimistic, &[], None, SyncScope::Full, &held);
+        assert!(!optimistic.tabs.iter().any(|tab| tab.id == b));
+        let _ = unaccounted(&optimistic, &[], &closing);
+        assert_eq!(closing, vec![b]);
         assert_eq!(
-            closing,
-            vec![b],
-            "an intent the machine has no tab for is spent; one it still has stays until it lands"
+            sync(&closing),
+            vec![ControlRequest::TabClose {
+                workspace: ws,
+                tab: b
+            }],
+            "a failed close must be retried after re-pulling the authoritative tree"
         );
     }
 
