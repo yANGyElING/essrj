@@ -1,5 +1,18 @@
 # 上游更新合入清单
 
+## 文档冲突跟进（2026-10-15，已合入本地main）
+
+本轮以 `fb872e5c` 为基线，只重试全量台账中15项“冲突路径仅文档”的提交，并非15项纯文档变更。用户批准冲突文档直接采用对应上游版本，不按fork能力改写文案；生产代码不手解冲突、不做适配。已验证产品树 `4e63719a`，逐项来源与原轮事实见 [完整台账](upstream-integration-ledger.md)。
+
+- 12项已合入，包含：SCM变更过滤/树形列表、Empryo/Prime识别与Prime/Antigravity hooks能力、滚轮默认不缩放、AppImage ARGV0清理，以及README/官网首页修复组。
+- 排除 `27483e89`：Config导入前置缺失，首轮实际编译E0425；排除 `e94c0d39`：bash登录启动不保证读取.bashrc、超时后读取线程仍无界。按批准策略从基线重建，没有补写上游生产代码。
+- `241b91d7`历史发行按用户选择跳过，Cargo版本不变；最终无临时诊断MDX。
+- 最终Windows locked workspace check（含tests）与build通过；app2203通过/2忽略、core1341通过/3忽略、CLI161通过、updater18通过、精确Pi SDK1.1.0全部37通过；17个变更Rust文件格式、差异及app无VC runtime检查通过。
+- app首轮键盘压力测试超时，同版本全套重跑与定向复跑通过；没有宣称已修复或证明基线同现。Linux/macOS、真实GUI/SSH/AppImage与Mintlify托管运行未执行。
+- 完整独立产品复评通过，R1/R2/R3关闭，干净候选已ff-only晋升。隔离hooks安装/更新/卸载/用户内容保留通过；40份MDX编译、38个导航目标及19个landing资源引用检查通过，不等于托管部署或真实GUI体验。
+- 新增C盘编译目录及Tester临时依赖/探针已清理：删除6.20GiB逻辑文件，C盘实际可用23.22→28.67GiB；清理时D盘24.27GiB不变。保留旧target/debug和运行应用。未安装、推送、发布或重启真实会话。
+- **README/CHANGELOG/文档可能描述本地未合入的Search Everywhere、tab hibernation等功能，并可能删除原fork说明。这是用户选择的文档策略，不是本地功能或完整上游发行的验收证据。** 以下较早批次为历史记录，不追溯改写。
+
 ## 比较基线与原则
 
 - 调查日期：2026-10-14。

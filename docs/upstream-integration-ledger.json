@@ -59,10 +59,27 @@
         "src/ui/scm/state.rs",
         "src/ui/scm/tree.rs"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix 791c06875556456d7abfbaa9c2b251f0115aa525; files: CHANGELOG.md; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "1e50e08b606ce73fad6a0bef4f8ad9c856296f05",
+      "reason": "Documentation-conflict round: Only documentation conflicts resolved using exact source commit blob/deletion. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix 791c06875556456d7abfbaa9c2b251f0115aa525; files: CHANGELOG.md; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [
+          "CHANGELOG.md"
+        ],
+        "first_attempt_conflicts": [
+          "CHANGELOG.md"
+        ],
+        "result": "integrated"
+      }
     },
     {
       "sha": "23948bcddaef05dad3336ea30f2114ab1dbb9823",
@@ -213,10 +230,26 @@
         "src/ui/palette.rs",
         "src/ui/tab_strip.rs"
       ],
-      "status": "text-conflict",
+      "status": "incompatible-or-dependent",
       "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, docs/reference/configuration.mdx; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "reason": "R3: tab_strip.rs references Config without an in-scope import; actual candidate22c7e644 cargo check --workspace --tests failed E0425 (exit101). Excluded on source-order rebuild; no manual production fix. Original documentation conflicts: CHANGELOG.md, docs/reference/configuration.mdx.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: CHANGELOG.md, docs/reference/configuration.mdx; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [],
+        "first_attempt_conflicts": [
+          "CHANGELOG.md",
+          "docs/reference/configuration.mdx"
+        ],
+        "result": "incompatible-or-dependent"
+      }
     },
     {
       "sha": "afcb8aa2dd3f376665a25f6ae5ce58d6cf670d9d",
@@ -338,10 +371,27 @@
         "src/ui/i18n/zh.rs",
         "src/ui/settings.rs"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: README.md; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "4a85290cf2242f4abc63f0a752725ffef6755122",
+      "reason": "Documentation-conflict round: Only documentation conflicts resolved using exact source commit blob/deletion. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix 5099e70e8f26e0bba1cd49e006e9db9d587f9277; files: README.md; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [
+          "README.md"
+        ],
+        "first_attempt_conflicts": [
+          "README.md"
+        ],
+        "result": "integrated"
+      }
     },
     {
       "sha": "a6e4235d27132f80b119843b41e98a0e6be5be2b",
@@ -605,10 +655,27 @@
         "src/terminal/view.rs",
         "src/ui/settings.rs"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "098b85e44fe9b223a88eb82c95a204d16ddc6241",
+      "reason": "Documentation-conflict round: Only documentation conflicts resolved using exact source commit blob/deletion. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [
+          "CHANGELOG.md"
+        ],
+        "first_attempt_conflicts": [
+          "CHANGELOG.md"
+        ],
+        "result": "integrated"
+      }
     },
     {
       "sha": "d0e42fa49b4ebf5b3fd590196082cdf5e914a1dd",
@@ -1031,10 +1098,25 @@
         "CHANGELOG.md",
         "src/main.rs"
       ],
-      "status": "text-conflict",
+      "status": "incompatible-or-dependent",
       "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "reason": "R1/R2: bash -i -l does not guarantee reading .bashrc; timeout kills direct shell but leaves unbounded stdout reader/background descendants. Excluded on source-order rebuild, src/main.rs equals baseline. No manual production fix. Original conflict: CHANGELOG.md.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: CHANGELOG.md; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [],
+        "first_attempt_conflicts": [
+          "CHANGELOG.md"
+        ],
+        "result": "incompatible-or-dependent"
+      }
     },
     {
       "sha": "388ddf43038891fa6996174e8180c5d84c6099e3",
@@ -1141,10 +1223,29 @@
         "README.md",
         "README.zh-CN.md"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: README.md, README.zh-CN.md; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "c9b4c2aae42af8a721fe608c97207f7dbcac93c8",
+      "reason": "Documentation-conflict round: Only documentation conflicts resolved using exact source commit blob/deletion. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: README.md, README.zh-CN.md; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [
+          "README.md",
+          "README.zh-CN.md"
+        ],
+        "first_attempt_conflicts": [
+          "README.md",
+          "README.zh-CN.md"
+        ],
+        "result": "integrated"
+      }
     },
     {
       "sha": "18109018cecbcc32f9e3a59a0375abbe0b2bc339",
@@ -1161,10 +1262,23 @@
         "docs/index.mdx",
         "docs/introduction.mdx"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: docs/index.mdx; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "bf5e808823c0ac86a0cd304433e68e21e5187fb0",
+      "reason": "Documentation-conflict round: Applied automatically on current baseline. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix b91f7d5c396549200722512def8d8d6444992b2f; files: docs/index.mdx; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [],
+        "first_attempt_conflicts": [],
+        "result": "integrated"
+      }
     },
     {
       "sha": "e06ba47017e070e64cd6629c6903ba4179f9d879",
@@ -1397,10 +1511,23 @@
         "docs/diag/p591.mdx",
         "docs/index.mdx"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: docs/index.mdx; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "21317f015463871536f900e765aac112da1f63a1",
+      "reason": "Documentation-conflict round: Applied automatically on current baseline. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: docs/index.mdx; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [],
+        "first_attempt_conflicts": [],
+        "result": "integrated"
+      }
     },
     {
       "sha": "9cabeddb14321e40b5454db12b6f43546e89ab82",
@@ -1422,10 +1549,23 @@
         "docs/diag/e.mdx",
         "docs/index.mdx"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: docs/index.mdx; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "06f656c06ba947cafb19f742d7b94af9c6e0258b",
+      "reason": "Documentation-conflict round: Applied automatically on current baseline. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: docs/index.mdx; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [],
+        "first_attempt_conflicts": [],
+        "result": "integrated"
+      }
     },
     {
       "sha": "4f8237f361a22689b33aa66c478ad76e9be1077c",
@@ -1438,10 +1578,23 @@
         "docs/diag/e.mdx",
         "docs/index.mdx"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: docs/index.mdx; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "2d81574cbbb6b2759bb952b2b08cf539f6eef03d",
+      "reason": "Documentation-conflict round: Applied automatically on current baseline. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix 247303c85f61fb9f2dd032d0b77c896f823f5132; files: docs/index.mdx; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [],
+        "first_attempt_conflicts": [],
+        "result": "integrated"
+      }
     },
     {
       "sha": "7f66f69674fa6ecd9f1233ecaf8759956913b7a9",
@@ -1486,10 +1639,23 @@
         "README.md",
         "README.zh-CN.md"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: README.md, README.zh-CN.md; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "8345e5f079b09d9c7b756fa4d746507f544c9f4a",
+      "reason": "Documentation-conflict round: Applied automatically on current baseline. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: README.md, README.zh-CN.md; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [],
+        "first_attempt_conflicts": [],
+        "result": "integrated"
+      }
     },
     {
       "sha": "c5cdf5382b35d274c3d58584e72a47d995a9ca50",
@@ -1522,10 +1688,23 @@
         "Cargo.lock",
         "Cargo.toml"
       ],
-      "status": "text-conflict",
+      "status": "user-skipped",
       "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: CHANGELOG.md; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "reason": "Historical release version explicitly excluded by user",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix 9c17b4f0e3539987d19c50a92215271bb839d7e0; files: CHANGELOG.md; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [],
+        "first_attempt_conflicts": [],
+        "result": "user-skipped"
+      }
     },
     {
       "sha": "8cf31c718d8d896af7d24678206f70e7126a6a4b",
@@ -2545,10 +2724,31 @@
         "README.zh-CN.md",
         "docs/window/search-everywhere.mdx"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: README.md, README.zh-CN.md, docs/window/search-everywhere.mdx; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "d3679e801bba9da0c25082ad6b500f1a9d07728f",
+      "reason": "Documentation-conflict round: Only documentation conflicts resolved using exact source commit blob/deletion. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix 6f2dee1600f67344371c6625cdb9b3551abf6a78; files: README.md, README.zh-CN.md, docs/window/search-everywhere.mdx; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [
+          "README.md",
+          "README.zh-CN.md",
+          "docs/window/search-everywhere.mdx"
+        ],
+        "first_attempt_conflicts": [
+          "README.md",
+          "README.zh-CN.md",
+          "docs/window/search-everywhere.mdx"
+        ],
+        "result": "integrated"
+      }
     },
     {
       "sha": "0646dc8b828a97fe4a2c889e9e329d1287766bec",
@@ -3061,10 +3261,23 @@
         "README.md",
         "README.zh-CN.md"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: README.md, README.zh-CN.md; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "da0e7f8c1548c305bbd748324d9a640183ee7062",
+      "reason": "Documentation-conflict round: Applied automatically on current baseline. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix bce7574ffbe4eb1333dfe1b875cebf5f7cb2ba6c; files: README.md, README.zh-CN.md; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [],
+        "first_attempt_conflicts": [],
+        "result": "integrated"
+      }
     },
     {
       "sha": "d3f7dadd5d9b41f8a24eb56fa88c2d4556f3244e",
@@ -3345,10 +3558,27 @@
         "CHANGELOG.md",
         "crates/tty7-core/src/daemon/pane.rs"
       ],
-      "status": "text-conflict",
-      "local": null,
-      "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: CHANGELOG.md; not manually resolved.",
-      "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      "status": "integrated",
+      "local": "4e63719a6dc874c898f575651528375a32bb0972",
+      "reason": "Documentation-conflict round: Only documentation conflicts resolved using exact source commit blob/deletion. Author/body/-x retained, no manual production adaptation; validated product 4e63719a6dc874c898f575651528375a32bb0972; independent full product review passed; main fast-forward completed. Documentation intentionally follows upstream even for features absent from fork; no hosted Mintlify or real GUI/SSH validation.",
+      "candidate": "4e63719a6dc874c898f575651528375a32bb0972",
+      "prior_round": {
+        "status": "text-conflict",
+        "local": null,
+        "reason": "Automatic cherry-pick conflict at prefix a39d59931145af5645e0d9affea74fe626ce5dd8; files: CHANGELOG.md; not manually resolved.",
+        "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
+      },
+      "documentation_round": {
+        "id": "documentation-conflicts-20261015",
+        "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+        "conflicts": [
+          "CHANGELOG.md"
+        ],
+        "first_attempt_conflicts": [
+          "CHANGELOG.md"
+        ],
+        "result": "integrated"
+      }
     },
     {
       "sha": "e9d6e6641ef73067847ab9734511d0703d0a3b07",
@@ -3818,5 +4048,19 @@
       "reason": "Automatic cherry-pick conflict at prefix d38c663991ad10a27e478a57e27017fa69d1463b; files: src/ui/tab_strip.rs, src/ui/theme.rs; not manually resolved.",
       "candidate": "d38c663991ad10a27e478a57e27017fa69d1463b"
     }
-  ]
+  ],
+  "documentation_round": {
+    "id": "documentation-conflicts-20261015",
+    "baseline": "fb872e5c3ee83a2c27293724ba425645cfe7631b",
+    "product": "4e63719a6dc874c898f575651528375a32bb0972",
+    "selected": 15,
+    "integrated": 12,
+    "excluded": 2,
+    "user_skipped": 1,
+    "backup": "backup/pre-doc-conflicts-20261015",
+    "review": "full-product-review-passed-R1-R2-R3-closed",
+    "tested_sha": "4e63719a6dc874c898f575651528375a32bb0972",
+    "promotion": "ff-only completed to main 4e63719a",
+    "cleanup": "C temporary target and isolated E2E directory removed; 6655968347 logical build bytes deleted, C free 23.22 to 28.67 GiB; D free 24.27 GiB unchanged at cleanup"
+  }
 }
