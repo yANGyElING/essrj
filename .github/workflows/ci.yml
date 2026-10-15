@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -59,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash .github/scripts/check-host-boundary.sh
 
   # Docs-only PRs skip the Rust jobs: no markdown or docs/ file is compiled in.
@@ -73,7 +73,7 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       # A PR checkout is the merge commit, so its first parent is the base.
@@ -114,7 +114,7 @@ jobs:
     steps:
       - name: Checkout tty7
         if: needs.changes.outputs.code == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # gpui-component is a git dependency (see Cargo.toml), so no sibling
       # checkout is needed. The Windows backend (gpui_windows + DirectWrite/D3D)
@@ -252,7 +252,7 @@ jobs:
     env:
       RUSTFLAGS: -C strip=symbols
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -345,7 +345,7 @@ jobs:
     env:
       RUSTFLAGS: -C strip=symbols
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
