@@ -224,10 +224,10 @@ pub fn badge_geometry(tile: f32) -> BadgeGeometry {
 /// Sidebar-only geometry from the approved comparison demo. The top strip
 /// keeps `badge_geometry` and its original scale.
 pub const SIDEBAR_BADGE_GEOMETRY: BadgeGeometry = BadgeGeometry {
-    dot: 7.,
+    dot: 8.,
     count: 12.,
     dot_overhang: 0.,
-    count_overhang: 2.5,
+    count_overhang: 2.,
 };
 pub const SIDEBAR_BADGE_RING: f32 = 1.5;
 pub const SIDEBAR_BADGE_BREATH_MS: u64 = 1600;
@@ -2892,8 +2892,8 @@ ansi:
     #[test]
     fn sidebar_badge_matches_the_approved_demo_without_changing_strip_geometry() {
         let g = SIDEBAR_BADGE_GEOMETRY;
-        assert_eq!((g.dot, g.count), (7., 12.));
-        assert_eq!((g.dot_overhang, g.count_overhang), (0., 2.5));
+        assert_eq!((g.dot, g.count), (8., 12.));
+        assert_eq!((g.dot_overhang, g.count_overhang), (0., 2.));
         assert_eq!(SIDEBAR_BADGE_RING, 1.5);
         assert_eq!(SIDEBAR_BADGE_BREATH_MS, 1600);
         assert_eq!(sidebar_badge_alpha(0.), 1.);

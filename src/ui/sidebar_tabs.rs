@@ -8,7 +8,9 @@ use gpui::{
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenu, ContextMenuExt as _};
-use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Icon, IconName, IconNamed as _, Sizable as _, h_flex, v_flex,
+};
 
 use crate::core::config::Config;
 use crate::core::group_key::GroupKey;
@@ -327,17 +329,6 @@ impl Tty7App {
                 let agent_live = tab.agent_session_started(cx);
                 let agent_attention = tab.agent_attention_count(cx);
                 let attention_status = tab.agent_attention_unread_status(cx);
-                // The row's live signal rides the icon tile's corner now (the
-                // demo pins it there), so the trailing slot is the close
-                // button's alone.
-                let status_dot = self.sidebar_row_status_dot(
-                    attention_status.or(agent_status),
-                    agent_live,
-                    agent_attention,
-                    i,
-                    is_active,
-                    cx,
-                );
                 let remote = tab
                     .pane
                     .focused_or_first(window, cx)
@@ -716,17 +707,8 @@ impl Tty7App {
                         cx.stop_propagation();
                         this.activate(i, window, cx);
                     }))
-                    // Approved demo: a quiet 24px circular tile, 15px mark,
-                    // and a smaller status badge on its bottom-right corner.
-                    // SSH connection state keeps the opposite corner.
-                    // The badge rides *above* the tile, not inside it. gpui
-                    // paints a parent's border after its children
-                    // (`Style::paint`), so a dot parented to the tile wears the
-                    // tile's hairline straight across its face — the crescent
-                    // of ring the reference does not have, and the last thing
-                    // left of "the icon's line shows through the dot". The
-                    // wrapper is the same box as the tile, so both dots hang
-                    // off exactly the corner they did before.
+                    // The avatar keeps only the SSH connection marker;
+                    // session status shares the trailing close-button slot.
                     .child(
                         div()
                             .relative()
@@ -790,10 +772,8 @@ impl Tty7App {
                                 wrap.child(
                                     div()
                                         .absolute()
-                                        // The status dot owns the
-                                        // bottom-right corner, so the SSH
-                                        // dot takes the opposite one when
-                                        // both ride the tile.
+                                        // Keep the SSH marker on the avatar's
+                                        // bottom-left corner, as in the demo.
                                         .left(px(-3.))
                                         .bottom(px(-3.))
                                         .size(px(7.))
@@ -803,7 +783,6 @@ impl Tty7App {
                                         .bg(gpui::rgb(rgb)),
                                 )
                             })
-                            .child(status_dot)
                             .into_any_element(),
                     )
                     .child(label_region)
@@ -1054,10 +1033,13 @@ impl Tty7App {
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .min_w(px(16.))
-                        .h(px(16.))
-                        .px(px(4.))
-                        .text_size(px(10.))
+                        .when(cfg!(test), |badge| {
+                            badge.debug_selector(move || {
+                                format!("sidebar-group-count-{group_ix}").into()
+                            })
+                        })
+                        .size(px(crate::ui::presets::SIDEBAR_BADGE_GEOMETRY.count))
+                        .text_size(px(9.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(gpui::white())
                         .bg(color)
@@ -1472,25 +1454,47 @@ impl Tty7App {
         }
         match confirm {
             Some(confirm) => self.sidebar_row_confirm(index, confirm, cx),
-            // The status dot moved onto the icon tile's corner; the slot it
-            // vacated is the close button's, revealed on hover only.
-            None => self.sidebar_row_close_slot(index, cx),
+            None => self.sidebar_row_close_slot(index, is_active, cx),
         }
     }
 
-    /// The trailing slot once the status dot moved onto the icon: the row's
-    /// close button, hovered into the 8px column the fold chevron and the ⌘N
-    /// digits share. Nothing shows at rest — the live signal is the dot.
-    fn sidebar_row_close_slot(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let group = SharedString::from(format!("tab-row-{index}"));
+    /// Status and close share one centre. Only the trailing target's hover
+    /// replaces a live badge; hovering the row leaves its status visible.
+    fn sidebar_row_close_slot(
+        &self,
+        index: usize,
+        is_active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tab = &self.tabs[index];
+        let attention = tab.agent_attention_count(cx);
+        let live = tab.agent_session_started(cx);
+        let has_status = live || attention > 0;
+        let status = tab
+            .agent_attention_unread_status(cx)
+            .or(tab.agent_status(cx));
+        let group = SharedString::from(format!("sidebar-tail-{index}"));
+        let badge = self.sidebar_row_status_dot(status, live, attention, index, is_active, cx);
         crate::ui::tab_strip::trailing_slot()
+            .id(("sidebar-tail", index))
+            .when(cfg!(test), |slot| {
+                slot.debug_selector(move || format!("sidebar-tail-{index}").into())
+            })
+            .group(group.clone())
             .mr(px(4.))
             .relative()
-            .child(self.sidebar_row_close_button(index, group, cx))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .group_hover(group.clone(), |s| s.opacity(0.))
+                    .child(badge),
+            )
+            .child(self.sidebar_row_close_button(index, group, has_status, cx))
             .into_any_element()
     }
 
-    /// Approved sidebar badge: 7px plain dot with background isolation, or a
+    /// Approved sidebar badge: 8px plain dot with background isolation, or a
     /// 12px unread count with no outer ring. Idle is hollow; Working has only
     /// two brightness levels. Reading clears attention, not the live state.
     ///
@@ -1537,8 +1541,7 @@ impl Tty7App {
                 .absolute()
                 .right(px(-g.count_overhang))
                 .bottom(px(-g.count_overhang))
-                .min_w(px(g.count))
-                .h(px(g.count))
+                .size(px(g.count))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1660,25 +1663,49 @@ impl Tty7App {
         &self,
         index: usize,
         group: SharedString,
+        has_status: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        crate::ui::tab_strip::hit_target(
-            Button::new(("sidebar-close", index))
-                .icon(Icon::new(IconName::Close).size(px(12.)))
-                .ghost()
-                .xsmall(),
-        )
-        .absolute()
-        .left(px(-8.))
-        .top(px(-8.))
-        .opacity(0.)
-        .group_hover(group, |button| button.opacity(1.))
-        .tooltip(t(L10nKey::TabContextCloseTab))
-        .on_click(cx.listener(move |this, _, _window, cx| {
-            cx.stop_propagation();
-            this.ask_before_closing_sidebar_tab(index, cx);
-        }))
-        .into_any_element()
+        let variant = ButtonCustomVariant::new(cx)
+            .color(cx.theme().transparent)
+            .foreground(cx.theme().muted_foreground)
+            .hover(cx.theme().transparent)
+            .active(cx.theme().transparent);
+        Button::new(("sidebar-close", index))
+            // Button::icon applies its own size ladder (xsmall = 12px).
+            // A plain child preserves the demo's explicit 8px SVG bounds.
+            .child(
+                gpui::svg()
+                    .path(IconName::Close.path())
+                    .size(px(8.))
+                    .flex_shrink_0()
+                    .when(cfg!(test), |icon| {
+                        icon.debug_selector(move || format!("sidebar-close-icon-{index}").into())
+                    }),
+            )
+            .custom(variant)
+            .xsmall()
+            .p_0()
+            .w(px(8.))
+            .h(px(8.))
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .opacity(0.)
+            .group_hover(
+                if has_status {
+                    group
+                } else {
+                    SharedString::from(format!("tab-row-{index}"))
+                },
+                |button| button.opacity(1.),
+            )
+            .tooltip(t(L10nKey::TabContextCloseTab))
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                cx.stop_propagation();
+                this.ask_before_closing_sidebar_tab(index, cx);
+            }))
+            .into_any_element()
     }
 
     /// What the sidebar row hid: the full title, the full branch and diff

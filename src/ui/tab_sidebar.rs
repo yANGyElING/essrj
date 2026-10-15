@@ -1296,6 +1296,15 @@ mod fold_gpui_tests {
         assert_eq!(count.size.width, gpui::px(12.));
         assert_eq!(count.size.height, gpui::px(12.));
         let row = vcx.debug_bounds("sidebar-row-1").expect("waiting tab");
+        let tail = vcx.debug_bounds("sidebar-tail-1").expect("waiting tail");
+        assert_eq!(tail.size.width, gpui::px(8.));
+        assert_eq!(tail.size.height, gpui::px(8.));
+        // Row padding (8), trailing margin (4), then half the 8px slot.
+        assert_eq!(
+            tail.center(),
+            gpui::point(row.right() - gpui::px(8. + 4. + 4.), row.center().y)
+        );
+        assert_eq!(count.center(), tail.center());
         vcx.simulate_click(row.center(), Modifiers::none());
         vcx.run_until_parked();
         app.read_with(&vcx, |app, cx| {
@@ -1309,8 +1318,11 @@ mod fold_gpui_tests {
         let dot = vcx
             .debug_bounds("sidebar-dot-1")
             .expect("ordinary waiting dot");
-        assert_eq!(dot.size.width, gpui::px(7.));
-        assert_eq!(dot.size.height, gpui::px(7.));
+        assert_eq!(dot.size.width, gpui::px(8.));
+        assert_eq!(dot.size.height, gpui::px(8.));
+        let tail_after_read = vcx.debug_bounds("sidebar-tail-1").expect("read tail");
+        assert_eq!(tail_after_read, tail);
+        assert_eq!(dot.center(), tail_after_read.center());
         app.update_in(&mut vcx, |app, window, cx| {
             app.activate(0, window, cx);
             app.activate(1, window, cx);
@@ -1335,6 +1347,228 @@ mod fold_gpui_tests {
         assert!(vcx.debug_bounds("sidebar-count-1").is_none());
         assert!(vcx.debug_bounds("sidebar-waiting-1").is_none());
         assert!(vcx.debug_bounds("sidebar-dot-1").is_some());
+    }
+
+    #[gpui::test]
+    fn idle_dot_shares_the_tail_anchor_and_tail_click_does_not_activate_the_row(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::core::cli_agent::{AgentSessionState, AgentStatus, CLIAgent};
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::daemon::protocol::DaemonMsg;
+        use gpui::{Modifiers, point, px};
+
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
+        let target = app.update_in(&mut vcx, |app, _window, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+            cx.notify();
+            app.tabs[1].tree_id.get()
+        });
+        report_close_state(
+            &app,
+            1,
+            DaemonMsg::Agent(Some(CLIAgent::Pi)),
+            &mut streams[1],
+            &mut vcx,
+            |view| view.agent() == Some(CLIAgent::Pi),
+        );
+        report_close_state(
+            &app,
+            1,
+            DaemonMsg::AgentStatus(Some(AgentSessionState {
+                status: AgentStatus::Idle,
+                message: None,
+                session_id: Some("sidebar-idle-tail-test".into()),
+                launch_argv: None,
+                rich: true,
+                cwd: None,
+                activity: 0,
+                model: None,
+                provider: None,
+                thinking_level: None,
+                turns: 0,
+            })),
+            &mut streams[1],
+            &mut vcx,
+            |view| {
+                view.agent_session()
+                    .is_some_and(|s| s.status == AgentStatus::Idle)
+            },
+        );
+        // The idle border must fit inside the same 8px bounds in both
+        // selected and unselected rows; switching rows must not move it.
+        for active in [0, 1, 0] {
+            app.update_in(&mut vcx, |app, window, cx| {
+                app.activate(active, window, cx);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            let row = vcx.debug_bounds("sidebar-row-1").expect("idle row");
+            let tail = vcx.debug_bounds("sidebar-tail-1").expect("idle tail");
+            let dot = vcx.debug_bounds("sidebar-dot-1").expect("idle dot");
+            let close_icon = vcx
+                .debug_bounds("sidebar-close-icon-1")
+                .expect("close icon");
+            assert_eq!(close_icon.size.width, px(8.));
+            assert_eq!(close_icon.size.height, px(8.));
+            assert_eq!(close_icon.center(), tail.center());
+            assert_eq!(tail.size.width, px(8.));
+            assert_eq!(tail.size.height, px(8.));
+            assert_eq!(dot.size, tail.size);
+            assert_eq!(dot.center(), tail.center());
+            assert_eq!(
+                tail.center(),
+                point(row.right() - px(8. + 4. + 4.), row.center().y)
+            );
+            assert!(vcx.debug_bounds("sidebar-count-1").is_none());
+        }
+
+        let row = vcx.debug_bounds("sidebar-row-1").unwrap();
+        let tail = vcx.debug_bounds("sidebar-tail-1").unwrap();
+        // Exercise row hover, target hover, and leaving the target through
+        // GPUI's event dispatcher. Bounds alone do not establish opacity.
+        for position in [row.center(), tail.center(), row.center()] {
+            vcx.simulate_mouse_move(position, None, Modifiers::none());
+            vcx.run_until_parked();
+            assert_eq!(vcx.debug_bounds("sidebar-tail-1"), Some(tail));
+            assert_eq!(
+                vcx.debug_bounds("sidebar-dot-1").unwrap().center(),
+                tail.center()
+            );
+            app.read_with(&vcx, |app, cx| {
+                assert_eq!(app.active, 0);
+                assert_eq!(app.tabs.len(), 2);
+                assert!(app.sidebar_close_confirm.is_none());
+                assert_eq!(app.tabs[1].agent_status(cx), Some(AgentStatus::Idle));
+            });
+        }
+        vcx.simulate_mouse_move(tail.center(), None, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.simulate_click(tail.center(), Modifiers::none());
+        vcx.run_until_parked();
+        app.read_with(&vcx, |app, cx| {
+            assert_eq!(
+                app.active, 0,
+                "tail click must not bubble to row activation"
+            );
+            assert_eq!(app.tabs.len(), 2, "close must still await confirmation");
+            assert_eq!(app.sidebar_close_confirm.as_ref().unwrap().tab, target);
+            assert_eq!(app.tabs[1].agent_status(cx), Some(AgentStatus::Idle));
+        });
+        app.update_in(&mut vcx, |app, _window, cx| {
+            app.cancel_sidebar_tab_close(target, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(vcx.debug_bounds("sidebar-tail-1"), Some(tail));
+        assert_eq!(
+            vcx.debug_bounds("sidebar-dot-1").unwrap().center(),
+            tail.center()
+        );
+        app.read_with(&vcx, |app, _| {
+            assert_eq!(app.active, 0);
+            assert_eq!(app.tabs.len(), 2);
+            assert!(app.sidebar_close_confirm.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn folded_group_count_is_12px_at_the_trailing_anchor(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::{AgentSessionState, AgentStatus, CLIAgent};
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::daemon::protocol::DaemonMsg;
+        use gpui::{Modifiers, point, px};
+
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
+        let root = std::env::temp_dir().join("tty7-sidebar-group-count-geometry");
+        app.update_in(&mut vcx, |app, _window, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+            for index in 0..2 {
+                plant_repo(app, index, &root, cx);
+            }
+            cx.notify();
+        });
+        report_close_state(
+            &app,
+            1,
+            DaemonMsg::Agent(Some(CLIAgent::Pi)),
+            &mut streams[1],
+            &mut vcx,
+            |view| view.agent() == Some(CLIAgent::Pi),
+        );
+        report_close_state(
+            &app,
+            1,
+            DaemonMsg::AgentStatus(Some(AgentSessionState {
+                status: AgentStatus::Waiting,
+                message: None,
+                session_id: Some("sidebar-group-count-test".into()),
+                launch_argv: None,
+                rich: true,
+                cwd: None,
+                activity: 0,
+                model: None,
+                provider: None,
+                thinking_level: None,
+                turns: 0,
+            })),
+            &mut streams[1],
+            &mut vcx,
+            |view| {
+                view.agent_session()
+                    .is_some_and(|s| s.status == AgentStatus::Waiting)
+            },
+        );
+        app.update_in(&mut vcx, |app, _window, cx| {
+            let leaf = app.tabs[1]
+                .pane
+                .first_leaf()
+                .unwrap()
+                .terminal()
+                .unwrap()
+                .clone();
+            leaf.update(cx, |view, _| view.mark_agent_auto_unread_for_test());
+            assert_eq!(app.tabs[1].agent_attention_count(cx), 1);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let row_count = vcx
+            .debug_bounds("sidebar-count-1")
+            .expect("expanded row count");
+        assert_eq!(row_count.size.width, px(12.));
+        assert_eq!(row_count.size.height, px(12.));
+        assert!(vcx.debug_bounds("sidebar-group-count-0").is_none());
+        let band = vcx.debug_bounds("sidebar-group-0").expect("expanded group");
+        vcx.simulate_click(band.center(), Modifiers::none());
+        vcx.run_until_parked();
+        let count = vcx
+            .debug_bounds("sidebar-group-count-0")
+            .expect("folded group count");
+        let folded_band = vcx.debug_bounds("sidebar-group-0").unwrap();
+        assert_eq!(count.size, row_count.size);
+        assert_eq!(
+            count.center(),
+            point(
+                folded_band.right() - px(8. + 4. + 4.),
+                folded_band.center().y
+            )
+        );
+        assert!(vcx.debug_bounds("sidebar-row-1").is_none());
+        app.read_with(&vcx, |app, cx| {
+            assert!(app.sidebar_group_collapsed(&Some(root.clone()), cx));
+            assert_eq!(app.tabs[1].agent_attention_count(cx), 1);
+            assert_eq!(app.active, 0);
+        });
+        vcx.simulate_click(folded_band.center(), Modifiers::none());
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("sidebar-group-count-0").is_none());
+        assert!(vcx.debug_bounds("sidebar-count-1").is_none());
+        assert!(vcx.debug_bounds("sidebar-dot-1").is_some());
+        app.read_with(&vcx, |app, cx| {
+            assert!(!app.sidebar_group_collapsed(&Some(root.clone()), cx));
+            assert_eq!(app.tabs[1].agent_attention_count(cx), 0);
+            assert_eq!(app.tabs[1].agent_status(cx), Some(AgentStatus::Waiting));
+            assert_eq!(app.active, 0);
+        });
     }
 
     #[gpui::test]
