@@ -1,9 +1,9 @@
 use crate::core::agent_provider::{
     AgentProvider, ApiFormat, CompressionThreshold, NEW_PROVIDER_MAX_OUTPUT, ProviderDraft,
-    ProviderFormError,
+    ProviderFormError, ThinkingOverride, ThinkingProfile,
 };
 use crate::core::config::Config;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Provider {
@@ -13,6 +13,7 @@ pub(super) struct Provider {
     pub key: String,
     pub api: usize,
     pub models: Vec<String>,
+    pub thinking_overrides: BTreeMap<String, ThinkingOverride>,
     pub enabled: bool,
     pub icon: String,
     pub mark: String,
@@ -39,6 +40,7 @@ impl Provider {
                 .as_ref()
                 .unwrap_or(&source.models)
                 .clone(),
+            thinking_overrides: source.thinking_overrides.clone(),
             enabled: source.enabled,
             icon: source.icon.clone(),
             mark: source.mark(),
@@ -59,6 +61,7 @@ impl Provider {
             draft.icon = self.icon.clone();
             draft.context = self.context.clone();
         }
+        draft.thinking_overrides = self.thinking_overrides.clone();
         draft.api_key = self.key.clone();
         draft.enabled = self.enabled;
         draft.compression_threshold = self.compression;
@@ -75,6 +78,93 @@ impl Provider {
             candidate.visible_models = self.source.visible_models.clone();
         }
         Ok(candidate)
+    }
+
+    pub fn remove_model(&mut self, index: usize) -> Option<String> {
+        if index >= self.models.len() {
+            return None;
+        }
+        let model = self.models.remove(index);
+        self.thinking_overrides.remove(&model);
+        self.models_edited = true;
+        Some(model)
+    }
+
+    pub fn thinking_mode(&self, model: &str) -> usize {
+        match self.thinking_overrides.get(model) {
+            None => 0,
+            Some(ThinkingOverride::Disabled) => 1,
+            Some(ThinkingOverride::Template { .. }) => 2,
+            Some(ThinkingOverride::Custom { .. }) => 3,
+        }
+    }
+
+    pub fn select_thinking_mode(&mut self, model: &str, mode: usize) {
+        if model.is_empty()
+            || model.trim() != model
+            || model.chars().any(char::is_control)
+            || self.thinking_mode(model) == mode
+        {
+            return;
+        }
+        let api = ApiFormat::ALL[self.api];
+        let value = match mode {
+            0 => {
+                self.thinking_overrides.remove(model);
+                return;
+            }
+            1 => ThinkingOverride::Disabled,
+            2 => ThinkingOverride::Template {
+                provider: String::new(),
+                model: String::new(),
+                api,
+            },
+            3 => ThinkingOverride::Custom {
+                profile: match api {
+                    ApiFormat::OpenAiChat => ThinkingProfile::Chat,
+                    ApiFormat::OpenAiResponses => ThinkingProfile::Responses,
+                    ApiFormat::AnthropicMessages => ThinkingProfile::AnthropicBudget,
+                },
+                levels: vec!["off".into(), "low".into(), "medium".into(), "high".into()],
+            },
+            _ => return,
+        };
+        self.thinking_overrides.insert(model.into(), value);
+    }
+
+    pub fn select_thinking_profile(&mut self, model: &str, profile: ThinkingProfile) {
+        let Some(ThinkingOverride::Custom {
+            profile: current,
+            levels,
+        }) = self.thinking_overrides.get_mut(model)
+        else {
+            return;
+        };
+        if *current == profile {
+            return;
+        }
+        *current = profile;
+        *levels = if toggle_profile(current) {
+            vec!["off".into(), "high".into()]
+        } else {
+            vec!["off".into(), "low".into(), "medium".into(), "high".into()]
+        };
+    }
+
+    pub fn toggle_thinking_level(&mut self, model: &str, level: &str) {
+        let Some(ThinkingOverride::Custom { profile, levels }) =
+            self.thinking_overrides.get_mut(model)
+        else {
+            return;
+        };
+        if toggle_profile(profile) || level == "off" {
+            return;
+        }
+        if levels.iter().any(|value| value == level) {
+            levels.retain(|value| value != level);
+        } else {
+            levels.push(level.into());
+        }
     }
 
     pub fn segment_values(&self, field: &str) -> Vec<String> {
@@ -175,10 +265,27 @@ impl Provider {
     }
 }
 
+pub(super) fn toggle_profile(profile: &ThinkingProfile) -> bool {
+    profile.toggle_only()
+}
+
+struct Catalog {
+    connection: (String, String, usize),
+    items: Vec<String>,
+}
+
+impl Catalog {
+    fn matches(&self, provider: &Provider) -> bool {
+        self.connection.0 == provider.url
+            && self.connection.1 == provider.key
+            && self.connection.2 == provider.api
+    }
+}
+
 pub(super) struct Store {
     pub records: Vec<Provider>,
     pub drafts: HashMap<String, Provider>,
-    pub catalogs: HashMap<String, Vec<String>>,
+    catalogs: HashMap<String, Vec<Catalog>>,
     pub selection: Option<String>,
     pub editor: Option<String>,
     pub closing: bool,
@@ -190,7 +297,16 @@ impl Store {
         let records: Vec<_> = config.agent_providers.iter().map(Provider::of).collect();
         let catalogs = records
             .iter()
-            .map(|p| (p.id.clone(), p.source.models.clone()))
+            .filter(|provider| !provider.source.models.is_empty())
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    vec![Catalog {
+                        connection: (p.url.clone(), p.key.clone(), p.api),
+                        items: p.source.models.clone(),
+                    }],
+                )
+            })
             .collect();
         Self {
             records,
@@ -233,6 +349,13 @@ impl Store {
 
     pub fn has_unsaved(&self) -> bool {
         !self.pending.is_empty() || self.drafts.values().any(Provider::dirty)
+    }
+
+    pub fn editor_dirty(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|id| self.pending.contains(id))
+            || self.draft().is_some_and(Provider::dirty)
     }
 
     pub fn discard(&mut self, id: &str) {
@@ -387,6 +510,7 @@ impl Store {
         persist(&next).map_err(|_| StoreError::Persistence)?;
         *config = next;
         self.drafts.remove(id);
+        self.catalogs.remove(id);
         self.selection = None;
         self.hide();
         self.reconcile(config);
@@ -419,7 +543,22 @@ impl Store {
         let id = record.id.to_string();
         self.records.push(Provider::of(&record));
         self.pending.insert(id.clone());
-        self.catalogs.insert(id.clone(), record.models);
+        if !record.models.is_empty() {
+            self.catalogs.insert(
+                id.clone(),
+                vec![Catalog {
+                    connection: (
+                        record.base_url,
+                        record.api_key,
+                        ApiFormat::ALL
+                            .iter()
+                            .position(|api| *api == record.format)
+                            .unwrap_or(0),
+                    ),
+                    items: record.models,
+                }],
+            );
+        }
         id
     }
 
@@ -445,14 +584,7 @@ impl Store {
         };
         let query = query.trim().to_lowercase();
         let mut result = Vec::new();
-        for model in self
-            .catalogs
-            .get(&draft.id)
-            .into_iter()
-            .flatten()
-            .chain(&draft.source.models)
-            .chain(&draft.models)
-        {
+        for model in self.catalog().into_iter().flatten().chain(&draft.models) {
             if model.to_lowercase().contains(&query)
                 && !result.iter().any(|(name, _)| name == model)
             {
@@ -462,8 +594,34 @@ impl Store {
         result
     }
 
+    pub fn catalog(&self) -> Option<&Vec<String>> {
+        let draft = self.draft()?;
+        self.catalogs
+            .get(&draft.id)
+            .and_then(|catalogs| catalogs.iter().find(|catalog| catalog.matches(draft)))
+            .map(|catalog| &catalog.items)
+    }
+
     pub fn replace_catalog(&mut self, id: &str, models: Vec<String>) {
-        self.catalogs.insert(id.to_string(), models);
+        let Some(provider) = self
+            .drafts
+            .get(id)
+            .or_else(|| self.records.iter().find(|p| p.id == id))
+        else {
+            return;
+        };
+        let catalogs = self.catalogs.entry(id.to_string()).or_default();
+        if let Some(catalog) = catalogs
+            .iter_mut()
+            .find(|catalog| catalog.matches(provider))
+        {
+            catalog.items = models;
+        } else {
+            catalogs.push(Catalog {
+                connection: (provider.url.clone(), provider.key.clone(), provider.api),
+                items: models,
+            });
+        }
     }
 }
 
@@ -496,6 +654,145 @@ pub(super) fn test_config() -> Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_drafts_save_reload_copy_cancel_and_failure() {
+        let mut config = test_config();
+        let id = config.agent_providers[0].id.to_string();
+        let mut store = Store::new(&config);
+        store.open(&id);
+        let draft = store.draft_mut().unwrap();
+        draft.select_thinking_mode("test-model", 3);
+        let expected = draft.thinking_overrides.clone();
+        assert!(draft.dirty());
+        assert_eq!(
+            store.save_with(&mut config, |_| Err(std::io::Error::other("injected"))),
+            Err(StoreError::Persistence)
+        );
+        assert!(config.agent_providers[0].thinking_overrides.is_empty());
+        assert_eq!(store.draft().unwrap().thinking_overrides, expected);
+        store.save_with(&mut config, |_| Ok(())).unwrap();
+        assert_eq!(config.agent_providers[0].thinking_overrides, expected);
+        let serialized = serde_json::to_vec(&config.agent_providers[0]).unwrap();
+        let reloaded: AgentProvider = serde_json::from_slice(&serialized).unwrap();
+        assert_eq!(Provider::of(&reloaded).thinking_overrides, expected);
+        let copy = store.copy_custom().unwrap();
+        store.open(&copy);
+        assert_eq!(store.draft().unwrap().thinking_overrides, expected);
+        store.discard(&copy);
+        store.hide();
+        store.open(&id);
+        store
+            .draft_mut()
+            .unwrap()
+            .select_thinking_mode("test-model", 1);
+        store.discard(&id);
+        store.hide();
+        store.open(&id);
+        assert_eq!(store.draft().unwrap().thinking_overrides, expected);
+        assert_eq!(
+            store.draft_mut().unwrap().remove_model(0).as_deref(),
+            Some("test-model")
+        );
+        assert!(store.draft().unwrap().thinking_overrides.is_empty());
+        store.draft_mut().unwrap().enabled = false;
+        store.save_with(&mut config, |_| Ok(())).unwrap();
+        assert!(config.agent_providers[0].thinking_overrides.is_empty());
+        assert!(store.add_model("test-model"));
+        assert_eq!(store.draft().unwrap().thinking_mode("test-model"), 0);
+    }
+
+    #[test]
+    fn thinking_profiles_do_not_assume_extra_levels_and_toggle_is_fixed() {
+        let config = test_config();
+        let mut draft = Provider::of(&config.agent_providers[0]);
+        let selected = draft.models.clone();
+        draft.select_thinking_mode("missing-model", 1);
+        assert_eq!(
+            draft.thinking_overrides["missing-model"],
+            ThinkingOverride::Disabled
+        );
+        assert_eq!(draft.models, selected);
+        assert!(!draft.models_edited);
+        draft.select_thinking_mode("test-model", 3);
+        let Some(ThinkingOverride::Custom { levels, .. }) =
+            draft.thinking_overrides.get("test-model")
+        else {
+            panic!()
+        };
+        assert!(
+            !levels
+                .iter()
+                .any(|level| matches!(level.as_str(), "minimal" | "xhigh" | "max"))
+        );
+        draft.toggle_thinking_level("test-model", "xhigh");
+        let Some(ThinkingOverride::Custom { levels, .. }) =
+            draft.thinking_overrides.get("test-model")
+        else {
+            panic!()
+        };
+        assert!(levels.iter().any(|level| level == "xhigh"));
+        for profile in [
+            ThinkingProfile::Zai,
+            ThinkingProfile::Qwen,
+            ThinkingProfile::DeepSeek,
+        ] {
+            draft.select_thinking_profile("test-model", profile);
+            draft.toggle_thinking_level("test-model", "low");
+            draft.toggle_thinking_level("test-model", "high");
+            let Some(ThinkingOverride::Custom { levels, .. }) =
+                draft.thinking_overrides.get("test-model")
+            else {
+                panic!()
+            };
+            assert_eq!(levels, &["off", "high"]);
+        }
+        draft.select_thinking_mode("test-model", 0);
+        assert!(!draft.thinking_overrides.contains_key("test-model"));
+        assert_eq!(draft.thinking_overrides.len(), 1);
+        assert_eq!(
+            draft.thinking_overrides["missing-model"],
+            ThinkingOverride::Disabled
+        );
+    }
+
+    #[test]
+    fn mismatched_thinking_api_is_visible_and_cannot_commit() {
+        let mut config = test_config();
+        let mut store = Store::new(&config);
+        store.open(&config.agent_providers[0].id.to_string());
+        let draft = store.draft_mut().unwrap();
+        draft.select_thinking_mode("test-model", 3);
+        draft.select_thinking_profile("test-model", ThinkingProfile::Responses);
+        assert!(super::super::thinking::invalid_thinking(
+            draft,
+            "test-model"
+        ));
+        assert!(matches!(
+            store.save_with(&mut config, |_| panic!("invalid thinking must not persist")),
+            Err(StoreError::Validation(_))
+        ));
+        let draft = store.draft_mut().unwrap();
+        draft.select_thinking_mode("test-model", 2);
+        draft.thinking_overrides.insert(
+            "test-model".into(),
+            ThinkingOverride::Template {
+                provider: "openai".into(),
+                model: "gpt-5".into(),
+                api: ApiFormat::OpenAiResponses,
+            },
+        );
+        assert!(super::super::thinking::invalid_thinking(
+            draft,
+            "test-model"
+        ));
+        assert!(matches!(
+            store.save_with(&mut config, |_| panic!(
+                "mismatched template must not persist"
+            )),
+            Err(StoreError::Validation(_))
+        ));
+    }
 
     #[test]
     fn drafts_transactions_conflicts_and_curation() {
@@ -620,6 +917,55 @@ mod tests {
         assert!(!draft.enabled);
         draft.select_segment("context", 0);
         assert_eq!(draft.context, "200k");
+    }
+
+    #[test]
+    fn thinking_can_be_configured_without_selecting_the_model() {
+        let config = test_config();
+        let mut provider = Provider::of(&config.agent_providers[0]);
+        let selected = provider.models.clone();
+        provider.select_thinking_mode("unselected", 1);
+        assert_eq!(provider.models, selected);
+        assert!(!provider.models_edited);
+        let candidate = provider.candidate().unwrap();
+        assert_eq!(
+            candidate.visible_models,
+            config.agent_providers[0].visible_models
+        );
+        assert_eq!(
+            candidate.thinking_overrides["unselected"],
+            ThinkingOverride::Disabled
+        );
+        provider.select_thinking_mode(" invalid ", 1);
+        assert!(!provider.thinking_overrides.contains_key(" invalid "));
+    }
+
+    #[test]
+    fn catalogs_follow_connection_without_losing_selected_models() {
+        let config = test_config();
+        let mut store = Store::new(&config);
+        let first = config.agent_providers[0].id.to_string();
+        let second = config.agent_providers[1].id.to_string();
+        store.open(&first);
+        store.replace_catalog(&first, vec!["remote-only".into()]);
+        store.open(&second);
+        store.open(&first);
+        assert_eq!(store.catalog().unwrap(), &["remote-only"]);
+        store.draft_mut().unwrap().url = "https://other.invalid/v1".into();
+        assert!(store.catalog().is_none());
+        assert_eq!(store.candidates(""), vec![("test-model".into(), true)]);
+        store.draft_mut().unwrap().url = config.agent_providers[0].base_url.clone();
+        assert_eq!(store.catalog().unwrap(), &["remote-only"]);
+        store.draft_mut().unwrap().key = "different-key".into();
+        assert!(store.catalog().is_none());
+        store.replace_catalog(&first, vec![]);
+        assert_eq!(store.catalog(), Some(&vec![]));
+        assert_eq!(store.draft().unwrap().models, ["test-model"]);
+        store.draft_mut().unwrap().api = 1;
+        assert!(store.catalog().is_none());
+        store.draft_mut().unwrap().api = 0;
+        store.draft_mut().unwrap().key = config.agent_providers[0].api_key.clone();
+        assert_eq!(store.catalog().unwrap(), &["remote-only"]);
     }
 
     #[test]

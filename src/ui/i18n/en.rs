@@ -94,7 +94,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsNavAgents => "Integrations",
         L10nKey::SettingsNavProviders => "Providers",
         L10nKey::ProvidersAgents => "Agents",
-        L10nKey::ProvidersAdd => "＋ Add provider",
+        L10nKey::ProvidersAdd => "Add provider",
         L10nKey::ProvidersAdded => "Added",
         L10nKey::ProvidersAddModel => "＋ Add “{model}”",
         L10nKey::ProvidersBadge => "New",
@@ -117,13 +117,25 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::ProvidersMissingUrl => "No URL configured",
         L10nKey::ProvidersModelCount => "{count} models",
         L10nKey::ProvidersModels => "Model ID",
-        L10nKey::ProvidersModelSearch => "Search or type a model name…",
+        L10nKey::ProvidersModelSearch => "Search models or enter a full ID…",
+        L10nKey::ProvidersSelectModels => "Select models",
+        L10nKey::ProvidersModelSummaryMore => " ({count} total)",
+        L10nKey::ProvidersSelectedCount => "Selected {count}",
+        L10nKey::ProvidersAllModels => "All",
+        L10nKey::ProvidersCachedCount => "Cached {count}",
+        L10nKey::ProvidersCatalogMissing => "Not fetched yet",
+        L10nKey::ProvidersManualModel => "Manual",
+        L10nKey::ProvidersPickerHint => "Select multiple models without closing the list",
+        L10nKey::ProvidersCollapse => "Collapse",
+        L10nKey::ProvidersModelsHelper => "Selected models are marked in the list, not stacked as tags.",
+        L10nKey::ProvidersEffectiveAfterSave => "Changes take effect after saving",
+        L10nKey::ProvidersUnchanged => "No unsaved changes",
         L10nKey::ProvidersName => "Name",
         L10nKey::ProvidersNew => "New provider",
         L10nKey::ProvidersNoMatches => "No matching providers. Try a different search.",
         L10nKey::ProvidersNoModels => "No models yet. Add one below.",
         L10nKey::ProvidersOutput => "Max output",
-        L10nKey::ProvidersRefresh => "↻ Refresh",
+        L10nKey::ProvidersRefresh => "Refresh",
         L10nKey::ProvidersRefreshed => "Models refreshed.",
         L10nKey::ProvidersSave => "Save config",
         L10nKey::ProvidersSaved => "Saved.",
@@ -175,6 +187,31 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "Route unavailable or synchronization failed. New managed requests are blocked."
         }
         L10nKey::ModelDefaultSaved => "Saved as the default for new sessions.",
+        L10nKey::ProvidersThinkingEdit => "Thinking capability",
+        L10nKey::ProvidersThinkingAuto => "Auto",
+        L10nKey::ProvidersThinkingDisabled => "Disable control",
+        L10nKey::ProvidersThinkingTemplate => "SDK template",
+        L10nKey::ProvidersThinkingCustom => "Custom",
+        L10nKey::ProvidersThinkingProvider => "Template provider ID",
+        L10nKey::ProvidersThinkingModel => "Template model ID",
+        L10nKey::ProvidersThinkingProfile => "Wire profile",
+        L10nKey::ProvidersThinkingLevels => "Supported levels",
+        L10nKey::ProvidersThinkingHint => {
+            "Declares thinking capability only; does not change routing or probe the server. Without control, Off sends no instruction and cannot guarantee server-side reasoning is disabled."
+        }
+        L10nKey::ProvidersThinkingToggleHint => {
+            "This format supports Off/On only; High means enabled, not intensity."
+        }
+        L10nKey::ProvidersThinkingInvalid => {
+            "Invalid thinking declaration; check template identity, API and supported levels."
+        }
+        L10nKey::ProvidersThinkingOff => "Off",
+        L10nKey::ProvidersThinkingMinimal => "Minimal",
+        L10nKey::ProvidersThinkingLow => "Low",
+        L10nKey::ProvidersThinkingMedium => "Medium",
+        L10nKey::ProvidersThinkingHigh => "High",
+        L10nKey::ProvidersThinkingXHigh => "XHigh",
+        L10nKey::ProvidersThinkingMax => "Max",
 
         L10nKey::ProvidersSearch => "Search name or domain…",
         L10nKey::SettingsNavWindowTabs => "Window & Tabs",

@@ -1,59 +1,16 @@
 use super::motion::{Segment, SegmentPose};
-use super::view::{Colors, action, brand, field, focus_ring, hint, input, text};
+use super::view::{
+    Colors, action, field, focus_ring, hit_margin, hit_size, input, text, ui_px as px,
+};
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, Entity, Focusable as _, FontWeight, MouseButton,
-    SharedString, Window, div, prelude::*, px,
+    SharedString, Window, div, prelude::*,
 };
 use gpui_component::Icon;
 use gpui_component::input::InputState;
 use std::time::Instant;
-
-fn model_hue(id: &str, assigned: &mut std::collections::HashMap<String, f32>) -> f32 {
-    if let Some(hue) = assigned.get(id) {
-        return *hue;
-    }
-    let hash = id.bytes().fold(2_166_136_261u32, |hash, byte| {
-        (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
-    });
-    let start = (hash % 360) as f32 / 360.;
-    let hue = (0..360)
-        .map(|step| (start + step as f32 / 360.) % 1.)
-        .max_by(|a, b| {
-            let distance = |candidate: f32| {
-                assigned
-                    .values()
-                    .map(|used| {
-                        let delta = (candidate - used).abs();
-                        delta.min(1. - delta)
-                    })
-                    .fold(1_f32, f32::min)
-            };
-            distance(*a).total_cmp(&distance(*b))
-        })
-        .unwrap_or(start);
-    assigned.insert(id.into(), hue);
-    hue
-}
-
-#[cfg(test)]
-mod color_tests {
-    #[test]
-    fn short_ids_have_distinct_stable_colors() {
-        let mut hues = std::collections::HashMap::new();
-        let values: Vec<_> = ["a", "b", "c"]
-            .map(|id| super::model_hue(id, &mut hues))
-            .into();
-        for (index, a) in values.iter().enumerate() {
-            for b in &values[index + 1..] {
-                let difference = (a - b).abs();
-                assert!(difference.min(1. - difference) > 0.2);
-            }
-        }
-        assert_eq!(super::model_hue("a", &mut hues), values[0]);
-    }
-}
 
 fn capacity_labels(draft: &super::model::Provider, field: &str) -> Vec<String> {
     let standard = match field {
@@ -83,6 +40,30 @@ fn capacity_labels(draft: &super::model::Provider, field: &str) -> Vec<String> {
         .collect()
 }
 
+fn capacity_field(
+    label: impl Into<SharedString>,
+    control: AnyElement,
+    small: bool,
+    compact: bool,
+    c: Colors,
+) -> Div {
+    if !small {
+        return field(label, control, false, compact, c).mb(px(10.));
+    }
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .mb(px(10.))
+        .child(
+            text(label, 12.)
+                .text_color(c.muted)
+                .w(px(88.))
+                .flex_shrink_0(),
+        )
+        .child(div().flex_1().min_w_0().child(control))
+}
+
 impl Tty7App {
     pub(super) fn provider_detail(
         &self,
@@ -104,26 +85,47 @@ impl Tty7App {
         let disabled = state.store.closing;
         let builtin = draft.source.is_builtin();
         let (opacity, offset) = state.detail_motion.sample(Instant::now());
-        let name = div()
-            .relative()
+        let title_icon = div()
             .flex()
+            .flex_shrink_0()
             .gap(px(10.))
             .track_focus(&state.icon_group)
             .child(
-                brand(draft, 39.5, c)
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(hit_size(cx))
+                    .my(hit_margin(20.3, cx))
+                    .rounded(px(4.))
+                    .text_color(c.muted)
+                    .when(draft.icon.is_empty(), |el| {
+                        el.child(Icon::empty().path("icons/package.svg").size(px(15.)))
+                    })
+                    .when(!draft.icon.is_empty(), |el| {
+                        el.child(
+                            Icon::empty()
+                                .path(SharedString::from(format!(
+                                    "icons/agents/{}.svg",
+                                    draft.icon
+                                )))
+                                .size(px(15.))
+                                .text_color(c.symbol(&draft.icon)),
+                        )
+                    })
                     .id("provider-detail-icon")
                     .cursor_pointer()
                     .role(gpui::Role::Button)
                     .aria_label(t(L10nKey::ProvidersChooseIcon))
                     .aria_expanded(state.icon_open)
-                    .when(!disabled, |el| {
+                    .when(!disabled && !builtin, |el| {
                         el.track_focus(&state.icon_trigger)
-                            .focus_visible(move |style| style.border_color(c.accent))
+                            .focus_visible(move |style| focus_ring(style, true, c))
                     })
                     .when(state.icon_open, |el| {
                         el.border_color(c.accent).bg(c.icon_hover)
                     })
-                    .map(|el| {
+                    .when(!disabled && !builtin, |el| {
                         self.provider_hover(
                             el,
                             "detail-brand",
@@ -131,7 +133,7 @@ impl Tty7App {
                                 if state.icon_open {
                                     c.icon_hover
                                 } else {
-                                    c.tile
+                                    gpui::transparent_black()
                                 },
                                 c.icon(&draft.icon),
                                 if state.icon_open { c.accent } else { c.edge },
@@ -173,29 +175,14 @@ impl Tty7App {
                         cx.notify();
                     })),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .border_1()
-                    .border_color(c.line)
-                    .rounded(px(8.))
-                    .bg(c.hover)
-                    .overflow_hidden()
-                    .map(|el| {
-                        focus_ring(
-                            el,
-                            !disabled && state.name.focus_handle(cx).is_focused(window),
-                            c,
-                        )
-                    })
-                    .child(input(&state.name, false, disabled || builtin, c)),
-            )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if let Some(state) = this
                     .active_settings_mut()
                     .and_then(|s| s.providers.as_mut())
                 {
+                    if state.store.closing {
+                        return;
+                    }
                     state.icon_open = false;
                 }
                 cx.notify();
@@ -205,26 +192,42 @@ impl Tty7App {
                     self.provider_icons(c, cx),
                 ))
             });
-        let content_width = pane_width
+        let name = div()
+            .h(px(32.))
+            .border_1()
+            .border_color(c.input_edge)
+            .rounded(px(6.))
+            .bg(c.input)
+            .overflow_hidden()
+            .map(|el| {
+                focus_ring(
+                    el,
+                    !disabled && state.name.focus_handle(cx).is_focused(window),
+                    c,
+                )
+            })
+            .child(input(&state.name, false, disabled || builtin, c));
+        let content_width = (pane_width - if small { 0. } else { list_width + 1. }).min(780.)
             - if small {
-                26.
+                28.
             } else if compact {
-                list_width + 32. + 1.
+                32.
             } else {
-                list_width + 56. + 1.
+                48.
             };
         let control_width = content_width
             - if small {
                 0.
             } else if compact {
-                68.
+                86.
             } else {
-                102.
+                100.
             };
         let api = self.provider_segments(
             "api",
-            &["Chat Completions", "OpenAi Response", "Anthropic Message"],
+            &["Chat Completions", "Responses", "Anthropic Messages"],
             draft.api,
+            small,
             false,
             disabled || builtin,
             control_width,
@@ -232,287 +235,89 @@ impl Tty7App {
             window,
             cx,
         );
-        let models = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .when(draft.models.is_empty(), |el| {
-                el.child(hint(L10nKey::ProvidersNoModels, c))
-            })
-            .children(draft.models.iter().enumerate().map(|(index, model)| {
-                let hue = model_hue(model, &mut state.model_hues.borrow_mut());
-                let color = gpui::hsla(hue, 0.55, if c.dark { 0.73 } else { 0.36 }, 1.);
-                let tooltip_model = model.clone();
-                div()
-                    .id(("provider-model-tag", index))
-                    .flex()
-                    .items_center()
-                    .max_w_full()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .py(px(3.))
-                    .border_1()
-                    .border_color(gpui::Hsla { a: 0.35, ..color })
-                    .rounded(px(5.))
-                    .bg(gpui::Hsla { a: 0.10, ..color })
-                    .text_color(color)
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(tooltip_model.clone())
-                            .build(window, cx)
-                    })
-                    .child(
-                        text(model.clone(), 12.)
-                            .font_family("Consolas")
-                            .line_height(px(19.2))
-                            .text_ellipsis()
-                            .min_w_0(),
-                    )
-                    .child(
-                        div()
-                            .id(("provider-remove-model", index))
-                            .cursor_pointer()
-                            .role(gpui::Role::Button)
-                            .aria_label(format!("{} {model}", t(L10nKey::ProvidersRemoveModel)))
-                            .when(!disabled, |el| {
-                                el.focusable()
-                                    .focus_visible(move |style| style.text_color(c.accent))
-                            })
-                            .text_color(c.muted)
-                            .map(|el| {
-                                self.provider_hover(
-                                    el,
-                                    format!("remove-model-{index}"),
-                                    [
-                                        gpui::transparent_black(),
-                                        c.muted,
-                                        gpui::transparent_black(),
-                                    ],
-                                    [
-                                        gpui::transparent_black(),
-                                        c.danger,
-                                        gpui::transparent_black(),
-                                    ],
-                                    cx,
-                                )
-                            })
-                            .child(text("×", 17.))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(state) = this
-                                    .active_settings_mut()
-                                    .and_then(|s| s.providers.as_mut())
-                                {
-                                    if !state.store.closing {
-                                        if let Some(draft) = state.store.draft_mut() {
-                                            if index < draft.models.len() {
-                                                draft.models.remove(index);
-                                                draft.models_edited = true;
-                                            }
-                                            state.feedback = Some(L10nKey::ProvidersDirty);
-                                        }
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    )
-            }));
-        let model_query = state.model.read(cx).value().to_string();
-        let candidates = state.store.candidates(&model_query);
-        let dropdown = div()
-            .id("provider-model-dropdown")
-            .border_t_1()
-            .border_color(c.line)
-            .p(px(5.))
-            .max_h(px(190.))
-            .overflow_y_scroll()
-            .track_scroll(&state.candidate_scroll)
-            .opacity(state.model_motion.sample(Instant::now()).0)
-            .relative()
-            .left(px(state.model_motion.sample(Instant::now()).1))
-            .children(
-                candidates
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (value, added))| {
-                        let value = value.clone();
-                        let added = *added;
-                        div()
-                            .id(("provider-model-option", index))
-                            .px(px(8.))
-                            .py(px(8.))
-                            .rounded(px(4.))
-                            .text_color(if added { c.muted } else { c.fg })
-                            .font_family("Consolas")
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .when(!added, |el| {
-                                el.cursor_pointer().map(|el| {
-                                    self.provider_hover(
-                                        el,
-                                        format!("candidate-{index}"),
-                                        [
-                                            if state.model_active == Some(index) {
-                                                c.selected
-                                            } else {
-                                                gpui::transparent_black()
-                                            },
-                                            c.fg,
-                                            gpui::transparent_black(),
-                                        ],
-                                        [c.selected, c.fg, gpui::transparent_black()],
-                                        cx,
-                                    )
-                                })
-                            })
-                            .when(state.model_active == Some(index), |el| el.bg(c.selected))
-                            .child(if added {
-                                format!("{value}  ✓ {}", t(L10nKey::ProvidersAdded))
-                            } else {
-                                value.clone()
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if !added {
-                                    this.add_settings_provider_model(&value, window, cx);
-                                }
-                            }))
-                    }),
-            )
-            .when(
-                candidates.is_empty() && !model_query.trim().is_empty(),
-                |el| {
-                    let value = model_query.trim().to_string();
-                    el.child(
-                        div()
-                            .id("provider-create-model")
-                            .px(px(8.))
-                            .py(px(8.))
-                            .rounded(px(4.))
-                            .font_family("Consolas")
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .map(|el| {
-                                self.provider_hover(
-                                    el,
-                                    "create-model",
-                                    [gpui::transparent_black(), c.fg, gpui::transparent_black()],
-                                    [c.selected, c.fg, gpui::transparent_black()],
-                                    cx,
-                                )
-                            })
-                            .child(t_fmt(L10nKey::ProvidersAddModel, &[("model", &value)]))
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.add_settings_provider_model(&value, window, cx)
-                            })),
-                    )
-                },
-            )
-            .when(
-                candidates.is_empty() && model_query.trim().is_empty(),
-                |el| el.child(hint(L10nKey::ProvidersEmptyCandidates, c)),
-            );
-        let picker = div()
-            .id("provider-model-picker")
-            .track_focus(&state.model_group)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if let Some(state) = this
+        let picker = self.provider_model_picker(small, disabled, c, window, cx);
+        let secondary = action(
+            "provider-secondary",
+            t(if builtin {
+                L10nKey::ProvidersSaveCustom
+            } else {
+                L10nKey::Delete
+            }),
+            false,
+            c,
+            disabled,
+        )
+        .border_0()
+        .bg(gpui::transparent_black())
+        .text_size(px(10.))
+        .line_height(px(14.5))
+        .min_h(hit_size(cx))
+        .h(hit_size(cx))
+        .my(hit_margin(20.3, cx))
+        .px(px(4.))
+        .py(px(2.))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if disabled {
+                return;
+            }
+            if builtin {
+                this.sync_settings_provider_inputs(cx);
+                let id = this
                     .active_settings_mut()
                     .and_then(|s| s.providers.as_mut())
-                {
-                    state.model_open = false;
+                    .and_then(|state| state.store.copy_custom());
+                if let Some(id) = id {
+                    this.open_settings_provider(&id, window, cx);
                 }
-                cx.notify();
-            }))
-            .mt(px(10.))
-            .border_1()
-            .border_color(c.line)
-            .rounded(px(8.))
-            .bg(c.raised)
-            .overflow_hidden()
-            .map(|el| {
-                focus_ring(
-                    el,
-                    !disabled && state.model_group.contains_focused(window, cx),
-                    c,
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .p(px(4.))
-                    .gap(px(5.))
-                    .child(
-                        input(&state.model, true, disabled, c)
-                            .map(|input| gpui::Styled::h(input, px(32.)))
-                            .px(px(7.))
-                            .py(px(7.))
-                            .text_size(px(12.))
-                            .line_height(px(18.)),
-                    )
-                    .child(
-                        div()
-                            .id("provider-refresh-models")
-                            .flex_shrink_0()
-                            .px(px(8.))
-                            .py(px(5.))
-                            .rounded(px(5.))
-                            .text_size(px(12.))
-                            .text_color(c.muted)
-                            .cursor_pointer()
-                            .role(gpui::Role::Button)
-                            .aria_label(t(L10nKey::ProvidersRefresh))
-                            .when(!disabled, |el| {
-                                el.focusable()
-                                    .focus_visible(move |style| style.text_color(c.accent))
-                            })
-                            .map(|el| {
-                                self.provider_hover(
-                                    el,
-                                    "refresh-models",
-                                    [
-                                        gpui::transparent_black(),
-                                        c.muted,
-                                        gpui::transparent_black(),
-                                    ],
-                                    [c.hover, c.fg, gpui::transparent_black()],
-                                    cx,
-                                )
-                            })
-                            .child(t(L10nKey::ProvidersRefresh))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.refresh_settings_provider_models(window, cx);
-                            })),
-                    ),
-            )
-            .when(state.model_open, |el| el.child(dropdown));
-        let detail_fields = div()
-            .id("provider-detail-scroll")
-            .flex_1()
-            .min_h_0()
-            .when(!disabled, |el| el.overflow_y_scroll())
-            .when(disabled, |el| el.overflow_hidden())
-            .track_scroll(&state.detail_scroll)
+            } else {
+                let id = this
+                    .active_settings()
+                    .and_then(|s| s.providers.as_ref())
+                    .and_then(|state| state.store.editor.clone());
+                if let Some(id) = id {
+                    this.change_settings_provider(id, true, window, cx);
+                }
+            }
+        }));
+        let form = div()
+            .w_full()
+            .max_w(px(780.))
+            .mx_auto()
             .px(px(if small {
-                13.
+                14.
             } else if compact {
                 16.
             } else {
-                28.
+                24.
             }))
-            .py(px(if small {
-                20.
-            } else if compact {
-                22.
-            } else {
-                25.
-            }))
+            .pt(px(if small || compact { 16. } else { 18. }))
+            .pb(px(if small || compact { 16. } else { 22. }))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .mb(px(if small { 16. } else { 17. }))
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                text(draft.name.clone(), 14.)
+                                    .line_height(px(20.3))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_ellipsis(),
+                            )
+                            .child(title_icon)
+                            .child(secondary),
+                    )
+                    .child(text(t(L10nKey::ProvidersEffectiveAfterSave), 11.).text_color(c.muted)),
+            )
             .child(field(
                 t(L10nKey::ProvidersName),
                 name.into_any_element(),
@@ -549,14 +354,18 @@ impl Tty7App {
                 compact,
                 c,
             ))
-            .child(field(
-                t(L10nKey::ProvidersModels),
-                div().child(models).child(picker).into_any_element(),
-                small,
-                compact,
-                c,
-            ))
-            .child(field(
+            .child(
+                field(
+                    t(L10nKey::ProvidersModels),
+                    picker.into_any_element(),
+                    small,
+                    compact,
+                    c,
+                )
+                .mb(px(0.)),
+            )
+            .child(div().h(px(1.)).flex_shrink_0().bg(c.line).my(px(16.)))
+            .child(capacity_field(
                 "Context size",
                 self.provider_segments(
                     "context",
@@ -565,9 +374,14 @@ impl Tty7App {
                         .map(String::as_str)
                         .collect::<Vec<_>>(),
                     draft.segment_index("context"),
+                    small,
                     true,
                     disabled || builtin,
-                    control_width,
+                    if small {
+                        content_width - 93.
+                    } else {
+                        control_width
+                    },
                     c,
                     window,
                     cx,
@@ -577,7 +391,7 @@ impl Tty7App {
                 compact,
                 c,
             ))
-            .child(field(
+            .child(capacity_field(
                 t(L10nKey::ProvidersCompression),
                 self.provider_segments(
                     "compression",
@@ -586,9 +400,14 @@ impl Tty7App {
                         .map(String::as_str)
                         .collect::<Vec<_>>(),
                     draft.segment_index("compression"),
+                    small,
                     true,
                     disabled,
-                    control_width,
+                    if small {
+                        content_width - 93.
+                    } else {
+                        control_width
+                    },
                     c,
                     window,
                     cx,
@@ -598,7 +417,7 @@ impl Tty7App {
                 compact,
                 c,
             ))
-            .child(field(
+            .child(capacity_field(
                 t(L10nKey::ProvidersOutput),
                 div()
                     .child(
@@ -609,9 +428,14 @@ impl Tty7App {
                                 .map(String::as_str)
                                 .collect::<Vec<_>>(),
                             draft.segment_index("output"),
+                            small,
                             true,
                             disabled,
-                            control_width,
+                            if small {
+                                content_width - 93.
+                            } else {
+                                control_width
+                            },
                             c,
                             window,
                             cx,
@@ -622,122 +446,111 @@ impl Tty7App {
                 compact,
                 c,
             ));
-        let footer =
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.))
-                .px(px(if small { 12. } else { 24. }))
-                .py(px(if small { 12. } else { 15. }))
-                .flex_shrink_0()
-                .border_t_1()
-                .border_color(c.line)
-                .child(
-                    text(
-                        state
-                            .message
-                            .clone()
-                            .unwrap_or_else(|| state.feedback.map(t).unwrap_or("").to_string()),
-                        11.,
-                    )
-                    .line_height(px(16.5))
-                    .text_color(c.accent)
-                    .flex_1()
-                    .min_w_0(),
+        let detail_fields = div()
+            .id("provider-detail-scroll")
+            .flex_1()
+            .min_h_0()
+            .when(!disabled, |el| el.overflow_y_scroll())
+            .when(disabled, |el| el.overflow_hidden())
+            .track_scroll(&state.detail_scroll)
+            .child(form);
+        let footer = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .px(px(if small { 14. } else { 24. }))
+            .py(px(12.))
+            .min_h(px(56.))
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(c.line)
+            .child(
+                text(
+                    state
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| t(state.feedback_key()).to_string()),
+                    11.,
                 )
-                .when(self.provider_sync_blocked(), |el| {
-                    el.child(
-                        action(
-                            "provider-retry-sync",
-                            t(L10nKey::ProvidersRetrySync),
-                            false,
-                            c,
-                            disabled,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                .line_height(px(16.5))
+                .text_color(if state.feedback_key() == L10nKey::ProvidersDirty {
+                    c.accent
+                } else {
+                    c.muted
+                })
+                .flex_1()
+                .min_w_0()
+                .when(small, |el| el.flex_none().w_full()),
+            )
+            .when(self.provider_sync_blocked(), |el| {
+                el.child(
+                    action(
+                        "provider-retry-sync",
+                        t(L10nKey::ProvidersRetrySync),
+                        false,
+                        c,
+                        disabled,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !disabled {
                             this.retry_settings_provider_sync(cx);
-                        })),
+                        }
+                    })),
+                )
+            })
+            .child(
+                action(
+                    "provider-cancel",
+                    t(L10nKey::ProvidersCancel),
+                    false,
+                    c,
+                    disabled,
+                )
+                .when(!disabled, |el| {
+                    self.provider_hover(
+                        el,
+                        "provider-cancel",
+                        [c.button, c.fg, c.button_edge],
+                        [c.raised, c.fg, c.button_edge],
+                        cx,
                     )
                 })
-                .child(
-                    action(
-                        "provider-secondary",
-                        t(if builtin {
-                            L10nKey::ProvidersSaveCustom
-                        } else {
-                            L10nKey::Delete
-                        }),
-                        false,
-                        c,
-                        disabled,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if disabled {
-                            return;
-                        }
-                        if builtin {
-                            this.sync_settings_provider_inputs(cx);
-                            let id = this
-                                .active_settings_mut()
-                                .and_then(|s| s.providers.as_mut())
-                                .and_then(|state| state.store.copy_custom());
-                            if let Some(id) = id {
-                                this.open_settings_provider(&id, window, cx);
-                            }
-                        } else {
-                            let id = this
-                                .active_settings()
-                                .and_then(|s| s.providers.as_ref())
-                                .and_then(|state| state.store.editor.clone());
-                            if let Some(id) = id {
-                                this.change_settings_provider(id, true, window, cx);
-                            }
-                        }
-                    })),
+                .when(cfg!(test), |el| {
+                    el.debug_selector(|| "provider-cancel".into())
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !disabled {
+                        this.close_settings_provider(true, window, cx);
+                    }
+                })),
+            )
+            .child(
+                action(
+                    "provider-save",
+                    t(L10nKey::ProvidersSave),
+                    true,
+                    c,
+                    disabled,
                 )
-                .child(
-                    action(
-                        "provider-cancel",
-                        t(L10nKey::ProvidersCancel),
-                        false,
-                        c,
-                        disabled,
-                    )
-                    .map(|el| {
-                        self.provider_hover(
-                            el,
-                            "provider-cancel",
-                            [c.raised, c.fg, c.line],
-                            [c.hover, c.fg, c.line],
-                            cx,
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_settings_provider(true, window, cx)
-                    })),
-                )
-                .child(
-                    action(
+                .when(!disabled, |el| {
+                    self.provider_hover(
+                        el,
                         "provider-save",
-                        t(L10nKey::ProvidersSave),
-                        true,
-                        c,
-                        disabled,
+                        [c.on, c.on_fg, c.on],
+                        [c.primary_hover, c.on_fg, c.primary_hover],
+                        cx,
                     )
-                    .map(|el| {
-                        self.provider_hover(
-                            el,
-                            "provider-save",
-                            [c.on, c.on_fg, c.on],
-                            [c.on, c.on_fg, c.on],
-                            cx,
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
+                })
+                .when(cfg!(test), |el| {
+                    el.debug_selector(|| "provider-save".into())
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !disabled {
                         this.save_settings_provider(window, cx);
-                    })),
-                );
+                    }
+                })),
+            );
         div()
             .occlude()
             .flex()
@@ -764,7 +577,7 @@ impl Tty7App {
                     cx.stop_propagation();
                 }
             })
-            .when(small, |el| el.h(px(480.)).flex_shrink_0())
+            .when(small, |el| el.min_h(px(480.)).flex_shrink_0())
             .child(detail_fields)
             .child(footer)
             .when(disabled, |el| {
@@ -793,16 +606,23 @@ impl Tty7App {
         c: Colors,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
         let copy = entity.clone();
         div()
+            .id(SharedString::from(format!("provider-input-{field}")))
+            .when(cfg!(test), |el| {
+                el.debug_selector(move || format!("provider-input-{field}").into())
+            })
             .flex()
             .items_center()
             .min_w_0()
             .border_1()
-            .border_color(c.line)
-            .rounded(px(8.))
-            .bg(c.hover)
+            .border_color(c.input_edge)
+            .h(px(32.))
+            .min_h(gpui::px(26.))
+            .flex_shrink_0()
+            .rounded(px(6.))
+            .bg(c.input)
             .overflow_hidden()
             .map(|el| {
                 focus_ring(
@@ -811,12 +631,19 @@ impl Tty7App {
                     c,
                 )
             })
-            .child(input(entity, true, disabled, c))
+            .child(input(entity, true, disabled, c).font_family("Cascadia Code"))
             .when(reveal, |el| {
                 el.child(
                     div()
                         .id("provider-reveal-key")
-                        .p(px(8.))
+                        .when(cfg!(test), |el| {
+                            el.debug_selector(|| "provider-reveal-key".into())
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(hit_size(cx))
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .role(gpui::Role::Button)
                         .aria_label(t(L10nKey::ProvidersKey))
@@ -824,7 +651,7 @@ impl Tty7App {
                             el.focusable()
                                 .focus_visible(move |style| style.bg(c.selected))
                         })
-                        .map(|el| {
+                        .when(!disabled, |el| {
                             self.provider_hover(
                                 el,
                                 "reveal-key",
@@ -843,7 +670,10 @@ impl Tty7App {
                                 .size(px(14.))
                                 .text_color(c.utility_icon()),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if disabled {
+                                return;
+                            }
                             if let Some(state) = this
                                 .active_settings_mut()
                                 .and_then(|s| s.providers.as_mut())
@@ -863,7 +693,11 @@ impl Tty7App {
             .child(
                 div()
                     .id(SharedString::from(format!("provider-copy-{field}")))
-                    .p(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(hit_size(cx))
+                    .flex_shrink_0()
                     .cursor_pointer()
                     .role(gpui::Role::Button)
                     .aria_label(format!("{} {field}", t(L10nKey::ProvidersCopied)))
@@ -871,7 +705,7 @@ impl Tty7App {
                         el.focusable()
                             .focus_visible(move |style| style.bg(c.selected))
                     })
-                    .map(|el| {
+                    .when(!disabled, |el| {
                         self.provider_hover(
                             el,
                             format!("copy-{field}"),
@@ -914,6 +748,7 @@ impl Tty7App {
         field: &'static str,
         labels: &[&str],
         selected: usize,
+        small: bool,
         capacity: bool,
         disabled: bool,
         available: f32,
@@ -926,11 +761,19 @@ impl Tty7App {
             .and_then(|s| s.providers.as_ref())
             .unwrap();
         let font = gpui::font("Segoe UI");
+        let scale = f32::from(window.rem_size()) / crate::core::config::UI_FONT_SIZE_DEFAULT;
+        let padding = if small { 7. } else { 9. };
         let widths: Vec<f32> = labels
             .iter()
             .map(|label| {
-                (crate::ui::tab_strip::measure_text(window.text_system(), &font, 12., label) + 20.)
-                    .max(if capacity { 58. } else { 0. })
+                (crate::ui::tab_strip::measure_text(
+                    window.text_system(),
+                    &font,
+                    11. * scale,
+                    label,
+                ) / scale
+                    + padding * 2.)
+                    .max(if capacity { 54. } else { 0. })
             })
             .collect();
         let group_width = (widths.iter().sum::<f32>() + 2. * (labels.len() - 1) as f32 + 6.)
@@ -942,7 +785,7 @@ impl Tty7App {
             .map(|width| {
                 if x > 3. && x + width > group_width - 3. + 0.1 {
                     x = 3.;
-                    y += 32.;
+                    y += 28.;
                 }
                 let pose = SegmentPose {
                     x,
@@ -975,17 +818,25 @@ impl Tty7App {
             .gap(px(2.))
             .p(px(3.))
             .w(px(group_width))
-            .rounded(px(8.))
-            .bg(c.hover)
+            .min_h(px(32.))
+            .rounded(px(6.))
+            .bg(c.segment_bg)
             .child(
                 div()
                     .absolute()
                     .left(px(pose.x))
                     .top(px(pose.y))
                     .w(px(pose.width))
-                    .h(px(30.))
-                    .rounded(px(5.))
-                    .bg(c.segment),
+                    .h(px(26.))
+                    .rounded(px(4.))
+                    .bg(c.segment)
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::rgba(0x20202012).into(),
+                        offset: gpui::point(gpui::px(0.), gpui::px(1.)),
+                        blur_radius: gpui::px(3.),
+                        spread_radius: gpui::px(0.),
+                        inset: false,
+                    }]),
             )
             .children(labels.iter().enumerate().map(|(index, label)| {
                 let focus = state.segment_focus[field][index].clone();
@@ -996,18 +847,16 @@ impl Tty7App {
                     ))
                     .relative()
                     .w(px(widths[index]))
-                    .h(px(30.))
+                    .h(px(26.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .px(px(9.))
-                    .py(px(5.))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .rounded(px(5.))
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .px(px(padding))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
                     .text_color(if index == selected {
                         c.segment_fg
                     } else {
@@ -1024,7 +873,7 @@ impl Tty7App {
                     .when(!disabled, |el| {
                         el.track_focus(&focus)
                             .tab_index(if index == selected { 0 } else { -1 })
-                            .focus_visible(move |el| el.border_color(c.accent))
+                            .focus_visible(move |el| focus_ring(el, true, c))
                     })
                     .child(label.to_string())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1034,6 +883,9 @@ impl Tty7App {
                     }))
                     .on_key_down(cx.listener(
                         move |this, event: &gpui::KeyDownEvent, window, cx| {
+                            if disabled {
+                                return;
+                            }
                             let next = match event.keystroke.key.as_str() {
                                 "right" | "down" => (index + 1) % count,
                                 "left" | "up" => (index + count - 1) % count,
@@ -1064,15 +916,20 @@ impl Tty7App {
         if state.store.closing {
             return;
         }
-        if field == "api" {
+        if state
+            .store
+            .draft()
+            .is_some_and(|draft| draft.source.is_builtin() && matches!(field, "api" | "context"))
+        {
+            return;
+        }
+        if field == "api" && state.store.draft().is_some_and(|draft| draft.api != index) {
             if let Some(id) = state.store.editor.as_ref() {
                 state.queries.remove(id);
+                state.model_status.remove(id);
             }
         }
         if let Some(draft) = state.store.draft_mut() {
-            if draft.source.is_builtin() && matches!(field, "api" | "context") {
-                return;
-            }
             draft.select_segment(field, index);
         }
         state.segment_focus[field][index].focus(window, cx);
@@ -1105,7 +962,7 @@ impl Tty7App {
         div()
             .occlude()
             .absolute()
-            .top(px(47.5))
+            .top(px(28.))
             .left(px(state.icon_motion.sample(Instant::now()).1))
             .w(px(300.))
             .max_w_full()
@@ -1116,9 +973,9 @@ impl Tty7App {
             .bg(c.raised)
             .shadow(vec![gpui::BoxShadow {
                 color: gpui::rgba(0x06090d44).into(),
-                offset: gpui::point(px(0.), px(12.)),
-                blur_radius: px(30.),
-                spread_radius: px(0.),
+                offset: gpui::point(gpui::px(0.), gpui::px(12.)),
+                blur_radius: gpui::px(30.),
+                spread_radius: gpui::px(0.),
                 inset: false,
             }])
             .opacity(state.icon_motion.sample(Instant::now()).0)
@@ -1165,9 +1022,12 @@ impl Tty7App {
                                     } else {
                                         gpui::Toggled::False
                                     })
-                                    .track_focus(&state.icon_focus[index])
-                                    .focus_visible(move |style| style.border_color(c.accent))
-                                    .map(|el| {
+                                    .when(!state.store.closing, |el| {
+                                        el.track_focus(&state.icon_focus[index]).focus_visible(
+                                            move |style| style.border_color(c.accent),
+                                        )
+                                    })
+                                    .when(!state.store.closing, |el| {
                                         self.provider_hover(
                                             el,
                                             format!("icon-option-{index}"),
@@ -1210,7 +1070,13 @@ impl Tty7App {
                                             .active_settings_mut()
                                             .and_then(|s| s.providers.as_mut())
                                         {
+                                            if state.store.closing {
+                                                return;
+                                            }
                                             if let Some(draft) = state.store.draft_mut() {
+                                                if draft.source.is_builtin() {
+                                                    return;
+                                                }
                                                 draft.icon = icon.into();
                                             }
                                             state.icon_open = false;

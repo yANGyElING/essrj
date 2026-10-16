@@ -99,7 +99,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsNavAgents => "連携",
         L10nKey::SettingsNavProviders => "プロバイダー",
         L10nKey::ProvidersAgents => "エージェント",
-        L10nKey::ProvidersAdd => "＋ プロバイダーを追加",
+        L10nKey::ProvidersAdd => "プロバイダーを追加",
         L10nKey::ProvidersAdded => "追加済み",
         L10nKey::ProvidersAddModel => "＋ 「{model}」を追加",
         L10nKey::ProvidersBadge => "新規",
@@ -122,7 +122,19 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::ProvidersMissingUrl => "URL 未設定",
         L10nKey::ProvidersModelCount => "{count} モデル",
         L10nKey::ProvidersModels => "モデル ID",
-        L10nKey::ProvidersModelSearch => "モデル名を検索または入力…",
+        L10nKey::ProvidersModelSearch => "モデルを検索、または完全な ID を入力…",
+        L10nKey::ProvidersSelectModels => "モデルを選択",
+        L10nKey::ProvidersModelSummaryMore => " など {count} 件",
+        L10nKey::ProvidersSelectedCount => "選択済み {count}",
+        L10nKey::ProvidersAllModels => "すべて",
+        L10nKey::ProvidersCachedCount => "キャッシュ {count} 件",
+        L10nKey::ProvidersCatalogMissing => "未取得",
+        L10nKey::ProvidersManualModel => "手動",
+        L10nKey::ProvidersPickerHint => "リストを閉じずに複数選択できます",
+        L10nKey::ProvidersCollapse => "折りたたむ",
+        L10nKey::ProvidersModelsHelper => "選択済みモデルはタグを重ねず、リスト内に表示します。",
+        L10nKey::ProvidersEffectiveAfterSave => "保存後に設定が適用されます",
+        L10nKey::ProvidersUnchanged => "未保存の変更はありません",
         L10nKey::ProvidersName => "名前",
         L10nKey::ProvidersNew => "新しいプロバイダー",
         L10nKey::ProvidersNoMatches => {
@@ -130,7 +142,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::ProvidersNoModels => "モデルがありません。下で追加してください。",
         L10nKey::ProvidersOutput => "最大出力",
-        L10nKey::ProvidersRefresh => "↻ 更新",
+        L10nKey::ProvidersRefresh => "更新",
         L10nKey::ProvidersRefreshed => "モデルを更新しました。",
         L10nKey::ProvidersSave => "設定を保存",
         L10nKey::ProvidersSaved => "保存しました。",
@@ -184,6 +196,31 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "ルートが利用できないか同期に失敗しました。新しい管理リクエストは停止されます。"
         }
         L10nKey::ModelDefaultSaved => "新規セッションの既定として保存しました。",
+        L10nKey::ProvidersThinkingEdit => "思考機能",
+        L10nKey::ProvidersThinkingAuto => "自動",
+        L10nKey::ProvidersThinkingDisabled => "制御を無効化",
+        L10nKey::ProvidersThinkingTemplate => "SDK テンプレート",
+        L10nKey::ProvidersThinkingCustom => "カスタム",
+        L10nKey::ProvidersThinkingProvider => "テンプレートのプロバイダー ID",
+        L10nKey::ProvidersThinkingModel => "テンプレートのモデル ID",
+        L10nKey::ProvidersThinkingProfile => "送信形式",
+        L10nKey::ProvidersThinkingLevels => "対応レベル",
+        L10nKey::ProvidersThinkingHint => {
+            "思考機能のみを宣言し、接続先変更やサーバー検出は行いません。制御不可時の Off は指示を送らず、サーバー側の思考停止を保証しません。"
+        }
+        L10nKey::ProvidersThinkingToggleHint => {
+            "この形式はオフ／オンのみ対応します。High は強度ではなく有効化です。"
+        }
+        L10nKey::ProvidersThinkingInvalid => {
+            "思考機能の宣言が無効です。テンプレート、API、対応レベルを確認してください。"
+        }
+        L10nKey::ProvidersThinkingOff => "オフ",
+        L10nKey::ProvidersThinkingMinimal => "最小",
+        L10nKey::ProvidersThinkingLow => "低",
+        L10nKey::ProvidersThinkingMedium => "中",
+        L10nKey::ProvidersThinkingHigh => "高",
+        L10nKey::ProvidersThinkingXHigh => "超高",
+        L10nKey::ProvidersThinkingMax => "最大",
 
         L10nKey::ProvidersSearch => "名前またはドメインを検索…",
         L10nKey::SettingsNavWindowTabs => "ウィンドウとタブ",

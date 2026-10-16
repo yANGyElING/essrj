@@ -5,8 +5,10 @@ mod clipped_overlay_tests;
 mod detail;
 mod model;
 mod motion;
+mod picker;
 #[cfg(test)]
 mod tests;
+mod thinking;
 mod view;
 
 use crate::ui::app::Tty7App;
@@ -81,6 +83,9 @@ pub(crate) struct ProviderSettingsState {
     url: Entity<InputState>,
     key: Entity<InputState>,
     model: Entity<InputState>,
+    thinking_model: Option<String>,
+    thinking_provider: Entity<InputState>,
+    thinking_template: Entity<InputState>,
     list_scroll: gpui::ScrollHandle,
     detail_scroll: gpui::ScrollHandle,
     candidate_scroll: gpui::ScrollHandle,
@@ -89,12 +94,14 @@ pub(crate) struct ProviderSettingsState {
     model_motion: Surface,
     icon_open: bool,
     model_open: bool,
+    model_selected_only: bool,
+    model_trigger: gpui::FocusHandle,
+    model_status: HashMap<String, String>,
     model_active: Option<usize>,
     icon_trigger: gpui::FocusHandle,
     icon_focus: Vec<gpui::FocusHandle>,
     icon_group: gpui::FocusHandle,
     model_group: gpui::FocusHandle,
-    model_hues: RefCell<HashMap<String, f32>>,
     hover_motion: RefCell<HashMap<String, motion::Toggle>>,
     switch_motion: RefCell<HashMap<String, motion::Toggle>>,
     segments: RefCell<HashMap<&'static str, motion::Segment>>,
@@ -117,29 +124,23 @@ impl ProviderSettingsState {
         let key = cx.new(|cx| InputState::new(window, cx).masked(true));
         let model =
             cx.new(|cx| InputState::new(window, cx).placeholder(t(L10nKey::ProvidersModelSearch)));
+        let thinking_provider = cx.new(|cx| InputState::new(window, cx));
+        let thinking_template = cx.new(|cx| InputState::new(window, cx));
         let icon_trigger = cx.focus_handle().tab_index(0);
         let icon_group = cx.focus_handle();
         let model_group = cx.focus_handle();
-        let mut subscriptions = vec![
-            cx.on_focus_out(&icon_group, window, |this: &mut Tty7App, _, _, cx| {
-                if let Some(state) = this
-                    .active_settings_mut()
-                    .and_then(|s| s.providers.as_mut())
-                {
-                    state.icon_open = false;
-                }
-                cx.notify();
-            }),
-            cx.on_focus_out(&model_group, window, |this: &mut Tty7App, _, _, cx| {
-                if let Some(state) = this
-                    .active_settings_mut()
-                    .and_then(|s| s.providers.as_mut())
-                {
-                    state.model_open = false;
-                }
-                cx.notify();
-            }),
-        ];
+        let mut subscriptions =
+            vec![
+                cx.on_focus_out(&icon_group, window, |this: &mut Tty7App, _, _, cx| {
+                    if let Some(state) = this
+                        .active_settings_mut()
+                        .and_then(|s| s.providers.as_mut())
+                    {
+                        state.icon_open = false;
+                    }
+                    cx.notify();
+                }),
+            ];
         subscriptions.push(
             cx.observe_global::<crate::core::config::Config>(|this, cx| {
                 let config = cx.global::<crate::core::config::Config>().clone();
@@ -158,6 +159,8 @@ impl ProviderSettingsState {
             ("url", &url),
             ("key", &key),
             ("model", &model),
+            ("thinking-provider", &thinking_provider),
+            ("thinking-template", &thinking_template),
         ] {
             subscriptions.push(cx.subscribe_in(
                 input,
@@ -186,12 +189,25 @@ impl ProviderSettingsState {
                         return;
                     }
                     let value = input.read(cx).value().to_string();
-                    if field == "model" {
+                    if field.starts_with("thinking-") {
+                        if !state.store.closing {
+                            state.sync_thinking_inputs(cx);
+                            state.feedback = Some(L10nKey::ProvidersDirty);
+                            state.message = None;
+                        }
+                    } else if field == "model" {
                         state.open_models();
                     } else if field != "search" && !state.store.closing {
-                        if matches!(field, "url" | "key") {
+                        let connection_changed =
+                            state.store.draft().is_some_and(|draft| match field {
+                                "url" => draft.url != value,
+                                "key" => draft.key != value,
+                                _ => false,
+                            });
+                        if connection_changed {
                             if let Some(id) = state.store.editor.as_ref() {
                                 state.queries.remove(id);
+                                state.model_status.remove(id);
                             }
                         }
                         if let Some(draft) = state.store.draft_mut() {
@@ -218,6 +234,9 @@ impl ProviderSettingsState {
             url,
             key,
             model,
+            thinking_model: None,
+            thinking_provider,
+            thinking_template,
             list_scroll: gpui::ScrollHandle::new(),
             detail_scroll: gpui::ScrollHandle::new(),
             candidate_scroll: gpui::ScrollHandle::new(),
@@ -226,12 +245,14 @@ impl ProviderSettingsState {
             model_motion: Surface::hidden(),
             icon_open: false,
             model_open: false,
+            model_selected_only: false,
+            model_trigger: cx.focus_handle().tab_index(0),
+            model_status: HashMap::new(),
             model_active: None,
             icon_trigger,
             icon_focus: (0..10).map(|_| cx.focus_handle().tab_index(0)).collect(),
             icon_group,
             model_group,
-            model_hues: RefCell::new(HashMap::new()),
             hover_motion: RefCell::new(HashMap::new()),
             switch_motion: RefCell::new(HashMap::new()),
             segments: RefCell::new(HashMap::new()),
@@ -265,12 +286,69 @@ impl ProviderSettingsState {
 
     pub(crate) fn hide_for_navigation(&mut self) {
         self.store.hide();
+        self.thinking_model = None;
         self.exit_snapshot = None;
         self.icon_open = false;
         self.model_open = false;
         self.detail_motion.reset();
         self.icon_motion.reset();
         self.model_motion.reset();
+    }
+
+    fn feedback_key(&self) -> L10nKey {
+        self.feedback
+            .filter(|key| *key != L10nKey::ProvidersDirty)
+            .unwrap_or_else(|| {
+                if self.store.editor_dirty() {
+                    L10nKey::ProvidersDirty
+                } else {
+                    L10nKey::ProvidersUnchanged
+                }
+            })
+    }
+
+    fn finish_model_query(
+        &mut self,
+        id: &str,
+        generation: uuid::Uuid,
+        connection: &(String, String, usize),
+        result: Result<Vec<String>, String>,
+    ) {
+        if self.queries.get(id) != Some(&generation) {
+            return;
+        }
+        self.queries.remove(id);
+        let current = self
+            .store
+            .drafts
+            .get(id)
+            .or_else(|| self.store.records.iter().find(|provider| provider.id == id));
+        if !current.is_some_and(|draft| {
+            draft.url == connection.0 && draft.key == connection.1 && draft.api == connection.2
+        }) {
+            return;
+        }
+        let message = match result {
+            Ok(models) => {
+                let empty = models.is_empty();
+                self.store.replace_catalog(id, models);
+                empty.then(|| t(L10nKey::ProvidersQueryEmpty).to_string())
+            }
+            Err(error) => Some(error),
+        };
+        if let Some(message) = message {
+            self.model_status.insert(id.to_string(), message);
+        } else {
+            self.model_status.remove(id);
+        }
+    }
+
+    fn model_candidates(&self, query: &str) -> Vec<(String, bool)> {
+        self.store
+            .candidates(query)
+            .into_iter()
+            .filter(|(_, selected)| !self.model_selected_only || *selected)
+            .collect()
     }
 
     fn open_models(&mut self) {
@@ -324,6 +402,7 @@ impl Tty7App {
                     ProviderFormError::BaseUrlNotHttp => L10nKey::ProvidersInvalidUrl,
                     ProviderFormError::ApiKeyRequired => L10nKey::ProvidersKeyRequired,
                     ProviderFormError::ModelRequired => L10nKey::ProvidersModelRequired,
+                    ProviderFormError::ThinkingInvalid => L10nKey::ProvidersThinkingInvalid,
                     _ => L10nKey::ProvidersInvalidCapacity,
                 })
                 .to_string()
@@ -550,63 +629,36 @@ impl Tty7App {
             return;
         };
         let id = draft.id.clone();
+        if state.queries.contains_key(&id) {
+            return;
+        }
         let connection = (draft.url.clone(), draft.key.clone(), draft.api);
         let request = ModelListRequest {
             base_url: connection.0.clone(),
-            api_key: connection.1.clone(),
+            api_key: draft.key.to_owned(),
             format: crate::core::agent_provider::ApiFormat::ALL[connection.2],
         };
         let generation = uuid::Uuid::new_v4();
         state.queries.insert(id.clone(), generation);
-        state.message = Some(t(L10nKey::ProvidersQueryLoading).to_string());
+        state.model_status.remove(&id);
+        state.open_models();
         let task = cx.background_executor().spawn(fetch_models(request));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _window, cx| {
                 let Some(state) = this
                     .active_settings_mut()
                     .and_then(|s| s.providers.as_mut())
                 else {
                     return;
                 };
-                if state.queries.get(&id) != Some(&generation) {
-                    return;
-                }
-                state.queries.remove(&id);
-                let current = state.store.drafts.get(&id).or_else(|| {
-                    state
-                        .store
-                        .records
-                        .iter()
-                        .find(|provider| provider.id == id)
-                });
-                if !current.is_some_and(|draft| {
-                    draft.url == connection.0
-                        && draft.key == connection.1
-                        && draft.api == connection.2
-                }) {
-                    return;
-                }
-                let message = match result {
-                    Ok(models) => {
-                        let empty = models.is_empty();
-                        state.store.replace_catalog(&id, models);
-                        t(if empty {
-                            L10nKey::ProvidersQueryEmpty
-                        } else {
-                            L10nKey::ProvidersRefreshed
-                        })
-                        .to_string()
-                    }
-                    Err(error) => error.to_string(), // ModelListError contains only sanitized diagnostics.
-                };
-                if state.store.editor.as_deref() == Some(&id) {
-                    state.message = Some(message);
-                    if !state.store.closing {
-                        state.open_models();
-                        state.model.update(cx, |input, cx| input.focus(window, cx));
-                    }
-                }
+                // ModelListError exposes only sanitized diagnostics.
+                state.finish_model_query(
+                    &id,
+                    generation,
+                    &connection,
+                    result.map_err(|error| error.to_string()),
+                );
                 cx.notify();
             });
         })
@@ -624,6 +676,7 @@ impl Tty7App {
         if state.store.closing {
             return;
         }
+        state.sync_thinking_inputs(cx);
         let name = state.name.read(cx).value().to_string();
         let url = state.url.read(cx).value().to_string();
         let key = state.key.read(cx).value().to_string();
@@ -634,6 +687,7 @@ impl Tty7App {
         if connection_changed {
             if let Some(id) = state.store.editor.as_ref() {
                 state.queries.remove(id);
+                state.model_status.remove(id);
             }
         }
         if let Some(draft) = state.store.draft_mut() {
@@ -654,14 +708,20 @@ impl Tty7App {
         };
         state.store.reconcile(&config);
         let switching = state.store.editor.is_some();
+        let first_open = state.store.selection.is_none();
         if !state.store.open(id) {
             return;
         }
         let draft = state.store.draft().unwrap().clone();
         state.exit_snapshot = None;
+        state.thinking_model = None;
         state.segments.borrow_mut().clear();
         state.icon_open = false;
-        state.model_open = false;
+        if first_open || !switching {
+            state.open_models();
+        }
+        state.model_active = None;
+        state.model_selected_only = false;
         state.revealed = false;
         state.feedback = None;
         state.message = None;
@@ -706,8 +766,11 @@ impl Tty7App {
             return;
         }
         state.exit_snapshot = state.store.draft().cloned();
+        state.thinking_model = None;
         if discard {
             if let Some(id) = state.store.editor.clone() {
+                state.queries.remove(&id);
+                state.model_status.remove(&id);
                 state.store.discard(&id);
             }
         }
@@ -743,8 +806,15 @@ impl Tty7App {
             cx.notify();
             return true;
         }
+        if state.thinking_model.is_some() && state.model_open {
+            state.thinking_model = None;
+            state.model.update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+            return true;
+        }
         if state.model_open {
             state.model_open = false;
+            state.model_trigger.focus(window, cx);
             cx.notify();
             return true;
         }
@@ -825,13 +895,8 @@ impl Tty7App {
             state.open_models();
         }
         let query = state.model.read(cx).value().to_string();
-        let candidates = state.store.candidates(&query);
-        let enabled: Vec<_> = candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, added))| !*added)
-            .map(|(i, _)| i)
-            .collect();
+        let candidates = state.model_candidates(&query);
+        let enabled: Vec<_> = (0..candidates.len()).collect();
         if !enabled.is_empty() {
             let pos = state
                 .model_active
@@ -867,22 +932,108 @@ impl Tty7App {
             return;
         }
         let query = state.model.read(cx).value().to_string();
-        let candidates = state.store.candidates(&query);
+        let candidates = state.model_candidates(&query);
         let value = state
             .model_active
             .and_then(|i| candidates.get(i))
-            .filter(|(_, added)| !*added)
-            .map(|(value, _)| value.clone())
-            .or_else(|| {
-                candidates
-                    .iter()
-                    .find(|(_, added)| !*added)
-                    .map(|(value, _)| value.clone())
-            })
-            .or_else(|| candidates.is_empty().then(|| query.trim().to_string()));
+            .or_else(|| candidates.first())
+            .map(|(value, _)| value.clone());
         if let Some(value) = value {
-            self.add_settings_provider_model(&value, window, cx);
+            self.toggle_settings_provider_model(&value, window, cx);
+        } else if !state.model_selected_only && !query.trim().is_empty() {
+            self.add_settings_provider_model(query.trim(), window, cx);
         }
+    }
+
+    fn toggle_settings_provider_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self
+            .active_settings_mut()
+            .and_then(|s| s.providers.as_mut())
+        else {
+            return;
+        };
+        if state.store.closing {
+            return;
+        }
+        if state.model_open {
+            state.model_open = false;
+            state.model_trigger.focus(window, cx);
+        } else {
+            state.open_models();
+            state.model.update(cx, |input, cx| input.focus(window, cx));
+        }
+        self.animate_settings_providers(window, cx);
+        cx.notify();
+    }
+
+    fn collapse_settings_provider_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self
+            .active_settings_mut()
+            .and_then(|s| s.providers.as_mut())
+        else {
+            return;
+        };
+        if state.store.closing {
+            return;
+        }
+        state.model_open = false;
+        state.model_trigger.focus(window, cx);
+        cx.notify();
+    }
+
+    fn filter_settings_provider_models(
+        &mut self,
+        selected_only: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self
+            .active_settings_mut()
+            .and_then(|s| s.providers.as_mut())
+        else {
+            return;
+        };
+        if state.store.closing {
+            return;
+        }
+        state.model_selected_only = selected_only;
+        state.model_active = None;
+        state
+            .candidate_scroll
+            .set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn toggle_settings_provider_model(
+        &mut self,
+        value: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self
+            .active_settings_mut()
+            .and_then(|s| s.providers.as_mut())
+        else {
+            return;
+        };
+        if state.store.closing {
+            return;
+        }
+        state.sync_thinking_inputs(cx);
+        let Some(draft) = state.store.draft_mut() else {
+            return;
+        };
+        if let Some(index) = draft.models.iter().position(|model| model == value) {
+            draft.remove_model(index);
+            if state.thinking_model.as_deref() == Some(value) {
+                state.thinking_model = None;
+            }
+        } else {
+            state.store.add_model(value);
+        }
+        state.feedback = Some(L10nKey::ProvidersDirty);
+        state.message = None;
+        cx.notify();
     }
 
     fn add_settings_provider_model(
@@ -911,7 +1062,7 @@ impl Tty7App {
             state
                 .model
                 .update(cx, |input, cx| input.set_value("", window, cx));
-            state.model_open = false;
+            state.open_models();
             state.model.update(cx, |input, cx| input.focus(window, cx));
         }
         cx.notify();
