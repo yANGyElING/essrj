@@ -7,6 +7,8 @@
 //! endpoint what models it offers, and hand a spawned pane the environment that
 //! points its CLI at the same place.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -84,6 +86,81 @@ impl ApiFormat {
         match self {
             Self::AnthropicMessages => Some("ANTHROPIC_MODEL"),
             Self::OpenAiChat | Self::OpenAiResponses => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingProfile {
+    Responses,
+    Chat,
+    OpenRouter,
+    Zai,
+    Qwen,
+    DeepSeek,
+    AnthropicBudget,
+    AnthropicAdaptive,
+}
+
+impl ThinkingProfile {
+    pub fn api(self) -> ApiFormat {
+        match self {
+            Self::Responses => ApiFormat::OpenAiResponses,
+            Self::AnthropicBudget | Self::AnthropicAdaptive => ApiFormat::AnthropicMessages,
+            _ => ApiFormat::OpenAiChat,
+        }
+    }
+
+    pub fn toggle_only(self) -> bool {
+        matches!(self, Self::Zai | Self::Qwen | Self::DeepSeek)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ThinkingOverride {
+    Disabled,
+    Template {
+        provider: String,
+        model: String,
+        api: ApiFormat,
+    },
+    Custom {
+        profile: ThinkingProfile,
+        levels: Vec<String>,
+    },
+}
+
+impl ThinkingOverride {
+    pub fn valid_for(&self, format: ApiFormat) -> bool {
+        const LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+        match self {
+            Self::Disabled => true,
+            Self::Template {
+                provider,
+                model,
+                api,
+            } => {
+                *api == format
+                    && !provider.trim().is_empty()
+                    && !model.trim().is_empty()
+                    && provider.trim() == provider
+                    && model.trim() == model
+                    && !provider.chars().chain(model.chars()).any(char::is_control)
+            }
+            Self::Custom { profile, levels } => {
+                profile.api() == format
+                    && levels.len() >= 2
+                    && levels.iter().any(|l| l == "off")
+                    && levels.iter().all(|l| LEVELS.contains(&l.as_str()))
+                    && levels
+                        .iter()
+                        .enumerate()
+                        .all(|(i, l)| !levels[..i].contains(l))
+                    && (!profile.toggle_only()
+                        || (levels.len() == 2 && levels.iter().any(|l| l == "high")))
+            }
         }
     }
 }
@@ -168,6 +245,9 @@ pub struct AgentProvider {
     /// union so a hand-checked model routes from bare `pi` too.
     #[serde(default)]
     pub visible_models: Option<Vec<String>>,
+    /// Missing entry means Auto; invalid declarations never fall back to Auto.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thinking_overrides: BTreeMap<String, ThinkingOverride>,
 }
 
 fn new_id() -> Uuid {
@@ -389,6 +469,7 @@ impl Default for AgentProvider {
             context: String::new(),
             models: Vec::new(),
             visible_models: None,
+            thinking_overrides: BTreeMap::new(),
         }
     }
 }
@@ -477,6 +558,16 @@ impl AgentProvider {
             && is_http_url(self.base_url.trim())
             && !self.api_key.trim().is_empty()
             && self.capacity().is_ok()
+            && self.valid_thinking_overrides()
+    }
+
+    pub fn valid_thinking_overrides(&self) -> bool {
+        self.thinking_overrides.iter().all(|(model, declaration)| {
+            !model.is_empty()
+                && model.trim() == model
+                && !model.chars().any(char::is_control)
+                && declaration.valid_for(self.format)
+        })
     }
 
     pub fn capacity(&self) -> Result<ProviderCapacity, ProviderCapacityError> {
@@ -503,6 +594,9 @@ impl AgentProvider {
             .any(|model| !model.trim().is_empty())
         {
             return Err(ProviderFormError::ModelRequired);
+        }
+        if !self.valid_thinking_overrides() {
+            return Err(ProviderFormError::ThinkingInvalid);
         }
         self.capacity().map_err(ProviderFormError::Capacity)
     }
@@ -558,6 +652,10 @@ impl AgentProvider {
                 "maxOutput": self.max_output,
                 "maxTokens": self.max_output,
                 "reserveTokens": capacity.reserve_tokens,
+                "thinkingOverrides": self.thinking_overrides,
+                "builtin": self.builtin.as_deref().filter(|id| builtin(id).is_some_and(|preset| {
+                    self.format == preset.format && self.base_url.trim().trim_end_matches('/') == preset.base_url.trim_end_matches('/')
+                })),
             })
             .to_string(),
         )
@@ -575,6 +673,7 @@ pub enum ProviderFormError {
     ModelRequired,
     Disabled,
     Capacity(ProviderCapacityError),
+    ThinkingInvalid,
 }
 
 /// The provider form as plain text, lifted out of the `InputState` entities it
@@ -613,6 +712,7 @@ pub struct ProviderDraft {
     /// the sidebar shows. `None` while never curated, `Some([])` when the
     /// user checked nothing — two different states the record must keep apart.
     pub visible_models: Option<Vec<String>>,
+    pub thinking_overrides: BTreeMap<String, ThinkingOverride>,
 }
 
 impl Default for ProviderDraft {
@@ -647,6 +747,7 @@ impl ProviderDraft {
             context: p.context.clone(),
             models: p.models.join("\n"),
             visible_models: p.visible_models.clone(),
+            thinking_overrides: p.thinking_overrides.clone(),
         }
     }
 
@@ -698,6 +799,14 @@ impl ProviderDraft {
             Err(_) if self.id.is_some() && self.has_oversized_capacity() => {}
             Err(error) => return Err(ProviderFormError::Capacity(error)),
         }
+        if !self.thinking_overrides.iter().all(|(model, declaration)| {
+            !model.is_empty()
+                && model.trim() == model
+                && !model.chars().any(char::is_control)
+                && declaration.valid_for(self.format)
+        }) {
+            return Err(ProviderFormError::ThinkingInvalid);
+        }
         Ok(AgentProvider {
             id: self.id.unwrap_or_else(new_id),
             name: name.to_string(),
@@ -713,6 +822,7 @@ impl ProviderDraft {
             context: self.context.clone(),
             models: parse_models(&self.models),
             visible_models: self.visible_models.as_ref().map(|list| clean_checked(list)),
+            thinking_overrides: self.thinking_overrides.clone(),
         })
     }
 
@@ -914,6 +1024,7 @@ impl BuiltinProvider {
             context: self.context.to_string(),
             models: self.models.iter().map(|m| m.to_string()).collect(),
             visible_models: None,
+            thinking_overrides: BTreeMap::new(),
         }
     }
 }
@@ -959,6 +1070,7 @@ pub fn seed_builtins(providers: &mut Vec<AgentProvider>) {
                     fresh.models = old.models.clone();
                 }
                 fresh.visible_models = old.visible_models.clone();
+                fresh.thinking_overrides = old.thinking_overrides.clone();
             }
             fresh
         })
@@ -984,6 +1096,105 @@ mod capacity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_declarations_round_trip_publish_seed_and_copy() {
+        let mut provider = builtin("anthropic").unwrap().to_provider();
+        provider.api_key = "fictional".into();
+        provider.thinking_overrides.insert(
+            "relay".into(),
+            ThinkingOverride::Custom {
+                profile: ThinkingProfile::AnthropicAdaptive,
+                levels: vec!["off".into(), "high".into(), "max".into()],
+            },
+        );
+        assert_eq!(ProviderDraft::of(&provider).validate().unwrap(), provider);
+        let serialized = serde_json::to_string(&provider).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AgentProvider>(&serialized).unwrap(),
+            provider
+        );
+        let payload: serde_json::Value =
+            serde_json::from_str(&provider.pi_model_payload("relay").unwrap()).unwrap();
+        assert_eq!(
+            payload["thinkingOverrides"]["relay"]["profile"],
+            "anthropic_adaptive"
+        );
+        assert_eq!(payload["builtin"], "anthropic");
+        let declarations = provider.thinking_overrides.clone();
+        let mut providers = vec![provider.clone()];
+        seed_builtins(&mut providers);
+        assert_eq!(
+            providers
+                .iter()
+                .find(|p| p.id == provider.id)
+                .unwrap()
+                .thinking_overrides,
+            declarations
+        );
+        let mut copy = ProviderDraft::of(&provider);
+        copy.builtin = None;
+        copy.id = None;
+        assert_eq!(copy.validate().unwrap().thinking_overrides, declarations);
+        assert!(
+            !serde_json::to_string(&AgentProvider::default())
+                .unwrap()
+                .contains("thinking_overrides")
+        );
+    }
+
+    #[test]
+    fn invalid_thinking_declarations_block_storage_activation_and_publication() {
+        let mut provider = AgentProvider {
+            name: "fixture".into(),
+            base_url: "http://127.0.0.1/v1".into(),
+            api_key: "fictional".into(),
+            context: "200k".into(),
+            models: vec!["relay".into()],
+            ..Default::default()
+        };
+        for declaration in [
+            ThinkingOverride::Custom {
+                profile: ThinkingProfile::Responses,
+                levels: vec!["off".into(), "high".into()],
+            },
+            ThinkingOverride::Custom {
+                profile: ThinkingProfile::Zai,
+                levels: vec!["off".into(), "low".into()],
+            },
+            ThinkingOverride::Custom {
+                profile: ThinkingProfile::Chat,
+                levels: vec!["off".into(), "high".into(), "high".into()],
+            },
+            ThinkingOverride::Custom {
+                profile: ThinkingProfile::Chat,
+                levels: vec!["off".into(), "unknown".into()],
+            },
+            ThinkingOverride::Template {
+                provider: "openai".into(),
+                model: "gpt-5".into(),
+                api: ApiFormat::OpenAiResponses,
+            },
+        ] {
+            provider
+                .thinking_overrides
+                .insert("relay".into(), declaration);
+            assert_eq!(
+                ProviderDraft::of(&provider).validate().unwrap_err(),
+                ProviderFormError::ThinkingInvalid
+            );
+            assert_eq!(
+                provider.validate_activation().unwrap_err(),
+                ProviderFormError::ThinkingInvalid
+            );
+            assert!(!provider.routable());
+            assert!(provider.pi_model_payload("relay").is_none());
+        }
+        provider
+            .thinking_overrides
+            .insert("relay".into(), ThinkingOverride::Disabled);
+        assert!(provider.routable());
+    }
 
     #[test]
     fn mark_takes_two_letters_and_survives_junk_names() {
