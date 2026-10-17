@@ -234,6 +234,14 @@ pub struct Config {
     /// which is why the menu never writes it.
     #[serde(default, deserialize_with = "de_lenient")]
     pub document_layout: DocumentLayout,
+    /// The subagent run viewer's layout — float over the workspace or pinned to
+    /// the sidebar's edge — remembered across opens, like the other surfaces.
+    #[serde(default, deserialize_with = "de_lenient")]
+    pub subagent_view_layout: SubagentViewLayout,
+    /// Where the floating subagent viewer was last left (`x`, `y` px from the
+    /// workspace's top-left). `None` until it is first dragged.
+    #[serde(default)]
+    pub subagent_view_pos: Option<(f32, f32)>,
     /// The share of the terminal column — the flex area between the sidebar and
     /// the right panel — the document column takes when docked. The named
     /// widths land on a third, a half and two thirds; a drag leaves whatever it
@@ -716,6 +724,8 @@ impl Default for Config {
             right_panel_tab: RightPanelTab::Info,
             diff_view: DiffViewMode::Split,
             document_layout: DocumentLayout::default(),
+            subagent_view_layout: SubagentViewLayout::default(),
+            subagent_view_pos: None,
             document_ratio: default_document_ratio(),
             scm_graph_expanded: false,
             scm_changes_tree: false,
@@ -1351,6 +1361,17 @@ pub enum DocumentLayout {
     #[default]
     Dock,
     Fill,
+}
+
+/// Where the subagent run viewer is drawn: floating over the workspace, or
+/// pinned to the sidebar's right edge. Same remembered-choice pattern as
+/// [`DocumentLayout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentViewLayout {
+    #[default]
+    Float,
+    Edge,
 }
 
 fn default_document_ratio() -> f32 {

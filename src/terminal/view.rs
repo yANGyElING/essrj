@@ -149,6 +149,8 @@ pub struct AuthPromptReady;
 impl gpui::EventEmitter<AuthPromptReady> for TerminalView {}
 
 pub struct AgentSessionChanged;
+pub struct SubagentsChanged;
+impl gpui::EventEmitter<SubagentsChanged> for TerminalView {}
 
 impl gpui::EventEmitter<AgentSessionChanged> for TerminalView {}
 
@@ -734,6 +736,7 @@ pub struct TerminalView {
     running_agent: Option<crate::core::cli_agent::CLIAgent>,
     last_agent_status: Option<crate::core::cli_agent::AgentStatus>,
     last_agent_session: (Option<String>, Option<Vec<String>>),
+    last_subagents: Option<(String, u64)>,
     last_agent_live_state: (Option<String>, Option<String>, Option<String>),
     agent_turn_started: Option<std::time::Instant>,
     agent_was_rich: bool,
@@ -3849,6 +3852,7 @@ impl TerminalView {
             running_agent: None,
             last_agent_status: None,
             last_agent_session: (None, None),
+            last_subagents: None,
             last_agent_live_state: (None, None, None),
             agent_turn_started: None,
             agent_was_rich: false,
@@ -4091,6 +4095,10 @@ impl TerminalView {
 
     pub fn agent(&self) -> Option<crate::core::cli_agent::CLIAgent> {
         self.terminal.foreground_agent()
+    }
+
+    pub fn subagents(&self) -> Option<crate::core::subagents::Snapshot> {
+        self.terminal.subagents()
     }
 
     pub fn agent_session(&self) -> Option<crate::core::cli_agent::AgentSessionState> {
@@ -7256,6 +7264,11 @@ impl TerminalView {
             _ => false,
         };
 
+        let subagents = self.terminal.subagents().map(|s| (s.epoch, s.seq));
+        if subagents != self.last_subagents {
+            self.last_subagents = subagents;
+            cx.emit(SubagentsChanged);
+        }
         let session = self.terminal.agent_session();
         if session.as_ref().is_some_and(|s| s.rich) {
             self.agent_was_rich = true;

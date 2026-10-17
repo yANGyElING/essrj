@@ -316,6 +316,7 @@ struct ShellState {
 #[derive(Default, Clone)]
 struct AgentSlot {
     state: Option<AgentSessionState>,
+    subagents: Option<crate::core::subagents::Snapshot>,
     /// `state` arrived as an attach replay and no one has adopted it yet.
     /// Cleared by the first taker — the view adopts it as a baseline rather
     /// than as an edge.
@@ -1817,6 +1818,9 @@ impl RemoteTerminal {
                     if let Some(reason) = reason {
                         log::warn!("a pane's link died: {reason}");
                     }
+                    if let Ok(mut guard) = agent_session.lock() {
+                        guard.subagents = None;
+                    }
                     term.lock().exit();
                     exited_flag.store(true, Ordering::SeqCst);
                     proxy.send_event(AlacEvent::Wakeup);
@@ -2260,6 +2264,13 @@ impl RemoteTerminal {
                                     // is the pane's stored status being
                                     // replayed, not a turn changing state now.
                                     guard.replayed = std::mem::take(&mut awaiting_replay);
+                                }
+                                proxy.send_event(AlacEvent::Wakeup);
+                            }
+                            DaemonMsg::Subagents(state) => {
+                                flush_batch!();
+                                if let Ok(mut guard) = agent_session.lock() {
+                                    guard.subagents = state.filter(|s| s.valid());
                                 }
                                 proxy.send_event(AlacEvent::Wakeup);
                             }
@@ -2849,6 +2860,10 @@ impl RemoteTerminal {
 
     pub fn finish_clipboard_write(&self) {
         self.clipboard_write_busy.store(false, Ordering::Release);
+    }
+
+    pub fn subagents(&self) -> Option<crate::core::subagents::Snapshot> {
+        self.agent_session.lock().ok().and_then(|g| g.subagents.clone())
     }
 
     pub fn agent_session(&self) -> Option<AgentSessionState> {
@@ -4507,6 +4522,7 @@ mod owner_lifecycle_tests {
                 ..AgentSessionState::default()
             }),
             replayed: true,
+            subagents: None,
         };
         terminal.ssh_endpoint = Some(("baseline-host".into(), 2222));
         terminal.ssh_user = Some("baseline-user".into());
@@ -6131,6 +6147,28 @@ mod windows_tests {
     use super::*;
 
     use super::replay_tests::socket_pair as tcp_pair;
+
+    #[test]
+    fn subagent_snapshot_clears_on_windows_disconnect() {
+        crate::core::config::pin_test_config_dir();
+        let (client, mut peer) = tcp_pair();
+        let term = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+        DaemonMsg::Subagents(Some(crate::core::subagents::Snapshot {
+            v: 1, session_id: "root".into(), epoch: "epoch".into(), seq: 1,
+            runs: vec![], partial: false,
+        })).encode(&mut peer).unwrap();
+        for _ in 0..200 {
+            if term.subagents().is_some() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(term.subagents().is_some());
+        drop(peer);
+        for _ in 0..200 {
+            if term.subagents().is_none() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(term.subagents().is_none());
+    }
 
     /// On Windows, `shutdown()` does not wake a thread parked in a blocking
     /// `read` on the same socket (it does on unix). `detach_link`,
@@ -9522,6 +9560,25 @@ mod tests {
             None,
             "a report that follows live output is live"
         );
+    }
+
+    #[test]
+    fn subagent_snapshot_is_cleared_when_daemon_link_disconnects() {
+        let (client_side, mut daemon_side) = UnixStream::pair().unwrap();
+        let term = RemoteTerminal::from_stream(client_side, TermSize::new(80, 24)).unwrap();
+        DaemonMsg::Subagents(Some(crate::core::subagents::Snapshot { v: 1, session_id: "root".into(), epoch: "epoch".into(), seq: 1, runs: vec![], partial: false }))
+            .encode(&mut daemon_side).unwrap();
+        for _ in 0..200 {
+            if term.subagents().is_some() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(term.subagents().is_some());
+        drop(daemon_side);
+        for _ in 0..200 {
+            if term.subagents().is_none() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(term.subagents().is_none());
     }
 
     #[test]

@@ -439,6 +439,10 @@ pub struct Tab {
     /// the tab no longer holds are dropped as the next one is written, so a
     /// closed pane leaves nothing behind either.
     focus_origin: std::collections::HashMap<(gpui::EntityId, Dir), gpui::EntityId>,
+    /// The subagent run viewer opened from the sidebar's AGENTS section
+    /// (`subagent_view.rs`). Transient like `code`/`diff_overlay`: it is not
+    /// persisted and does not follow tab switches.
+    pub(crate) subagent_view: Option<crate::ui::subagent_view::SubagentViewState>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -463,6 +467,7 @@ impl Tab {
             tree_id: std::cell::Cell::new(tty7_core::core::machine::TabId::new()),
             last_used: std::cell::Cell::new(0),
             focus_origin: Default::default(),
+            subagent_view: None,
         }
     }
 
@@ -484,6 +489,7 @@ impl Tab {
             tree_id: std::cell::Cell::new(tree.id),
             last_used: std::cell::Cell::new(0),
             focus_origin: Default::default(),
+            subagent_view: None,
         }
     }
 
@@ -887,6 +893,14 @@ pub struct Tty7App {
     pub(crate) sidebar_recent_from: f32,
     pub(crate) sidebar_recent_progress: Rc<Cell<f32>>,
     pub(crate) sidebar_recent_scroll: gpui::ScrollHandle,
+    /// AGENTS section (see `sidebar_agents.rs`): the live subagent trees its
+    /// rows render. UI-only for now — nothing populates it yet.
+    pub(crate) sidebar_agents: Vec<crate::ui::sidebar_agents::AgentTree>,
+    pub(crate) sidebar_agents_collapsed: bool,
+    pub(crate) sidebar_agents_gen: u64,
+    pub(crate) sidebar_agents_from: f32,
+    pub(crate) sidebar_agents_progress: Rc<Cell<f32>>,
+    pub(crate) sidebar_agents_scroll: gpui::ScrollHandle,
     pub(crate) sidebar_groups_gen: std::collections::HashMap<Option<std::path::PathBuf>, u64>,
     pub(crate) sidebar_group_fold: Option<crate::ui::tab_sidebar::SidebarGroupFold>,
     pub(crate) renaming: Option<Renaming>,
@@ -923,6 +937,15 @@ pub struct Tty7App {
     pub(crate) editor: crate::ui::code_editor::EditorPanelState,
     pub(crate) sidebar_width: Rc<Cell<f32>>,
     pub(crate) sidebar_dragging: Rc<Cell<bool>>,
+    /// The floating subagent viewer's live position (`subagent_view.rs`):
+    /// `Some` once it has been dragged this session (then it shadows the
+    /// persisted config value); the in-flight drag offset while held.
+    pub(crate) subagent_view_pos: Rc<Cell<Option<(f32, f32)>>>,
+    pub(crate) subagent_view_drag: Rc<Cell<Option<(f32, f32, f32, f32)>>>,
+    /// Esc-to-close interceptor, armed while any tab's viewer is open
+    /// (`subagent_view.rs`).
+    pub(crate) subagent_view_esc: Option<gpui::Subscription>,
+    pub(crate) subagent_view_window: Rc<Cell<Option<gpui::WindowId>>>,
     /// Whether the pointer is over the sidebar and over the tab strip. The
     /// chrome tiles in each — new tab, the panel toggles, the app menu — are
     /// drawn only while its own flag is set, so a window nobody is pointing at
@@ -1570,6 +1593,12 @@ impl Tty7App {
             sidebar_recent_from: 1.,
             sidebar_recent_progress: Rc::new(Cell::new(1.)),
             sidebar_recent_scroll: gpui::ScrollHandle::new(),
+            sidebar_agents: Vec::new(),
+            sidebar_agents_collapsed: false,
+            sidebar_agents_gen: 0,
+            sidebar_agents_from: 1.,
+            sidebar_agents_progress: Rc::new(Cell::new(1.)),
+            sidebar_agents_scroll: gpui::ScrollHandle::new(),
             sidebar_groups_gen: std::collections::HashMap::new(),
             sidebar_group_fold: None,
             renaming: None,
@@ -1614,6 +1643,10 @@ impl Tty7App {
             editor,
             sidebar_width: Rc::new(Cell::new(sidebar_width)),
             sidebar_dragging: Rc::new(Cell::new(false)),
+            subagent_view_pos: Rc::new(Cell::new(None)),
+            subagent_view_drag: Rc::new(Cell::new(None)),
+            subagent_view_esc: None,
+            subagent_view_window: Rc::new(Cell::new(None)),
             settings_row_width: Cell::new(f32::MAX),
             settings_viewport_w: Cell::new(f32::MAX),
             settings_hit_anchored: Cell::new(false),
@@ -2190,6 +2223,7 @@ impl Tty7App {
                 overlay_top: OverlayTop::default(),
                 document_layout: None,
                 sidebar_group: std::cell::RefCell::new(st.sidebar_group),
+                subagent_view: None,
                 tree_id: std::cell::Cell::new(tty7_core::core::machine::TabId::new()),
                 last_used: std::cell::Cell::new(0),
                 focus_origin: Default::default(),
@@ -9245,6 +9279,11 @@ impl Render for Tty7App {
                 .inset_0(),
             )
             .child(body)
+            // The subagent run viewer floats over the workspace like the other
+            // overlays; it never takes width from the terminal grid.
+            .when_some(self.render_subagent_view(window, cx), |this, el| {
+                this.child(el)
+            })
             .when_some(self.pane_landing(window, cx), |this, el| this.child(el))
             .when_some(tab_landing, |this, el| this.child(el))
             .when_some(self.render_remote_workspace_strip(cx), |this, el| {
@@ -10256,6 +10295,7 @@ fn tabs_from_session(
             overlay_top: OverlayTop::default(),
             document_layout: None,
             sidebar_group: std::cell::RefCell::new(st.sidebar_group.clone()),
+            subagent_view: None,
             tree_id: std::cell::Cell::new(
                 st.tree_id
                     .unwrap_or_else(tty7_core::core::machine::TabId::new),
@@ -10496,6 +10536,7 @@ fn build_terminal_view(
         },
     )
     .detach();
+    watch_subagent_updates(&view, window, cx);
     watch_open_file_requests(&view, window, cx);
     let handle = view.read(cx).focus_handle.clone();
     watch_pane_focus(&handle, view.entity_id(), window, cx);
@@ -10511,6 +10552,13 @@ fn kill_pane_off_thread(route: crate::terminal::PaneRoute, pane_id: u64, cx: &mu
 /// Routes the file links clicked in a pane to whatever the app opens files
 /// with. Every pane needs this, however it was spawned — a link in an SSH pane
 /// is the same click as a link in a local one.
+fn watch_subagent_updates(view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Tty7App>) {
+    cx.subscribe_in(view, window, |app, _view, _: &crate::terminal::view::SubagentsChanged, _window, cx| {
+        app.refresh_subagents(cx);
+        cx.notify();
+    }).detach();
+}
+
 fn watch_open_file_requests(
     view: &Entity<TerminalView>,
     window: &mut Window,
@@ -10616,6 +10664,7 @@ pub(crate) fn new_terminal_native(
         },
     )
     .detach();
+    watch_subagent_updates(&view, window, cx);
     watch_open_file_requests(&view, window, cx);
     let handle = view.read(cx).focus_handle.clone();
     watch_pane_focus(&handle, view.entity_id(), window, cx);

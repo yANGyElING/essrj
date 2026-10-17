@@ -741,6 +741,7 @@ struct PaneState {
     agent: Option<crate::core::cli_agent::CLIAgent>,
     agent_argv: Option<Vec<String>>,
     agent_session: Option<crate::core::cli_agent::AgentSessionState>,
+    subagents: crate::core::subagents::Store,
     alive: bool,
     exit_code: Option<i32>,
 }
@@ -965,6 +966,9 @@ impl DeathReporter {
             return;
         }
         let subscribed = st.subscriber.is_some();
+        if st.subagents.clear() {
+            notify(&mut st, DaemonMsg::Subagents(None));
+        }
         notify(&mut st, DaemonMsg::Exited { code });
         drop(st);
         crate::core::machine::observe_pane(pane, |p| p.live = false);
@@ -1620,6 +1624,7 @@ impl DaemonPane {
                 remote: spawn.remote.clone(),
                 agent: None,
                 agent_session: None,
+                subagents: Default::default(),
                 agent_argv: None,
                 alive: true,
                 exit_code: None,
@@ -1849,6 +1854,7 @@ impl DaemonPane {
                 remote: carried.remote,
                 agent: carried.agent,
                 agent_session: carried.agent_session,
+                subagents: Default::default(),
                 agent_argv: carried.agent_argv,
                 alive: true,
                 exit_code: None,
@@ -1903,6 +1909,7 @@ impl DaemonPane {
             remote: Some(remote),
             agent: None,
             agent_session: None,
+            subagents: Default::default(),
             agent_argv: None,
             alive: true,
             exit_code: None,
@@ -2127,7 +2134,7 @@ impl DaemonPane {
                             let tr1 = trace.then(std::time::Instant::now);
                             let may_change_facts = signals.cwd.is_some()
                                 || signals.title.is_some()
-                                || !signals.agent_events.is_empty()
+                                || !signals.agent_signals.is_empty()
                                 || signals.notification.is_some()
                                 || !signals.shell.is_empty()
                                 || remote.is_some()
@@ -2905,6 +2912,9 @@ fn replay_state(st: &PaneState, subscriber: &Sender<DaemonMsg>, foreground_comma
     if st.agent_session.is_some() {
         let _ = subscriber.send(DaemonMsg::AgentStatus(st.agent_session.clone()));
     }
+    if st.subagents.snapshot.is_some() {
+        let _ = subscriber.send(DaemonMsg::Subagents(st.subagents.snapshot.clone()));
+    }
     if !st.alive {
         let _ = subscriber.send(DaemonMsg::Exited { code: st.exit_code });
     }
@@ -3080,7 +3090,20 @@ fn apply_signals(st: &mut PaneState, signals: SniffSignals) {
             },
         );
     }
-    apply_agent_signals(st, signals.agent_events, signals.notification);
+    let mut hosts = Vec::new();
+    for signal in signals.agent_signals {
+        match signal {
+            AgentSignal::Host(event) => hosts.push(event),
+            AgentSignal::Subagents(part) => {
+                apply_agent_signals(st, std::mem::take(&mut hosts), None);
+                let host = st.agent_session.as_ref().and_then(|s| s.session_id.as_deref());
+                if st.subagents.apply(part, host) {
+                    notify(st, DaemonMsg::Subagents(st.subagents.snapshot.clone()));
+                }
+            }
+        }
+    }
+    apply_agent_signals(st, hosts, signals.notification);
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -3122,6 +3145,13 @@ fn apply_agent_signals(
         if st.agent.is_none() && event.agent.is_some() {
             st.agent = event.agent;
             notify(st, DaemonMsg::Agent(st.agent));
+        }
+        let boundary = event.kind == crate::core::cli_agent::AgentEventKind::SessionEnd
+            || (event.session_id.as_ref().is_some_and(|id| {
+                st.subagents.snapshot.as_ref().is_some_and(|s| &s.session_id != id)
+            }));
+        if boundary && st.subagents.clear() {
+            notify(st, DaemonMsg::Subagents(None));
         }
         st.agent_session
             .get_or_insert_with(AgentSessionState::default)
@@ -3250,6 +3280,7 @@ fn apply_agent(
     if st.agent_session.is_some() {
         st.agent_session = None;
         notify(st, DaemonMsg::AgentStatus(None));
+        if st.subagents.clear() { notify(st, DaemonMsg::Subagents(None)); }
     }
     if agent.is_none() {
         st.agent_argv = None;
@@ -3432,6 +3463,11 @@ struct ShellState {
     command: Option<String>,
 }
 
+enum AgentSignal {
+    Host(crate::core::cli_agent::AgentEvent),
+    Subagents(crate::core::subagents::Part),
+}
+
 #[derive(Default)]
 struct SniffSignals {
     cwd: Option<PathBuf>,
@@ -3440,7 +3476,7 @@ struct SniffSignals {
     /// one, the same way the GUI's terminal treats it.
     title: Option<String>,
     shell: Vec<ShellState>,
-    agent_events: Vec<crate::core::cli_agent::AgentEvent>,
+    agent_signals: Vec<AgentSignal>,
     notification: Option<String>,
 }
 
@@ -3484,10 +3520,12 @@ impl OscSniffer {
                         _ => signals.shell.push(shell.clone()),
                     }
                 }
+            } else if let Some(part) = crate::core::subagents::parse_part(payload) {
+                signals.agent_signals.push(AgentSignal::Subagents(part));
             } else if let Some(event) = crate::core::cli_agent::parse_agent_event(payload) {
-                signals.agent_events.push(event);
+                signals.agent_signals.push(AgentSignal::Host(event));
             } else if let Some((title, body)) = crate::core::osc::parse_notification(payload) {
-                if title.as_deref() != Some(crate::core::cli_agent::AGENT_EVENT_SENTINEL) {
+                if !matches!(title.as_deref(), Some(crate::core::cli_agent::AGENT_EVENT_SENTINEL) | Some(crate::core::subagents::SENTINEL)) {
                     signals.notification = Some(body);
                 }
             }
@@ -5212,6 +5250,7 @@ mod tests {
             remote: None,
             agent: None,
             agent_session: None,
+            subagents: Default::default(),
             agent_argv: None,
             alive,
             exit_code: None,
@@ -5452,6 +5491,55 @@ mod tests {
         assert!(st.agent_session.is_none());
         assert!(matches!(rx.try_recv(), Ok(DaemonMsg::AgentStatus(None))));
         assert!(matches!(rx.try_recv(), Ok(DaemonMsg::Agent(None))));
+    }
+
+    #[test]
+    fn subagents_replay_without_host_status() {
+        let mut state = test_state(true);
+        let snapshot = crate::core::subagents::Snapshot { v: 1, session_id: "host".into(), epoch: "epoch".into(), seq: 1, runs: vec![], partial: false };
+        state.subagents.snapshot = Some(snapshot.clone());
+        assert!(state.agent_session.is_none());
+        let (tx, rx) = mpsc::channel();
+        replay_state(&state, &tx, false);
+        assert!(rx.try_iter().any(|msg| matches!(msg, DaemonMsg::Subagents(Some(s)) if s == snapshot)));
+    }
+
+    #[test]
+    fn subagents_are_cleared_and_notified_before_host_exit() {
+        let mut state = test_state(true);
+        let snapshot = crate::core::subagents::Snapshot { v: 1, session_id: "host".into(), epoch: "epoch".into(), seq: 1, runs: vec![], partial: false };
+        state.subagents.snapshot = Some(snapshot);
+        let (tx, rx) = mpsc::channel();
+        state.subscriber = Some(tx);
+        let state = Mutex::new(state);
+        DeathReporter::new(|| {}).report(&state, &AtomicBool::new(false));
+        assert!(state.lock().unwrap().subagents.snapshot.is_none());
+        assert!(matches!(rx.try_recv(), Ok(DaemonMsg::Subagents(None))));
+        assert!(matches!(rx.try_recv(), Ok(DaemonMsg::Exited { .. })));
+    }
+
+    #[test]
+    fn subagent_osc_is_pane_local_replayed_and_cleared_at_session_boundary() {
+        use crate::core::subagents::Snapshot;
+        let mut st = test_state(true);
+        let mut sniff = OscSniffer::new();
+        let start = b"\x1b]777;notify;tty7://cli-agent;{\"v\":1,\"agent\":\"prime-agent\",\"event\":\"session-start\",\"session_id\":\"host\"}\x07";
+        apply_signals(&mut st, sniff.feed(start));
+        let state = Snapshot { v: 1, session_id: "host".into(), epoch: "test".into(), seq: 1, runs: vec![], partial: false };
+        let osc = crate::core::subagents::encode_snapshot(&serde_json::to_string(&state).unwrap()).unwrap();
+        apply_signals(&mut st, sniff.feed(&osc));
+        assert_eq!(st.subagents.snapshot.as_ref(), Some(&state));
+        let foreign = Snapshot { session_id: "foreign".into(), seq: 2, ..state.clone() };
+        let osc = crate::core::subagents::encode_snapshot(&serde_json::to_string(&foreign).unwrap()).unwrap();
+        apply_signals(&mut st, sniff.feed(&osc));
+        assert_eq!(st.subagents.snapshot.as_ref(), Some(&state));
+        let end = b"\x1b]777;notify;tty7://cli-agent;{\"v\":1,\"agent\":\"prime-agent\",\"event\":\"session-end\",\"session_id\":\"host\"}\x07";
+        // Host end and the final snapshot may share one PTY read. Preserve
+        // their byte order rather than sorting host events ahead of output.
+        let final_osc = crate::core::subagents::encode_snapshot(&serde_json::to_string(&Snapshot { seq: 3, ..state }).unwrap()).unwrap();
+        let combined = [final_osc.as_slice(), end.as_slice()].concat();
+        apply_signals(&mut st, sniff.feed(&combined));
+        assert!(st.subagents.snapshot.is_none());
     }
 
     #[test]

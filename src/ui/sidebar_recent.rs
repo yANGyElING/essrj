@@ -25,7 +25,7 @@ fn stage_label(stage: EmmaStage) -> &'static str {
     })
 }
 
-fn stage_icon_path(stage: EmmaStage) -> &'static str {
+pub(crate) fn stage_icon_path(stage: EmmaStage) -> &'static str {
     match stage {
         EmmaStage::Shape => "icons/compass.svg",
         EmmaStage::Plan => "icons/list-checks.svg",
@@ -39,7 +39,7 @@ fn stage_icon_path(stage: EmmaStage) -> &'static str {
     }
 }
 
-fn stage_tooltip(session: &RecentSession) -> String {
+pub(crate) fn stage_tooltip(session: &RecentSession) -> String {
     let label = stage_label(session.stage);
     if session.stage == EmmaStage::Released {
         return label.to_owned();

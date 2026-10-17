@@ -123,6 +123,16 @@ impl Tty7App {
         if !crate::ui::tab_strip::badge_motion_enabled() {
             return false;
         }
+        // The viewer uses the same badge phase even when its host is idle
+        // and both navigation surfaces are hidden.
+        if self.tabs.get(self.active).is_some_and(|tab| {
+            tab.subagent_view.as_ref().is_some_and(|view| view.feed.running)
+        }) {
+            return true;
+        }
+        if self.live_subagent_trees(cx).iter().any(|tree| tree.kids.iter().any(|kid| kid.running)) {
+            return true;
+        }
         let sidebar_open = self.sidebar_open(cx);
         let strip_open =
             cx.global::<Config>().tab_bar_position == crate::core::config::TabBarPosition::Top;
@@ -149,19 +159,30 @@ impl Tty7App {
         )
     }
 
+    fn subagent_clock_needed(&self, cx: &gpui::App) -> bool {
+        self.tabs.iter().any(|tab| tab.pane.leaves().iter().any(|leaf| {
+            leaf.terminal().and_then(|t| t.read(cx).subagents())
+                .is_some_and(|s| s.runs.iter().any(|r| r.status.running()))
+        }))
+    }
+
     pub(crate) fn ensure_sidebar_activity_timer(&self, cx: &mut Context<Self>) {
-        let needed = self.activity_phase_needed(cx);
+        let needed = self.activity_phase_needed(cx) || self.subagent_clock_needed(cx);
         if !needed || self.sidebar_activity_timer_armed.replace(true) {
             return;
         }
         cx.spawn(async move |this, cx| {
             loop {
+                let interval = this.update(cx, |this, cx| {
+                    if this.activity_phase_needed(cx) { ACTIVITY_PHASE_MS } else { 1000 }
+                }).unwrap_or(1000);
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(ACTIVITY_PHASE_MS))
+                    .timer(std::time::Duration::from_millis(interval))
                     .await;
                 let keep_running = this
                     .update(cx, |this, cx| {
-                        let needed = this.activity_phase_needed(cx);
+                        let animated = this.activity_phase_needed(cx);
+                        let needed = animated || this.subagent_clock_needed(cx);
                         if !needed {
                             // Reset rather than left where it stopped: the
                             // next run of indicators starts from the same
@@ -172,12 +193,13 @@ impl Tty7App {
                             return false;
                         }
                         let phase = this.sidebar_activity_phase.get()
-                            + ACTIVITY_PHASE_MS as f32 / BREATH_MS as f32;
+                            + if animated { ACTIVITY_PHASE_MS as f32 / BREATH_MS as f32 } else { 0. };
                         this.sidebar_activity_phase.set(phase % 1.);
                         let badge_phase = this.sidebar_badge_phase.get()
-                            + ACTIVITY_PHASE_MS as f32
-                                / crate::ui::presets::SIDEBAR_BADGE_BREATH_MS as f32;
+                            + if animated { ACTIVITY_PHASE_MS as f32
+                                / crate::ui::presets::SIDEBAR_BADGE_BREATH_MS as f32 } else { 0. };
                         this.sidebar_badge_phase.set(badge_phase % 1.);
+                        this.refresh_subagents(cx);
                         cx.notify();
                         true
                     })
@@ -503,6 +525,7 @@ impl Tty7App {
             .pb(px(10.))
             .child(self.workspace_head(cx));
 
+        let agents_area = self.sidebar_agents_area(window, cx);
         let recent_area = self.sidebar_recent_area(window, cx);
 
         let container: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
@@ -628,6 +651,7 @@ impl Tty7App {
                     ))
                     .child(workspace_head)
                     .child(v_flex().flex_1().min_h(px(80.)).w_full().child(tabs_area))
+                    .child(agents_area)
                     .child(recent_area)
                     .child(self.model_bar(window, cx)),
             )
@@ -1131,6 +1155,21 @@ mod fold_gpui_tests {
                     counts: Some((0, 0)),
                 }),
             );
+        });
+    }
+
+    #[gpui::test]
+    fn running_viewer_requests_shared_phase_on_idle_host(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        app.update_in(&mut vcx, |app, _, cx| {
+            let idle_needed = app.activity_phase_needed(cx);
+            app.open_subagent_view(crate::ui::subagent_view::SubagentFeed {
+                running: true,
+                ..Default::default()
+            }, cx);
+            assert_eq!(app.activity_phase_needed(cx), crate::ui::tab_strip::badge_motion_enabled());
+            app.tabs[0].subagent_view.as_mut().unwrap().feed.running = false;
+            assert_eq!(app.activity_phase_needed(cx), idle_needed);
         });
     }
 

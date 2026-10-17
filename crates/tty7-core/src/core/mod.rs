@@ -19,6 +19,7 @@ pub mod path_spelling;
 pub mod proc;
 pub mod session;
 pub mod shells;
+pub mod subagents;
 #[allow(dead_code)]
 pub mod ssh_profile;
 pub mod tab_view;
