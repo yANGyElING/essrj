@@ -137,39 +137,136 @@ const TAG_KEYWORDS: [(TaskTag, &[&str]); 8] = [
             "失败",
             "无法",
             "回归",
+            "fix",
+            "bug",
+            "error",
+            "crash",
+            "broken",
+            "regression",
+            "stuck",
         ],
     ),
     (
         TaskTag::Feature,
         &[
-            "新增", "添加", "增加", "支持", "实现", "引入", "接入", "扩展", "改成",
+            "新增",
+            "添加",
+            "增加",
+            "支持",
+            "实现",
+            "引入",
+            "接入",
+            "扩展",
+            "改成",
+            "add",
+            "support",
+            "implement",
+            "introduce",
+            "feature",
         ],
     ),
     (
         TaskTag::Perf,
         &[
-            "性能", "速度", "慢", "卡顿", "延迟", "耗时", "内存", "占用", "启动",
+            "性能",
+            "速度",
+            "慢",
+            "卡顿",
+            "延迟",
+            "耗时",
+            "内存",
+            "占用",
+            "启动",
+            "perf",
+            "performance",
+            "slow",
+            "latency",
+            "optimize",
+            "memory",
         ],
     ),
     (
         TaskTag::Refactor,
         &[
-            "重构", "整理", "梳理", "抽离", "提取", "拆分", "迁移", "统一", "简化",
+            "重构", "整理", "梳理", "抽离", "提取", "拆分", "迁移", "统一", "简化", "refactor",
+            "cleanup", "extract", "split", "migrate", "simplify", "rename",
         ],
     ),
     (
         TaskTag::Ui,
         &[
-            "界面", "样式", "布局", "间距", "对齐", "颜色", "主题", "视觉", "图标", "徽章", "交互",
+            "界面",
+            "样式",
+            "布局",
+            "间距",
+            "对齐",
+            "颜色",
+            "主题",
+            "视觉",
+            "图标",
+            "徽章",
+            "交互",
             "动画",
+            "ui",
+            "layout",
+            "style",
+            "spacing",
+            "align",
+            "theme",
+            "icon",
+            "badge",
+            "animation",
+            "visual",
         ],
     ),
-    (TaskTag::Docs, &["文档", "说明", "注释", "指南", "readme"]),
-    (TaskTag::Test, &["测试", "用例", "断言", "覆盖率", "单测"]),
+    (
+        TaskTag::Docs,
+        &[
+            "文档", "说明", "注释", "指南", "readme", "docs", "guide", "comment",
+        ],
+    ),
+    (
+        TaskTag::Test,
+        &[
+            "测试",
+            "用例",
+            "断言",
+            "覆盖率",
+            "单测",
+            "test",
+            "tests",
+            "coverage",
+            "spec",
+        ],
+    ),
     // Deliberately no "配置": it is a noun in half of this repo's UI work
     // (a settings page), not a signal that the task was dependency plumbing.
-    (TaskTag::Chore, &["依赖", "升级", "构建", "脚本", "发布"]),
+    (
+        TaskTag::Chore,
+        &[
+            "依赖", "升级", "构建", "脚本", "发布", "deps", "upgrade", "build", "script",
+            "release", "bump", "ci",
+        ],
+    ),
 ];
+
+/// Whether an intent touches any of a type's stems.
+///
+/// Chinese stems match inside the text — the script has no word boundaries —
+/// while ASCII stems must match a whole word. Substring matching there would let
+/// `build` answer for `ui` and `address` for `add`, which is exactly the kind of
+/// mistag a reader would have no way to explain.
+fn intent_hits(intent: &str, keywords: &[&str]) -> bool {
+    keywords.iter().any(|word| {
+        if word.is_ascii() {
+            intent
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|token| token.eq_ignore_ascii_case(word))
+        } else {
+            intent.contains(word)
+        }
+    })
+}
 
 /// The task's kind, from the two things a session records about itself: its
 /// intent wording, and the artifacts it left behind. A `hunt` opens with an
@@ -180,7 +277,7 @@ fn classify_tags(intent: &str, stage: EmmaStage, dir: &Path) -> Vec<TaskTag> {
     let intent = intent.to_lowercase();
     let mut tags: Vec<TaskTag> = TAG_KEYWORDS
         .iter()
-        .filter(|(_, keywords)| keywords.iter().any(|word| intent.contains(word)))
+        .filter(|(_, keywords)| intent_hits(&intent, keywords))
         .map(|(tag, _)| *tag)
         .collect();
     let defect_evidence = stage == EmmaStage::Hunt || dir.join("issue.md").is_file();
@@ -737,6 +834,22 @@ mod tests {
             &crowded[..MAX_TAGS],
             [TaskTag::Feature, TaskTag::Perf, TaskTag::Refactor]
         );
+    }
+
+    #[test]
+    fn english_stems_match_whole_words_only() {
+        let dir = std::path::Path::new("/none");
+        let tags = |intent: &str| classify_tags(intent, EmmaStage::Build, dir);
+        assert_eq!(tags("fix the crash when merging"), [TaskTag::Bug]);
+        assert_eq!(tags("add support for grouped tabs"), [TaskTag::Feature]);
+        assert_eq!(tags("optimize the sidebar render path"), [TaskTag::Perf]);
+        assert_eq!(tags("refactor the session scanner"), [TaskTag::Refactor]);
+        // `build` must not answer for `ui`, nor `address` for `add`: a mistag a
+        // reader could not explain is worse than no tag at all.
+        assert_eq!(tags("build the release"), [TaskTag::Chore]);
+        assert_eq!(tags("address the layout"), [TaskTag::Ui]);
+        // Chinese still matches inside the text — no word breaks to respect.
+        assert_eq!(tags("把供应商配置页改成截图中的类型"), [TaskTag::Feature]);
     }
 
     #[test]

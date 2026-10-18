@@ -147,6 +147,22 @@ impl BucketGeometry {
     }
 }
 
+/// Mixes two inks on the way from one to the other, in RGB so a hue shift can
+/// never swing the long way round. The providers page blends its own animated
+/// inks this way; this is the same arithmetic, kept local because the two live
+/// in different modules.
+fn blend_ink(from: gpui::Hsla, to: gpui::Hsla, delta: f32) -> gpui::Hsla {
+    let from: gpui::Rgba = from.into();
+    let to: gpui::Rgba = to.into();
+    gpui::Rgba {
+        r: from.r + (to.r - from.r) * delta,
+        g: from.g + (to.g - from.g) * delta,
+        b: from.b + (to.b - from.b) * delta,
+        a: from.a + (to.a - from.a) * delta,
+    }
+    .into()
+}
+
 impl Tty7App {
     pub(crate) fn toggle_sidebar_recent(&mut self, cx: &mut Context<Self>) {
         self.sidebar_recent_from = self.sidebar_recent_progress.get();
@@ -233,6 +249,10 @@ impl Tty7App {
             // re-expanding replays the rows' entrance — and only the rows
             // that were not already on screen under this generation.
             let reveal_gen = self.sidebar_recent_gen;
+            // The list's own generation rides the row identity as well: the two
+            // tabs are different lists, so a switch replays the staggered
+            // entrance instead of reusing the rows the previous tab left behind.
+            let bucket_gen = self.recent_bucket_gen;
             visible
                 .iter()
                 .enumerate()
@@ -411,7 +431,7 @@ impl Tty7App {
                         // conversation; a newly arrived task mounts separately.
                         .with_animation(
                             SharedString::from(format!(
-                                "sidebar-recent-row-{reveal_gen}-{task_dir}"
+                                "sidebar-recent-row-{reveal_gen}-{bucket_gen}-{task_dir}"
                             )),
                             Animation::new(std::time::Duration::from_millis(
                                 crate::ui::tab_strip::TRANSITION_MS,
@@ -627,15 +647,28 @@ impl Tty7App {
                 .into_any_element()
         };
         let mut cells: Vec<AnyElement> = Vec::with_capacity(2);
+        // Whether the ink follows the pill. The reference's selected cell eases
+        // into its brighter colour over the same beat the pill takes to arrive;
+        // tests take the destination at once, the way every other transition
+        // here does.
+        let ink_moves = !cfg!(test) && crate::ui::tab_strip::badge_motion_enabled();
+        let step = Animation::new(std::time::Duration::from_millis(
+            crate::ui::tab_strip::TRANSITION_MS,
+        ))
+        .with_easing(ease_out_quint());
         for index in 0..2 {
             let bucket = if index == 0 {
                 RecentBucket::Open
             } else {
                 RecentBucket::Closed
             };
-            let is_active = index == active;
-            let ink = if is_active { text } else { muted };
-            let count_ink = if is_active { muted } else { dim };
+            // Each cell's ink travels from where that cell *was* to where it
+            // ends, so the two cells cross-fade against each other rather than
+            // snapping; the count keeps its own one-shade difference.
+            let ink = |active: bool| if active { text } else { muted };
+            let count_ink = |active: bool| if active { muted } else { dim };
+            let (ink_from, ink_to) = (ink(index == from), ink(index == active));
+            let (count_from, count_to) = (count_ink(index == from), count_ink(index == active));
             // Open is a live task (a filled dot inside a ring), closed is done
             // (a check inside a ring) — the same two states the rows' own
             // stage glyphs end in.
@@ -652,47 +685,77 @@ impl Tty7App {
                     .child(div().size(px(3.5)).rounded_full().bg(ok))
                     .into_any_element()
             } else {
+                // No colour of its own: the check takes the cell's ink, so the
+                // cell's own transition carries it too.
                 gpui::svg()
                     .path("icons/circle-check.svg")
                     .flex_shrink_0()
                     .size(px(10.))
-                    .text_color(ink)
                     .into_any_element()
             };
-            cells.push(
-                h_flex()
-                    .id(SharedString::from(format!("sidebar-recent-bucket-{index}")))
-                    // The cell is placed in the same frame as the pill, at the
-                    // pill's own top and height: the lit cell and the clickable
-                    // cell are the same rectangle.
-                    .absolute()
-                    .top(px(BucketGeometry::INSET))
-                    .left(px(geometry.cell_left(index)))
-                    .h(px(BucketGeometry::CELL_H))
-                    .w(px(widths[index]))
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(5.))
-                    .cursor_pointer()
-                    .text_size(px(label_size))
-                    .text_color(ink)
-                    .child(glyph)
-                    .child(div().child(labels[index]))
-                    .when(geometry.show_counts, |cell| {
-                        cell.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(count_ink)
-                                .child(counts[index].to_string()),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        cx.stop_propagation();
-                        this.select_recent_bucket(bucket, cx);
-                    }))
-                    .into_any_element(),
-            );
+            let cell = h_flex()
+                .id(SharedString::from(format!("sidebar-recent-bucket-{index}")))
+                // The cell is placed in the same frame as the pill, at the
+                // pill's own top and height: the lit cell and the clickable
+                // cell are the same rectangle.
+                .absolute()
+                .top(px(BucketGeometry::INSET))
+                .left(px(geometry.cell_left(index)))
+                .h(px(BucketGeometry::CELL_H))
+                .w(px(widths[index]))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .text_size(px(label_size))
+                .text_color(ink_to)
+                .child(glyph)
+                .child(div().child(labels[index]))
+                .when(geometry.show_counts, |cell| {
+                    let count = div()
+                        .flex_shrink_0()
+                        .text_color(count_to)
+                        .child(counts[index].to_string());
+                    let count = if ink_moves && count_from != count_to {
+                        count
+                            .with_animation(
+                                SharedString::from(format!(
+                                    "sidebar-recent-count-{index}-{}",
+                                    self.recent_bucket_gen
+                                )),
+                                step.clone(),
+                                move |element, delta| {
+                                    element.text_color(blend_ink(count_from, count_to, delta))
+                                },
+                            )
+                            .into_any_element()
+                    } else {
+                        count.into_any_element()
+                    };
+                    cell.child(count)
+                })
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.select_recent_bucket(bucket, cx);
+                }));
+            // The label and the check glyph inherit the cell's colour, so
+            // animating it here carries them; only the count, which is a shade
+            // apart from the label, is animated on its own above.
+            let cell = if ink_moves && ink_from != ink_to {
+                cell.with_animation(
+                    SharedString::from(format!(
+                        "sidebar-recent-cell-{index}-{}",
+                        self.recent_bucket_gen
+                    )),
+                    step.clone(),
+                    move |element, delta| element.text_color(blend_ink(ink_from, ink_to, delta)),
+                )
+                .into_any_element()
+            } else {
+                cell.into_any_element()
+            };
+            cells.push(cell);
         }
         // A groove with a darker hairline: the pill reads as the surface it
         // sits on showing through, which is the depth cue both themes keep.
@@ -836,6 +899,19 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn blend_ink_travels_between_the_two_inks_and_lands_on_them() {
+        let dim = gpui::hsla(0., 0., 0.2, 1.);
+        let bright = gpui::hsla(0., 0., 0.8, 1.);
+        assert!((super::blend_ink(dim, bright, 0.).l - dim.l).abs() < 1e-3);
+        assert!((super::blend_ink(dim, bright, 1.).l - bright.l).abs() < 1e-3);
+        let mid = super::blend_ink(dim, bright, 0.5).l;
+        assert!(mid > dim.l && mid < bright.l, "{mid}");
+        // Same colour either way round: the cell's ink never jumps when a switch
+        // starts and ends on the same tab.
+        assert_eq!(super::blend_ink(bright, bright, 0.3).l, bright.l);
     }
 
     #[test]
