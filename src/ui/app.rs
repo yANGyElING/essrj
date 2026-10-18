@@ -879,6 +879,13 @@ pub struct Tty7App {
     pub(crate) closed: Vec<SessionTab>,
     pub(crate) recent_sessions: Vec<crate::ui::recent_sessions::RecentSession>,
     pub(crate) recent_selected: Option<String>,
+    /// Which Recent tab the list is filtered to. A reading view, not a
+    /// preference: every launch starts on the open tasks.
+    pub(crate) recent_bucket: crate::ui::recent_sessions::RecentBucket,
+    /// The tab the list came from, so the filter's pill can slide from there.
+    pub(crate) recent_bucket_from: crate::ui::recent_sessions::RecentBucket,
+    /// Bumped by a tab switch: the pill replays its slide on this identity.
+    pub(crate) recent_bucket_gen: u64,
     recent_cache: std::collections::HashMap<
         std::path::PathBuf,
         (
@@ -1585,6 +1592,9 @@ impl Tty7App {
             closed: Vec::new(),
             recent_sessions: Vec::new(),
             recent_selected: None,
+            recent_bucket: crate::ui::recent_sessions::RecentBucket::Open,
+            recent_bucket_from: crate::ui::recent_sessions::RecentBucket::Open,
+            recent_bucket_gen: 0,
             recent_cache: std::collections::HashMap::new(),
             recent_refresh_inflight: false,
             recent_refresh_dirty: false,
@@ -1858,6 +1868,26 @@ impl Tty7App {
 
     pub(crate) fn select_recent_session(&mut self, task_dir: String, cx: &mut Context<Self>) {
         self.recent_selected = Some(task_dir);
+        cx.notify();
+    }
+
+    /// Switches the Recent list between open and closed tasks. The two tabs are
+    /// different lists, so the reading position resets rather than landing the
+    /// reader mid-history of something they never scrolled; the selected row
+    /// survives, because the tab it lives in is only hidden, not gone.
+    pub(crate) fn select_recent_bucket(
+        &mut self,
+        bucket: crate::ui::recent_sessions::RecentBucket,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recent_bucket == bucket {
+            return;
+        }
+        self.recent_bucket_from = self.recent_bucket;
+        self.recent_bucket = bucket;
+        self.recent_bucket_gen += 1;
+        self.sidebar_recent_scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         cx.notify();
     }
 
@@ -11569,6 +11599,8 @@ mod tests {
                 stage: crate::ui::recent_sessions::EmmaStage::Plan,
                 stashed_from: None,
                 updated_at: 1,
+                seq: 1,
+                tags: Vec::new(),
             };
             app.recent_sessions = vec![stale.clone()];
             app.recent_refresh_inflight = true;
@@ -11601,6 +11633,8 @@ mod tests {
                 stage: EmmaStage::Stashed,
                 stashed_from: Some(EmmaStage::Shape),
                 updated_at: 1,
+                seq: 1,
+                tags: Vec::new(),
             };
             let second = RecentSession {
                 task_dir: "20261002000000_shared_pi".into(),
@@ -11608,6 +11642,7 @@ mod tests {
                 stage: EmmaStage::Completed,
                 stashed_from: None,
                 updated_at: 2,
+                seq: 2,
                 ..first.clone()
             };
             app.show_recent_sessions(vec![first.clone(), second.clone()], cx);

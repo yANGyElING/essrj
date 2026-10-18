@@ -4,7 +4,12 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::Value;
 
-pub(crate) const MAX_RECENT_SESSIONS: usize = 20;
+/// Rows one tab shows at once. The tab's badge still counts every session in
+/// it, so a longer history reads as a larger number rather than a silent cut.
+pub(crate) const MAX_VISIBLE_PER_BUCKET: usize = 20;
+/// Chips a row's second line shows before it collapses the rest into `+N`.
+pub(crate) const MAX_TAGS: usize = 3;
+
 pub(crate) const RECENT_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// How far into a session directory the title fallback chain may read: the
@@ -20,7 +25,7 @@ pub(crate) fn cache_is_fresh(cached_at: Instant, now: Instant) -> bool {
 /// Emma's current stages (Shape, Build, Hunt), historical Plan / Direct,
 /// and lifecycle records. Closed states override the retained command.
 /// `Released` is retained for protocol parsing, but excluded from Recent:
-/// leaving the workflow must not occupy a visible row or the twenty-row cap.
+/// leaving the workflow must not occupy a visible row or a tab's count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EmmaStage {
     Shape,
@@ -60,6 +65,147 @@ impl EmmaStage {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecentBucket {
+    Open,
+    Closed,
+}
+
+impl EmmaStage {
+    /// Which tab a row belongs to. `Released` belongs to neither: it left the
+    /// workflow, and the scanner drops it before rows are built.
+    pub(crate) fn bucket(self) -> Option<RecentBucket> {
+        match self {
+            EmmaStage::Completed => Some(RecentBucket::Closed),
+            EmmaStage::Released => None,
+            EmmaStage::Shape
+            | EmmaStage::Plan
+            | EmmaStage::Build
+            | EmmaStage::Hunt
+            | EmmaStage::Direct
+            | EmmaStage::Stashed => Some(RecentBucket::Open),
+        }
+    }
+}
+
+/// What kind of task a session was opened for. Fixed English words: a chip is
+/// read at a glance in every UI language, and translating it would make the
+/// same task type a different width per locale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TaskTag {
+    Bug,
+    Feature,
+    Perf,
+    Refactor,
+    Ui,
+    Docs,
+    Test,
+    Chore,
+}
+
+impl TaskTag {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            TaskTag::Bug => "bug",
+            TaskTag::Feature => "feature",
+            TaskTag::Perf => "perf",
+            TaskTag::Refactor => "refactor",
+            TaskTag::Ui => "ui",
+            TaskTag::Docs => "docs",
+            TaskTag::Test => "test",
+            TaskTag::Chore => "chore",
+        }
+    }
+}
+
+/// Keyword stems per task type, in priority order: the earlier tag wins when a
+/// request reads as several kinds at once, so "fix the layout" is a bug rather
+/// than a ui change. Intent is the only free text Emma records about a task.
+const TAG_KEYWORDS: [(TaskTag, &[&str]); 8] = [
+    (
+        TaskTag::Bug,
+        &[
+            "修复",
+            "报错",
+            "异常",
+            "崩溃",
+            "失效",
+            "不生效",
+            "错位",
+            "丢失",
+            "卡住",
+            "失败",
+            "无法",
+            "回归",
+        ],
+    ),
+    (
+        TaskTag::Feature,
+        &[
+            "新增", "添加", "增加", "支持", "实现", "引入", "接入", "扩展", "改成",
+        ],
+    ),
+    (
+        TaskTag::Perf,
+        &[
+            "性能", "速度", "慢", "卡顿", "延迟", "耗时", "内存", "占用", "启动",
+        ],
+    ),
+    (
+        TaskTag::Refactor,
+        &[
+            "重构", "整理", "梳理", "抽离", "提取", "拆分", "迁移", "统一", "简化",
+        ],
+    ),
+    (
+        TaskTag::Ui,
+        &[
+            "界面", "样式", "布局", "间距", "对齐", "颜色", "主题", "视觉", "图标", "徽章", "交互",
+            "动画",
+        ],
+    ),
+    (TaskTag::Docs, &["文档", "说明", "注释", "指南", "readme"]),
+    (TaskTag::Test, &["测试", "用例", "断言", "覆盖率", "单测"]),
+    // Deliberately no "配置": it is a noun in half of this repo's UI work
+    // (a settings page), not a signal that the task was dependency plumbing.
+    (TaskTag::Chore, &["依赖", "升级", "构建", "脚本", "发布"]),
+];
+
+/// The task's kind, from the two things a session records about itself: its
+/// intent wording, and the artifacts it left behind. A `hunt` opens with an
+/// `issue.md` because the thing was a defect, so the evidence outranks wording
+/// — a bug report whose intent never says "fix" is still a bug. Every match is
+/// returned in priority order; how many fit on the row is the row's business.
+fn classify_tags(intent: &str, stage: EmmaStage, dir: &Path) -> Vec<TaskTag> {
+    let intent = intent.to_lowercase();
+    let mut tags: Vec<TaskTag> = TAG_KEYWORDS
+        .iter()
+        .filter(|(_, keywords)| keywords.iter().any(|word| intent.contains(word)))
+        .map(|(tag, _)| *tag)
+        .collect();
+    let defect_evidence = stage == EmmaStage::Hunt || dir.join("issue.md").is_file();
+    if defect_evidence && !tags.contains(&TaskTag::Bug) {
+        tags.insert(0, TaskTag::Bug);
+    }
+    tags
+}
+
+/// The rows one tab shows, plus how many sessions that tab holds in total.
+/// The count ignores the visibility cap on purpose: a badge that shrank to the
+/// visible rows would report the cap instead of the history.
+pub(crate) fn bucket_rows<'a>(
+    sessions: &'a [RecentSession],
+    bucket: RecentBucket,
+) -> (usize, Vec<&'a RecentSession>) {
+    let mut visible: Vec<&RecentSession> = sessions
+        .iter()
+        .filter(|session| session.stage.bucket() == Some(bucket))
+        .collect();
+    let total = visible.len();
+    visible.truncate(MAX_VISIBLE_PER_BUCKET);
+    (total, visible)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecentSession {
     /// The native Pi session id: everything after the directory's first `_`.
@@ -75,6 +221,12 @@ pub(crate) struct RecentSession {
     /// reports `command`.
     pub stashed_from: Option<EmmaStage>,
     pub updated_at: u64,
+    /// Creation-order rank across every session directory on disk, oldest = 1.
+    /// Directory names carry the creation stamp, so a session keeps its number
+    /// for life and new sessions only ever take the next one.
+    pub seq: u32,
+    /// Task kinds judged from intent and artifacts; see `classify_tags`.
+    pub tags: Vec<TaskTag>,
 }
 
 /// Scans `<workspace>/.emma/sessions` — Emma's own sessions, not Pi's raw
@@ -89,30 +241,36 @@ pub(crate) fn scan_for_workspace(workspace_cwd: Option<&Path>) -> Vec<RecentSess
     let Ok(entries) = fs::read_dir(&sessions_dir) else {
         return Vec::new();
     };
-    let mut sessions = Vec::new();
-    for entry in entries.flatten() {
-        let Some(name) = entry.file_name().into_string().ok() else {
-            continue;
-        };
-        // Only Emma's own session directories; transient files and stray
-        // directories are not sessions.
-        if !entry.file_type().is_ok_and(|t| t.is_dir()) || !is_session_dir_name(&name) {
-            continue;
-        }
-        if let Some(session) = scan_session(&entry.path(), &name) {
-            // Filter before sorting/capping so exited workflows cannot displace
-            // active, paused or completed Emma history. Never alter disk records.
-            if session.stage != EmmaStage::Released {
-                sessions.push(session);
-            }
-        }
-    }
-    sessions.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
-            .then_with(|| a.task_dir.cmp(&b.task_dir))
-    });
-    sessions.truncate(MAX_RECENT_SESSIONS);
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            // Only Emma's own session directories; transient files and stray
+            // directories are not sessions.
+            (entry.file_type().is_ok_and(|t| t.is_dir()) && is_session_dir_name(&name))
+                .then_some(name)
+        })
+        .collect();
+    // The directory's own stamp is its creation time, so the sorted names rank
+    // sessions by age — the number a row shows and keeps for life. Released
+    // sessions take a number too: the gap it leaves reports a session that left
+    // the workflow, and no surviving row renumbers because of it.
+    names.sort();
+    let mut sessions: Vec<RecentSession> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(index, name)| {
+            let mut session = scan_session(&sessions_dir.join(name), name)?;
+            session.seq = (index + 1) as u32;
+            Some(session)
+        })
+        .collect();
+    // Filter before the tabs cap their visible rows, so exited workflows
+    // cannot displace active, paused or completed Emma history. Never alter
+    // disk records.
+    sessions.retain(|session| session.stage.bucket().is_some());
+    // Newest session first: the list's order *is* the number it shows.
+    sessions.sort_by(|a, b| b.seq.cmp(&a.seq));
     sessions
 }
 
@@ -135,7 +293,7 @@ fn scan_session(dir: &Path, name: &str) -> Option<RecentSession> {
         .and_then(|(stamp, _)| stamp.parse::<u64>().ok())
         .map(dir_stamp_to_unix);
     let status = read_json(dir.join("status.json"))?;
-    let (stage, intent, updated_at, stashed_from) = {
+    let (stage, intent, updated_at, stashed_from, tags) = {
         let stage = EmmaStage::from_status(
             status.get("status").and_then(Value::as_str)?,
             status.get("command").and_then(Value::as_str),
@@ -155,7 +313,12 @@ fn scan_session(dir: &Path, name: &str) -> Option<RecentSession> {
         let stashed_from = (stage == EmmaStage::Stashed)
             .then(|| EmmaStage::from_command(status.get("command")?.as_str()?))
             .flatten();
-        (stage, intent, updated_at, stashed_from)
+        let tags = classify_tags(
+            status.get("intent").and_then(Value::as_str).unwrap_or(""),
+            stage,
+            dir,
+        );
+        (stage, intent, updated_at, stashed_from, tags)
     };
 
     let title = title_from(intent.as_deref(), &dir.join("prd.md"), stage);
@@ -166,6 +329,8 @@ fn scan_session(dir: &Path, name: &str) -> Option<RecentSession> {
         stage,
         stashed_from,
         updated_at,
+        seq: 0,
+        tags,
     })
 }
 
@@ -506,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn caps_the_list_at_twenty_and_empty_workspaces_yield_nothing() {
+    fn a_tab_shows_twenty_rows_but_counts_every_session() {
         let workspace = emma_workspace();
         for n in 0..25 {
             let dir = session_dir(
@@ -523,11 +688,121 @@ mod tests {
                 }),
             );
         }
-        assert_eq!(scan_for_workspace(Some(workspace.path())).len(), 20);
+        let scanned = scan_for_workspace(Some(workspace.path()));
+        assert_eq!(scanned.len(), 25);
+        let (total, visible) = bucket_rows(&scanned, RecentBucket::Open);
+        assert_eq!(total, 25);
+        assert_eq!(visible.len(), MAX_VISIBLE_PER_BUCKET);
+        // Newest first: the highest number leads, the cap drops the oldest.
+        assert_eq!(visible[0].seq, 25);
+        assert_eq!(visible[MAX_VISIBLE_PER_BUCKET - 1].seq, 6);
+        assert_eq!(bucket_rows(&scanned, RecentBucket::Closed).0, 0);
         // No .emma directory at all.
         let empty = emma_workspace();
         assert!(scan_for_workspace(Some(empty.path())).is_empty());
         assert!(scan_for_workspace(None).is_empty());
+    }
+
+    #[test]
+    fn tags_follow_intent_wording_and_defect_evidence() {
+        let dir = std::path::Path::new("/none");
+        let tags = |intent: &str, stage: EmmaStage| classify_tags(intent, stage, dir);
+        assert_eq!(
+            tags(
+                "定位并修复关闭 group 后仍逐个弹出确认的问题",
+                EmmaStage::Shape
+            ),
+            [TaskTag::Bug]
+        );
+        assert_eq!(
+            tags("把供应商配置页改成截图中的类型", EmmaStage::Shape),
+            [TaskTag::Feature]
+        );
+        // Wording wins the earlier slot when a task reads as several kinds.
+        assert_eq!(
+            tags("重构 sidebar 并修复对齐问题", EmmaStage::Build),
+            [TaskTag::Bug, TaskTag::Refactor, TaskTag::Ui]
+        );
+        // A hunt left an issue.md: evidence outranks wording and leads.
+        assert_eq!(tags("看一下缓存", EmmaStage::Hunt), [TaskTag::Bug]);
+        assert_eq!(tags("", EmmaStage::Build), []);
+        // Every match comes back, in priority order; the row keeps three and
+        // reports the rest as `+N` — so trimming here would hide that count.
+        let crowded = tags(
+            "重构并新增测试用例，同时优化性能、整理文档与依赖",
+            EmmaStage::Build,
+        );
+        assert!(crowded.len() > MAX_TAGS, "{crowded:?}");
+        assert_eq!(
+            &crowded[..MAX_TAGS],
+            [TaskTag::Feature, TaskTag::Perf, TaskTag::Refactor]
+        );
+    }
+
+    #[test]
+    fn defect_artifacts_tag_a_row_without_keyword_evidence() {
+        let workspace = emma_workspace();
+        let dir = session_dir(workspace.path(), "20261001000000_issue-only");
+        write_status(
+            &dir,
+            serde_json::json!({
+                "status": "build", "command": "build", "intent": "看一下缓存",
+            }),
+        );
+        fs::write(dir.join("issue.md"), "# bug").unwrap();
+        let rows = scan_for_workspace(Some(workspace.path()));
+        assert_eq!(rows[0].tags, [TaskTag::Bug]);
+    }
+
+    #[test]
+    fn buckets_split_open_from_closed_and_drop_released_rows() {
+        let workspace = emma_workspace();
+        // A paused record keeps its retired command, so `stashed` cannot be its
+        // own command — the pair below is what the runtime actually writes.
+        for (index, (status, command)) in [
+            ("shape", "shape"),
+            ("hunt", "hunt"),
+            ("build", "build"),
+            ("plan", "plan"),
+            ("direct", "direct"),
+            ("stashed", "hunt"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = session_dir(
+                workspace.path(),
+                &format!("2026100100000{index}_open-{index}"),
+            );
+            write_status(
+                &dir,
+                serde_json::json!({ "status": status, "command": command, "intent": "x" }),
+            );
+        }
+        for (index, status) in ["completed", "released"].into_iter().enumerate() {
+            let dir = session_dir(
+                workspace.path(),
+                &format!("2026100200000{index}_closed-{index}"),
+            );
+            write_status(
+                &dir,
+                serde_json::json!({ "status": status, "command": "build", "intent": "x" }),
+            );
+        }
+        let rows = scan_for_workspace(Some(workspace.path()));
+        let (open, open_rows) = bucket_rows(&rows, RecentBucket::Open);
+        let (closed, closed_rows) = bucket_rows(&rows, RecentBucket::Closed);
+        assert_eq!(open, 6);
+        assert_eq!(closed, 1);
+        assert!(
+            open_rows
+                .iter()
+                .all(|row| row.stage != EmmaStage::Completed)
+        );
+        assert_eq!(closed_rows[0].stage, EmmaStage::Completed);
+        assert!(rows.iter().all(|row| row.stage != EmmaStage::Released));
+        // Released took number 8 even though it renders nowhere.
+        assert_eq!(closed_rows[0].seq, 7);
     }
 
     #[test]
@@ -665,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn updated_at_orders_closed_and_legacy_rows_ignoring_retired_closed_at() {
+    fn creation_order_numbers_rows_and_outranks_updated_at() {
         let workspace = emma_workspace();
         for (id, status, updated, closed) in [
             (
@@ -704,14 +979,21 @@ mod tests {
             );
         }
         let found = scan_for_workspace(Some(workspace.path()));
+        // Numbers follow creation, so `updatedAt` and the retired `closedAt`
+        // field cannot reorder rows; `released` keeps its number without a row.
         assert_eq!(
             found.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
-            ["completed", "active", "legacy-plan"]
+            ["legacy-plan", "completed", "active"]
         );
-        assert_eq!(found[0].stage, EmmaStage::Completed);
-        assert_eq!(found[1].stage, EmmaStage::Build);
         assert_eq!(
-            found[2].updated_at,
+            found.iter().map(|row| row.seq).collect::<Vec<_>>(),
+            [3, 2, 1]
+        );
+        assert_eq!(found[0].stage, EmmaStage::Plan);
+        assert_eq!(found[2].stage, EmmaStage::Build);
+        // The time still rides along for the row's relative clock.
+        assert_eq!(
+            found[0].updated_at,
             iso_unix_seconds("2026-09-27T10:00:00Z").unwrap()
         );
     }
@@ -817,9 +1099,11 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "shared_pi");
         assert_eq!(rows[1].id, rows[0].id);
-        assert_eq!(rows[0].task_dir, "20261001000000_shared_pi");
-        assert_eq!(rows[1].task_dir, "20261002000000_shared_pi");
-        assert_eq!(rows[0].stashed_from, Some(EmmaStage::Shape));
+        assert_eq!(rows[0].task_dir, "20261002000000_shared_pi");
+        assert_eq!(rows[1].task_dir, "20261001000000_shared_pi");
+        assert_eq!(rows[0].seq, 2);
+        assert_eq!(rows[1].seq, 1);
+        assert_eq!(rows[1].stashed_from, Some(EmmaStage::Shape));
         assert_ne!(rows[0].title, rows[1].title);
     }
 
@@ -832,6 +1116,8 @@ mod tests {
             stage: EmmaStage::Stashed,
             stashed_from: Some(EmmaStage::Build),
             updated_at: 0,
+            seq: 1,
+            tags: Vec::new(),
         };
         for shell in [
             "/bin/bash",

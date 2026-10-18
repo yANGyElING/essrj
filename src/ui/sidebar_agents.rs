@@ -108,14 +108,7 @@ impl Tty7App {
             let mut index = 0usize;
             let mut trees: Vec<AnyElement> = Vec::new();
             for agent in agents {
-                let stage_tip = stage_tooltip(&crate::ui::recent_sessions::RecentSession {
-                    id: agent.id.to_string(),
-                    task_dir: agent.id.to_string(),
-                    title: agent.title.to_string(),
-                    stage: agent.stage,
-                    stashed_from: None,
-                    updated_at: 0,
-                });
+                let stage_tip = stage_tooltip(agent.stage, None);
                 let ink: gpui::Hsla = match agent.stage {
                     EmmaStage::Shape => gpui::rgb(stages.shape).into(),
                     EmmaStage::Plan => gpui::rgb(stages.plan).into(),

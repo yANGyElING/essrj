@@ -1,6 +1,6 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, SharedString, Window, div, ease_out_quint,
-    prelude::*, px, radians,
+    Animation, AnimationExt as _, AnyElement, Context, FontWeight, SharedString, Window, div,
+    ease_out_quint, prelude::*, px, radians,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, h_flex, v_flex,
@@ -8,7 +8,9 @@ use gpui_component::{
 
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
-use crate::ui::recent_sessions::{EmmaStage, RecentSession};
+use crate::ui::recent_sessions::{
+    EmmaStage, MAX_TAGS, RecentBucket, RecentSession, TaskTag, bucket_rows,
+};
 use crate::ui::sidebar_rules::compact_time_ago;
 use crate::ui::sidebar_tabs::row_metrics;
 
@@ -39,24 +41,110 @@ pub(crate) fn stage_icon_path(stage: EmmaStage) -> &'static str {
     }
 }
 
-pub(crate) fn stage_tooltip(session: &RecentSession) -> String {
-    let label = stage_label(session.stage);
-    if session.stage == EmmaStage::Released {
+/// The stage's name, plus where a paused task was shelved from. Takes the two
+/// fields it reads rather than a whole row: the Agents section asks the same
+/// question about a subagent that was never a Recent session.
+pub(crate) fn stage_tooltip(stage: EmmaStage, stashed_from: Option<EmmaStage>) -> String {
+    let label = stage_label(stage);
+    if stage == EmmaStage::Released {
         return label.to_owned();
     }
-    if session.stage == EmmaStage::Stashed {
+    if stage == EmmaStage::Stashed {
         if let Some(
             from @ (EmmaStage::Shape
             | EmmaStage::Plan
             | EmmaStage::Build
             | EmmaStage::Hunt
             | EmmaStage::Direct),
-        ) = session.stashed_from
+        ) = stashed_from
         {
             return format!("Emma · {label} · {}", stage_label(from));
         }
     }
     format!("Emma · {label}")
+}
+
+/// Cell and pill geometry for the Recent tabs.
+///
+/// Each cell is sized by its own contents — padding, the status glyph, its two
+/// gaps, and the measured label and count — which is what keeps the switch
+/// compact at any sidebar width and in any locale. The pill that marks the
+/// active cell *is* that cell's rectangle, so the slide interpolates the pill's
+/// left edge and its width together rather than translating a fixed-width slab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BucketGeometry {
+    pub cell_widths: [f32; 2],
+    /// Whether the cells carry their counts. A count gives way before a label
+    /// does, the way the tab strip's own badge does — the switch is sized by
+    /// what it shows, so at a narrow sidebar the labels are what survives.
+    pub show_counts: bool,
+}
+
+impl BucketGeometry {
+    /// The pill's inset from the groove's inner edge.
+    const INSET: f32 = 2.;
+    /// The groove's own hairline, which both the cells and the pill sit inside
+    /// of. Together with `INSET` this is the reference's "内缩 3": one pixel of
+    /// hairline plus two of breathing room before the first cell.
+    const BORDER: f32 = 1.;
+    /// The pill's height, and the height of the cell it covers: the two are the
+    /// same rectangle by design, so that clicking a cell and seeing it lit are
+    /// the same target.
+    const CELL_H: f32 = 20.;
+    /// 9px of padding either side, the 10px status glyph, and 5px on each side
+    /// of the label: the room a cell needs before any text.
+    const FIXED: f32 = 38.;
+
+    pub(crate) fn new(label_widths: [f32; 2], count_widths: [f32; 2]) -> Self {
+        let mut cell_widths = [0.; 2];
+        for (index, width) in cell_widths.iter_mut().enumerate() {
+            *width = Self::FIXED + label_widths[index] + count_widths[index];
+        }
+        Self {
+            cell_widths,
+            show_counts: true,
+        }
+    }
+
+    /// The geometry that fits `available`, dropping the counts when the two
+    /// cells cannot. Both cells drop them together: one numbered cell beside
+    /// one bare cell would read as a mistake rather than a squeeze.
+    ///
+    /// Dropping the counts is the only squeeze there is, and the premise is
+    /// that the labels of the shipped locales fit without them: they measure
+    /// 140–145 inside the narrowest sidebar's 164. A locale with longer words
+    /// would need a further tier here rather than a wider groove.
+    pub(crate) fn fitting(label_widths: [f32; 2], count_widths: [f32; 2], available: f32) -> Self {
+        let counted = Self::new(label_widths, count_widths);
+        if counted.track_width() <= available {
+            return counted;
+        }
+        let mut bare = Self::new(label_widths, [0.; 2]);
+        bare.show_counts = false;
+        bare
+    }
+
+    pub(crate) fn track_width(self) -> f32 {
+        Self::INSET * 2. + Self::BORDER * 2. + self.cell_widths.iter().sum::<f32>()
+    }
+
+    pub(crate) fn track_height() -> f32 {
+        Self::CELL_H + Self::INSET * 2. + Self::BORDER * 2.
+    }
+
+    /// Where cell `index` starts, in the frame the cells and the pill are both
+    /// placed in. One frame and one origin is what keeps the pill exactly over
+    /// the cell it lights: laying the cells out in the flow while the pill
+    /// floated in its own frame left them a pixel or two apart.
+    pub(crate) fn cell_left(self, index: usize) -> f32 {
+        Self::INSET + self.cell_widths[..index].iter().sum::<f32>()
+    }
+
+    /// The pill's `(left, width)` when `index`'s cell is the active one. The
+    /// pill *is* that cell's rectangle — same frame, same width.
+    pub(crate) fn pill(self, index: usize) -> (f32, f32) {
+        (self.cell_left(index), self.cell_widths[index])
+    }
 }
 
 impl Tty7App {
@@ -87,7 +175,49 @@ impl Tty7App {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let collapsed = self.sidebar_recent_collapsed;
-        let recent_rows: Vec<AnyElement> = if self.recent_sessions.is_empty() {
+        let (open_count, _) = bucket_rows(&self.recent_sessions, RecentBucket::Open);
+        let (closed_count, _) = bucket_rows(&self.recent_sessions, RecentBucket::Closed);
+        let (_, visible) = bucket_rows(&self.recent_sessions, self.recent_bucket);
+        // A type chip is its own ink on a wash of that ink — no outline, so a
+        // second line of three reads as labels rather than as boxes.
+        let danger = cx.theme().danger;
+        let info = cx.theme().info;
+        let warning = cx.theme().warning;
+        let success = cx.theme().success;
+        let tag_ink = move |tag: TaskTag| -> gpui::Hsla {
+            match tag {
+                TaskTag::Bug => danger,
+                TaskTag::Feature => info,
+                TaskTag::Perf => warning,
+                TaskTag::Test => success,
+                TaskTag::Refactor => gpui::rgb(stages.shape).into(),
+                TaskTag::Ui => gpui::rgb(stages.build).into(),
+                TaskTag::Docs | TaskTag::Chore => muted,
+            }
+        };
+        let chip = |ink: gpui::Hsla, label: String| {
+            div()
+                .flex_shrink_0()
+                .h(px(16.))
+                .px(px(6.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .bg(ink.opacity(0.14))
+                .text_size(px(0.65625 * rem))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink)
+                .child(label)
+        };
+        let recent_rows: Vec<AnyElement> = if visible.is_empty() {
+            // An empty tab means something different from an empty section: a
+            // reader who has just switched to Closed should not be told there
+            // are no Emma sessions at all.
+            let empty = if open_count + closed_count == 0 {
+                L10nKey::SidebarNoRecentSessions
+            } else {
+                L10nKey::SidebarNoSessionsInBucket
+            };
             vec![
                 div()
                     .w_full()
@@ -95,7 +225,7 @@ impl Tty7App {
                     .px(px(row_metrics::ROW_PAD))
                     .text_size(px(0.75 * rem))
                     .text_color(dim)
-                    .child(t(L10nKey::SidebarNoRecentSessions))
+                    .child(t(empty))
                     .into_any_element(),
             ]
         } else {
@@ -103,7 +233,7 @@ impl Tty7App {
             // re-expanding replays the rows' entrance — and only the rows
             // that were not already on screen under this generation.
             let reveal_gen = self.sidebar_recent_gen;
-            self.recent_sessions
+            visible
                 .iter()
                 .enumerate()
                 .map(|(index, session)| {
@@ -133,12 +263,23 @@ impl Tty7App {
                     // The icon is the row's status, not its label: the tooltip
                     // carries the stage's name (plus where a stashed row was
                     // shelved from) because a bare glyph cannot say it itself.
-                    let stage_tip = stage_tooltip(session);
+                    let stage_tip = stage_tooltip(session.stage, session.stashed_from);
+                    let mut chips: Vec<AnyElement> = session
+                        .tags
+                        .iter()
+                        .take(MAX_TAGS)
+                        .map(|tag| chip(tag_ink(*tag), tag.label().to_owned()).into_any_element())
+                        .collect();
+                    if let Some(hidden) = session.tags.len().checked_sub(MAX_TAGS)
+                        && hidden > 0
+                    {
+                        chips.push(chip(muted, format!("+{hidden}")).into_any_element());
+                    }
                     h_flex()
                         .id(SharedString::from(format!("sidebar-recent-{task_dir}")))
                         .w_full()
-                        .min_h(px(32.))
-                        .py(px(4.))
+                        .min_h(px(48.))
+                        .py(px(6.))
                         .px(px(row_metrics::ROW_PAD))
                         .items_center()
                         .gap(px(row_metrics::GAP))
@@ -190,14 +331,53 @@ impl Tty7App {
                                     }
                                 }),
                         )
+                        // Two lines: the title, then what the task *was* — its
+                        // number in the history and the kinds of work it
+                        // touched. This column is the row's only flexible
+                        // child, so the stage glyph and the clock keep the
+                        // full height's centre line while a long title
+                        // truncates instead of pushing them apart.
                         .child(
-                            div()
+                            v_flex()
                                 .min_w_0()
                                 .flex_1()
-                                .truncate()
-                                .text_size(px(0.75 * rem))
-                                .text_color(if selected { text } else { muted })
-                                .child(session.title.clone()),
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(0.6875 * rem))
+                                        // The row's height is the sum of its
+                                        // parts, so the title's line box is
+                                        // pinned rather than left to whatever
+                                        // the font's default leading is: two
+                                        // lines plus the gap plus the padding
+                                        // is 48 exactly.
+                                        .line_height(px(16.))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(text)
+                                        .child(session.title.clone()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .h(px(16.))
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .font_family(mono.clone())
+                                                .text_size(px(0.625 * rem))
+                                                .text_color(dim)
+                                                .child(format!("#{}", session.seq)),
+                                        )
+                                        .children(chips),
+                                ),
                         )
                         .child(
                             div()
@@ -307,6 +487,14 @@ impl Tty7App {
             .overflow_y_scroll()
             .px(px(row_metrics::LIST_PAD))
             .children(recent_rows);
+        // Both tabs' totals are read even when only one is on screen: the
+        // inactive cell still has to say how much is behind it. With no
+        // sessions at all the switch would only be a pair of zeroes — and a
+        // folded section shows its caption alone, so the switch is not mounted
+        // then: the fold keeps 46px, which fits the caption and nothing more,
+        // and the groove would otherwise peek out below it.
+        let filter = (!collapsed && open_count + closed_count > 0)
+            .then(|| self.recent_bucket_filter(open_count, closed_count, window, cx));
         // The caption remains just above the dock. Giving this section a
         // fixed caption basis and animating only its share of free space lets
         // the tab list take back the rest without either scroll area remounting.
@@ -327,6 +515,7 @@ impl Tty7App {
                     .px(px(row_metrics::LIST_PAD))
                     .child(label),
             )
+            .when_some(filter, |area, filter| area.child(filter))
             .child(crate::ui::scrollbar::with_vertical_scrollbar(
                 "sidebar-recent-scrollbar",
                 rows_area.h_full(),
@@ -352,6 +541,183 @@ impl Tty7App {
             )
             .into_any_element()
     }
+
+    /// The Recent tabs' switch: two cells sized by their own labels under a
+    /// pill cut from the sidebar's own surface. Sizing each cell from measured
+    /// text — rather than giving each half the row — is what keeps the control
+    /// compact at any sidebar width and in any locale, and it is why the pill
+    /// interpolates both its left edge and its width as it slides.
+    fn recent_bucket_filter(
+        &self,
+        open: usize,
+        closed: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
+        let text = cx.theme().sidebar_foreground;
+        let muted = cx.theme().muted_foreground;
+        let dim = muted.opacity(0.7);
+        let ok = cx.theme().success;
+        let rem = window.rem_size().as_f32();
+        let label_size = 0.65625 * rem;
+        let font = gpui::Font {
+            family: cx.theme().font_family.clone(),
+            ..Default::default()
+        };
+        let labels = [
+            t(L10nKey::SidebarRecentFilterOpen),
+            t(L10nKey::SidebarRecentFilterClosed),
+        ];
+        let counts = [open, closed];
+        let mut label_widths = [0.; 2];
+        let mut count_widths = [0.; 2];
+        for index in 0..2 {
+            label_widths[index] = crate::ui::tab_strip::measure_text(
+                &window.text_system(),
+                &font,
+                label_size,
+                labels[index],
+            );
+            count_widths[index] = crate::ui::tab_strip::measure_text(
+                &window.text_system(),
+                &font,
+                label_size,
+                &counts[index].to_string(),
+            );
+        }
+        let geometry = BucketGeometry::fitting(
+            label_widths,
+            count_widths,
+            // The switch has to fit inside the sidebar's own content width,
+            // the same width the rows' list measures against.
+            self.sidebar_width.get() - 2. * row_metrics::LIST_PAD,
+        );
+        let widths = geometry.cell_widths;
+        let active = usize::from(self.recent_bucket == RecentBucket::Closed);
+        let from = usize::from(self.recent_bucket_from == RecentBucket::Closed);
+        let (from_left, from_width) = geometry.pill(from);
+        let (to_left, to_width) = geometry.pill(active);
+        let pill = |left: f32, width: f32| {
+            div()
+                .absolute()
+                .top(px(BucketGeometry::INSET))
+                .left(px(left))
+                .h(px(BucketGeometry::CELL_H))
+                .w(px(width))
+                .rounded(px(5.))
+                .bg(gpui::rgb(sf.base))
+        };
+        let pill: AnyElement = if cfg!(test) || !crate::ui::tab_strip::badge_motion_enabled() {
+            pill(to_left, to_width).into_any_element()
+        } else {
+            pill(from_left, from_width)
+                .with_animation(
+                    ("sidebar-recent-pill", self.recent_bucket_gen as usize),
+                    Animation::new(std::time::Duration::from_millis(
+                        crate::ui::tab_strip::TRANSITION_MS,
+                    ))
+                    .with_easing(ease_out_quint()),
+                    move |element, delta| {
+                        element
+                            .left(px(from_left + (to_left - from_left) * delta))
+                            .w(px(from_width + (to_width - from_width) * delta))
+                    },
+                )
+                .into_any_element()
+        };
+        let mut cells: Vec<AnyElement> = Vec::with_capacity(2);
+        for index in 0..2 {
+            let bucket = if index == 0 {
+                RecentBucket::Open
+            } else {
+                RecentBucket::Closed
+            };
+            let is_active = index == active;
+            let ink = if is_active { text } else { muted };
+            let count_ink = if is_active { muted } else { dim };
+            // Open is a live task (a filled dot inside a ring), closed is done
+            // (a check inside a ring) — the same two states the rows' own
+            // stage glyphs end in.
+            let glyph: AnyElement = if bucket == RecentBucket::Open {
+                div()
+                    .flex_shrink_0()
+                    .size(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(ok)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(3.5)).rounded_full().bg(ok))
+                    .into_any_element()
+            } else {
+                gpui::svg()
+                    .path("icons/circle-check.svg")
+                    .flex_shrink_0()
+                    .size(px(10.))
+                    .text_color(ink)
+                    .into_any_element()
+            };
+            cells.push(
+                h_flex()
+                    .id(SharedString::from(format!("sidebar-recent-bucket-{index}")))
+                    // The cell is placed in the same frame as the pill, at the
+                    // pill's own top and height: the lit cell and the clickable
+                    // cell are the same rectangle.
+                    .absolute()
+                    .top(px(BucketGeometry::INSET))
+                    .left(px(geometry.cell_left(index)))
+                    .h(px(BucketGeometry::CELL_H))
+                    .w(px(widths[index]))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .text_size(px(label_size))
+                    .text_color(ink)
+                    .child(glyph)
+                    .child(div().child(labels[index]))
+                    .when(geometry.show_counts, |cell| {
+                        cell.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(count_ink)
+                                .child(counts[index].to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.select_recent_bucket(bucket, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        // A groove with a darker hairline: the pill reads as the surface it
+        // sits on showing through, which is the depth cue both themes keep.
+        // Its size comes from the geometry rather than from its children — the
+        // cells are absolutely placed on purpose, so the groove cannot be sized
+        // by them and every number has one source.
+        let track = div()
+            .relative()
+            .h(px(BucketGeometry::track_height()))
+            .w(px(geometry.track_width()))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::hsla(0.0, 0.0, 0.0, 0.45))
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.30))
+            .child(pill)
+            .children(cells);
+        h_flex()
+            .w_full()
+            .items_center()
+            .px(px(row_metrics::LIST_PAD))
+            .pt(px(2.))
+            .pb(px(4.))
+            .child(track)
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -359,59 +725,63 @@ mod tests {
     use gpui::TestAppContext;
 
     use crate::ui::app::test_window::harness_with_tabs;
-    use crate::ui::recent_sessions::{EmmaStage, RecentSession};
+    use crate::ui::recent_sessions::{EmmaStage, RecentBucket, RecentSession};
+
+    fn session(index: usize, stage: EmmaStage) -> RecentSession {
+        RecentSession {
+            id: index.to_string(),
+            task_dir: format!("2026100100000{index}_{index}"),
+            title: format!("Recent {index}"),
+            stage,
+            stashed_from: None,
+            updated_at: 0,
+            seq: index as u32 + 1,
+            tags: Vec::new(),
+        }
+    }
 
     #[test]
     fn tooltips_distinguish_paused_released_and_historical_stages() {
         crate::ui::i18n::set_locale("zh-CN");
-        let mut session = RecentSession {
-            id: "test".into(),
-            task_dir: "20261001000000_test".into(),
-            title: "Test".into(),
-            stage: EmmaStage::Stashed,
-            stashed_from: Some(EmmaStage::Shape),
-            updated_at: 0,
-        };
-        assert_eq!(super::stage_tooltip(&session), "Emma · 已暂停 · 方案与计划");
-        session.stashed_from = Some(EmmaStage::Direct);
+        let tip = super::stage_tooltip;
         assert_eq!(
-            super::stage_tooltip(&session),
+            tip(EmmaStage::Stashed, Some(EmmaStage::Shape)),
+            "Emma · 已暂停 · 方案与计划"
+        );
+        assert_eq!(
+            tip(EmmaStage::Stashed, Some(EmmaStage::Direct)),
             "Emma · 已暂停 · 直接执行（旧版）"
         );
-        session.stashed_from = None;
-        assert_eq!(super::stage_tooltip(&session), "Emma · 已暂停");
-        session.stage = EmmaStage::Released;
-        assert_eq!(super::stage_tooltip(&session), "普通会话");
-        assert_eq!(super::stage_icon_path(session.stage), "icons/terminal.svg");
-        session.stage = EmmaStage::Completed;
-        assert_eq!(super::stage_tooltip(&session), "Emma · 已完成");
+        assert_eq!(tip(EmmaStage::Stashed, None), "Emma · 已暂停");
+        assert_eq!(tip(EmmaStage::Released, None), "普通会话");
+        assert_eq!(
+            super::stage_icon_path(EmmaStage::Released),
+            "icons/terminal.svg"
+        );
+        assert_eq!(tip(EmmaStage::Completed, None), "Emma · 已完成");
     }
 
     #[test]
     fn released_rows_have_no_emma_identity_in_any_locale() {
-        let mut session = RecentSession {
-            id: "released".into(),
-            task_dir: "20261001000000_released".into(),
-            title: "Continued outside Emma".into(),
-            stage: EmmaStage::Released,
-            stashed_from: Some(EmmaStage::Hunt),
-            updated_at: 0,
-        };
         for (locale, label) in [
             ("en", "Regular session"),
             ("zh-CN", "普通会话"),
             ("ja-JP", "通常のセッション"),
         ] {
             crate::ui::i18n::set_locale(locale);
-            assert_eq!(super::stage_tooltip(&session), label);
-            assert_eq!(super::stage_icon_path(session.stage), "icons/terminal.svg");
-            session.stage = EmmaStage::Completed;
-            assert!(super::stage_tooltip(&session).starts_with("Emma · "));
             assert_eq!(
-                super::stage_icon_path(session.stage),
+                super::stage_tooltip(EmmaStage::Released, Some(EmmaStage::Hunt)),
+                label
+            );
+            assert_eq!(
+                super::stage_icon_path(EmmaStage::Released),
+                "icons/terminal.svg"
+            );
+            assert!(super::stage_tooltip(EmmaStage::Completed, None).starts_with("Emma · "));
+            assert_eq!(
+                super::stage_icon_path(EmmaStage::Completed),
                 "icons/circle-check.svg"
             );
-            session.stage = EmmaStage::Released;
         }
     }
 
@@ -421,22 +791,20 @@ mod tests {
         for count in [0, 20] {
             app.update_in(&mut vcx, |app, _window, cx| {
                 app.recent_sessions = (0..count)
-                    .map(|index| RecentSession {
-                        id: index.to_string(),
-                        task_dir: format!("20261001000000_{index}"),
-                        title: format!("Recent {index}"),
-                        stage: [
-                            EmmaStage::Shape,
-                            EmmaStage::Build,
-                            EmmaStage::Hunt,
-                            EmmaStage::Plan,
-                            EmmaStage::Direct,
-                            EmmaStage::Stashed,
-                            EmmaStage::Released,
-                            EmmaStage::Completed,
-                        ][index % 8],
-                        stashed_from: None,
-                        updated_at: 0,
+                    .map(|index| {
+                        session(
+                            index,
+                            [
+                                EmmaStage::Shape,
+                                EmmaStage::Build,
+                                EmmaStage::Hunt,
+                                EmmaStage::Plan,
+                                EmmaStage::Direct,
+                                EmmaStage::Stashed,
+                                EmmaStage::Released,
+                                EmmaStage::Completed,
+                            ][index % 8],
+                        )
                     })
                     .collect();
                 app.toggle_sidebar_recent(cx);
@@ -468,5 +836,145 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn bucket_geometry_sizes_cells_by_their_contents_and_pins_the_pill_to_its_cell() {
+        let geometry = super::BucketGeometry::new([40., 52.], [12., 18.]);
+        assert_eq!(geometry.cell_widths, [90., 108.]);
+        assert!(geometry.show_counts);
+        assert_eq!(geometry.track_width(), 6. + 90. + 108.);
+        // The pill *is* the active cell's rectangle: same frame, same left
+        // edge, and the cells are placed by the same method — that is the whole
+        // point of `cell_left` being the one origin.
+        for index in 0..2 {
+            assert_eq!(geometry.pill(index).0, geometry.cell_left(index), "{index}");
+        }
+        assert_eq!(geometry.pill(0), (2., 90.));
+        assert_eq!(geometry.pill(1), (92., 108.));
+        assert_eq!(super::BucketGeometry::track_height(), 26.);
+        // A wider label widens the cell the pill has to cover, which is why the
+        // slide interpolates width as well as the left edge.
+        let wider = super::BucketGeometry::new([40., 120.], [12., 18.]);
+        assert!(wider.pill(1).1 > geometry.pill(1).1);
+        assert_eq!(wider.track_width(), 6. + 90. + 176.);
+        // The pill never overhangs the groove it slides in.
+        for index in 0..2 {
+            let (left, width) = geometry.pill(index);
+            assert!(left + width <= geometry.track_width() - 2., "{index}");
+        }
+    }
+
+    #[test]
+    fn a_switch_that_cannot_fit_drops_its_counts_rather_than_a_label() {
+        // English labels: "Open" and "Closed".
+        let label_widths = [22., 36.];
+        let count_widths = [17., 17.];
+        let counted = super::BucketGeometry::new(label_widths, count_widths);
+        assert_eq!(counted.track_width(), 6. + 77. + 91.);
+        let fitting = super::BucketGeometry::fitting(label_widths, count_widths, 164.);
+        assert!(!fitting.show_counts);
+        assert_eq!(fitting.cell_widths, [60., 74.]);
+        assert!(fitting.track_width() <= 164.);
+        // Where it does fit, nothing is taken away.
+        let roomy = super::BucketGeometry::fitting(label_widths, count_widths, 200.);
+        assert!(roomy.show_counts);
+        assert_eq!(roomy, counted);
+        // The case this exists for: CJK labels are about three times as wide,
+        // and a long history reaches three-digit counts. Together they miss the
+        // narrowest sidebar (179 > 164); without the counts they fit (145).
+        let cjk_labels = [31.5, 31.5];
+        let counted = super::BucketGeometry::new(cjk_labels, count_widths);
+        assert_eq!(counted.track_width(), 179.);
+        let fitting = super::BucketGeometry::fitting(cjk_labels, count_widths, 164.);
+        assert!(!fitting.show_counts);
+        assert_eq!(fitting.track_width(), 145.);
+        assert!(fitting.track_width() <= 164.);
+    }
+
+    #[test]
+    fn filter_labels_are_translated_and_distinct_in_every_locale() {
+        for locale in ["en", "zh-CN", "ja-JP"] {
+            crate::ui::i18n::set_locale(locale);
+            let open = crate::ui::i18n::t(crate::ui::i18n::L10nKey::SidebarRecentFilterOpen);
+            let closed = crate::ui::i18n::t(crate::ui::i18n::L10nKey::SidebarRecentFilterClosed);
+            assert!(!open.is_empty() && !closed.is_empty(), "{locale}");
+            assert_ne!(open, closed, "{locale}");
+        }
+    }
+
+    #[test]
+    fn the_empty_list_names_the_tab_that_is_empty_rather_than_the_section() {
+        for locale in ["en", "zh-CN", "ja-JP"] {
+            crate::ui::i18n::set_locale(locale);
+            let section = crate::ui::i18n::t(crate::ui::i18n::L10nKey::SidebarNoRecentSessions);
+            let tab = crate::ui::i18n::t(crate::ui::i18n::L10nKey::SidebarNoSessionsInBucket);
+            assert!(!tab.is_empty(), "{locale}");
+            assert_ne!(section, tab, "{locale}");
+        }
+    }
+
+    #[gpui::test]
+    fn two_line_rows_keep_one_height_while_the_list_scrolls(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        let mut extents = Vec::new();
+        for count in [19usize, 20] {
+            app.update_in(&mut vcx, |app, _window, cx| {
+                app.recent_sessions = (0..count)
+                    .map(|index| session(index, EmmaStage::Shape))
+                    .collect();
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            app.update_in(&mut vcx, |app, _window, _cx| {
+                extents.push(app.sidebar_recent_scroll.max_offset().y);
+            });
+        }
+        // Both lists overfill the section, so the difference between their
+        // scroll extents is exactly one row — the two-line row's own height,
+        // with no margin and nothing wrapping to a third line.
+        assert!(extents[0] > gpui::px(0.), "{extents:?}");
+        assert_eq!(extents[1] - extents[0], gpui::px(48.), "{extents:?}");
+    }
+
+    #[gpui::test]
+    fn switching_tabs_shows_the_other_list_from_the_top(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, _window, cx| {
+            app.recent_sessions = (0..20)
+                .map(|index| {
+                    session(
+                        index,
+                        if index == 0 {
+                            EmmaStage::Completed
+                        } else {
+                            EmmaStage::Shape
+                        },
+                    )
+                })
+                .collect();
+            app.select_recent_session("20261001000009_9".into(), cx);
+            app.toggle_sidebar_recent(cx);
+            app.toggle_sidebar_recent(cx);
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _window, cx| {
+            assert_eq!(app.recent_bucket, RecentBucket::Open);
+            // Nineteen open rows overfill the section; the one closed row does not.
+            assert!(app.sidebar_recent_scroll.max_offset().y > gpui::px(0.));
+            app.select_recent_bucket(RecentBucket::Closed, cx);
+            assert_eq!(app.recent_bucket_gen, 1);
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _window, cx| {
+            assert_eq!(app.sidebar_recent_scroll.max_offset().y, gpui::px(0.));
+            // Switching lists is not switching tasks: the selection survives,
+            // it is only in the tab that is not on screen.
+            assert_eq!(app.recent_selected.as_deref(), Some("20261001000009_9"));
+            app.select_recent_bucket(RecentBucket::Open, cx);
+            app.select_recent_bucket(RecentBucket::Open, cx);
+            // Re-picking the tab already on screen is not a switch.
+            assert_eq!(app.recent_bucket_gen, 2);
+        });
     }
 }
