@@ -296,6 +296,10 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsCursorBlinkDesc => {
             "ターミナルがフォーカスされている間、カーソルを点滅させる"
         }
+        L10nKey::SettingsCursorMotion => "カーソルの移動",
+        L10nKey::SettingsCursorMotionDesc => {
+            "カーソルが新しい位置へフレームをまたいで跳ぶ代わりに、90 ミリ秒かけてスライドする。描画だけの違いで、ターミナル自体の動作は変わらない。"
+        }
         L10nKey::SettingsLanguage => "言語",
         L10nKey::SettingsLanguageDesc => "tty7 の表示言語を選択します",
         L10nKey::SettingsLanguageEnglish => "English",
@@ -1013,6 +1017,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchCursorBlinkKeywords => {
             "カーソル 点滅 フラッシュ cursor blink caret blinking flash"
+        }
+        L10nKey::SettingsSearchCursorMotionKeywords => {
+            "カーソル 移動 アニメーション スムーズ スライド cursor smooth motion animation slide transition moving"
         }
         L10nKey::SettingsSearchCursorShapeKeywords => {
             "カーソル 形状 ブロック バー アンダーライン ビーム cursor shape caret block bar underline beam"
@@ -2026,6 +2033,8 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::CursorShapeBlock => "ブロック",
         L10nKey::CursorShapeBar => "バー",
         L10nKey::CursorShapeUnderline => "下線",
+        L10nKey::CursorMotionOff => "即時",
+        L10nKey::CursorMotionSmooth => "スムーズ",
         L10nKey::PaletteTryDifferentSearch => "別のキーワードを試してください。",
         L10nKey::CompletionListingRemote => "リモートを一覧しています…",
         L10nKey::CompletionRemoteListingFailed => "リモートの一覧に失敗しました — {error}",

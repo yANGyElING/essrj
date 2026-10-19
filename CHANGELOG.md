@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The cursor can slide to its new position instead of jumping to it.**
+  `cursor_motion = "smooth"`, or **Settings → Appearance → Cursor
+  movement**, draws the caret moving between the cell it left and the cell the
+  grid now names, over 90 ms of ease-out. It is drawing only: the grid, the
+  selection, the IME and the bytes a program receives are untouched, so a jump
+  across the screen still snaps and nothing downstream can tell the difference.
+  Prompts that repaint their line park the caret at its start on the way, which
+  is not the user moving left — those retreats are held until they repeat, or
+  until an editing key such as `Backspace` or `Left` authorizes them, so typing
+  at a shell prompt does not flicker. Off by default.
+
 ### Fixed
 
 - **Volta shims, and anything else that reads its own argv[0], work again in

@@ -240,6 +240,10 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsCursorShapeDesc => "终端光标的绘制方式。",
         L10nKey::SettingsCursorBlink => "光标闪烁",
         L10nKey::SettingsCursorBlinkDesc => "终端获得焦点时让光标闪烁。",
+        L10nKey::SettingsCursorMotion => "光标移动",
+        L10nKey::SettingsCursorMotionDesc => {
+            "让光标用 90 毫秒滑到新位置，而不是在帧之间直接跳过去。只影响绘制，不改变终端本身。"
+        }
         L10nKey::SettingsLanguage => "语言",
         L10nKey::SettingsLanguageDesc => "选择 tty7 界面使用的语言。",
         L10nKey::SettingsLanguageEnglish => "English",
@@ -870,6 +874,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchCursorBlinkKeywords => {
             "光标闪烁 闪烁 光标 blink cursor blinking flash"
+        }
+        L10nKey::SettingsSearchCursorMotionKeywords => {
+            "光标移动 平滑光标 动画 平滑 滑行 过渡 移动 cursor smooth motion animation slide transition moving"
         }
         L10nKey::SettingsSearchCursorShapeKeywords => {
             "光标形状 光标 块 竖线 下划线 cursor shape caret block bar underline beam"
@@ -1811,6 +1818,8 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::CursorShapeBlock => "块状",
         L10nKey::CursorShapeBar => "竖线",
         L10nKey::CursorShapeUnderline => "下划线",
+        L10nKey::CursorMotionOff => "立即",
+        L10nKey::CursorMotionSmooth => "平滑",
         L10nKey::PaletteTryDifferentSearch => "换个关键词试试。",
         L10nKey::CompletionListingRemote => "正在列出远程目录…",
         L10nKey::CompletionRemoteListingFailed => "远程目录列表失败——{error}",

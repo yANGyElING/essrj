@@ -17,6 +17,8 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 
+use super::cursor_motion::Position;
+use super::view::cursor::{CursorGeometry, CursorPaint};
 use super::view::{TerminalView, should_show_context_menu};
 use crate::core::config::Config;
 
@@ -694,6 +696,18 @@ impl GlyphStyle {
             thickness: px(1.),
             color: Some(self.fg),
         })
+    }
+
+    /// The same style with every stroke in `ink`: how a cell under a block
+    /// caret is drawn — the caret's fill with the glyph legible on top of it.
+    /// Weight and slant stay as they were, so the glyph's geometry does not
+    /// change under the caret.
+    fn inverted(&self, ink: Hsla) -> Self {
+        Self {
+            fg: ink,
+            underline_color: Some(ink),
+            ..*self
+        }
     }
 }
 
@@ -1485,6 +1499,40 @@ fn paint_glyphs(
     bold_font: Option<&Font>,
     italic_font: Option<&Font>,
 ) {
+    paint_glyphs_in_rows(
+        window,
+        cx,
+        geom,
+        buf,
+        0..geom.rows,
+        font_size,
+        base_font,
+        bold_font,
+        italic_font,
+        None,
+    );
+}
+
+/// Paint the glyphs of `rows`, every one of them in `ink` when that is set.
+///
+/// A block caret is reverse video, so the glyphs under it are redrawn in the
+/// caret's ink. That second pass is this same function over the one or two
+/// rows the caret covers, with the ink fixed and the caller's content mask
+/// holding it to the block's rectangle — the shaping, the ligature clusters
+/// and the fallback faces are the ones that already ran for the row.
+#[allow(clippy::too_many_arguments)]
+fn paint_glyphs_in_rows(
+    window: &mut Window,
+    cx: &mut App,
+    geom: &CellGeom,
+    buf: &[RenderCell],
+    rows: std::ops::Range<usize>,
+    font_size: Pixels,
+    base_font: &Font,
+    bold_font: Option<&Font>,
+    italic_font: Option<&Font>,
+    ink: Option<Hsla>,
+) {
     let faces = [
         build_font(base_font, false, false),
         build_font(bold_font.unwrap_or(base_font), true, false),
@@ -1515,7 +1563,7 @@ fn paint_glyphs(
         value.to_bits().hash(&mut geometry);
     }
     let geometry = geometry.finish();
-    for row in 0..geom.rows {
+    for row in rows.start.min(geom.rows)..rows.end.min(geom.rows) {
         let row_base = row * geom.cols;
         let y = geom.origin.y + geom.line_height * (row as f32);
 
@@ -1549,7 +1597,7 @@ fn paint_glyphs(
                         size(geom.cell_width, geom.line_height),
                     );
                     let native = if let Some(shape) = PowerlineShape::of(cell.c) {
-                        let fg = GlyphStyle::of(cell).fg;
+                        let fg = ink.unwrap_or(GlyphStyle::of(cell).fg);
                         if let Some(edge) =
                             powerline_solid_edge(cell_bounds, shape, window.scale_factor(), fg.a)
                         {
@@ -1558,11 +1606,11 @@ fn paint_glyphs(
                         let path = powerline_path(cell_bounds, shape);
                         window.paint_path(path, fg);
                         true
-                    } else if let Some(ink) =
+                    } else if let Some(ink_bounds) =
                         super::boxdraw::glyph(cell.c, cell_bounds, window.scale_factor())
                     {
-                        let fg = GlyphStyle::of(cell).fg;
-                        for piece in ink {
+                        let fg = ink.unwrap_or(GlyphStyle::of(cell).fg);
+                        for piece in ink_bounds {
                             match piece {
                                 super::boxdraw::Ink::Rect(r) => window.paint_quad(fill(r, fg)),
                                 super::boxdraw::Ink::Shade(r, alpha) => {
@@ -1601,6 +1649,7 @@ fn paint_glyphs(
             };
 
             let style = GlyphStyle::of(&buf[row_base + start]);
+            let style = ink.map_or(style, |ink| style.inverted(ink));
             let face_ix = (style.bold as usize) | ((style.italic as usize) << 1);
             run_buf[0] = TextRun {
                 len: text.len(),
@@ -1724,6 +1773,60 @@ pub(super) struct GridCursor {
     style: crate::core::config::CursorStyle,
 }
 
+/// The cell this frame reverse-videoes for a focused block caret, if any.
+///
+/// The grid's block caret is reverse video applied to the cell buffer, which
+/// can only ever describe a cell — so a caret in flight is drawn as a
+/// rectangle after the glyphs instead, and the cell it is heading for keeps
+/// its own colours until the caret lands on it. The prompt editor's caret is
+/// its own, and a caret that is unfocused or blinked off is not painted at
+/// all.
+fn block_caret_cell(
+    moving: Option<Position>,
+    editor_active: bool,
+    focused: bool,
+    cursor_visible: bool,
+    cursor: Option<(usize, usize, crate::core::config::CursorStyle)>,
+) -> Option<(usize, usize)> {
+    use crate::core::config::CursorStyle;
+    if moving.is_some() || editor_active || !focused || !cursor_visible {
+        return None;
+    }
+    match cursor {
+        Some((row, col, CursorStyle::Block)) => Some((row, col)),
+        _ => None,
+    }
+}
+
+/// Whether the cell at (`row`, `col`) starts a wide character, whose caret
+/// block covers both of the columns its glyph does.
+fn caret_covers_wide(buf: &[RenderCell], cols: usize, row: usize, col: usize) -> bool {
+    // The row's own last cell has no neighbour: reading on would find the next
+    // row's first cell instead.
+    col + 1 < cols
+        && buf
+            .get(row * cols + col + 1)
+            .is_some_and(|cell| cell.spacer)
+}
+
+/// The rectangle a caret of a single cell covers at `position`.
+///
+/// The position is fractional while the caret is in flight, which is the whole
+/// point: the rectangle is the one the grid's cell would have, moved off the
+/// grid.
+fn caret_block(geom: &CellGeom, position: Position, wide: bool) -> Bounds<Pixels> {
+    Bounds::new(
+        point(
+            geom.origin.x + geom.cell_width * position.col.max(0.) as f32,
+            geom.origin.y + geom.line_height * position.row.max(0.) as f32,
+        ),
+        size(
+            geom.cell_width * if wide { 2. } else { 1. },
+            geom.line_height,
+        ),
+    )
+}
+
 fn paint_cursor(
     window: &mut Window,
     geom: &CellGeom,
@@ -1731,12 +1834,26 @@ fn paint_cursor(
     focused: bool,
     cursor_visible: bool,
     caret: Hsla,
+    motion: Option<Position>,
 ) {
     use crate::core::config::CursorStyle;
     let Some((row, col, style)) = cursor else {
         return;
     };
-    let rect = geom.cell_rect(row, col, 1);
+    // A caret in flight is drawn between cells: every shape is a rectangle
+    // over one cell, so the slide is the same rectangle moved off the grid.
+    let rect = motion.map_or_else(
+        || geom.cell_rect(row, col, 1),
+        |position| {
+            Bounds::new(
+                point(
+                    geom.origin.x + geom.cell_width * position.col.max(0.) as f32,
+                    geom.origin.y + geom.line_height * position.row.max(0.) as f32,
+                ),
+                size(geom.cell_width, geom.line_height),
+            )
+        },
+    );
     if !focused {
         window.paint_quad(outline(rect, caret, BorderStyle::Solid));
         return;
@@ -1795,6 +1912,53 @@ fn invert_cursor_cell(
     // A wide character's trailing spacer is absorbed into the lead cell's
     // background run by `paint_backgrounds`, so the fill already covers both
     // columns and only the lead cell carries the glyph.
+}
+
+/// Draw the caret in flight: a solid block at the sliding position, with the
+/// glyphs it covers redrawn in the caret's ink.
+///
+/// The grid's own block is reverse video applied to the cell buffer, which can
+/// only ever describe a cell. In flight the block straddles two of them, so it
+/// is a rectangle with the glyphs underneath painted again on top of it and
+/// clipped to that rectangle — the same picture as the reverse-video cell, at
+/// a position no cell has.
+#[allow(clippy::too_many_arguments)]
+fn paint_moving_cursor(
+    window: &mut Window,
+    cx: &mut App,
+    geom: &CellGeom,
+    buf: &[RenderCell],
+    position: Position,
+    colors: &PaintColors,
+    font_size: Pixels,
+    base_font: &Font,
+    bold_font: Option<&Font>,
+    italic_font: Option<&Font>,
+) {
+    if geom.cols == 0 || geom.rows == 0 {
+        return;
+    }
+    let row = (position.row.max(0.).floor() as usize).min(geom.rows - 1);
+    let col = (position.col.max(0.).floor() as usize).min(geom.cols - 1);
+    // A wide character's block covers both of its cells once it lands; match
+    // that width in flight, so the caret does not shrink as it arrives.
+    let rect = caret_block(geom, position, caret_covers_wide(buf, geom.cols, row, col));
+    window.paint_quad(fill(rect, colors.caret));
+    let ink = crate::ui::presets::caret_ink(colors.caret, colors.default_bg, colors.default_fg);
+    window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
+        paint_glyphs_in_rows(
+            window,
+            cx,
+            geom,
+            buf,
+            row..row + 1,
+            font_size,
+            base_font,
+            bold_font,
+            italic_font,
+            Some(ink),
+        );
+    });
 }
 
 fn cursor_style_from_shape(shape: CursorShape) -> crate::core::config::CursorStyle {
@@ -2662,15 +2826,49 @@ impl Element for TerminalElement {
         let cursor_cell = cursor.map(|c| (c.row, c.ime_col));
         let render_cursor = snap.painted_cursor();
 
+        // Where the caret is drawn this frame: the cell the grid names, or a
+        // point between cells while a smooth slide is in flight. Presentation
+        // only — every other reader of the cursor keeps the grid's answer.
+        let caret = self.view.update(cx, |view, cx| {
+            view.visual_cursor(
+                render_cursor.map(|(row, col, _)| (row, col)),
+                CursorGeometry {
+                    grid: (geom.cols, geom.rows),
+                    metrics: (
+                        geom.cell_width.as_f32(),
+                        geom.line_height.as_f32(),
+                        window.scale_factor(),
+                    ),
+                    offset: snap.display_offset,
+                    frac,
+                    input_shift,
+                    alternate: snap.mode.contains(TermMode::ALT_SCREEN),
+                },
+                snap.display_offset == 0,
+                editor_active,
+                focused,
+                window,
+                cx,
+            )
+        });
+        let moving = match caret {
+            CursorPaint::Moving(position) => Some(position),
+            CursorPaint::Settled => None,
+        };
+
         // Reverse-video the block cursor's cell up front, so it rides the
         // normal background-then-glyph path instead of being tinted on top of
         // the finished frame. `paint_cursor` skips the focused block for the
-        // same reason.
-        if !editor_active
-            && focused
-            && cursor_visible
-            && let Some((row, col, crate::core::config::CursorStyle::Block)) = render_cursor
-        {
+        // same reason — and a caret in flight is not on a cell at all: it is a
+        // rectangle drawn after the glyphs, so the cell it is crossing keeps
+        // its own colours until the caret lands on it.
+        if let Some((row, col)) = block_caret_cell(
+            moving,
+            editor_active,
+            focused,
+            cursor_visible,
+            render_cursor,
+        ) {
             invert_cursor_cell(&mut buf, geom.cols, row, col, &colors);
         }
 
@@ -2833,6 +3031,27 @@ impl Element for TerminalElement {
                 paint_special_underlines(window, &sg, row, scale);
             }
             if !editor_active {
+                if let Some(position) = moving
+                    && focused
+                    && cursor_visible
+                    && matches!(
+                        render_cursor,
+                        Some((_, _, crate::core::config::CursorStyle::Block))
+                    )
+                {
+                    paint_moving_cursor(
+                        window,
+                        cx,
+                        &geom,
+                        &buf,
+                        position,
+                        &colors,
+                        font_size,
+                        &base_font,
+                        bold_font.as_ref(),
+                        italic_font.as_ref(),
+                    );
+                }
                 paint_cursor(
                     window,
                     &geom,
@@ -2840,6 +3059,7 @@ impl Element for TerminalElement {
                     focused,
                     cursor_visible,
                     colors.caret,
+                    moving,
                 );
                 paint_marked(
                     window,
@@ -3077,6 +3297,130 @@ mod tests {
         edge[0].spacer = true;
         invert_cursor_cell(&mut edge, 4, 0, 0, &colors);
         assert!(edge[0].draw_bg);
+    }
+
+    fn caret_geom(cols: usize, rows: usize) -> CellGeom {
+        CellGeom {
+            origin: point(px(0.), px(0.)),
+            cell_width: px(8.),
+            line_height: px(17.),
+            cols,
+            rows,
+        }
+    }
+
+    fn caret_cursor(
+        col: usize,
+        row: usize,
+        style: crate::core::config::CursorStyle,
+    ) -> Option<(usize, usize, crate::core::config::CursorStyle)> {
+        Some((row, col, style))
+    }
+
+    #[test]
+    fn a_caret_in_flight_leaves_the_cell_it_is_heading_for_alone() {
+        use crate::core::config::CursorStyle;
+        // Settled, the block claims its cell, as it always did.
+        assert_eq!(
+            block_caret_cell(
+                None,
+                false,
+                true,
+                true,
+                caret_cursor(3, 1, CursorStyle::Block)
+            ),
+            Some((1, 3))
+        );
+        // In flight the rectangle is drawn instead, so nothing claims a cell
+        // the caret has not reached.
+        assert_eq!(
+            block_caret_cell(
+                Some(Position::new(2.4, 1.0)),
+                false,
+                true,
+                true,
+                caret_cursor(3, 1, CursorStyle::Block)
+            ),
+            None
+        );
+        assert_eq!(
+            block_caret_cell(
+                None,
+                true,
+                true,
+                true,
+                caret_cursor(3, 1, CursorStyle::Block)
+            ),
+            None,
+            "the prompt editor's caret is its own"
+        );
+        assert_eq!(
+            block_caret_cell(
+                None,
+                false,
+                false,
+                true,
+                caret_cursor(3, 1, CursorStyle::Block)
+            ),
+            None
+        );
+        assert_eq!(
+            block_caret_cell(
+                None,
+                false,
+                true,
+                false,
+                caret_cursor(3, 1, CursorStyle::Block)
+            ),
+            None,
+            "a blinked-off caret is not painted"
+        );
+        assert_eq!(
+            block_caret_cell(
+                None,
+                false,
+                true,
+                true,
+                caret_cursor(3, 1, CursorStyle::Bar)
+            ),
+            None,
+            "only a block is reverse video"
+        );
+    }
+
+    #[test]
+    fn a_caret_between_cells_keeps_the_grid_cells_geometry() {
+        let geom = caret_geom(80, 24);
+        let single = caret_block(&geom, Position::new(2.5, 1.0), false);
+        assert_eq!(single.origin.x, px(20.), "half way between columns 2 and 3");
+        assert_eq!(single.origin.y, px(17.));
+        assert_eq!(single.size.width, px(8.));
+        assert_eq!(single.size.height, px(17.));
+        // A wide character's block covers both halves, in flight as well.
+        assert_eq!(
+            caret_block(&geom, Position::new(2.5, 1.0), true).size.width,
+            px(16.)
+        );
+        // A caret whose slide overshoots the pane is clamped to it rather than
+        // drawn off the edge.
+        let clamped = caret_block(&geom, Position::new(-2.0, -1.0), false);
+        assert_eq!(clamped.origin.x, px(0.));
+        assert_eq!(clamped.origin.y, px(0.));
+    }
+
+    #[test]
+    fn a_wide_character_is_recognised_from_the_spacer_after_it() {
+        let mut buf = vec![RenderCell::default(); 4];
+        buf[1].c = '世';
+        buf[2].spacer = true;
+        assert!(caret_covers_wide(&buf, 4, 0, 1));
+        assert!(!caret_covers_wide(&buf, 4, 0, 0));
+        assert!(!caret_covers_wide(&buf, 4, 0, 2));
+        // The row's last cell has no neighbour: a spacer at the start of the
+        // next row is not this cell's wide character.
+        let mut wrapped = vec![RenderCell::default(); 8];
+        wrapped[4].spacer = true;
+        assert!(!caret_covers_wide(&wrapped, 4, 0, 3));
     }
 
     #[test]

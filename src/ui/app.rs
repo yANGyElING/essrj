@@ -15,8 +15,9 @@ use std::sync::Arc;
 
 use crate::core::actions::*;
 use crate::core::config::{
-    Config, CursorStyle as ConfigCursorStyle, MouseZoomModifier, NewTabPosition,
-    RightClickBehavior, RightPanelTab, ShellConfig, TabBarPosition, WindowBackdrop,
+    Config, CursorMotion as ConfigCursorMotion, CursorStyle as ConfigCursorStyle,
+    MouseZoomModifier, NewTabPosition, RightClickBehavior, RightPanelTab, ShellConfig,
+    TabBarPosition, WindowBackdrop,
 };
 use crate::core::session::{
     Session, SessionAxis, SessionPane, SessionTab, WorkspaceId, WorkspaceStore,
@@ -3294,6 +3295,20 @@ impl Tty7App {
         self.terminal_cursor_style = cfg.cursor_style;
         self.terminal_scrollback_limit = cfg.scrollback_limit;
         self.apply_terminal_config_to_panes(&cfg, cx);
+    }
+
+    /// Whether the caret slides to its new position.
+    ///
+    /// Drawing only: nothing downstream of the grid can tell which answer is
+    /// set, so the panes are asked for a frame to draw the change in rather
+    /// than handed new terminal options.
+    pub(crate) fn set_cursor_motion(&mut self, motion: ConfigCursorMotion, cx: &mut Context<Self>) {
+        self.update_config(cx, |cfg| cfg.cursor_motion = motion);
+        for tab in &self.tabs {
+            for leaf in tab.pane.terminals() {
+                leaf.update(cx, |_, cx| cx.notify());
+            }
+        }
     }
 
     pub(crate) fn persist_settings_config(&mut self, cx: &mut Context<Self>) {
@@ -6678,6 +6693,7 @@ impl Tty7App {
             }
             L10nKey::SettingsCursorBlink => self.set_cursor_blink(defaults.cursor_blink, cx),
             L10nKey::SettingsCursorShape => self.set_cursor_style(defaults.cursor_style, cx),
+            L10nKey::SettingsCursorMotion => self.set_cursor_motion(defaults.cursor_motion, cx),
             L10nKey::SettingsScrollback => self.set_scrollback_limit(defaults.scrollback_limit, cx),
             L10nKey::SettingsNewTabPosition => {
                 self.set_new_tab_position(defaults.new_tab_position, cx)
@@ -10731,11 +10747,20 @@ fn kill_pane_off_thread(route: crate::terminal::PaneRoute, pane_id: u64, cx: &mu
 /// Routes the file links clicked in a pane to whatever the app opens files
 /// with. Every pane needs this, however it was spawned — a link in an SSH pane
 /// is the same click as a link in a local one.
-fn watch_subagent_updates(view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Tty7App>) {
-    cx.subscribe_in(view, window, |app, _view, _: &crate::terminal::view::SubagentsChanged, _window, cx| {
-        app.refresh_subagents(cx);
-        cx.notify();
-    }).detach();
+fn watch_subagent_updates(
+    view: &Entity<TerminalView>,
+    window: &mut Window,
+    cx: &mut Context<Tty7App>,
+) {
+    cx.subscribe_in(
+        view,
+        window,
+        |app, _view, _: &crate::terminal::view::SubagentsChanged, _window, cx| {
+            app.refresh_subagents(cx);
+            cx.notify();
+        },
+    )
+    .detach();
 }
 
 fn watch_open_file_requests(

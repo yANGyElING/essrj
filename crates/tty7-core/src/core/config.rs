@@ -349,6 +349,11 @@ pub struct Config {
 
     #[serde(default, deserialize_with = "de_lenient")]
     pub cursor_style: CursorStyle,
+    /// Slide the caret to its new position instead of moving it between
+    /// frames. Presentation only: the grid, the selection, the IME and the
+    /// bytes the child receives are unaffected either way.
+    #[serde(default, deserialize_with = "de_lenient")]
+    pub cursor_motion: CursorMotion,
 
     pub macos_option_as_alt: bool,
     pub mouse_hide_while_typing: bool,
@@ -505,6 +510,17 @@ pub enum CursorStyle {
     Block,
     Bar,
     Underline,
+}
+
+/// How the caret travels between two positions. Both answers leave the caret
+/// on the same cell; `Smooth` just takes a few frames to get there, which
+/// reads as motion instead of a jump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CursorMotion {
+    #[default]
+    Off,
+    Smooth,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -749,6 +765,7 @@ impl Default for Config {
             tab_completion: true,
             history_search: true,
             cursor_style: CursorStyle::Block,
+            cursor_motion: CursorMotion::Off,
             macos_option_as_alt: false,
             mouse_hide_while_typing: true,
             focus_follows_mouse: false,

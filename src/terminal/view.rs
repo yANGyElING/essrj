@@ -42,6 +42,8 @@ use crate::core::shell_quote::quote_for_shell;
 use crate::daemon::protocol::{RemoteContext, ShellSpec};
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 
+pub(super) mod cursor;
+
 const GRID_PAD_X: f32 = 8.;
 const GRID_PAD_Y: f32 = 4.;
 
@@ -707,6 +709,9 @@ pub struct TerminalView {
     pub(super) scroll_handle: TerminalScrollHandle,
     pub search: Option<SearchState>,
     pub cursor_visible: bool,
+    /// Where the caret is drawn between two cursor positions. See
+    /// [`cursor`]: presentation only, and empty unless the setting is on.
+    cursor_animation: cursor::CursorAnimation,
     pub(super) search_focused: bool,
     pub(super) search_case_sensitive: bool,
     pub(super) search_regex: bool,
@@ -3829,6 +3834,7 @@ impl TerminalView {
             scroll_handle,
             search: None,
             cursor_visible: true,
+            cursor_animation: cursor::CursorAnimation::default(),
             dim: 1.,
             search_focused: false,
             search_case_sensitive: false,
@@ -5059,6 +5065,12 @@ impl TerminalView {
 
         let kitty = self.key_flags();
         if let Some(bytes) = super::input::keystroke_to_bytes(ks, kitty) {
+            // The caret's trajectory reads this key's intent, not the bytes
+            // the PTY receives: under the kitty protocol a backspace arrives
+            // as a CSI-u sequence its tables cannot classify.
+            let intent = super::input::legacy_bytes(ks, kitty);
+            self.cursor_animation
+                .note_input(intent.as_deref().unwrap_or(bytes.as_slice()));
             let plain = !m.control && !m.alt && !m.platform;
             let boundary = typeahead_boundary(ks.key.as_str(), m);
             let interrupt = boundary.is_some();

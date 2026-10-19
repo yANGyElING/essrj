@@ -127,7 +127,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::ProvidersManualModel => "Manual",
         L10nKey::ProvidersPickerHint => "Select multiple models without closing the list",
         L10nKey::ProvidersCollapse => "Collapse",
-        L10nKey::ProvidersModelsHelper => "Selected models are marked in the list, not stacked as tags.",
+        L10nKey::ProvidersModelsHelper => {
+            "Selected models are marked in the list, not stacked as tags."
+        }
         L10nKey::ProvidersEffectiveAfterSave => "Changes take effect after saving",
         L10nKey::ProvidersUnchanged => "No unsaved changes",
         L10nKey::ProvidersName => "Name",
@@ -288,6 +290,10 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsCursorShapeDesc => "How the terminal cursor is drawn.",
         L10nKey::SettingsCursorBlink => "Cursor blink",
         L10nKey::SettingsCursorBlinkDesc => "Pulse the cursor while the terminal is focused.",
+        L10nKey::SettingsCursorMotion => "Cursor movement",
+        L10nKey::SettingsCursorMotionDesc => {
+            "Slide the cursor to its new position over 90 ms instead of moving it between frames. Nothing but the drawing changes."
+        }
         L10nKey::SettingsLanguage => "Language",
         L10nKey::SettingsLanguageDesc => "Choose the language used for the tty7 interface.",
         L10nKey::SettingsLanguageEnglish => "English",
@@ -986,6 +992,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::SettingsSearchCopyOnSelectKeywords => "clipboard selection yank mouse",
         L10nKey::SettingsSearchCursorBlinkKeywords => "caret blinking flash",
+        L10nKey::SettingsSearchCursorMotionKeywords => {
+            "caret cursor smooth motion animation slide transition moving"
+        }
         L10nKey::SettingsSearchCursorShapeKeywords => "caret block bar underline beam",
         L10nKey::SettingsSearchCustomThemesKeywords => {
             "theme duplicate edit colors folder yaml import background image wallpaper"
@@ -1946,6 +1955,8 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::CursorShapeBlock => "Block",
         L10nKey::CursorShapeBar => "Bar",
         L10nKey::CursorShapeUnderline => "Underline",
+        L10nKey::CursorMotionOff => "Instant",
+        L10nKey::CursorMotionSmooth => "Smooth",
         L10nKey::PaletteTryDifferentSearch => "Try a different search.",
         L10nKey::CompletionListingRemote => "listing remote…",
         L10nKey::CompletionRemoteListingFailed => "remote listing failed — {error}",

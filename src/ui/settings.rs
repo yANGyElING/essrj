@@ -23,8 +23,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::core::config::{
-    BellMode, Config, CursorStyle, LinkFileOpen, MouseZoomModifier, NewTabPosition, NotifyMode,
-    RightClickBehavior, TabBarPosition, UI_FONT_SIZE_DEFAULT, UpdateChannel, WindowBackdrop,
+    BellMode, Config, CursorMotion, CursorStyle, LinkFileOpen, MouseZoomModifier, NewTabPosition,
+    NotifyMode, RightClickBehavior, TabBarPosition, UI_FONT_SIZE_DEFAULT, UpdateChannel,
+    WindowBackdrop,
 };
 use crate::core::keychain::{
     CredentialRef, CredentialStore as _, OsCredentialStore, key_account_from_contents,
@@ -590,6 +591,11 @@ fn settings_search_entries() -> &'static [SearchEntry] {
         },
         SearchEntry {
             section: Appearance,
+            title: SettingsCursorMotion,
+            keywords: SettingsSearchCursorMotionKeywords,
+        },
+        SearchEntry {
+            section: Appearance,
             title: SettingsAnsiColors,
             keywords: SettingsSearchAnsiColorsKeywords,
         },
@@ -913,6 +919,7 @@ impl SearchEntry {
             L10nKey::SettingsDimInactivePanes => "dim_inactive_panes",
             L10nKey::SettingsCursorBlink => "cursor_blink",
             L10nKey::SettingsCursorShape => "cursor_style",
+            L10nKey::SettingsCursorMotion => "cursor_motion",
             L10nKey::SettingsScrollback => "scrollback_limit",
             L10nKey::SettingsNewTabPosition => "new_tab_position",
             L10nKey::SettingsTabBarPosition => "tab_bar_position",
@@ -1000,6 +1007,7 @@ impl SearchEntry {
             L10nKey::SettingsFontThicken => t(L10nKey::SettingsFontThickenDesc),
             L10nKey::SettingsCursorShape => t(L10nKey::SettingsCursorShapeDesc),
             L10nKey::SettingsCursorBlink => t(L10nKey::SettingsCursorBlinkDesc),
+            L10nKey::SettingsCursorMotion => t(L10nKey::SettingsCursorMotionDesc),
             L10nKey::SettingsBackgroundImage => t(L10nKey::SettingsBackgroundImageDesc),
             L10nKey::SettingsImageOpacity => t(L10nKey::SettingsImageOpacityDesc),
             L10nKey::SettingsProgram => t(L10nKey::SettingsProgramDesc),
@@ -1064,6 +1072,7 @@ impl SearchEntry {
             }
             L10nKey::SettingsCursorBlink => cfg.cursor_blink != defaults.cursor_blink,
             L10nKey::SettingsCursorShape => cfg.cursor_style != defaults.cursor_style,
+            L10nKey::SettingsCursorMotion => cfg.cursor_motion != defaults.cursor_motion,
             L10nKey::SettingsScrollback => cfg.scrollback_limit != defaults.scrollback_limit,
             L10nKey::SettingsNewTabPosition => cfg.new_tab_position != defaults.new_tab_position,
             L10nKey::SettingsTabBarPosition => cfg.tab_bar_position != defaults.tab_bar_position,
@@ -3571,6 +3580,7 @@ impl Tty7App {
             };
         let cfg = cx.global::<Config>();
         let cursor_style = cfg.cursor_style;
+        let cursor_motion = cfg.cursor_motion;
         let cursor_blink = cfg.cursor_blink;
         let font_thicken = cfg.font_thicken;
         let font_ligatures = cfg.font_features.as_ref().is_some_and(|features| {
@@ -3717,6 +3727,20 @@ impl Tty7App {
             .checked(cursor_blink)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_cursor_blink(*on, cx)))
             .into_any_element();
+        let cursor_motion_control = self.segmented(
+            "cursor-motion",
+            &[t(L10nKey::CursorMotionOff), t(L10nKey::CursorMotionSmooth)],
+            usize::from(cursor_motion == CursorMotion::Smooth),
+            cx,
+            |this, ix, _w, cx| {
+                let motion = if ix == 0 {
+                    CursorMotion::Off
+                } else {
+                    CursorMotion::Smooth
+                };
+                this.set_cursor_motion(motion, cx);
+            },
+        );
 
         v_flex()
             .child(self.section_intro(
@@ -3793,6 +3817,12 @@ impl Tty7App {
                 t(L10nKey::SettingsCursorBlink),
                 t(L10nKey::SettingsCursorBlinkDesc),
                 blink_switch,
+                cx,
+            ))
+            .child(self.settings_row(
+                t(L10nKey::SettingsCursorMotion),
+                t(L10nKey::SettingsCursorMotionDesc),
+                cursor_motion_control,
                 cx,
             ))
             .into_any_element()
@@ -10045,6 +10075,26 @@ mod tests {
             .expect("the CLI setting should be searchable");
 
         assert_eq!(entry.section.profile_label(), "settings:agents");
+    }
+
+    /// The caret's movement sits beside its shape and its blink, under
+    /// Appearance, and is found by the words someone would look for it with —
+    /// "smooth", not "block"/"bar".
+    #[test]
+    fn the_caret_movement_is_searchable_under_appearance() {
+        let entry = settings_search_entries()
+            .iter()
+            .find(|entry| entry.title == L10nKey::SettingsCursorMotion)
+            .expect("the caret's movement should be searchable");
+
+        assert_eq!(entry.section.profile_label(), "settings:appearance");
+        let keywords = t(entry.keywords).to_lowercase();
+        for word in ["smooth", "motion"] {
+            assert!(
+                keywords.contains(word),
+                "searching {word:?} should find it: {keywords:?}"
+            );
+        }
     }
 
     #[test]

@@ -11,16 +11,37 @@ const BURST_CYCLE_BYTES: u64 = 1024 * 1024 + 64 * 1024;
 
 /// Each complete burst follows a 1MiB ordinary prefix in this fixture.
 pub(super) fn parsed_burst_count(parsed: u64, warm: u64) -> u64 {
-    parsed.saturating_sub(warm).saturating_sub(ORDINARY_PRIME_BYTES) / BURST_CYCLE_BYTES
+    parsed
+        .saturating_sub(warm)
+        .saturating_sub(ORDINARY_PRIME_BYTES)
+        / BURST_CYCLE_BYTES
 }
 
-pub(super) fn valid_active_load(seconds: f64, panes: usize, counts: &[u64], sent: &[u64], parsed: &[u64]) -> bool {
-    if !seconds.is_finite() || seconds <= 0. || panes == 0
-        || counts.len() != panes || sent.len() != panes || parsed.len() != panes { return false; }
+pub(super) fn valid_active_load(
+    seconds: f64,
+    panes: usize,
+    counts: &[u64],
+    sent: &[u64],
+    parsed: &[u64],
+) -> bool {
+    if !seconds.is_finite()
+        || seconds <= 0.
+        || panes == 0
+        || counts.len() != panes
+        || sent.len() != panes
+        || parsed.len() != panes
+    {
+        return false;
+    }
     let bursts = seconds.floor() as u64;
     let minimum = (seconds * 1048576.).ceil() as u64 + bursts.saturating_mul(65536);
-    counts.iter().zip(sent).zip(parsed).all(|((count, sent), parsed)|
-        *count >= minimum && *sent >= bursts && *parsed >= bursts && parsed <= sent)
+    counts
+        .iter()
+        .zip(sent)
+        .zip(parsed)
+        .all(|((count, sent), parsed)| {
+            *count >= minimum && *sent >= bursts && *parsed >= bursts && parsed <= sent
+        })
 }
 
 pub(super) struct Peer {
@@ -142,7 +163,8 @@ pub(super) fn connect(
                 // Cover tick quantization with ordinary bytes, without borrowing
                 // the required burst budget or lowering the minimum rate.
                 if options.continuous {
-                    DaemonMsg::Output(block[..ORDINARY_PRIME_BYTES as usize].to_vec()).encode(&mut writer)?;
+                    DaemonMsg::Output(block[..ORDINARY_PRIME_BYTES as usize].to_vec())
+                        .encode(&mut writer)?;
                     sent.fetch_add(ORDINARY_PRIME_BYTES, Ordering::Relaxed);
                 }
                 let mut tick = 0u64;
@@ -238,8 +260,20 @@ mod tests {
         assert_eq!(parsed_burst_count(boundary, warm), 60);
         assert_eq!(parsed_burst_count(boundary + 1, warm), 60);
         assert!(!valid_active_load(60., 1, &[60 * 1048576], &[60], &[56]));
-        assert!(!valid_active_load(60., 1, &[60 * BURST_CYCLE_BYTES], &[60], &[59]));
-        assert!(valid_active_load(60., 1, &[60 * BURST_CYCLE_BYTES], &[60], &[60]));
+        assert!(!valid_active_load(
+            60.,
+            1,
+            &[60 * BURST_CYCLE_BYTES],
+            &[60],
+            &[59]
+        ));
+        assert!(valid_active_load(
+            60.,
+            1,
+            &[60 * BURST_CYCLE_BYTES],
+            &[60],
+            &[60]
+        ));
     }
     use crate::terminal::TermSize;
     use alacritty_terminal::{

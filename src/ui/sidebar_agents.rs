@@ -2,7 +2,9 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, SharedString, Window, canvas, div,
     ease_out_quint, fill, point, prelude::*, px, radians,
 };
-use gpui_component::{ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, h_flex, v_flex,
+};
 
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
@@ -87,7 +89,11 @@ impl Tty7App {
         // — the same contract Recent makes.
         let collapsed = self.sidebar_agents_collapsed;
         let live = self.live_subagent_trees(cx);
-        let agents = if live.is_empty() { &self.sidebar_agents } else { &live };
+        let agents = if live.is_empty() {
+            &self.sidebar_agents
+        } else {
+            &live
+        };
         let rows: Vec<AnyElement> = if agents.is_empty() {
             vec![
                 div()
@@ -115,9 +121,7 @@ impl Tty7App {
                     EmmaStage::Build => gpui::rgb(stages.build).into(),
                     EmmaStage::Hunt => gpui::rgb(stages.hunt).into(),
                     EmmaStage::Direct => gpui::rgb(stages.direct).into(),
-                    EmmaStage::Stashed | EmmaStage::Released => {
-                        gpui::rgb(stages.stashed).into()
-                    }
+                    EmmaStage::Stashed | EmmaStage::Released => gpui::rgb(stages.stashed).into(),
                     EmmaStage::Completed => cx.theme().success,
                 };
                 let main_index = index;
@@ -181,10 +185,7 @@ impl Tty7App {
                             .child(agent.elapsed.clone()),
                     )
                     .with_animation(
-                        SharedString::from(format!(
-                            "sidebar-agent-row-{reveal_gen}-{}",
-                            agent.id
-                        )),
+                        SharedString::from(format!("sidebar-agent-row-{reveal_gen}-{}", agent.id)),
                         Animation::new(std::time::Duration::from_millis(
                             crate::ui::tab_strip::TRANSITION_MS,
                         ))
@@ -205,8 +206,7 @@ impl Tty7App {
                 let guide = canvas(
                     move |_, _, _| {},
                     move |_, _, window, _| {
-                        let rule_bottom =
-                            (kids_count as f32 * KID_H - GUIDE_BOTTOM_INSET).max(0.);
+                        let rule_bottom = (kids_count as f32 * KID_H - GUIDE_BOTTOM_INSET).max(0.);
                         window.paint_quad(fill(
                             gpui::Bounds {
                                 origin: point(px(GUIDE_X), px(-GUIDE_TOP_OVERHANG)),
@@ -237,17 +237,13 @@ impl Tty7App {
                     // The 10px state dot: running = filled blue, breathing on
                     // the shared activity phase the tab badges already ride;
                     // done = the demo's hollow ring (border, transparent core).
-                    let dot = div().flex_shrink_0().size(px(DOT)).rounded_full().map(
-                        |d| {
-                            if kid.running {
-                                d.bg(working.opacity(
-                                    crate::ui::presets::badge_breath_alpha(phase),
-                                ))
-                            } else {
-                                d.border_1().border_color(ring)
-                            }
-                        },
-                    );
+                    let dot = div().flex_shrink_0().size(px(DOT)).rounded_full().map(|d| {
+                        if kid.running {
+                            d.bg(working.opacity(crate::ui::presets::badge_breath_alpha(phase)))
+                        } else {
+                            d.border_1().border_color(ring)
+                        }
+                    });
                     // Double-click opens the run viewer for this subagent.
                     // The feed is the reserved projection: identity fields
                     // come from the row, the event stream stays empty until
@@ -264,7 +260,10 @@ impl Tty7App {
                         h_flex()
                             // Re-key on displayed status/title changes so an open tooltip
                             // cannot outlive the state it describes.
-                            .id(SharedString::from(format!("sidebar-subagent-{}-{}-{}", kid.id, kid.running, kid.title)))
+                            .id(SharedString::from(format!(
+                                "sidebar-subagent-{}-{}-{}",
+                                kid.id, kid.running, kid.title
+                            )))
                             .w_full()
                             .min_h(px(KID_H))
                             .py(px(4.))
@@ -280,8 +279,11 @@ impl Tty7App {
                                 let is_live = !live.is_empty();
                                 move |this, _, _window, cx| {
                                     cx.stop_propagation();
-                                    if is_live { this.open_live_subagent(&row, cx); }
-                                    else { this.open_subagent_view(view_feed.clone(), cx); }
+                                    if is_live {
+                                        this.open_live_subagent(&row, cx);
+                                    } else {
+                                        this.open_subagent_view(view_feed.clone(), cx);
+                                    }
                                 }
                             }))
                             .child(dot)
@@ -483,7 +485,13 @@ mod tests {
     #[gpui::test]
     fn toggle_ends_at_last_requested_state_with_and_without_rows(cx: &mut TestAppContext) {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
-        for trees in [vec![], vec![tree("a", EmmaStage::Build, 3), tree("b", EmmaStage::Hunt, 2)]] {
+        for trees in [
+            vec![],
+            vec![
+                tree("a", EmmaStage::Build, 3),
+                tree("b", EmmaStage::Hunt, 2),
+            ],
+        ] {
             app.update_in(&mut vcx, |app, _window, cx| {
                 app.sidebar_agents = trees;
                 app.toggle_sidebar_agents(cx);

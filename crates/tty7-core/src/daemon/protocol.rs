@@ -1436,7 +1436,7 @@ impl DaemonMsg {
             }
             DaemonMsg::Agent(agent) => write_frame(w, kind::AGENT, &to_json(agent)?),
             DaemonMsg::AgentStatus(state) => write_frame(w, kind::AGENT_STATUS, &to_json(state)?),
-        DaemonMsg::Subagents(state) => write_frame(w, kind::SUBAGENTS, &to_json(state)?),
+            DaemonMsg::Subagents(state) => write_frame(w, kind::SUBAGENTS, &to_json(state)?),
             DaemonMsg::LoopbackForward(forward) => {
                 write_frame(w, kind::LOOPBACK_FORWARD, &to_json(forward)?)
             }
@@ -1499,7 +1499,7 @@ impl DaemonMsg {
             kind::REMOTE_CONTEXT => DaemonMsg::RemoteContext(from_json(&payload)?),
             kind::AGENT => DaemonMsg::Agent(from_json(&payload)?),
             kind::AGENT_STATUS => DaemonMsg::AgentStatus(from_json(&payload)?),
-        kind::SUBAGENTS => DaemonMsg::Subagents(from_json(&payload)?),
+            kind::SUBAGENTS => DaemonMsg::Subagents(from_json(&payload)?),
             kind::LOOPBACK_FORWARD => DaemonMsg::LoopbackForward(from_json(&payload)?),
             kind::AUTH_PROMPT => {
                 let (request_id, prompt) = from_json(&payload)?;
@@ -1858,7 +1858,14 @@ mod tests {
             })),
             DaemonMsg::AgentStatus(None),
             DaemonMsg::Subagents(None),
-            DaemonMsg::Subagents(Some(crate::core::subagents::Snapshot { v: 1, session_id: "host".into(), epoch: "epoch".into(), seq: 1, runs: vec![], partial: false })),
+            DaemonMsg::Subagents(Some(crate::core::subagents::Snapshot {
+                v: 1,
+                session_id: "host".into(),
+                epoch: "epoch".into(),
+                seq: 1,
+                runs: vec![],
+                partial: false,
+            })),
             DaemonMsg::LoopbackForward(LoopbackForward { local_port: 49152 }),
             DaemonMsg::KnownHostsList(vec![KnownHostEntry {
                 host: "example.com".into(),

@@ -3096,7 +3096,10 @@ fn apply_signals(st: &mut PaneState, signals: SniffSignals) {
             AgentSignal::Host(event) => hosts.push(event),
             AgentSignal::Subagents(part) => {
                 apply_agent_signals(st, std::mem::take(&mut hosts), None);
-                let host = st.agent_session.as_ref().and_then(|s| s.session_id.as_deref());
+                let host = st
+                    .agent_session
+                    .as_ref()
+                    .and_then(|s| s.session_id.as_deref());
                 if st.subagents.apply(part, host) {
                     notify(st, DaemonMsg::Subagents(st.subagents.snapshot.clone()));
                 }
@@ -3148,7 +3151,10 @@ fn apply_agent_signals(
         }
         let boundary = event.kind == crate::core::cli_agent::AgentEventKind::SessionEnd
             || (event.session_id.as_ref().is_some_and(|id| {
-                st.subagents.snapshot.as_ref().is_some_and(|s| &s.session_id != id)
+                st.subagents
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| &s.session_id != id)
             }));
         if boundary && st.subagents.clear() {
             notify(st, DaemonMsg::Subagents(None));
@@ -3280,7 +3286,9 @@ fn apply_agent(
     if st.agent_session.is_some() {
         st.agent_session = None;
         notify(st, DaemonMsg::AgentStatus(None));
-        if st.subagents.clear() { notify(st, DaemonMsg::Subagents(None)); }
+        if st.subagents.clear() {
+            notify(st, DaemonMsg::Subagents(None));
+        }
     }
     if agent.is_none() {
         st.agent_argv = None;
@@ -3525,7 +3533,11 @@ impl OscSniffer {
             } else if let Some(event) = crate::core::cli_agent::parse_agent_event(payload) {
                 signals.agent_signals.push(AgentSignal::Host(event));
             } else if let Some((title, body)) = crate::core::osc::parse_notification(payload) {
-                if !matches!(title.as_deref(), Some(crate::core::cli_agent::AGENT_EVENT_SENTINEL) | Some(crate::core::subagents::SENTINEL)) {
+                if !matches!(
+                    title.as_deref(),
+                    Some(crate::core::cli_agent::AGENT_EVENT_SENTINEL)
+                        | Some(crate::core::subagents::SENTINEL)
+                ) {
                     signals.notification = Some(body);
                 }
             }
@@ -5496,18 +5508,35 @@ mod tests {
     #[test]
     fn subagents_replay_without_host_status() {
         let mut state = test_state(true);
-        let snapshot = crate::core::subagents::Snapshot { v: 1, session_id: "host".into(), epoch: "epoch".into(), seq: 1, runs: vec![], partial: false };
+        let snapshot = crate::core::subagents::Snapshot {
+            v: 1,
+            session_id: "host".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![],
+            partial: false,
+        };
         state.subagents.snapshot = Some(snapshot.clone());
         assert!(state.agent_session.is_none());
         let (tx, rx) = mpsc::channel();
         replay_state(&state, &tx, false);
-        assert!(rx.try_iter().any(|msg| matches!(msg, DaemonMsg::Subagents(Some(s)) if s == snapshot)));
+        assert!(
+            rx.try_iter()
+                .any(|msg| matches!(msg, DaemonMsg::Subagents(Some(s)) if s == snapshot))
+        );
     }
 
     #[test]
     fn subagents_are_cleared_and_notified_before_host_exit() {
         let mut state = test_state(true);
-        let snapshot = crate::core::subagents::Snapshot { v: 1, session_id: "host".into(), epoch: "epoch".into(), seq: 1, runs: vec![], partial: false };
+        let snapshot = crate::core::subagents::Snapshot {
+            v: 1,
+            session_id: "host".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![],
+            partial: false,
+        };
         state.subagents.snapshot = Some(snapshot);
         let (tx, rx) = mpsc::channel();
         state.subscriber = Some(tx);
@@ -5525,18 +5554,35 @@ mod tests {
         let mut sniff = OscSniffer::new();
         let start = b"\x1b]777;notify;tty7://cli-agent;{\"v\":1,\"agent\":\"prime-agent\",\"event\":\"session-start\",\"session_id\":\"host\"}\x07";
         apply_signals(&mut st, sniff.feed(start));
-        let state = Snapshot { v: 1, session_id: "host".into(), epoch: "test".into(), seq: 1, runs: vec![], partial: false };
-        let osc = crate::core::subagents::encode_snapshot(&serde_json::to_string(&state).unwrap()).unwrap();
+        let state = Snapshot {
+            v: 1,
+            session_id: "host".into(),
+            epoch: "test".into(),
+            seq: 1,
+            runs: vec![],
+            partial: false,
+        };
+        let osc = crate::core::subagents::encode_snapshot(&serde_json::to_string(&state).unwrap())
+            .unwrap();
         apply_signals(&mut st, sniff.feed(&osc));
         assert_eq!(st.subagents.snapshot.as_ref(), Some(&state));
-        let foreign = Snapshot { session_id: "foreign".into(), seq: 2, ..state.clone() };
-        let osc = crate::core::subagents::encode_snapshot(&serde_json::to_string(&foreign).unwrap()).unwrap();
+        let foreign = Snapshot {
+            session_id: "foreign".into(),
+            seq: 2,
+            ..state.clone()
+        };
+        let osc =
+            crate::core::subagents::encode_snapshot(&serde_json::to_string(&foreign).unwrap())
+                .unwrap();
         apply_signals(&mut st, sniff.feed(&osc));
         assert_eq!(st.subagents.snapshot.as_ref(), Some(&state));
         let end = b"\x1b]777;notify;tty7://cli-agent;{\"v\":1,\"agent\":\"prime-agent\",\"event\":\"session-end\",\"session_id\":\"host\"}\x07";
         // Host end and the final snapshot may share one PTY read. Preserve
         // their byte order rather than sorting host events ahead of output.
-        let final_osc = crate::core::subagents::encode_snapshot(&serde_json::to_string(&Snapshot { seq: 3, ..state }).unwrap()).unwrap();
+        let final_osc = crate::core::subagents::encode_snapshot(
+            &serde_json::to_string(&Snapshot { seq: 3, ..state }).unwrap(),
+        )
+        .unwrap();
         let combined = [final_osc.as_slice(), end.as_slice()].concat();
         apply_signals(&mut st, sniff.feed(&combined));
         assert!(st.subagents.snapshot.is_none());
