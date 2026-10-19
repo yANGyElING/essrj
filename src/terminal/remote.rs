@@ -2863,7 +2863,10 @@ impl RemoteTerminal {
     }
 
     pub fn subagents(&self) -> Option<crate::core::subagents::Snapshot> {
-        self.agent_session.lock().ok().and_then(|g| g.subagents.clone())
+        self.agent_session
+            .lock()
+            .ok()
+            .and_then(|g| g.subagents.clone())
     }
 
     pub fn agent_session(&self) -> Option<AgentSessionState> {
@@ -6154,17 +6157,27 @@ mod windows_tests {
         let (client, mut peer) = tcp_pair();
         let term = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
         DaemonMsg::Subagents(Some(crate::core::subagents::Snapshot {
-            v: 1, session_id: "root".into(), epoch: "epoch".into(), seq: 1,
-            runs: vec![], partial: false,
-        })).encode(&mut peer).unwrap();
+            v: 1,
+            session_id: "root".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![],
+            partial: false,
+        }))
+        .encode(&mut peer)
+        .unwrap();
         for _ in 0..200 {
-            if term.subagents().is_some() { break; }
+            if term.subagents().is_some() {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(term.subagents().is_some());
         drop(peer);
         for _ in 0..200 {
-            if term.subagents().is_none() { break; }
+            if term.subagents().is_none() {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(term.subagents().is_none());
@@ -9566,16 +9579,28 @@ mod tests {
     fn subagent_snapshot_is_cleared_when_daemon_link_disconnects() {
         let (client_side, mut daemon_side) = UnixStream::pair().unwrap();
         let term = RemoteTerminal::from_stream(client_side, TermSize::new(80, 24)).unwrap();
-        DaemonMsg::Subagents(Some(crate::core::subagents::Snapshot { v: 1, session_id: "root".into(), epoch: "epoch".into(), seq: 1, runs: vec![], partial: false }))
-            .encode(&mut daemon_side).unwrap();
+        DaemonMsg::Subagents(Some(crate::core::subagents::Snapshot {
+            v: 1,
+            session_id: "root".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![],
+            partial: false,
+        }))
+        .encode(&mut daemon_side)
+        .unwrap();
         for _ in 0..200 {
-            if term.subagents().is_some() { break; }
+            if term.subagents().is_some() {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(term.subagents().is_some());
         drop(daemon_side);
         for _ in 0..200 {
-            if term.subagents().is_none() { break; }
+            if term.subagents().is_none() {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(term.subagents().is_none());
