@@ -391,20 +391,27 @@ impl Tty7App {
         // own area scrolls) and the fold animates only the section's share —
         // the demo's grid-rows 1fr → 0fr fold, run through the same 140ms
         // transition and curve as Recent's.
+        let content_height = if agents.is_empty() {
+            36.
+        } else {
+            agents
+                .iter()
+                .map(|agent| ROW_H + agent.kids.len() as f32 * KID_H + TREE_GAP)
+                .sum()
+        };
         let target = if collapsed { 0. } else { 1. };
         let from = self.sidebar_agents_from;
         let progress = self.sidebar_agents_progress.clone();
         let agents_area = v_flex()
             .w_full()
-            .min_h(px(46.))
-            .flex_basis(px(46.))
+            .min_h(px(32.))
             .flex_shrink(1.)
             .overflow_hidden()
             .child(
                 div()
                     .w_full()
                     .flex_shrink_0()
-                    .pt(px(10.))
+                    .pt(px(4.))
                     .px(px(row_metrics::LIST_PAD))
                     .child(label),
             )
@@ -420,10 +427,12 @@ impl Tty7App {
                     .px(px(row_metrics::LIST_PAD))
                     .children(rows),
             )
-            .pb(px(12.));
+            .pb(px(4.));
         if cfg!(test) || !crate::ui::tab_strip::badge_motion_enabled() {
             progress.set(target);
-            return agents_area.flex_grow(target).into_any_element();
+            return agents_area
+                .max_h(px(32. + content_height * target))
+                .into_any_element();
         }
         agents_area
             .with_animation(
@@ -435,7 +444,7 @@ impl Tty7App {
                 move |area, delta| {
                     let share = from + (target - from) * delta;
                     progress.set(share);
-                    area.flex_grow(share)
+                    area.max_h(px(32. + content_height * share))
                 },
             )
             .into_any_element()

@@ -238,6 +238,20 @@ impl Tty7App {
         }
     }
 
+    /// Shell launch preferences must never masquerade as a live agent route.
+    fn startup_model(&self, cx: &gpui::App) -> Option<(&str, &str)> {
+        if self.active_agent_session(cx).is_some() {
+            return None;
+        }
+        let pane = self.active_pane_id(cx)?;
+        match self.model_route_states.get(&pane)? {
+            crate::core::provider_runtime::RouteState::Startup { provider_uuid, id } => {
+                Some((provider_uuid, id))
+            }
+            _ => None,
+        }
+    }
+
     /// Capture the local pane even before Pi runs. An existing process is
     /// identified independently of its possibly unavailable route/ACK.
     fn model_instance_target_at(
@@ -384,6 +398,9 @@ impl Tty7App {
             if let Some(target) = self.managed_model_target(pane) {
                 return Some(target.id.clone());
             }
+            if let Some((_, model)) = self.startup_model(cx) {
+                return Some(model.to_owned());
+            }
             return self
                 .active_agent_session(cx)
                 .and_then(|(_, state)| state.model)
@@ -452,6 +469,12 @@ impl Tty7App {
             };
             return row.map(|row| (row, model));
         }
+        if let Some((provider, model)) = self.startup_model(cx) {
+            return rows
+                .iter()
+                .find(|row| row.id.to_string() == provider)
+                .map(|row| (row, model.to_owned()));
+        }
         if self.active_pane_id(cx).is_some() {
             return None;
         }
@@ -479,6 +502,9 @@ impl Tty7App {
             return rows
                 .iter()
                 .find(|row| row.id.to_string() == target.provider_uuid);
+        }
+        if let Some((provider, _)) = self.startup_model(cx) {
+            return rows.iter().find(|row| row.id.to_string() == provider);
         }
         let provider = self.active_agent_session(cx)?.1.provider?;
         // A v2 switch reports the registered id back verbatim (`tty7-…`);
@@ -670,7 +696,10 @@ impl Tty7App {
             Some(pane) => {
                 matches!(
                     self.model_route_states.get(&pane),
-                    Some(crate::core::provider_runtime::RouteState::Unmanaged)
+                    Some(
+                        crate::core::provider_runtime::RouteState::Unmanaged
+                            | crate::core::provider_runtime::RouteState::Startup { .. }
+                    )
                 ) && self.active_agent_session(cx).is_none()
             }
             None => true,
@@ -713,8 +742,7 @@ fn effort_by_id(id: &str) -> Option<&'static Effort> {
 
 impl Tty7App {
     /// The sidebar's last row: the model trigger, and the thinking pill beside
-    /// it. Sized from the demo's `.model` block — 10px of air above, 14px
-    /// below, so the rail ends on breathing room rather than on a control.
+    /// it. Compact padding keeps the footer from stealing list space.
     pub(crate) fn model_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
         let text = cx.theme().sidebar_foreground;
@@ -904,8 +932,8 @@ impl Tty7App {
             .items_center()
             .gap(px(8.))
             .px(px(10.))
-            .pt(px(10.))
-            .pb(px(14.))
+            .pt(px(4.))
+            .pb(px(4.))
             .child(trigger)
             .child(pill)
             .into_any_element()

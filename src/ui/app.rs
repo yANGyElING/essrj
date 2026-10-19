@@ -10244,6 +10244,8 @@ mod managed_pi_restore_tests {
             id: "recent-id".into(),
             task_dir: "20261001000000_recent-id".into(),
             title: "Ignored prompt; $(bad)".into(),
+            seq: 1,
+            tags: Vec::new(),
             stage: EmmaStage::Build,
             stashed_from: None,
             updated_at: 0,

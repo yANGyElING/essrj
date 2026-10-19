@@ -673,9 +673,22 @@ impl Tty7App {
                         cx,
                     ))
                     .child(workspace_head)
-                    .child(v_flex().flex_1().min_h(px(80.)).w_full().child(tabs_area))
-                    .child(agents_area)
-                    .child(recent_area)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .max_h(px(window.viewport_size().height.as_f32() * 0.4))
+                                    .overflow_hidden()
+                                    .child(tabs_area),
+                            )
+                            .child(agents_area)
+                            .child(recent_area),
+                    )
                     .child(self.model_bar(window, cx)),
             )
             .children(motion.is_none().then_some(handle));

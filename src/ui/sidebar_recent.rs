@@ -523,15 +523,15 @@ impl Tty7App {
         let progress = self.sidebar_recent_progress.clone();
         let recent_area = v_flex()
             .w_full()
-            .min_h(px(46.))
-            .flex_basis(px(46.))
+            .min_h(px(32.))
+            .flex_basis(px(32.))
             .flex_shrink(0.)
             .overflow_hidden()
             .child(
                 div()
                     .w_full()
                     .flex_shrink_0()
-                    .pt(px(10.))
+                    .pt(px(4.))
                     .px(px(row_metrics::LIST_PAD))
                     .child(label),
             )
@@ -541,7 +541,7 @@ impl Tty7App {
                 rows_area.h_full(),
                 &self.sidebar_recent_scroll,
             ))
-            .pb(px(12.));
+            .pb(px(4.));
         if cfg!(test) || !crate::ui::tab_strip::badge_motion_enabled() {
             progress.set(target);
             return recent_area.flex_grow(target).into_any_element();
@@ -574,7 +574,11 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
+        // Reference segmented control: a pale grey track and a white
+        // selected cell, independent of the sidebar's background tint.
+        let dark = crate::ui::theme::theme_dark(cx);
+        let track_fill = gpui::rgb(if dark { 0x292d34 } else { 0xedeef0 });
+        let selected_fill = gpui::rgb(if dark { 0x414650 } else { 0xffffff });
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.7);
@@ -626,7 +630,7 @@ impl Tty7App {
                 .h(px(BucketGeometry::CELL_H))
                 .w(px(width))
                 .rounded(px(5.))
-                .bg(gpui::rgb(sf.base))
+                .bg(selected_fill)
         };
         let pill: AnyElement = if cfg!(test) || !crate::ui::tab_strip::badge_motion_enabled() {
             pill(to_left, to_width).into_any_element()
@@ -757,8 +761,8 @@ impl Tty7App {
             };
             cells.push(cell);
         }
-        // A groove with a darker hairline: the pill reads as the surface it
-        // sits on showing through, which is the depth cue both themes keep.
+        // Keep the inset geometry without drawing an outline: the subtle
+        // track/selected contrast supplies the reference's depth cue.
         // Its size comes from the geometry rather than from its children — the
         // cells are absolutely placed on purpose, so the groove cannot be sized
         // by them and every number has one source.
@@ -768,8 +772,8 @@ impl Tty7App {
             .w(px(geometry.track_width()))
             .rounded(px(6.))
             .border_1()
-            .border_color(gpui::hsla(0.0, 0.0, 0.0, 0.45))
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.30))
+            .border_color(gpui::transparent_black())
+            .bg(track_fill)
             .child(pill)
             .children(cells);
         h_flex()
@@ -894,6 +898,14 @@ mod tests {
                 assert!(tabs.size.height > gpui::px(0.));
                 assert!(recent.size.height > gpui::px(0.));
                 assert!(recent.top() >= tabs.bottom());
+                assert!(
+                    recent.top() - tabs.bottom() <= gpui::px(140.),
+                    "Recent should follow the tabs and compact Agents header: tabs={tabs:?}, recent={recent:?}"
+                );
+                assert!(
+                    tabs.size.height <= gpui::px(_window.viewport_size().height.as_f32() * 0.4),
+                    "a long tab list must leave space for Recent"
+                );
                 if count == 20 {
                     assert!(app.sidebar_recent_scroll.max_offset().y > gpui::px(0.));
                 }

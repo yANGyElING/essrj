@@ -503,6 +503,24 @@ fn shell_selection_replaces_preseeded_startup_model_on_captured_pane(
             "first Pi launch reads B, not daemon-preseeded A"
         );
         assert!(selection.get("instanceId").is_none());
+        // A successful shell selection must stay visible before Pi starts,
+        // including after the background route watcher samples the pane.
+        app.active = 0;
+        assert_eq!(app.current_model(cx).as_deref(), Some("b"));
+        app.model_route_states
+            .insert(1, runtime::read_state_at(1, dir).unwrap());
+        assert_eq!(app.current_model(cx).as_deref(), Some("b"));
+        let rows = app.provider_rows(cx);
+        let route = app.current_route(&rows, cx).unwrap();
+        assert_eq!(route.0.id, provider.id);
+        assert_eq!(route.1, "b");
+        assert_eq!(app.current_mark(cx), provider.mark());
+        assert_eq!(app.current_icon(cx), Some(provider.icon.clone()));
+        assert!(app.effort_available("high", cx));
+        app.active = 1;
+        app.model_route_states
+            .insert(2, runtime::read_state_at(2, dir).unwrap());
+        assert_eq!(app.current_model(cx).as_deref(), Some("a"));
         assert_eq!(std::fs::read(dir.join("model-2")).unwrap(), other);
         assert!(!dir.join("selection-block-1").exists());
         // A captured shell must never turn into a click for an instance

@@ -722,13 +722,15 @@ impl Tty7App {
                                     .justify_center()
                                     .size(px(row_metrics::BOX))
                                     .border_1()
-                                    .border_color(if is_active {
+                                    .border_color(if agent.is_none() && !remote {
+                                        muted.opacity(0.4)
+                                    } else if is_active {
                                         border.opacity(0.5)
                                     } else {
                                         gpui::transparent_black()
                                     })
                                     .rounded_full()
-                                    .bg(tile_fill)
+                                    .when(agent.is_some() || remote, |tile| tile.bg(tile_fill))
                                     .when_some(agent, |tile, agent| {
                                         // The brand mark, matched to the theme the
                                         // way the model bar and the provider
@@ -756,16 +758,22 @@ impl Tty7App {
                                         tile.child(mark)
                                     })
                                     .when(agent.is_none(), |tile| {
-                                        tile.child(
-                                            gpui::svg()
-                                                .path(if remote {
-                                                    "icons/machine-remote.svg"
-                                                } else {
-                                                    "icons/terminal.svg"
-                                                })
-                                                .size(px(row_metrics::GLYPH))
-                                                .text_color(muted),
-                                        )
+                                        if remote {
+                                            tile.child(
+                                                gpui::svg()
+                                                    .path("icons/machine-remote.svg")
+                                                    .size(px(row_metrics::GLYPH))
+                                                    .text_color(muted),
+                                            )
+                                        } else {
+                                            tile.child(
+                                                div()
+                                                    .font_family(mono.clone())
+                                                    .text_size(px(12.))
+                                                    .text_color(muted)
+                                                    .child(">_"),
+                                            )
+                                        }
                                     }),
                             )
                             .when_some(ssh_dot, |wrap, rgb| {

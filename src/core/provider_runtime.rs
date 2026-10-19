@@ -288,6 +288,11 @@ impl RouteTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteState {
     Unmanaged,
+    /// A pane-local launch preference, not adoption by a running process.
+    Startup {
+        provider_uuid: String,
+        id: String,
+    },
     Waiting(RouteTarget),
     Confirmed(RouteTarget, RouteAck),
     Unavailable,
@@ -298,10 +303,10 @@ pub fn read_state(pane_id: u64) -> Result<RouteState> {
 }
 
 pub fn read_state_at(pane_id: u64, directory: &Path) -> Result<RouteState> {
-    let Some(instance) = read_instance_value_at(pane_id, directory)? else {
-        return Ok(RouteState::Unmanaged);
-    };
-    let instance_id = instance["instanceId"].as_str();
+    let instance = read_instance_value_at(pane_id, directory)?;
+    let instance_id = instance
+        .as_ref()
+        .and_then(|value| value["instanceId"].as_str());
     if std::fs::symlink_metadata(directory.join(format!("selection-block-{pane_id}")))
         .map(|_| true)
         .or_else(|error| {
@@ -316,7 +321,11 @@ pub fn read_state_at(pane_id: u64, directory: &Path) -> Result<RouteState> {
         return Ok(RouteState::Unavailable);
     }
     let Some(selection) = read_value(&directory.join(format!("model-{pane_id}")))? else {
-        return Ok(RouteState::Unavailable);
+        return Ok(if instance.is_none() {
+            RouteState::Unmanaged
+        } else {
+            RouteState::Unavailable
+        });
     };
     let Some(shared) = read_value(&directory.join("providers.json"))? else {
         return Ok(RouteState::Unavailable);
@@ -332,7 +341,11 @@ pub fn read_state_at(pane_id: u64, directory: &Path) -> Result<RouteState> {
         bail!("Invalid Pi route target");
     }
     if selection["instanceId"].as_str().is_some_and(|id| {
-        Some(id) != instance_id && instance["selectionInstanceId"].as_str() != Some(id)
+        Some(id) != instance_id
+            && instance
+                .as_ref()
+                .and_then(|value| value["selectionInstanceId"].as_str())
+                != Some(id)
     }) {
         return Ok(RouteState::Unavailable);
     }
@@ -347,6 +360,12 @@ pub fn read_state_at(pane_id: u64, directory: &Path) -> Result<RouteState> {
     };
     if provider["enabled"] != true {
         return Ok(RouteState::Unavailable);
+    }
+    if instance.is_none() {
+        return Ok(RouteState::Startup {
+            provider_uuid,
+            id: text(&selection, "id")?,
+        });
     }
     let target = RouteTarget {
         v: 3,
@@ -382,6 +401,55 @@ fn read_value(path: &Path) -> Result<Option<serde_json::Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_routes_require_valid_pane_selection_and_do_not_claim_adoption() {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        let provider = AgentProvider {
+            base_url: "https://fixture.test/v1".into(),
+            api_key: "fictional".into(),
+            context: "200k".into(),
+            models: vec!["chosen".into()],
+            ..Default::default()
+        };
+        let mut config = Config::default();
+        config.agent_providers = vec![provider.clone()];
+        publish_providers_at(&config, dir).unwrap();
+        assert_eq!(read_state_at(1, dir).unwrap(), RouteState::Unmanaged);
+        select_model_at(&provider, "chosen", 1, dir).unwrap();
+        assert_eq!(
+            read_state_at(1, dir).unwrap(),
+            RouteState::Startup {
+                provider_uuid: provider.id.to_string(),
+                id: "chosen".into(),
+            }
+        );
+        assert_eq!(read_state_at(2, dir).unwrap(), RouteState::Unmanaged);
+        write_json(
+            dir,
+            "instance-1",
+            &serde_json::json!({
+                "v": 3, "paneId": 1, "instanceId": "process",
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            read_state_at(1, dir).unwrap(),
+            RouteState::Waiting(_)
+        ));
+        select_model_at(&provider, "chosen", 1, dir).unwrap();
+        std::fs::remove_file(dir.join("instance-1")).unwrap();
+        assert_eq!(
+            read_state_at(1, dir).unwrap(),
+            RouteState::Unavailable,
+            "an exited process selection is not a shell startup preference"
+        );
+        select_model_at(&provider, "chosen", 1, dir).unwrap();
+        config.agent_providers[0].enabled = false;
+        publish_providers_at(&config, dir).unwrap();
+        assert_eq!(read_state_at(1, dir).unwrap(), RouteState::Unavailable);
+    }
 
     #[test]
     fn selections_are_pane_local_and_publish_does_not_change_them() {
