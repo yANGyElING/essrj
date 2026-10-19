@@ -159,6 +159,56 @@ pub struct RouteAck {
     pub id: String,
     pub status: String,
     pub error: Option<String>,
+    #[serde(default)]
+    pub thinking: Option<ThinkingAck>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThinkingAck {
+    pub supported: Vec<String>,
+    pub requested: String,
+    pub effective: String,
+    pub source: String,
+    pub toggle_only: bool,
+    #[serde(default)]
+    pub command_revision: Option<String>,
+}
+
+/// Publish to the captured pane only. A failed save must not look like a live change.
+pub fn select_effort_at(
+    level: &str,
+    pane_id: u64,
+    expected_instance: Option<&str>,
+    directory: &Path,
+) -> Result<String> {
+    if !matches!(
+        level,
+        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    ) {
+        bail!("Invalid thinking level");
+    }
+    std::fs::create_dir_all(directory)?;
+    std::fs::create_dir(directory.join(format!("instance-guard-{pane_id}")))?;
+    // The existing selection guard also serializes effort against process replacement.
+    let guard = SelectionUpdate {
+        directory: directory.to_owned(),
+        pane_id,
+        expected_instance: expected_instance.map(str::to_owned),
+        revision: Uuid::new_v4().to_string(),
+    };
+    guard.assert_current()?;
+    write_json(
+        directory,
+        &format!("effort-{pane_id}"),
+        &serde_json::json!({
+            "v": 3, "paneId": pane_id,
+            "revision": guard.revision, "level": level,
+            "instanceId": expected_instance,
+        }),
+    )?;
+    guard.assert_current()?;
+    Ok(guard.revision.clone())
 }
 
 pub fn read_ack(pane_id: u64) -> Result<Option<RouteAck>> {
@@ -308,18 +358,9 @@ pub fn read_state_at(pane_id: u64, directory: &Path) -> Result<RouteState> {
         config_revision: text(provider, "revision")?,
     };
     let ack = read_ack_at(pane_id, directory)?;
-    // A watcher adoption must not erase proof that this exact route was sent.
-    // The execution-side send receipt is separate and contains public IDs only.
-    let sent = read_value(&directory.join(format!("sent-{pane_id}")))?
-        .map(serde_json::from_value::<RouteAck>)
-        .transpose()
-        .map_err(|_| anyhow::anyhow!("Invalid Pi send receipt"))?;
-    let ack = match ack.filter(|ack| target.matches(ack)) {
-        Some(ack) if ack.status == "adopted" => sent
-            .filter(|sent| target.matches(sent) && sent.status == "sent")
-            .or(Some(ack)),
-        ack => ack,
-    };
+    // Adoption is configuration confirmation, never proof of a successful request.
+    // Historical sent files are intentionally ignored, including malformed ones.
+    let ack = ack.filter(|ack| target.matches(ack));
     Ok(match ack {
         Some(ack) => RouteState::Confirmed(target, ack),
         None => RouteState::Waiting(target),

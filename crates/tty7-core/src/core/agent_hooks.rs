@@ -1878,26 +1878,37 @@ function emitHost(event: string, ctx?: SessionCtx, details: StateDetails = {{}})
 /** The last effort id forwarded to Pi, shared by the poller and the
  *  confirmed-level handler so a write-back never re-sends the same level. */
 let effortCurrent: string | undefined;
+let effortConsumed: string | undefined;
+let effortStarted = false;
 
 /** Poll tty7's effort file and forward changes to the running Pi session.
  *  This is how the sidebar thinking-strength pill controls the agent in
  *  real time — the tick is cheap (one stat and, only after a command, one
  *  small read), and the file is 0-6 bytes so it stays in the OS page cache. */
 function watchEffort(pi: ExtensionAPI): (() => void) | undefined {{
-  let modified = 0;
+  if (process.env["TTY7_MANAGED_PI"] === "1") return;
+  let startup = !effortStarted;
   const apply = () => {{
-    if (!existsSync(EFFORT_FILE)) return;
     try {{
-      const nextModified = statSync(EFFORT_FILE).mtimeMs;
-      const v = readFileSync(EFFORT_FILE, "utf8").trim().toLowerCase();
-      if (v && nextModified > modified) {{
-        modified = nextModified;
-        effortCurrent = v;
-        pi.setThinkingLevel(v);
-      }}
+      const raw = readFileSync(EFFORT_FILE, "utf8").trim();
+      if (raw === effortConsumed) return;
+      let level = startup ? raw : "";
+      try {{
+        const command = JSON.parse(raw);
+        if (command?.v !== 3 || String(command.paneId) !== PANE || command.instanceId != null
+            || typeof command.revision !== "string" || !startup) return;
+        level = command.level;
+      }} catch {{}}
+      if (!["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(level)) return;
+      pi.setThinkingLevel(level);
+      const effective = pi.getThinkingLevel?.();
+      if (!effective) return;
+      effortCurrent = effective;
+      effortConsumed = raw;
+      effortStarted = true;
+      startup = false;
     }} catch {{}}
   }};
-  // Apply a value written before Pi loaded, then keep following pane-local writes.
   apply();
   const timer = setInterval(apply, 250);
   return () => clearInterval(timer);
@@ -3452,6 +3463,59 @@ mod tests {
         assert!(
             result.status.success(),
             "generated Pi bridge has invalid syntax: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[test]
+    fn generated_pi_effort_waits_for_binding_retries_and_disposes_without_managed_watchers() {
+        let host = local_host();
+        let dir = tempfile::tempdir().unwrap();
+        let target =
+            HookTarget::local_for_exe(&*host, dir.path().join("nonexistent-hook-executable"))
+                .unwrap();
+        let bridge = pi_extension_ts(&target, HookAgent::Pi).unwrap();
+        std::fs::write(dir.path().join("index.ts"), bridge).unwrap();
+        let runner = r#"
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+process.env.TTY7 = '1'; process.env.TTY7_PANE = '1';
+const timers = new Set();
+globalThis.setInterval = callback => { timers.add(callback); return callback; };
+globalThis.clearInterval = timer => timers.delete(timer);
+const { default: factory } = await import('./index.ts');
+const handlers = new Map();
+let fail = true, calls = 0, level;
+const pi = {
+ on: (name, callback) => handlers.set(name, callback),
+ setThinkingLevel: next => { calls++; if (fail) { fail = false; throw Error('not yet bound'); } level = next; },
+ getThinkingLevel: () => level,
+};
+factory(pi);
+assert.equal(timers.size, 0);
+writeFileSync(new URL('./effort-1', import.meta.url), 'high');
+handlers.get('session_start')({}, {});
+assert.equal(calls, 1);
+for (const tick of timers) tick();
+assert.equal(calls, 2); assert.equal(level, 'high');
+for (const tick of timers) tick();
+assert.equal(calls, 2);
+handlers.get('session_shutdown')({}, {});
+assert.equal(timers.size, 0);
+process.env.TTY7_MANAGED_PI = '1';
+factory(pi); handlers.get('session_start')({}, {});
+assert.equal(timers.size, 0); assert.equal(calls, 2);
+handlers.get('session_shutdown')({}, {});
+"#;
+        let path = dir.path().join("runner.mjs");
+        std::fs::write(&path, runner).unwrap();
+        let result = std::process::Command::new("node")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
             String::from_utf8_lossy(&result.stderr)
         );
     }

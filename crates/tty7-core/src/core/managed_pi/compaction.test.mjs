@@ -71,7 +71,7 @@ async function setup(t, cancel = false) {
         }
         runtime.session.refreshContext();
     };
-    return { sdk, ai, dir, runtime, records, events, provider, providers, selection, save, appendHistory, ownership, handle: (value) => { handle = value; } };
+    return { sdk, ai, dir, runtime, control, records, events, provider, providers, selection, save, appendHistory, ownership, handle: (value) => { handle = value; } };
 }
 
 test("native auto compaction genuinely triggers at updated absolute threshold and respects plugin cancellation", { skip: !sdkPath }, async (t) => {
@@ -167,6 +167,27 @@ test("captured direct summary retry keeps A after pane selects B and re-reads A 
             }
         });
     }
+});
+
+test("captured direct summary retains its effort when a newer GUI command arrives during retry", { skip: !sdkPath }, async (t) => {
+    const f = await setup(t);
+    f.provider.thinkingOverrides = { A: { mode: "custom", profile: "chat", levels: ["off", "low", "high"] } }; f.save();
+    writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: "initial-high", level: "high" }));
+    f.appendHistory();
+    let attempt = 0;
+    f.handle((_req, res) => {
+        if (attempt++ === 0) {
+            writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: "new-pane-effort", level: "low" }));
+            res.writeHead(503, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { message: "overloaded", type: "api_error" } }));
+            return true;
+        }
+        return false;
+    });
+    await f.runtime.session.compact();
+    assert.ok(f.records.length >= 2);
+    assert.ok(f.records.every(record => record.body.reasoning_effort === "high"));
+    await f.runtime.session.prompt("new ordinary prompt follows low");
+    assert.equal(f.records.at(-1).body.reasoning_effort, "low");
 });
 
 test("ordinary outer retry follows current pane selection, unlike captured summary retry", { skip: !sdkPath }, async (t) => {

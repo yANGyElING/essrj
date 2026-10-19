@@ -187,6 +187,30 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "Route unavailable or synchronization failed. New managed requests are blocked."
         }
         L10nKey::ModelDefaultSaved => "Saved as the default for new sessions.",
+        L10nKey::ModelThinkingUnsupported => {
+            "This level is unavailable for the current model, or its capabilities are not yet confirmed."
+        }
+        L10nKey::ModelThinkingToggle => {
+            "This model only supports on/off control. High means enabled, not high intensity."
+        }
+        L10nKey::ModelThinkingSaveFailed => {
+            "Could not apply the thinking preference. Try again in this session."
+        }
+        L10nKey::ModelThinkingAdjusted => {
+            "Pane {pane}: thinking adjusted to {level}, a level this model supports."
+        }
+        L10nKey::ModelCliMissing => {
+            "The CLI bundled with this application is missing. Reinstall or build the matching CLI."
+        }
+        L10nKey::ModelCliUnsupportedShell => {
+            "Managed Pi cannot safely start in this shell. Use a supported local shell."
+        }
+        L10nKey::ModelCliUnsafeArgument => {
+            "Managed Pi could not safely quote this path or argument for the current shell."
+        }
+        L10nKey::ModelThinkingNoControl => {
+            "Off means no thinking control is sent. The server may still use reasoning."
+        }
         L10nKey::ProvidersThinkingEdit => "Thinking capability",
         L10nKey::ProvidersThinkingAuto => "Auto",
         L10nKey::ProvidersThinkingDisabled => "Disable control",

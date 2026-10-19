@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -33,7 +33,7 @@ test("process identity is exclusive, restart rebinds without rewriting selection
     assert.throws(() => second.start(), /pane-instance-already-running/);
     f.selection.instanceId = "test-instance"; f.save();
     const selected = readFileSync(modelPath, "utf8");
-    f.control.ack(f.control.read()); f.control.sent(f.control.read());
+    f.control.ack(f.control.read());
     f.control.close();
     for (const name of ["instance", "ack", "sent"]) assert.equal(existsSync(join(f.dir, `${name}-1`)), false);
     assert.equal(readFileSync(modelPath, "utf8"), selected);
@@ -83,16 +83,16 @@ test("adoption is not send proof; unrelated provider revisions cannot reject the
     const dispatch = createManagedDispatch({ control: f.control, ai, adapters });
     await dispatch({ provider: f.provider.provider, id: "one" }, { messages: [] }, {
         onPayload: async () => writeFileSync(join(f.dir, "providers.json"), JSON.stringify({ v: 3, revision: "unrelated-edit", providers: [f.provider, { providerUuid: "22222222-2222-4222-8222-222222222222", revision: "other-p2" }] })),
-        fetch: () => { fetched++; assert.equal(JSON.parse(readFileSync(join(f.dir, "sent-1"))).configRevision, "p1"); },
+        fetch: () => { fetched++; assert.equal(existsSync(join(f.dir, "sent-1")), false); },
     });
     assert.equal(fetched, 1);
     assert.equal(JSON.parse(readFileSync(join(f.dir, "ack-1"))).status, "adopted");
-    const sent = readFileSync(join(f.dir, "sent-1"), "utf8");
+    writeFileSync(join(f.dir, "sent-1"), "broken historical receipt");
     await assert.rejects(dispatch({ provider: f.provider.provider, id: "one" }, { messages: [] }, {
         onPayload: async () => { f.provider.revision = "p2"; f.save("changed"); }, fetch: () => { fetched++; },
     }), /configuration-changed-before-send/);
     assert.equal(fetched, 1);
-    assert.equal(readFileSync(join(f.dir, "sent-1"), "utf8"), sent);
+    assert.equal(readFileSync(join(f.dir, "sent-1"), "utf8"), "broken historical receipt");
     f.control.close();
 });
 
@@ -161,6 +161,24 @@ test("pane selection barrier rejects at final fetch with zero HTTP, isolates pan
     other.close(); f.control.close();
 });
 
+test("effort content revisions do not depend on mtime; startup-only and wrong-instance commands are not live", (t) => {
+    const f = fixture(t);
+    const path = join(f.dir, "effort-1");
+    const write = command => { writeFileSync(path, JSON.stringify(command)); utimesSync(path, 1, 1); };
+    const command = { v: 3, paneId: 1, instanceId: f.control.instanceId, revision: "r1", level: "high" };
+    write(command); assert.equal(f.control.readEffort().level, "high");
+    write({ ...command, revision: "r2", level: "low" }); assert.equal(f.control.readEffort().level, "low");
+    write({ ...command, instanceId: "retired" }); assert.equal(f.control.readEffort(), undefined);
+    for (const instanceId of [null, undefined]) {
+        write({ ...command, instanceId });
+        assert.equal(f.control.readEffort(), undefined);
+        assert.equal(f.control.readEffort({ startup: true }).level, "high");
+    }
+    writeFileSync(path, "high");
+    assert.equal(f.control.readEffort(), undefined);
+    assert.equal(f.control.readEffort({ startup: true }).level, "high");
+});
+
 test("capacity is strict and supports parent maxOutput schema", () => {
     assert.deepEqual(capacity({ contextWindow: 200000, maxOutput: 16000, compressionThreshold: "auto" }), { contextWindow: 200000, maxTokens: 16000, threshold: 167616, reserveTokens: 32384 });
     assert.equal(capacity({ contextWindow: 1000000, maxTokens: 64000, compressionThreshold: 200000 }).reserveTokens, 800000);
@@ -221,10 +239,7 @@ test("every dispatch refreshes API/url/key/output; final async hook gate refuses
     const dispatch = createManagedDispatch({ control: f.control, ai, adapters });
     const selectedModel = { provider: f.provider.provider, id: "one" };
     const fetch = async (_input, init) => {
-        const sent = JSON.parse(readFileSync(join(f.dir, "sent-1")));
-        assert.equal(sent.status, "sent");
-        assert.equal(sent.configRevision, f.provider.revision);
-        assert.equal(sent.selectionRevision, f.selection.selectionRevision);
+        assert.equal(existsSync(join(f.dir, "sent-1")), false);
         assert.equal(init.redirect, "error");
         assert.equal(init.headers.get("authorization"), f.provider.api === "anthropic-messages" ? null : `Bearer ${f.provider.apiKey}`);
         assert.equal(init.headers.get("x-api-key"), f.provider.api === "anthropic-messages" ? f.provider.apiKey : null);

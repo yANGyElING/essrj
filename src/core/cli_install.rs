@@ -174,8 +174,11 @@ fn path_dirs() -> Vec<PathBuf> {
 /// point is to install *this build's* CLI, and a PATH search would find
 /// whatever is already installed — including the symlink we made last launch,
 /// which would then chase its own tail.
-fn bundled_cli() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+pub(crate) fn bundled_cli() -> Option<PathBuf> {
+    bundled_cli_beside(&std::env::current_exe().ok()?)
+}
+
+fn bundled_cli_beside(exe: &Path) -> Option<PathBuf> {
     let cli = exe.parent()?.join(CLI_NAME);
     // `is_file` and not `exists`: on Unix the answer must be a real binary we
     // can exec, and a stale directory of that name should read as "absent".
@@ -215,7 +218,7 @@ fn prepend_to_process_path(dir: &Path) {
     }
 }
 
-/// The PATH `dir` belongs at the front of, or `None` when it is already listed.
+/// The PATH with `dir` deduplicated at the front, or `None` if already correct.
 ///
 /// Prepended rather than appended so it wins over a stale copy left on PATH by
 /// an older install — inside a tty7 pane, `tty7` should mean the tty7 you are
@@ -227,13 +230,15 @@ fn path_with_dir_first(
     current: &OsStr,
     dir: &Path,
 ) -> Option<Result<OsString, std::env::JoinPathsError>> {
-    if std::env::split_paths(current).any(|p| p == dir) {
+    let dirs: Vec<_> = std::env::split_paths(current).collect();
+    if dirs.first().is_some_and(|p| p == dir)
+        && dirs.iter().filter(|p| p.as_path() == dir).count() == 1
+    {
         return None;
     }
-    let joined = std::iter::once(dir.to_path_buf())
-        .chain(std::env::split_paths(current))
-        .collect::<Vec<_>>();
-    Some(std::env::join_paths(joined))
+    Some(std::env::join_paths(
+        std::iter::once(dir.to_path_buf()).chain(dirs.into_iter().filter(|p| p != dir)),
+    ))
 }
 
 // ---- Unix ------------------------------------------------------------------
@@ -678,16 +683,38 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_already_on_path_is_not_prepended_twice() {
-        let current = std::env::join_paths(["/usr/bin", "/opt/tty7", "/bin"]).unwrap();
-        assert!(path_with_dir_first(&current, Path::new("/opt/tty7")).is_none());
+    fn a_directory_already_on_path_is_deduplicated_and_moved_first() {
+        let current = std::env::join_paths(["/usr/bin", "/opt/tty7", "/bin", "/opt/tty7"]).unwrap();
+        let moved = path_with_dir_first(&current, Path::new("/opt/tty7"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::env::split_paths(&moved).collect::<Vec<_>>(),
+            ["/opt/tty7", "/usr/bin", "/bin"].map(PathBuf::from)
+        );
+        assert!(path_with_dir_first(&moved, Path::new("/opt/tty7")).is_none());
 
         let added = path_with_dir_first(&current, Path::new("/opt/new"))
             .expect("a fresh directory is added")
             .expect("the join succeeds");
         let dirs: Vec<PathBuf> = std::env::split_paths(&added).collect();
         assert_eq!(dirs.first(), Some(&PathBuf::from("/opt/new")));
-        assert_eq!(dirs.len(), 4);
+        assert_eq!(dirs.len(), 5);
+    }
+
+    #[test]
+    fn bundled_cli_lookup_never_searches_path() {
+        let tree = std::env::temp_dir().join(format!("tty7-bundled-cli-{}", std::process::id()));
+        let app = tree.join("app");
+        let old = tree.join("old-path");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(CLI_NAME), b"old CLI").unwrap();
+        let exe = app.join("tty7-app.exe");
+        assert_eq!(bundled_cli_beside(&exe), None);
+        std::fs::write(app.join(CLI_NAME), b"current CLI").unwrap();
+        assert_eq!(bundled_cli_beside(&exe), Some(app.join(CLI_NAME)));
+        std::fs::remove_dir_all(tree).unwrap();
     }
 
     #[test]

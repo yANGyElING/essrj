@@ -41,7 +41,7 @@ function respond(res, path, model, tool = false) {
     }
 }
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
     const loaded = await loadSdk(sdkPath);
     const dir = mkdtempSync(join(tmpdir(), "tty7-managed-real-"));
     const cwd = join(dir, "project");
@@ -74,6 +74,7 @@ async function fixture(t) {
         writeFileSync(join(dir, "providers.json"), JSON.stringify({ v: 3, revision, providers }));
         writeFileSync(join(dir, `model-${pane}`), JSON.stringify(selected));
     };
+    options.configure?.({ provider, providers, selection, dir, save });
     save();
     const control = new Control({ controlDir: dir, paneId: "1", instanceId: "integration" });
     control.start();
@@ -81,7 +82,7 @@ async function fixture(t) {
     const { sdk, ai, adapters } = loaded;
     const startupSettings = createIsolatedSettings(sdk, { cwd, agentDir });
     const factory = createManagedRuntimeFactory({ sdk, ai, adapters, control, startupSettings, watchControl: false,
-        parsed: { noTools: true },
+        parsed: { noTools: true, ...options.parsed },
         trust: { resolveProjectTrusted: async () => false, context: () => ({ hasUI: false }) },
         resourceOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true },
         modelRuntimeFactory: () => sdk.ModelRuntime.create({ modelsPath: null, allowModelNetwork: false, credentials: { read: async () => undefined, list: async () => [], modify: async () => { throw new Error("test unexpected credential write"); }, delete: async () => {} } }),
@@ -92,6 +93,238 @@ async function fixture(t) {
     runtime.setRebindSession((session) => session.bindExtensions({}));
     return { ...loaded, dir, cwd, agentDir, provider, providers, selection, save, control, controls, records, factory, runtime, tool: () => { nextTool = true; }, onRequest: (handler) => { onRequest = handler; } };
 }
+
+test("real SDK thinking profiles reach HTTP, Off mapping, complete supported levels and safe ACK", { skip: !sdkPath }, async (t) => {
+    const f = await fixture(t);
+    const cases = [
+        ["openai-responses", "responses", body => body.reasoning?.effort, "high", "none"],
+        ["openai-completions", "chat", body => body.reasoning_effort, "high", "none"],
+        ["openai-completions", "open_router", body => body.reasoning?.effort, "high", "none"],
+        ["openai-completions", "zai", body => body.thinking?.type, "enabled", "disabled"],
+        ["openai-completions", "qwen", body => body.enable_thinking, true, false],
+        ["openai-completions", "deep_seek", body => body.thinking?.type, "enabled", "disabled"],
+        ["anthropic-messages", "anthropic_budget", body => body.thinking?.type, "enabled", "disabled"],
+        ["anthropic-messages", "anthropic_adaptive", body => body.thinking?.type, "adaptive", "disabled"],
+    ];
+    let revision = 0;
+    for (const [api, profile, wire, on, off] of cases) {
+        f.provider.api = api;
+        f.provider.revision = `thinking-${revision++}`;
+        const toggle = ["zai", "qwen", "deep_seek"].includes(profile);
+        const levels = toggle ? ["off", "high"] : ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+        f.provider.thinkingOverrides = { first: { mode: "custom", profile, levels } }; f.save();
+        for (const level of ["high", "off"]) {
+            const command = { v: 3, paneId: 1, instanceId: f.control.instanceId, revision: `command-${revision++}`, level };
+            writeFileSync(join(f.dir, "effort-1"), JSON.stringify(command));
+            await f.runtime.session.prompt(`Say ok at ${profile} ${level}`);
+            assert.equal(wire(f.records.at(-1).body), level === "high" ? on : off, profile);
+            const ack = JSON.parse(readFileSync(join(f.dir, "ack-1")));
+            assert.deepEqual(ack.thinking.supported, levels);
+            assert.equal(ack.thinking.effective, level);
+            assert.equal(ack.thinking.requested, level);
+            assert.equal(ack.thinking.commandRevision, command.revision);
+            assert.equal(ack.thinking.toggleOnly, toggle);
+            assert.equal(ack.thinking.source, "custom");
+            assert.doesNotMatch(JSON.stringify(ack), /fictional-key|127\.0\.0\.1/);
+            if (profile === "anthropic_budget" && level === "high") assert.ok(f.records.at(-1).body.thinking.budget_tokens <= f.provider.maxOutput - 1024);
+        }
+        if (profile === "anthropic_adaptive") {
+            for (const level of ["xhigh", "max"]) {
+                writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: `adaptive-${level}`, level }));
+                await f.runtime.session.prompt(`Adaptive ${level}`);
+                assert.equal(f.records.at(-1).body.output_config.effort, level);
+            }
+        }
+    }
+    f.provider.api = "openai-responses"; f.selection.id = "gpt-5"; f.selection.selectionRevision = "template";
+    f.provider.thinkingOverrides = { "gpt-5": { mode: "template", provider: "openai", model: "gpt-5", api: "open_ai_responses" } }; f.save();
+    writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: "clamp-off", level: "off" }));
+    await f.runtime.session.prompt("Template clamp");
+    assert.equal(f.records.at(-1).body.reasoning.effort, "minimal");
+    assert.equal(JSON.parse(readFileSync(join(f.dir, "ack-1"))).thinking.effective, "minimal");
+});
+
+test("real SDK managed Anthropic budget ignores personal thinkingBudgets", { skip: !sdkPath }, async (t) => {
+    const f = await fixture(t);
+    f.provider.api = "anthropic-messages";
+    f.provider.thinkingOverrides = { first: { mode: "custom", profile: "anthropic_budget", levels: ["off", "low", "high"] } };
+    f.provider.revision = "fixed-budget"; f.save();
+    writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: "budget-low", level: "low" }));
+    await f.runtime.session.prompt("Default budget");
+    assert.equal(f.records.at(-1).body.thinking.budget_tokens, 2048);
+    const model = await f.runtime.services.modelRuntime.resolveModel(f.runtime.session.model, [], { thinkingLevel: "low", reason: "direct" });
+    await f.runtime.services.modelRuntime.streamSimple(model.model, { messages: [] }, {
+        reasoning: "low", thinkingBudgets: { low: 3333 },
+    }).result();
+    assert.equal(f.records.at(-1).body.thinking.budget_tokens, 2048);
+});
+
+test("real SDK catalog Auto/Disabled and explicit max maps change actual HTTP, not just session state", { skip: !sdkPath }, async (t) => {
+    const f = await fixture(t);
+    const choose = async (id, level, declaration) => {
+        f.selection.id = id; f.selection.selectionRevision = `select-${id}-${level}`;
+        f.provider.api = "openai-responses"; f.provider.builtin = "openai";
+        f.provider.thinkingOverrides = declaration ? { [id]: declaration } : {}; f.save();
+        writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: `effort-${id}-${level}-${declaration?.mode}`, level }));
+        await f.runtime.session.prompt("Say ok"); return f.records.at(-1).body;
+    };
+    assert.equal((await choose("gpt-5", "high")).reasoning.effort, "high");
+    assert.equal((await choose("unknown-model", "high")).reasoning, undefined);
+    assert.equal((await choose("gpt-5", "high", { mode: "disabled" })).reasoning, undefined);
+    for (const level of ["xhigh", "max"]) {
+        assert.equal((await choose("relay", level, { mode: "custom", profile: "responses", levels: ["off", "high", "xhigh", "max"] })).reasoning.effort, level);
+    }
+    f.provider.thinkingOverrides = { relay: { mode: "custom", profile: "chat", levels: ["off", "high"] } }; f.save();
+    const count = f.records.length;
+    await assert.rejects(f.runtime.session.prompt("invalid declaration"), /invalid-thinking-declaration/);
+    assert.equal(f.records.length, count);
+});
+
+test("real SDK no-control Auto is Off-only and Baseten boolean template publishes toggle-only with real HTTP", { skip: !sdkPath }, async (t) => {
+    const f = await fixture(t);
+    for (const id of ["workers-ai/@cf/google/gemma-4-26b-a4b-it", "workers-ai/@cf/moonshotai/kimi-k2.7-code"]) {
+        f.selection.id = id; f.selection.selectionRevision = id; f.save();
+        writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: id, level: "high" }));
+        await f.runtime.session.prompt("No-control Auto");
+        const ack = JSON.parse(readFileSync(join(f.dir, "ack-1")));
+        assert.equal(ack.thinking.source, "auto-catalog");
+        assert.deepEqual(ack.thinking.supported, ["off"]);
+        assert.equal(ack.thinking.requested, "high");
+        assert.equal(ack.thinking.effective, "off");
+        for (const key of ["reasoning_effort", "reasoning", "thinking", "enable_thinking", "chat_template_args", "chat_template_kwargs"]) assert.equal(f.records.at(-1).body[key], undefined);
+    }
+    f.selection.id = "relay"; f.selection.selectionRevision = "baseten";
+    f.provider.thinkingOverrides = { relay: { mode: "template", provider: "baseten", model: "moonshotai/Kimi-K2.5", api: "open_ai_chat" } }; f.save();
+    for (const level of ["high", "off"]) {
+        writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: `baseten-${level}`, level }));
+        await f.runtime.session.prompt("Boolean template");
+        assert.deepEqual(f.records.at(-1).body.chat_template_args, { enable_thinking: level === "high" });
+        const ack = JSON.parse(readFileSync(join(f.dir, "ack-1")));
+        assert.deepEqual(ack.thinking.supported, ["off", "high"]);
+        assert.equal(ack.thinking.toggleOnly, true);
+        assert.equal(ack.thinking.effective, level);
+    }
+});
+
+test("real SDK async payload boundary rejects capability and effort drift with zero HTTP", { skip: !sdkPath }, async (t) => {
+    const f = await fixture(t, { configure: ({ provider }) => {
+        provider.thinkingOverrides = { first: { mode: "custom", profile: "chat", levels: ["off", "high"] } };
+    } });
+    const context = { messages: [{ role: "user", content: "boundary", timestamp: Date.now() }] };
+    const models = f.runtime.services.modelRuntime;
+    writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: "old", level: "high" }));
+    // SDK 1.1.0 replaces the router's model with a catalog target. Exercise that
+    // real lookup, auth preparation, streamSimple and async extension boundary.
+    const resolved = await models.resolveModel(f.runtime.session.model, context.messages, { reason: "user", thinkingLevel: "high" });
+    assert.notEqual(resolved.model, models.getModel(resolved.model.provider, resolved.model.id));
+    assert.equal(resolved.model.__thinkingKey, undefined);
+    const result = await models.streamSimple(resolved.model, context, { reasoning: resolved.thinkingLevel, onPayload: async () => {
+        writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: "new", level: "off" }));
+    } }).result();
+    assert.equal(result.stopReason, "error"); assert.match(result.errorMessage, /thinking-command-changed-before-send/);
+    assert.equal(f.records.length, 0);
+    rmSync(join(f.dir, "effort-1"));
+    const next = await models.resolveModel(f.runtime.session.model, context.messages, { reason: "user", thinkingLevel: "high" });
+    const changed = await models.streamSimple(next.model, context, { reasoning: next.thinkingLevel, onPayload: async () => {
+        f.provider.thinkingOverrides.first = { mode: "disabled" }; f.save();
+    } }).result();
+    assert.equal(changed.stopReason, "error"); assert.match(changed.errorMessage, /configuration-changed-before-send/);
+    assert.equal(f.records.length, 0);
+});
+
+test("real SDK routed snapshots isolate concurrent agent and captured summary thinking", { skip: !sdkPath }, async (t) => {
+    const f = await fixture(t, { configure: ({ provider }) => {
+        provider.thinkingOverrides = { first: { mode: "custom", profile: "chat", levels: ["off", "high"] } };
+    } });
+    const models = f.runtime.services.modelRuntime;
+    const context = { messages: [{ role: "user", content: "captured", timestamp: 1 }] };
+    const command = (revision, level) => writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision, level }));
+    command("high", "high");
+    const agent = await models.resolveModel(f.runtime.session.model, context.messages, { reason: "user", thinkingLevel: "off" });
+    const summary = await models.resolveModel(f.runtime.session.model, context.messages, { reason: "direct", thinkingLevel: "high" });
+    let release;
+    let entered;
+    const blocked = new Promise(resolve => { release = resolve; });
+    const ready = new Promise(resolve => { entered = resolve; });
+    const stale = models.streamSimple(agent.model, context, { reasoning: agent.thinkingLevel, onPayload: async () => { entered(); await blocked; } }).result();
+    await ready;
+    command("off", "off");
+    const current = await models.resolveModel(f.runtime.session.model, context.messages, { reason: "user", thinkingLevel: "high" });
+    assert.equal(current.thinkingLevel, "off");
+    // Captured summaries retain their own level; neither routing nor dispatch
+    // reads the latest pane preference into their options/envelope.
+    const captured = await models.streamSimple(summary.model, context, { reasoning: summary.thinkingLevel }).result();
+    assert.equal(captured.stopReason, "stop");
+    assert.equal(f.records.at(-1).body.reasoning_effort, "high");
+    release();
+    const rejected = await stale;
+    assert.equal(rejected.stopReason, "error");
+    assert.match(rejected.errorMessage, /thinking-command-changed-before-send/);
+    assert.equal(f.records.length, 1);
+    const sent = await models.streamSimple(current.model, context, { reasoning: current.thinkingLevel }).result();
+    assert.equal(sent.stopReason, "stop");
+    assert.equal(f.records.at(-1).body.reasoning_effort, "none");
+    assert.equal(f.records.length, 2);
+});
+
+test("real SDK connection refusal, 401, stream truncation and cancellation retain SDK error semantics without sent files", { skip: !sdkPath }, async (t) => {
+    const f = await fixture(t);
+    writeFileSync(join(f.dir, "sent-1"), "historical broken receipt");
+    for (const mode of ["401", "truncated", "refused", "cancelled"]) {
+        f.onRequest((_req, res) => {
+            if (mode === "401") { res.writeHead(401, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { message: "fictional unauthorized", type: "authentication_error" } })); }
+            else if (mode === "truncated") { res.writeHead(200, { "content-type": "text/event-stream" }); res.flushHeaders(); res.destroy(); }
+            else if (mode === "cancelled") { res.writeHead(200, { "content-type": "text/event-stream" }); res.flushHeaders(); setTimeout(() => f.runtime.session.abort(), 10); }
+            return true;
+        });
+        const original = f.provider.baseUrl;
+        if (mode === "refused") { f.provider.baseUrl = "http://127.0.0.1:1/v1"; f.provider.revision = "refused"; f.save(); }
+        await f.runtime.session.prompt(`Fail ${mode}`);
+        const last = f.runtime.session.messages.filter(message => message.role === "assistant").at(-1);
+        assert.ok(["error", "aborted"].includes(last.stopReason), `${mode}: ${last.stopReason}`);
+        if (mode === "401") assert.match(last.errorMessage, /401|unauthorized/);
+        assert.equal(readFileSync(join(f.dir, "sent-1"), "utf8"), "historical broken receipt");
+        assert.doesNotMatch(readFileSync(join(f.dir, "ack-1"), "utf8"), /fictional-key|unauthorized/);
+        f.provider.baseUrl = original; f.provider.revision = `restore-${mode}`; f.save();
+    }
+});
+
+for (const startup of ["legacy", "json-null", "json-absent"]) {
+    test(`real SDK pane startup ${startup} applies before the first HTTP request without CLI override`, { skip: !sdkPath }, async (t) => {
+        const f = await fixture(t, { configure: ({ provider, dir }) => {
+            provider.thinkingOverrides = { first: { mode: "custom", profile: "chat", levels: ["off", "low", "high"] } };
+            const value = startup === "legacy" ? "low" : JSON.stringify({ v: 3, paneId: 1, revision: "pane-startup", level: "low", ...(startup === "json-null" ? { instanceId: null } : {}) });
+            writeFileSync(join(dir, "effort-1"), value);
+        } });
+        await f.runtime.session.prompt("first request uses pane preference");
+        assert.equal(f.records.at(-1).body.reasoning_effort, "low");
+        assert.equal(JSON.parse(readFileSync(join(f.dir, "ack-1"))).thinking.effective, "low");
+    });
+}
+
+test("real SDK startup CLI precedence, setter retry, same-value revisions, reload/replacement and old-instance isolation", { skip: !sdkPath }, async (t) => {
+    const f = await fixture(t, { parsed: { thinking: "high" }, configure: ({ provider, dir }) => {
+        provider.thinkingOverrides = { first: { mode: "custom", profile: "chat", levels: ["off", "low", "high", "max"] } };
+        writeFileSync(join(dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: null, revision: "startup", level: "low" }));
+    } });
+    await f.runtime.session.prompt("CLI wins"); assert.equal(f.records.at(-1).body.reasoning_effort, "high");
+    const command = (revision, level, instanceId = f.control.instanceId) => writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId, revision, level }));
+    const setter = f.runtime.session.setThinkingLevel.bind(f.runtime.session);
+    let fail = true;
+    f.runtime.session.setThinkingLevel = (...args) => { if (fail) { fail = false; throw new Error("temporary setter failure"); } return setter(...args); };
+    command("retry", "max");
+    const count = f.records.length;
+    await assert.rejects(f.runtime.session.prompt("first setter fails"), /temporary setter failure/);
+    assert.equal(f.records.length, count);
+    await f.runtime.session.prompt("retry works"); assert.equal(f.records.at(-1).body.reasoning_effort, "max");
+    command("same-value-new-revision", "max"); await f.runtime.session.prompt("same value");
+    assert.equal(JSON.parse(readFileSync(join(f.dir, "ack-1"))).thinking.commandRevision, "same-value-new-revision");
+    command("old-instance", "off", "retired-instance"); await f.runtime.session.prompt("ignore stale");
+    assert.equal(f.records.at(-1).body.reasoning_effort, "max");
+    command("unbound-live", "off", null); await f.runtime.session.reload(); await f.runtime.newSession();
+    await f.runtime.session.prompt("do not replay startup"); assert.equal(f.records.at(-1).body.reasoning_effort, "max");
+    command("new-gui", "low"); await f.runtime.session.prompt("GUI overrides CLI"); assert.equal(f.records.at(-1).body.reasoning_effort, "low");
+});
 
 test("real SDK restart keeps pane selection and ignores unrelated provider updates during payload hooks", { skip: !sdkPath }, async (t) => {
     const f = await fixture(t);
@@ -120,11 +353,7 @@ test("real SDK restart keeps pane selection and ignores unrelated provider updat
     assert.equal(f.records.length, 1);
     assert.equal(runtime.session.getLastAssistantText(), "ok");
     assert.equal(f.providers[1].revision, "other-p2");
-    const sent = JSON.parse(readFileSync(join(f.dir, "sent-1")));
-    assert.equal(sent.instanceId, replacement.instanceId);
-    assert.equal(sent.configRevision, "p1");
-    assert.equal(sent.status, "sent");
-    assert.equal(sent.selectionRevision, "s1");
+    assert.equal(existsSync(join(f.dir, "sent-1")), false);
     assert.equal(readFileSync(join(f.dir, "model-1"), "utf8"), selectionBefore);
 });
 
@@ -145,9 +374,7 @@ test("real SDK three HTTP protocols, same-ID connection/key/output updates, disa
         assert.equal(request.headers[api === "anthropic-messages" ? "x-api-key" : "authorization"], api === "anthropic-messages" ? f.provider.apiKey : `Bearer ${f.provider.apiKey}`);
         assert.equal(f.runtime.session.getLastAssistantText(), "ok");
         assert.equal(JSON.parse(readFileSync(join(f.dir, "ack-1"))).configRevision, `p${index + 2}`);
-        const sent = JSON.parse(readFileSync(join(f.dir, "sent-1")));
-        assert.equal(sent.configRevision, `p${index + 2}`);
-        assert.equal(sent.status, "sent");
+        assert.equal(existsSync(join(f.dir, "sent-1")), false);
         assert.equal(f.runtime.services.settingsManager.getCompactionSettings(f.runtime.session.model).reserveTokens, 16384 + 1234 + index);
     }
     const count = f.records.length;

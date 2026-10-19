@@ -1,6 +1,22 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { watch } from "node:fs";
 import { Control, ManagedError, createIsolatedSettings, physicalModel, providerId, snapshotKey } from "./control.mjs";
+import { createThinkingResolver, publicThinking } from "./thinking.mjs";
+
+// Pi 1.1.0 resolves routes back through its catalog, discarding route.model copies.
+// Attach this immutable envelope only AFTER that lookup, to a fresh per-request copy.
+// Enumerable symbols survive the SDK's auth/baseUrl spreads without entering JSON,
+// catalog models, virtual route state, session persistence, or provider payloads.
+const REQUEST = Symbol("tty7-request");
+
+function requestState(control, model, level, effortRevision, snapshot = control.read(model)) {
+    return Object.freeze({
+        provider: model.provider, id: model.id,
+        thinkingKey: JSON.stringify(snapshot.thinking.fields),
+        level: snapshot.thinking.clamp(level ?? "off"),
+        ...(effortRevision !== undefined ? { effortRevision } : {}),
+    });
+}
 
 function cap(value, ceiling) {
     if (value === undefined) return ceiling;
@@ -32,13 +48,27 @@ function clampPayload(payload, snapshot, outputLimit) {
 }
 
 export function createManagedDispatch({ control, ai, adapters, assertActive = () => {} }) {
+    // Standalone consumers capture at dispatch. ManagedSession requires the envelope
+    // supplied by its routing/stream boundary, never an optional shared catalog marker.
     return (ignoredModel, context, options = {}) => ai.lazyStream(ignoredModel, async () => {
         assertActive();
+        const request = ignoredModel[REQUEST] ?? (!control.managedSession
+            ? requestState(control, ignoredModel, options.reasoning) : undefined);
+        if (!request || request.provider !== ignoredModel.provider || request.id !== ignoredModel.id) {
+            throw new ManagedError("missing-managed-request-snapshot");
+        }
         // The UUID/model were selected when this logical operation was created. Refresh
         // that provider's parameters, not the pane's possibly newer selection. In particular,
         // captured summaries/cache warmers must never send A's prompt to provider B.
         const snapshot = control.read(ignoredModel);
         const model = snapshot.model;
+        if (request.thinkingKey !== JSON.stringify(snapshot.thinking.fields)) {
+            throw new ManagedError("thinking-capability-changed-before-send");
+        }
+        const effective = snapshot.thinking.clamp(options.reasoning ?? "off");
+        if (effective !== request.level || effective !== (options.reasoning ?? "off")) {
+            throw new ManagedError("thinking-level-changed-before-send");
+        }
         const estimate = ai.estimateContextTokens(context).tokens;
         const room = model.contextWindow - estimate - 4096;
         if (room < model.maxTokens) throw new ManagedError("context-budget-exhausted-after-compaction");
@@ -46,6 +76,9 @@ export function createManagedDispatch({ control, ai, adapters, assertActive = ()
         const current = () => {
             assertActive();
             const latest = control.read(ignoredModel);
+            if (request.effortRevision !== undefined && (control.readEffort()?.revision ?? "") !== request.effortRevision) {
+                throw new ManagedError("thinking-command-changed-before-send");
+            }
             if (snapshotKey(latest) !== snapshotKey(snapshot)) {
                 if (latest.isCurrent) control.ack(latest, "pending");
                 throw new ManagedError("configuration-changed-before-send");
@@ -55,6 +88,9 @@ export function createManagedDispatch({ control, ai, adapters, assertActive = ()
         const requestFetch = options.fetch ?? globalThis.fetch;
         const safeOptions = {
             ...options,
+            // Managed budget profiles use the SDK's fixed defaults, not personal Pi settings.
+            thinkingBudgets: undefined,
+            reasoning: effective === "off" ? undefined : effective,
             apiKey: snapshot.provider.apiKey,
             headers: undefined,
             env: undefined,
@@ -75,12 +111,12 @@ export function createManagedDispatch({ control, ai, adapters, assertActive = ()
                 headers.delete("x-api-key");
                 if (snapshot.provider.api === "anthropic-messages") headers.set("x-api-key", snapshot.provider.apiKey);
                 else headers.set("authorization", `Bearer ${snapshot.provider.apiKey}`);
-                if (snapshot.isCurrent) control.sent(snapshot);
                 return requestFetch(input, { ...init, headers, redirect: "error" });
             },
         };
         // Call the concrete builtin API implementation, not ModelRuntime/compat.streamSimple:
         // redispatching by provider here would recurse into this managed provider.
+        current();
         return adapters[model.api].streamSimple(model, context, safeOptions);
     });
 }
@@ -107,20 +143,61 @@ export function installCompactionPolicy(settingsManager, getSnapshot) {
 export class ManagedSession {
     constructor({ sdk, ai, adapters, control, services }) {
         this.sdk = sdk;
+        this.ai = ai;
         this.control = control;
         this.control.managedSession = this;
         this.services = services;
+        if (ai.getSupportedThinkingLevels && ai.clampThinkingLevel) {
+            const resolve = createThinkingResolver(ai);
+            this.control.resolveThinking = (provider, id) => {
+                const capability = resolve(provider, id);
+                return { ...capability, clamp: level => ai.clampThinkingLevel(capability.fields, level) };
+            };
+        }
+        this.effort = control.effortState ??= {};
         this.providers = new Map();
         this.compactionRecovery = new AsyncLocalStorage();
         this.dispatch = createManagedDispatch({ control, ai, adapters, assertActive: () => this.assertCanSend() });
         this.virtualProvider = "tty7-managed";
         this.virtualSelections = new Map();
         this.virtualTargets = new Map();
+        this.installRequestBoundary();
         installCompactionPolicy(services.settingsManager, (model) => {
             const current = this.prepare();
             const captured = this.virtualTargets.get(model?.id);
             return captured ? this.control.read(captured) : current;
         });
+    }
+
+    installRequestBoundary() {
+        const runtime = this.services.modelRuntime;
+        const routing = new AsyncLocalStorage();
+        this.routingRequest = routing;
+        if (runtime.resolveModel) {
+            const resolve = runtime.resolveModel.bind(runtime);
+            runtime.resolveModel = (model, ...args) => {
+                if (model.provider !== this.virtualProvider) return resolve(model, ...args);
+                return routing.run({}, async () => {
+                    const resolved = await resolve(model, ...args);
+                    const request = routing.getStore().request;
+                    if (!request) throw new ManagedError("missing-managed-request-snapshot");
+                    return { ...resolved, model: { ...resolved.model, [REQUEST]: request } };
+                });
+            };
+        }
+        // Physical auxiliary requests (e.g. captured cache warming) have no virtual
+        // route. Capture their own options at invocation, not the pane's current effort.
+        for (const method of ["stream", "streamSimple"]) {
+            if (!runtime[method]) continue;
+            const stream = runtime[method].bind(runtime);
+            runtime[method] = (model, context, options) => {
+                if (this.providers.has(model.provider) && !model[REQUEST]) {
+                    try { model = { ...model, [REQUEST]: requestState(this.control, model, options?.reasoning) }; }
+                    catch (error) { return this.ai.lazyStream(model, async () => { throw error; }); }
+                }
+                return stream(model, context, options);
+            };
+        }
     }
 
     assertActive() {
@@ -156,7 +233,9 @@ export class ManagedSession {
             this.services.modelRuntime.registerNativeProvider(provider);
         }
         const previous = entry.models.get(snapshot.selection.id);
-        if (previous) {
+        if (previous && previous !== snapshot.model) {
+            delete previous.compat;
+            delete previous.thinkingLevelMap;
             Object.assign(previous, snapshot.model);
             snapshot.model = previous;
         } else {
@@ -170,10 +249,16 @@ export class ManagedSession {
             this.virtualSelections.set(selectionKey, virtualId);
             const captured = { provider: snapshot.model.provider, id: snapshot.model.id };
             this.virtualTargets.set(virtualId, captured);
+        }
+        const virtualKey = JSON.stringify([snapshot.thinking.fields, snapshot.model.contextWindow, snapshot.model.maxTokens]);
+        if (this.virtualDefinitions?.get(virtualId) !== virtualKey) {
+            this.virtualDefinitions ??= new Map();
+            this.virtualDefinitions.set(virtualId, virtualKey);
+            const captured = this.virtualTargets.get(virtualId);
             this.services.modelRuntime.registerVirtualModel({
                 provider: this.virtualProvider, id: virtualId, name: `tty7 pane ${this.control.paneId}`,
                 contextWindow: snapshot.model.contextWindow, maxTokens: snapshot.model.maxTokens,
-                thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+                thinkingLevels: snapshot.thinking.supported,
                 route: async (request) => {
                     // Native summaries retain the selection captured at their start, including
                     // across outer retries. New agent requests always follow the current pane.
@@ -181,7 +266,12 @@ export class ManagedSession {
                     const entry = this.providers.get(routed.model.provider);
                     if (entry) entry.models.set(routed.model.id, routed.model);
                     await this.services.modelRuntime.refresh({ allowNetwork: false });
-                    return { model: routed.model, thinkingLevel: request.thinkingLevel };
+                    const direct = request.reason === "direct";
+                    const level = routed.thinking.clamp(direct ? request.thinkingLevel : this.effort.requested ?? this.session?.thinkingLevel ?? "off");
+                    const store = this.routingRequest.getStore();
+                    if (store) store.request = requestState(this.control, routed.model, level,
+                        direct ? undefined : routed.effortRevision ?? "", routed);
+                    return { model: routed.model, thinkingLevel: level };
                 },
             });
         }
@@ -191,7 +281,13 @@ export class ManagedSession {
         return snapshot;
     }
 
-    async sync() {
+    sync() {
+        const pending = (this.syncQueue ?? Promise.resolve()).catch(() => {}).then(() => this.syncNow());
+        this.syncQueue = pending;
+        return pending;
+    }
+
+    async syncNow() {
         this.assertActive();
         const snapshot = this.prepare();
         if (this.session) {
@@ -200,7 +296,7 @@ export class ManagedSession {
                 // setModel validates auth asynchronously. Re-read before acknowledging so a late
                 // completion cannot confirm an older selection/configuration revision.
                 this.assertActive();
-                if (snapshotKey(this.control.read()) !== snapshotKey(snapshot)) return this.sync();
+                if (snapshotKey(this.control.read()) !== snapshotKey(snapshot)) return this.syncNow();
             } else {
                 // /model can alter Pi's local state. Pane selection remains authoritative.
                 if (this.session.model?.provider !== this.virtualProvider || this.session.model?.id !== this.virtualId) {
@@ -209,6 +305,22 @@ export class ManagedSession {
             }
         }
         this.assertActive();
+        if (this.session) {
+            const command = this.control.readEffort();
+            const requested = command && command.revision !== this.effort.revision ? command.level
+                : this.effort.requested ?? this.session.thinkingLevel ?? "off";
+            const effective = snapshot.thinking.clamp(requested);
+            if (this.session.setThinkingLevel) {
+                await this.session.setThinkingLevel(effective, { persist: false });
+                this.assertActive();
+                if (this.session.thinkingLevel !== effective) throw new ManagedError("thinking-application-not-confirmed");
+            }
+            if (snapshotKey(this.control.read()) !== snapshotKey(snapshot)) return this.syncNow();
+            this.effort.requested = requested;
+            if (command) this.effort.revision = command.revision;
+            snapshot.effortRevision = command?.revision ?? "";
+            snapshot.effectiveThinking = publicThinking(snapshot, requested, this.effort.revision);
+        }
         this.adoptedKey = snapshotKey(snapshot);
         this.control.ack(snapshot);
         return snapshot;
@@ -271,7 +383,7 @@ export class ManagedSession {
             // Notification only; correctness always comes from the synchronous boundary reads.
             // No interval or 250ms race. Errors are ACKed by Control, not swallowed as success.
             this.watcher = watch(this.control.controlDir, (_event, file) => {
-                if (file !== "providers.json" && file !== `model-${this.control.paneId}`) return;
+                if (file !== "providers.json" && file !== `model-${this.control.paneId}` && file !== `effort-${this.control.paneId}`) return;
                 this.watchQueue = (this.watchQueue ?? Promise.resolve()).then(() => this.sync()).catch(() => {});
             });
             this.watcher.unref();
@@ -282,6 +394,10 @@ export class ManagedSession {
 export function createManagedRuntimeFactory({ sdk, ai, adapters, control, parsed = {}, startupSettings, trust, resourceOptions = {}, watchControl = true, modelRuntimeFactory }) {
     const globalPreferences = new Map();
     const projectPreferences = new Map();
+    if (!control.effortState) {
+        const startup = control.readEffort({ startup: true });
+        control.effortState = { requested: parsed.thinking ?? startup?.level, revision: startup?.revision };
+    }
     return async ({ cwd, agentDir, sessionManager, sessionStartEvent, projectTrustContext }) => {
         // Session replacements inherit this process's preferences without ever publishing
         // them to another pane or a shared file. Project preferences remain cwd-scoped.
@@ -317,7 +433,7 @@ export function createManagedRuntimeFactory({ sdk, ai, adapters, control, parsed
         managed.prepare();
         const created = await sdk.createAgentSessionFromServices({
             services, sessionManager, sessionStartEvent, model: managed.selectionModel(),
-            thinkingLevel: parsed.thinking, tools: parsed.tools, excludeTools: parsed.excludeTools,
+            thinkingLevel: control.effortState.requested, tools: parsed.tools, excludeTools: parsed.excludeTools,
             noTools: parsed.noTools ? "all" : parsed.noBuiltinTools,
         });
         const reloadSession = created.session.reload.bind(created.session);

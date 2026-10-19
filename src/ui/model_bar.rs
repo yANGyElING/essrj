@@ -81,6 +81,12 @@ pub(crate) struct Effort {
     pub(crate) rgb: u32,
 }
 
+const MINIMAL_EFFORT: Effort = Effort {
+    id: "minimal",
+    label: "Minimal",
+    rgb: 0x6ea8dc,
+};
+
 /// Off first, Max last.
 ///
 /// The demo hoists the current rung to the top of its menu; this does not. An
@@ -128,6 +134,7 @@ pub(crate) const EFFORTS: &[Effort] = &[
 /// or a route, and a late result cannot become another pane's state.
 pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
     cx.spawn(async move |this, cx| {
+        let mut notified = std::collections::HashSet::new();
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(250))
@@ -147,23 +154,63 @@ pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
                 Ok(panes) => panes,
                 Err(_) => break,
             };
-            let states = cx
-                .background_executor()
-                .spawn(async move {
-                    panes
-                        .into_iter()
-                        .map(|pane| {
-                            let state = crate::core::provider_runtime::read_state(pane)
-                                .unwrap_or(crate::core::provider_runtime::RouteState::Unavailable);
-                            (pane, state)
-                        })
-                        .collect()
-                })
-                .await;
+            let states: std::collections::HashMap<u64, crate::core::provider_runtime::RouteState> =
+                cx.background_executor()
+                    .spawn(async move {
+                        panes
+                            .into_iter()
+                            .map(|pane| {
+                                let state = crate::core::provider_runtime::read_state(pane)
+                                    .unwrap_or(
+                                        crate::core::provider_runtime::RouteState::Unavailable,
+                                    );
+                                (pane, state)
+                            })
+                            .collect()
+                    })
+                    .await;
             if this
-                .update(cx, |this, cx| {
+                .read_with(cx, |this, _| this.model_route_epoch != epoch)
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let mut adjustments = Vec::new();
+            for state in states.values() {
+                if let crate::core::provider_runtime::RouteState::Confirmed(target, ack) = state
+                    && ack.status == "adopted"
+                    && let Some(thinking) = &ack.thinking
+                    && thinking.requested != thinking.effective
+                {
+                    let identity = format!(
+                        "{}:{}:{}:{}:{}:{}",
+                        target.pane_id,
+                        target.instance_id,
+                        target.selection_revision,
+                        target.config_revision,
+                        thinking.command_revision.as_deref().unwrap_or("startup"),
+                        thinking.requested
+                    );
+                    if notified.insert(identity) {
+                        adjustments.push((target.pane_id, thinking.effective.clone()));
+                    }
+                }
+            }
+            if this
+                .update_in(cx, |this, window, cx| {
                     if this.model_route_epoch != epoch {
                         return;
+                    }
+                    for (pane, effective) in adjustments {
+                        use gpui_component::WindowExt as _;
+                        let pane = pane.to_string();
+                        window.push_notification(
+                            crate::ui::i18n::t_fmt(
+                                L10nKey::ModelThinkingAdjusted,
+                                &[("pane", &pane), ("level", &effective)],
+                            ),
+                            cx,
+                        );
                     }
                     if this.model_route_states != states {
                         this.model_route_states = states;
@@ -218,24 +265,6 @@ impl Tty7App {
             pane_id: pane,
             instance_id: instance.map(|target| target.instance_id),
         }))
-    }
-
-    fn model_route_status(&self, cx: &gpui::App) -> Option<&'static str> {
-        use crate::core::provider_runtime::RouteState;
-        let pane = self.active_pane_id(cx)?;
-        let key = match self.model_route_states.get(&pane) {
-            Some(RouteState::Waiting(_)) => L10nKey::ModelRouteWaiting,
-            Some(RouteState::Confirmed(_, ack)) => match ack.status.as_str() {
-                "adopted" => L10nKey::ModelRouteAdopted,
-                "sent" => L10nKey::ModelRouteSent,
-                "error" => L10nKey::ModelRouteUnavailable,
-                _ => L10nKey::ModelRouteWaiting,
-            },
-            Some(RouteState::Unavailable) => L10nKey::ModelRouteUnavailable,
-            _ if self.active_agent_session(cx).is_some() => L10nKey::ModelRouteUnmanaged,
-            _ => return None,
-        };
-        Some(t(key))
     }
 
     /// One selection transaction, shared by the click handler and window tests.
@@ -391,7 +420,7 @@ impl Tty7App {
             && let Some(target) = self.managed_model_target(pane)
         {
             // A pending selection is not an adopted radio marker.
-            if !matches!(self.model_route_states.get(&pane), Some(crate::core::provider_runtime::RouteState::Confirmed(_, ack)) if matches!(ack.status.as_str(), "adopted" | "sent"))
+            if !matches!(self.model_route_states.get(&pane), Some(crate::core::provider_runtime::RouteState::Confirmed(_, ack)) if ack.status == "adopted")
             {
                 return None;
             }
@@ -594,50 +623,91 @@ impl Tty7App {
             && !(self.model_menu_open || self.think_menu_open || self.ws_menu_open)
     }
 
-    /// The pane-local level Pi confirmed, falling back to the launch default.
+    fn confirmed_thinking(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<&crate::core::provider_runtime::ThinkingAck> {
+        use crate::core::provider_runtime::RouteState;
+        let pane = self.active_pane_id(cx)?;
+        match self.model_route_states.get(&pane)? {
+            RouteState::Confirmed(target, ack)
+                if ack.status == "adopted" && target.matches(ack) =>
+            {
+                ack.thinking.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    /// Managed panes display physical-model confirmation, never virtual-model guesses.
     pub(crate) fn current_effort(&self, cx: &gpui::App) -> &'static Effort {
+        if let Some(thinking) = self.confirmed_thinking(cx) {
+            return effort_by_id(&thinking.effective).unwrap_or(&EFFORTS[0]);
+        }
+        if self
+            .active_pane_id(cx)
+            .is_some_and(|pane| self.managed_model_target(pane).is_some())
+        {
+            return &EFFORTS[0];
+        }
         let live = self
             .active_agent_session(cx)
-            .and_then(|(_, state)| state.thinking_level)
-            .filter(|level| EFFORTS.iter().any(|effort| effort.id == level));
-        let want = live.unwrap_or_else(|| {
-            cx.global::<Config>()
-                .agent_effort
-                .clone()
-                .unwrap_or_default()
-        });
-        EFFORTS
-            .iter()
-            .find(|effort| effort.id == want)
-            .unwrap_or_else(|| &EFFORTS[2])
+            .and_then(|(_, state)| state.thinking_level);
+        let saved = cx.global::<Config>().agent_effort.as_deref();
+        effort_by_id(live.as_deref().or(saved).unwrap_or("medium")).unwrap_or(&EFFORTS[2])
+    }
+
+    fn effort_available(&self, level: &str, cx: &gpui::App) -> bool {
+        if let Some(thinking) = self.confirmed_thinking(cx) {
+            return thinking
+                .supported
+                .iter()
+                .any(|supported| supported == level);
+        }
+        // Only a positively identified shell may edit a startup preference.
+        // Unavailable also covers live instances blocked by provider publication.
+        match self.active_pane_id(cx) {
+            Some(pane) => {
+                matches!(
+                    self.model_route_states.get(&pane),
+                    Some(crate::core::provider_runtime::RouteState::Unmanaged)
+                ) && self.active_agent_session(cx).is_none()
+            }
+            None => true,
+        }
+    }
+
+    fn save_effort_selection_at(
+        &mut self,
+        effort: &Effort,
+        target: Option<&ModelSelectionTarget>,
+        directory: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let previous = cx.global::<Config>().clone();
+        let config = cx.global_mut::<Config>();
+        config.agent_effort = Some(effort.id.to_owned());
+        if let Err(error) = config.try_save() {
+            *config = previous;
+            return Err(error.into());
+        }
+        if let Some(target) = target {
+            crate::core::provider_runtime::select_effort_at(
+                effort.id,
+                target.pane_id,
+                target.instance_id.as_deref(),
+                directory,
+            )?;
+        }
+        Ok(())
     }
 }
 
-/// The tty7 extension directory under Pi's agent config. The generated
-/// `~/.pi/agent/extensions/tty7/index.ts` polls pane-local selection files.
-fn pi_tty7_extension_dir() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(
-        std::path::PathBuf::from(home)
-            .join(".pi")
-            .join("agent")
-            .join("extensions")
-            .join("tty7"),
-    )
-}
-
-/// Write the chosen thinking strength for one running Pi pane.
-pub(crate) fn sync_pi_effort(effort: &Effort, pane_id: Option<u64>) {
-    if cfg!(test) {
-        return;
-    }
-    let (Some(dir), Some(pane_id)) = (pi_tty7_extension_dir(), pane_id) else {
-        return;
-    };
-    if std::fs::create_dir_all(&dir).is_ok() {
-        let _ = std::fs::write(dir.join(format!("effort-{pane_id}")), effort.id.as_bytes());
+fn effort_by_id(id: &str) -> Option<&'static Effort> {
+    if id == "minimal" {
+        Some(&MINIMAL_EFFORT)
+    } else {
+        EFFORTS.iter().find(|effort| effort.id == id)
     }
 }
 
@@ -672,7 +742,6 @@ impl Tty7App {
             })
             .to_string()
         });
-        let route_status = self.model_route_status(cx);
 
         // Use the provider's brand mark, or its monogram for an unknown brand.
         let trigger_mark = icon
@@ -728,15 +797,7 @@ impl Tty7App {
                     .text_size(px(0.78125 * rem))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(if unconfigured { muted } else { text })
-                    .child(label)
-                    .when_some(route_status, |label, status| {
-                        label.child(
-                            div()
-                                .text_size(px(0.59375 * rem))
-                                .text_color(muted)
-                                .child(status),
-                        )
-                    }),
+                    .child(label),
             )
             .child(Icon::new(IconName::ChevronUp).size(px(12.)).text_color(dim))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1257,12 +1318,21 @@ impl Tty7App {
                 .child(t(L10nKey::SidebarThinkingStrength).to_uppercase()),
         );
 
+        let toggle_only = self
+            .confirmed_thinking(cx)
+            .is_some_and(|thinking| thinking.toggle_only);
+        let no_control = self
+            .confirmed_thinking(cx)
+            .is_some_and(|thinking| thinking.supported.iter().all(|level| level == "off"));
         for (ei, effort) in EFFORTS.iter().enumerate() {
             let is_current = effort.id == current;
+            let available = self.effort_available(effort.id, cx);
             body = body.child(
                 h_flex()
                     .id(("think-menu-item", ei))
-                    .cursor_pointer()
+                    .role(gpui::Role::Button)
+                    .aria_label(effort.label)
+                    .when(available, |el| el.cursor_pointer().focusable())
                     .items_center()
                     .gap(px(8.))
                     .mx(px(4.))
@@ -1270,8 +1340,26 @@ impl Tty7App {
                     .px(px(6.))
                     .rounded(px(5.))
                     .text_size(px(0.75 * rem))
-                    .text_color(if is_current { text } else { muted })
-                    .hover(|s| s.bg(hover).text_color(text))
+                    .text_color(if !available {
+                        dim
+                    } else if is_current {
+                        text
+                    } else {
+                        muted
+                    })
+                    .when(available, |el| el.hover(|s| s.bg(hover).text_color(text)))
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(t(if !available {
+                            L10nKey::ModelThinkingUnsupported
+                        } else if no_control && effort.id == "off" {
+                            L10nKey::ModelThinkingNoControl
+                        } else if toggle_only && effort.id == "high" {
+                            L10nKey::ModelThinkingToggle
+                        } else {
+                            L10nKey::SidebarThinkingStrength
+                        }))
+                        .build(window, cx)
+                    })
                     // The dot always sits in the same 14px slot whether or not
                     // it is wearing the selection halo, so picking a rung does
                     // not shift every label one pixel sideways.
@@ -1289,19 +1377,24 @@ impl Tty7App {
                             .child(div().size(px(8.)).rounded_full().bg(gpui::rgb(effort.rgb))),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(effort.label))
-                    .on_click(cx.listener(move |this, _, _window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.close_think_menu(cx);
-                        let cfg = cx.global_mut::<Config>();
-                        if cfg.agent_effort.as_deref() != Some(effort.id) {
-                            cfg.agent_effort = Some(effort.id.to_string());
-                            cfg.save();
+                        if !available || !this.effort_available(effort.id, cx) {
+                            return;
                         }
-                        // A live Pi reads this within a second (see
-                        // `sync_pi_effort`): flipping the rung here moves the
-                        // running agent, not just the next launch.
-                        let pane_id = this.active_pane_id(cx);
-                        sync_pi_effort(effort, pane_id);
+                        let captured =
+                            crate::core::provider_runtime::control_dir().and_then(|directory| {
+                                let target = this.model_instance_target_at(&directory, cx)?;
+                                Ok((directory, target))
+                            });
+                        this.close_think_menu(cx);
+                        let result = captured.and_then(|(directory, target)| {
+                            this.save_effort_selection_at(effort, target.as_ref(), &directory, cx)
+                        });
+                        if result.is_err() {
+                            use gpui_component::WindowExt as _;
+                            window.push_notification(t(L10nKey::ModelThinkingSaveFailed), cx);
+                        }
                         cx.notify();
                     })),
             );

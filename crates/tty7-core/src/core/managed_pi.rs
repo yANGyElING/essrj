@@ -15,6 +15,7 @@ const FILES: &[(&str, &str)] = &[
     ("control.mjs", include_str!("managed_pi/control.mjs")),
     ("runtime.mjs", include_str!("managed_pi/runtime.mjs")),
     ("sdk.mjs", include_str!("managed_pi/sdk.mjs")),
+    ("thinking.mjs", include_str!("managed_pi/thinking.mjs")),
 ];
 
 pub fn control_dir() -> Result<PathBuf> {
@@ -322,7 +323,13 @@ pub fn initialize_pane_at(config: &Config, pane: u64, directory: &Path) -> Resul
         && matches!(effort, "off" | "low" | "medium" | "high" | "xhigh" | "max")
     {
         std::fs::create_dir_all(directory)?;
-        write_atomic_private(&effort_file, effort.as_bytes())?;
+        write_json(
+            directory,
+            &format!("effort-{pane}"),
+            &json!({
+                "v": 3, "paneId": pane, "revision": Uuid::new_v4().to_string(), "level": effort,
+            }),
+        )?;
     }
     Ok(())
 }
@@ -777,6 +784,43 @@ mod tests {
     }
 
     #[test]
+    fn thinking_edit_changes_only_its_provider_revision_and_keeps_the_pane_selection() {
+        use crate::core::agent_provider::ThinkingOverride;
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        let mut config = fixture();
+        config.agent_providers.push(AgentProvider {
+            id: Uuid::new_v4(),
+            ..config.agent_providers[0].clone()
+        });
+        publish_providers_at(&config, dir).unwrap();
+        initialize_pane_at(&config, 1, dir).unwrap();
+        let before = snapshot(dir);
+        let selection = std::fs::read(dir.join("model-1")).unwrap();
+        config.agent_providers[0]
+            .thinking_overrides
+            .insert("one".into(), ThinkingOverride::Disabled);
+        publish_providers_at(&config, dir).unwrap();
+        let after = snapshot(dir);
+        for provider in &config.agent_providers {
+            let find = |value: &Value| {
+                value["providers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|record| record["providerUuid"] == provider.id.to_string())
+                    .unwrap()["revision"]
+                    .clone()
+            };
+            assert_eq!(
+                find(&before) == find(&after),
+                provider.id != config.agent_providers[0].id
+            );
+        }
+        assert_eq!(std::fs::read(dir.join("model-1")).unwrap(), selection);
+    }
+
+    #[test]
     fn provider_publication_preserves_unchanged_revisions_and_panes() {
         let directory = tempfile::tempdir().unwrap();
         let dir = directory.path();
@@ -816,7 +860,12 @@ mod tests {
         assert_eq!(value["paneId"], 2);
         assert_eq!(value["id"], "one");
         assert!(Uuid::parse_str(value["selectionRevision"].as_str().unwrap()).is_ok());
-        assert_eq!(std::fs::read(dir.join("effort-2")).unwrap(), b"high");
+        let effort: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("effort-2")).unwrap()).unwrap();
+        assert_eq!(effort["v"], 3);
+        assert_eq!(effort["paneId"], 2);
+        assert_eq!(effort["level"], "high");
+        assert!(effort.get("instanceId").is_none());
         config.agent_providers[0].enabled = false;
         publish_providers_at(&config, dir).unwrap();
         let disabled = snapshot(dir);

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { THINKING_LEVELS, publicThinking } from "./thinking.mjs";
 
 export const APIS = ["openai-completions", "openai-responses", "anthropic-messages"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -72,11 +73,11 @@ export function providerId(uuid) {
     return `tty7-${uuid}`;
 }
 
-export function physicalModel(provider, id) {
+export function physicalModel(provider, id, thinking = { fields: { reasoning: false } }) {
     return {
         id, name: id, provider: providerId(provider.providerUuid), api: provider.api,
         baseUrl: provider.baseUrl, contextWindow: provider.contextWindow, maxTokens: provider.maxTokens ?? provider.maxOutput,
-        reasoning: provider.reasoning ?? false, input: ["text", "image"],
+        ...thinking.fields, input: ["text", "image"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         ...(provider.promptCache ? { promptCache: provider.promptCache } : {}),
     };
@@ -157,7 +158,7 @@ export class Control {
         this.withLifecycleLock(() => {
             const owner = optionalJson(this.path("instance-owner"));
             if (owner?.instanceId !== this.instanceId || owner.pid !== process.pid) return;
-            for (const name of ["ack", "sent", "instance"]) {
+            for (const name of ["ack", "instance"]) {
                 const path = this.path(name);
                 if (optionalJson(path)?.instanceId === this.instanceId) rmSync(path, { force: true });
             }
@@ -220,7 +221,10 @@ export class Control {
             requireValue(["http:", "https:"].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash, "invalid-url");
             requireValue(typeof provider.apiKey === "string" && provider.apiKey.trim().length > 0, "missing-api-key");
             const budget = capacity(provider);
-            return { selection, provider, budget, configRevision: provider.revision, model: physicalModel(provider, selection.id), isCurrent };
+            const thinking = this.resolveThinking?.(provider, selection.id) ?? {
+                fields: { reasoning: false }, supported: ["off"], source: "auto-unknown", toggleOnly: false, clamp: () => "off",
+            };
+            return { selection, provider, budget, configRevision: provider.revision, thinking, model: physicalModel(provider, selection.id, thinking), isCurrent };
         } catch (error) {
             const safe = error instanceof ManagedError ? error : new ManagedError("invalid-control");
             if (isCurrent && !["instance-closed", "instance-not-current"].includes(safe.code)) {
@@ -237,6 +241,7 @@ export class Control {
             v: 3, paneId: selection?.paneId ?? this.paneId, instanceId: this.instanceId,
             selectionRevision: selection?.selectionRevision ?? "", configRevision: snapshot?.configRevision ?? "",
             providerUuid: selection?.providerUuid ?? "", id: selection?.id ?? "", status,
+            ...(snapshot?.thinking ? { thinking: snapshot.effectiveThinking ?? publicThinking(snapshot) } : {}),
             ...(error ? { error } : {}),
         };
         const content = JSON.stringify(ack);
@@ -245,21 +250,29 @@ export class Control {
         this.lastAck = content;
     }
 
-    sent(snapshot) {
-        this.assertCurrent();
-        const selection = snapshot.selection;
-        writePrivateJson(this.path("sent"), {
-            v: 3, paneId: selection.paneId, instanceId: this.instanceId,
-            selectionRevision: selection.selectionRevision, configRevision: snapshot.configRevision,
-            providerUuid: selection.providerUuid, id: selection.id, status: "sent",
-        }, "send-receipt-write-failed");
+    readEffort({ startup = false } = {}) {
+        let raw;
+        try { raw = readFileSync(this.path("effort"), "utf8").trim(); }
+        catch (error) {
+            if (error.code === "ENOENT") return undefined;
+            throw new ManagedError("effort-file-unavailable");
+        }
+        if (startup && THINKING_LEVELS.includes(raw)) return { level: raw, revision: `legacy:${raw}` };
+        let command;
+        try { command = JSON.parse(raw); } catch { return undefined; }
+        if (command?.v !== 3 || String(command.paneId) !== String(this.paneId)
+            || typeof command.revision !== "string" || !command.revision.length || command.revision.length > 128
+            || !THINKING_LEVELS.includes(command.level)
+            || (command.instanceId != null && command.instanceId !== this.instanceId)
+            || (!startup && command.instanceId !== this.instanceId)) return undefined;
+        return command;
     }
 }
 
 // Compare the complete snapshot, not just the model ID or a caller-supplied version.
 // The string contains credentials and is used only in memory, never in errors/logs/ACKs.
 export function snapshotKey(snapshot) {
-    return JSON.stringify([snapshot.selection, snapshot.configRevision, snapshot.provider]);
+    return JSON.stringify([snapshot.selection, snapshot.configRevision, snapshot.provider, snapshot.thinking?.fields]);
 }
 
 export function createIsolatedSettings(sdk, { cwd, agentDir, projectTrusted = false, local = new Map() }) {

@@ -196,6 +196,28 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "ルートが利用できないか同期に失敗しました。新しい管理リクエストは停止されます。"
         }
         L10nKey::ModelDefaultSaved => "新規セッションの既定として保存しました。",
+        L10nKey::ModelThinkingUnsupported => {
+            "現在のモデルではこのレベルが未対応、または機能が未確認です。"
+        }
+        L10nKey::ModelThinkingToggle => {
+            "このモデルはオン／オフのみ対応しています。High は有効化を意味します。"
+        }
+        L10nKey::ModelThinkingSaveFailed => {
+            "思考設定を適用できませんでした。このセッションで再試行してください。"
+        }
+        L10nKey::ModelThinkingAdjusted => {
+            "ペイン {pane}：対応する思考レベル {level} に調整しました。"
+        }
+        L10nKey::ModelCliMissing => {
+            "このアプリに付属する CLI がありません。同じビルドの CLI をインストールしてください。"
+        }
+        L10nKey::ModelCliUnsupportedShell => {
+            "このシェルでは管理対象 Pi を安全に起動できません。対応するローカルシェルをご利用ください。"
+        }
+        L10nKey::ModelCliUnsafeArgument => "このシェル用にパスまたは引数を安全に引用できません。",
+        L10nKey::ModelThinkingNoControl => {
+            "Off は思考制御を送信しない意味です。サーバー側の思考停止は保証しません。"
+        }
         L10nKey::ProvidersThinkingEdit => "思考機能",
         L10nKey::ProvidersThinkingAuto => "自動",
         L10nKey::ProvidersThinkingDisabled => "制御を無効化",

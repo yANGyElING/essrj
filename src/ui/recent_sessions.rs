@@ -587,24 +587,20 @@ fn dir_stamp_to_unix(stamp: u64) -> u64 {
 
 /// Build only arguments, never a positional prompt. Both identifiers are
 /// validated before quoting, including the exact Pi suffix of the task target.
-/// Quote the entire flag (not just its value) for PowerShell as well as POSIX.
-/// The caller supplies the new pane's actual shell, not the global preference.
-pub(crate) fn resume_command(
-    session: &RecentSession,
-    shell_program: Option<&str>,
-) -> Option<String> {
+/// The caller supplies the bundled executable and actual pane shell only
+/// after the pane lands; this function never creates a bare PATH command.
+pub(crate) fn resume_arguments(session: &RecentSession) -> Option<Vec<String>> {
     if !valid_session_id(&session.id)
         || !is_session_dir_name(&session.task_dir)
         || session.task_dir.split_once('_')?.1 != session.id
     {
         return None;
     }
-    let quote = |arg: &str| crate::core::shell_quote::quote_for_shell(arg, shell_program);
-    Some(format!(
-        "pi --session {} {}",
-        quote(&session.id),
-        quote(&format!("--emma-resume={}", session.task_dir)),
-    ))
+    Some(vec![
+        "--session".into(),
+        session.id.clone(),
+        format!("--emma-resume={}", session.task_dir),
+    ])
 }
 
 pub(crate) fn valid_session_id(id: &str) -> bool {
@@ -1239,13 +1235,27 @@ mod tests {
             "powershell.exe",
         ] {
             assert_eq!(
-                resume_command(&row, Some(shell)).unwrap(),
-                "pi --session shared_pi-123 '--emma-resume=20261001000000_shared_pi-123'"
+                crate::core::shell_quote::executable_command(
+                    "/bundled/tty7",
+                    &resume_arguments(&row).unwrap(),
+                    Some(shell)
+                )
+                .unwrap(),
+                if shell.contains("powershell") || shell.contains("pwsh") {
+                    "& '/bundled/tty7' '--session' 'shared_pi-123' '--emma-resume=20261001000000_shared_pi-123'"
+                } else {
+                    "'/bundled/tty7' '--session' 'shared_pi-123' '--emma-resume=20261001000000_shared_pi-123'"
+                }
             );
         }
         assert_eq!(
-            resume_command(&row, Some(r"C:\Windows\System32\CMD.EXE")).unwrap(),
-            "pi --session shared_pi-123 \"--emma-resume=20261001000000_shared_pi-123\""
+            crate::core::shell_quote::executable_command(
+                "C:/bundled/tty7.exe",
+                &resume_arguments(&row).unwrap(),
+                Some("CMD.EXE")
+            )
+            .unwrap(),
+            "\"C:/bundled/tty7.exe\" \"--session\" \"shared_pi-123\" \"--emma-resume=20261001000000_shared_pi-123\""
         );
         for unsafe_id in [
             "", "a b", "a'b", "a\"b", "a;b", "$(id)", "a&b", "%PATH%", "a`b", "a\nb",
@@ -1255,12 +1265,7 @@ mod tests {
                 task_dir: format!("20261001000000_{unsafe_id}"),
                 ..row.clone()
             };
-            assert!(
-                resume_command(&unsafe_row, Some("pwsh")).is_none(),
-                "{unsafe_id:?}"
-            );
-            assert!(resume_command(&unsafe_row, Some("cmd.exe")).is_none());
-            assert!(resume_command(&unsafe_row, Some("/bin/sh")).is_none());
+            assert!(resume_arguments(&unsafe_row).is_none(), "{unsafe_id:?}");
         }
         for invalid_target in [
             "20261001000000_other_shared_pi-123",
@@ -1271,7 +1276,7 @@ mod tests {
                 task_dir: invalid_target.into(),
                 ..row.clone()
             };
-            assert!(resume_command(&invalid_row, Some("pwsh")).is_none());
+            assert!(resume_arguments(&invalid_row).is_none());
         }
     }
 

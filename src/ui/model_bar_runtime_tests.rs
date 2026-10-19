@@ -19,6 +19,7 @@ fn acknowledge(directory: &std::path::Path, pane: u64) -> RouteAck {
         id: target.id,
         status: "adopted".into(),
         error: None,
+        thinking: None,
     };
     put(
         directory,
@@ -26,6 +27,91 @@ fn acknowledge(directory: &std::path::Path, pane: u64) -> RouteAck {
         serde_json::to_value(&ack).unwrap(),
     );
     ack
+}
+
+#[gpui::test]
+fn effective_thinking_and_effort_commands_are_pane_scoped(cx: &mut gpui::TestAppContext) {
+    let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let provider = AgentProvider {
+        name: "Thinking fixture".into(),
+        base_url: "http://127.0.0.1:1234/v1".into(),
+        api_key: "fictional".into(),
+        context: "200k".into(),
+        models: vec!["model".into()],
+        ..Default::default()
+    };
+    app.update(&mut vcx, |app, cx| {
+        let cfg = cx.global_mut::<Config>();
+        cfg.agent_providers = vec![provider.clone()];
+        cfg.agent_effort = Some("max".into());
+        runtime::publish_providers_at(cfg, dir).unwrap();
+        for pane in [1, 2] {
+            put(
+                dir,
+                &format!("instance-{pane}"),
+                serde_json::json!({"v":3,"paneId":pane,"instanceId":format!("process-{pane}")}),
+            );
+            runtime::select_model_at(&provider, "model", pane, dir).unwrap();
+            let mut ack = acknowledge(dir, pane);
+            ack.thinking = Some(runtime::ThinkingAck {
+                supported: vec!["off".into(), "minimal".into(), "high".into()],
+                requested: "max".into(),
+                effective: "minimal".into(),
+                source: "template".into(),
+                toggle_only: false,
+                command_revision: None,
+            });
+            put(
+                dir,
+                &format!("ack-{pane}"),
+                serde_json::to_value(ack).unwrap(),
+            );
+            app.model_route_states
+                .insert(pane, runtime::read_state_at(pane, dir).unwrap());
+        }
+        assert_eq!(app.current_effort(cx).label, "Minimal");
+        assert!(!app.effort_available("max", cx));
+        assert!(app.effort_available("high", cx));
+        put(
+            dir,
+            "providers.block",
+            serde_json::json!({"v":3,"blocked":true}),
+        );
+        app.model_route_states
+            .insert(1, runtime::read_state_at(1, dir).unwrap());
+        assert!(runtime::read_instance_target_at(1, dir).unwrap().is_some());
+        assert!(
+            EFFORTS
+                .iter()
+                .all(|effort| !app.effort_available(effort.id, cx)),
+            "live instance without a matching capability ACK must stay disabled"
+        );
+        std::fs::remove_file(dir.join("providers.block")).unwrap();
+        app.model_route_states
+            .insert(1, runtime::read_state_at(1, dir).unwrap());
+        let target = app.model_instance_target_at(dir, cx).unwrap().unwrap();
+        app.active = 1;
+        app.save_effort_selection_at(&EFFORTS[3], Some(&target), dir, cx)
+            .unwrap();
+        let command: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("effort-1")).unwrap()).unwrap();
+        assert_eq!(command["level"], "high");
+        assert_eq!(command["instanceId"], "process-1");
+        assert!(!dir.join("effort-2").exists());
+        put(
+            dir,
+            "instance-1",
+            serde_json::json!({"v":3,"paneId":1,"instanceId":"replacement"}),
+        );
+        let before = std::fs::read(dir.join("effort-1")).unwrap();
+        assert!(
+            app.save_effort_selection_at(&EFFORTS[1], Some(&target), dir, cx)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(dir.join("effort-1")).unwrap(), before);
+    });
 }
 
 #[gpui::test]
@@ -188,17 +274,18 @@ fn two_windows_three_panes_keep_routes_and_reject_stale_ack(cx: &mut gpui::TestA
             serde_json::to_value(&ack).unwrap(),
         );
         assert!(
-            matches!(runtime::read_state_at(pane, dir).unwrap(), RouteState::Confirmed(_, ack) if ack.status == "sent")
+            matches!(runtime::read_state_at(pane, dir).unwrap(), RouteState::Confirmed(_, ack) if ack.status == "adopted")
         );
-        // Later watcher adoption does not erase the independent send receipt.
+        // Historical send receipts no longer influence route adoption.
         ack.status = "adopted".into();
         put(
             dir,
             &format!("ack-{pane}"),
             serde_json::to_value(&ack).unwrap(),
         );
+        std::fs::write(dir.join(format!("sent-{pane}")), b"not valid json").unwrap();
         assert!(
-            matches!(runtime::read_state_at(pane, dir).unwrap(), RouteState::Confirmed(_, ack) if ack.status == "sent")
+            matches!(runtime::read_state_at(pane, dir).unwrap(), RouteState::Confirmed(_, ack) if ack.status == "adopted")
         );
     }
     put(

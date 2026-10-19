@@ -109,6 +109,65 @@ fn quote_as(path: &str, quoting: Quoting) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommandError {
+    UnsupportedShell,
+    UnsafeArgument,
+}
+
+/// Execute a known binary, not a PATH lookup or shell alias. Unlike path
+/// insertion, command arguments are literals: `~/` must not expand here.
+pub(crate) fn executable_command(
+    program: &str,
+    args: &[String],
+    shell_program: Option<&str>,
+) -> Result<String, CommandError> {
+    let shell = shell_program.ok_or(CommandError::UnsupportedShell)?;
+    let base = base_name(shell).to_ascii_lowercase();
+    let quoting = match base.as_str() {
+        "cmd" => Quoting::Cmd,
+        "powershell" | "pwsh" => Quoting::PowerShell,
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => Quoting::Posix,
+        _ => return Err(CommandError::UnsupportedShell),
+    };
+    let quote = |arg: &str| {
+        if arg.chars().any(char::is_control)
+            || (quoting == Quoting::Cmd && arg.contains(['%', '!', '"']))
+        {
+            return Err(CommandError::UnsafeArgument);
+        }
+        Ok(match quoting {
+            // cmd expands %...% even inside quotes, and delayed expansion may
+            // expand !...!. Refuse those above rather than guess its settings.
+            // Native Windows argv parsing doubles terminal backslashes before
+            // the closing quote (e.g. an extension directory ending in `\`).
+            Quoting::Cmd => {
+                let trailing = arg.len() - arg.trim_end_matches('\\').len();
+                format!("\"{arg}{}\"", "\\".repeat(trailing))
+            }
+            Quoting::PowerShell => format!("'{}'", arg.replace('\'', "''")),
+            Quoting::Posix => format!("'{}'", arg.replace('\'', r"'\''")),
+        })
+    };
+    // MSYS/Git Bash accepts drive paths with forward slashes, not Windows
+    // separators inside a literal POSIX command word.
+    let program = if cfg!(windows) && quoting == Quoting::Posix {
+        program.replace('\\', "/")
+    } else {
+        program.to_owned()
+    };
+    let mut command = if quoting == Quoting::PowerShell {
+        format!("& {}", quote(&program)?)
+    } else {
+        quote(&program)?
+    };
+    for arg in args {
+        command.push(' ');
+        command.push_str(&quote(arg)?);
+    }
+    Ok(command)
+}
+
 /// Undo [`quote_for_shell`] far enough to look the path up on disk.
 ///
 /// Completion re-reads the word under the cursor after the user has already
@@ -163,6 +222,57 @@ pub fn unquote_word(word: &str, quoting: Quoting) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_commands_quote_the_binary_and_every_literal_argument() {
+        let args = ["pi", "--extension", "a'b $HOME; & echo bad", "~/literal"].map(str::to_owned);
+        assert_eq!(
+            executable_command("C:/App O'Brien/tty7.exe", &args, Some("pwsh")).unwrap(),
+            "& 'C:/App O''Brien/tty7.exe' 'pi' '--extension' 'a''b $HOME; & echo bad' '~/literal'"
+        );
+        assert_eq!(
+            executable_command("/App O'Brien/tty7", &args, Some("/bin/bash")).unwrap(),
+            r"'/App O'\''Brien/tty7' 'pi' '--extension' 'a'\''b $HOME; & echo bad' '~/literal'"
+        );
+        assert_eq!(
+            executable_command("C:/App O'Brien/tty7.exe", &args, Some("cmd.exe")).unwrap(),
+            "\"C:/App O'Brien/tty7.exe\" \"pi\" \"--extension\" \"a'b $HOME; & echo bad\" \"~/literal\""
+        );
+        assert_eq!(
+            executable_command("C:/tty7.exe", &[r"C:\extension dir\".into()], Some("cmd")).unwrap(),
+            "\"C:/tty7.exe\" \"C:\\extension dir\\\\\""
+        );
+    }
+
+    #[test]
+    fn unsafe_commands_are_rejected_instead_of_becoming_shell_fragments() {
+        for shell in [
+            None,
+            Some("nu"),
+            Some("wsl.exe"),
+            Some("ssh"),
+            Some("python"),
+        ] {
+            assert_eq!(
+                executable_command("/app/tty7", &[], shell),
+                Err(CommandError::UnsupportedShell)
+            );
+        }
+        for arg in ["a\nb", "a\rb", "a\0b", "a\u{1b}b"] {
+            for shell in ["cmd", "pwsh", "bash"] {
+                assert_eq!(
+                    executable_command("/app/tty7", &[arg.into()], Some(shell)),
+                    Err(CommandError::UnsafeArgument)
+                );
+            }
+        }
+        for arg in ["%PATH%", "!danger!", "a\" & echo injected"] {
+            assert_eq!(
+                executable_command("C:/tty7.exe", &[arg.into()], Some("cmd")),
+                Err(CommandError::UnsafeArgument)
+            );
+        }
+    }
 
     #[test]
     fn a_plain_path_is_left_alone() {

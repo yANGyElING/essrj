@@ -25,6 +25,7 @@ export async function loadSdk(packageDir) {
     const sdk = await internal("index.js");
     const ai = await dependency("@earendil-works/pi-ai");
     const estimate = await dependency("@earendil-works/pi-ai/utils/estimate");
+    const { MODELS } = await dependency("@earendil-works/pi-ai/models.generated");
     const adapters = Object.fromEntries(await Promise.all(
         ["openai-completions", "openai-responses", "anthropic-messages"].map(async (api) => [api, await dependency(`@earendil-works/pi-ai/api/${api}`)]),
     ));
@@ -32,5 +33,5 @@ export async function loadSdk(packageDir) {
         if (!sdk[name]) throw new ManagedError("unsupported-sdk-capabilities");
     }
     const tui = await dependency("@earendil-works/pi-tui");
-    return { sdk, ai: { ...ai, ...estimate }, adapters, tui };
+    return { sdk, ai: { ...ai, ...estimate, thinkingCatalog: MODELS }, adapters, tui };
 }

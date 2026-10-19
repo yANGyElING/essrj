@@ -166,6 +166,16 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::ModelRouteSent => "当前会话已使用所选配置发送请求。",
         L10nKey::ModelRouteUnavailable => "路由不可用或同步失败，已阻止新的受管模型请求。",
         L10nKey::ModelDefaultSaved => "已保存为新会话默认模型。",
+        L10nKey::ModelThinkingUnsupported => "当前模型不支持此档位，或尚未确认其能力。",
+        L10nKey::ModelThinkingToggle => "此模型只支持思考开关。High 表示启用，不代表高强度。",
+        L10nKey::ModelThinkingSaveFailed => "无法应用思考偏好，请在当前会话中重试。",
+        L10nKey::ModelThinkingAdjusted => "终端 {pane}：已将思考档位调整为此模型支持的 {level}。",
+        L10nKey::ModelThinkingNoControl => "Off 表示不发送思考控制，不能保证服务器关闭思考。",
+        L10nKey::ModelCliMissing => "当前应用缺少配套 CLI，请重新安装或构建同目录 CLI。",
+        L10nKey::ModelCliUnsupportedShell => {
+            "无法在此终端安全启动受管 Pi，请使用支持的本地 shell。"
+        }
+        L10nKey::ModelCliUnsafeArgument => "无法为当前 shell 安全引用此路径或参数。",
         L10nKey::ProvidersThinkingEdit => "思考能力",
         L10nKey::ProvidersThinkingAuto => "自动",
         L10nKey::ProvidersThinkingDisabled => "禁用控制",
