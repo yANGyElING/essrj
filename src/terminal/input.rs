@@ -121,6 +121,18 @@ pub(super) fn keystroke_to_bytes(ks: &gpui::Keystroke, flags: KeyFlags) -> Optio
     legacy_keystroke_to_bytes(ks, flags)
 }
 
+/// The same keystroke in the legacy encoding, whatever protocol is negotiated.
+///
+/// Nothing sends these bytes: the caret's trajectory classifies a keystroke by
+/// what it *means* (`Backspace` moves the caret back a cell), and its tables
+/// are written in legacy sequences. Under the kitty protocol the bytes the PTY
+/// receives spell that same key as a CSI-u sequence, which the tables cannot
+/// read — and must not, since the encoding is the application's choice, not
+/// the key's meaning.
+pub(super) fn legacy_bytes(ks: &gpui::Keystroke, flags: KeyFlags) -> Option<Vec<u8>> {
+    legacy_keystroke_to_bytes(ks, flags)
+}
+
 pub(super) fn tab_bytes(shift: bool, flags: KeyFlags) -> Vec<u8> {
     if flags.kitty_active() && (shift || flags.report_all_keys) {
         if shift {
@@ -575,7 +587,7 @@ impl InputHandler for TerminalInputHandler {
 #[cfg(test)]
 mod tests {
     use super::{
-        KeyFlags, defer_to_ime, keystroke_to_bytes, meta_chord_bypasses_ime,
+        KeyFlags, defer_to_ime, keystroke_to_bytes, legacy_bytes, meta_chord_bypasses_ime,
         reshape_option_keystroke, tab_bytes,
     };
     use alacritty_terminal::term::TermMode;
@@ -1304,6 +1316,37 @@ mod tests {
         assert_eq!(
             keystroke_to_bytes(&ks(none, "backspace", None), full),
             Some(b"\x1b[127u".to_vec())
+        );
+    }
+
+    #[test]
+    fn legacy_bytes_reads_a_key_by_its_meaning_under_any_protocol() {
+        let full = KeyFlags {
+            disambiguate: true,
+            report_all_keys: true,
+            report_text: false,
+            app_cursor: false,
+            local_conpty: false,
+        };
+        let none = Modifiers::default();
+        // What the PTY gets under report-all-keys is not what the caret's
+        // trajectory classifies: a backspace is a backspace either way.
+        assert_eq!(
+            keystroke_to_bytes(&ks(none, "backspace", None), full),
+            Some(b"\x1b[127u".to_vec())
+        );
+        assert_eq!(
+            legacy_bytes(&ks(none, "backspace", None), full),
+            Some(b"\x7f".to_vec())
+        );
+        assert_eq!(
+            legacy_bytes(&Keystroke::parse("left").unwrap(), full),
+            Some(b"\x1b[D".to_vec())
+        );
+        // A printable key has no legacy escape to read: it is itself.
+        assert_eq!(
+            legacy_bytes(&ks(none, "a", Some("a")), full),
+            Some(b"a".to_vec())
         );
     }
 

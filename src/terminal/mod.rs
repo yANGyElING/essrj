@@ -4,6 +4,7 @@ mod clipboard_budget;
 mod cmd_editor;
 mod command_cursor;
 mod completion;
+mod cursor_motion;
 pub mod element;
 pub mod fps;
 mod fuzzy;
