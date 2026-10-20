@@ -1760,6 +1760,7 @@ impl RemoteTerminal {
                 let mut processor: ansi::Processor = ansi::Processor::new();
                 processor.set_osc_limits(alacritty_terminal::vte::OscLimits { general: 64 << 10, clipboard: 256 << 20 });
                 let mut osc = OscNotifyScanner::default();
+                let notification_source = super::notification::Source::osc();
                 let mut mode_tok = OscTokenizer::new(&[b"133"]);
                 let mut zle_tok = OscTokenizer::new(&[b"133"]);
                 // #889: an OSC 0/2 the emulator above has already adopted, read
@@ -1897,7 +1898,9 @@ impl RemoteTerminal {
                                 let mut notes = Vec::new();
                                 osc.feed(&out_batch, &mut notes);
                                 for (title, body) in notes {
-                                    notify_desktop(title.as_deref(), &body);
+                                    submit_notification(
+                                        notification_source, title.as_deref(), &body, None,
+                                    );
                                 }
                                 mode_tok.feed(&out_batch, |payload| {
                                     if let Some(mode) = payload.strip_prefix(b"133;V;") {
@@ -3582,40 +3585,84 @@ pub(crate) fn notify_desktop(title: Option<&str>, body: &str) {
 /// `u64` here is what lets a caller hand over a `pane_id` — a different number,
 /// assigned by the daemon — and get a notification that reveals nothing.
 ///
-/// macOS always goes through `macos_notify`, clickable or not. Elsewhere, every
-/// other case (no pane, unsupported platform, Windows toast queue full) falls
-/// back to the plain `notify-rust` path below, which is why
-/// `try_clickable_notification` reports whether it took the job.
+/// All platform backends share the same bounded dispatch lane.
 pub(crate) fn notify_desktop_for_pane(title: Option<&str>, body: &str, pane: Option<EntityId>) {
-    let summary = sanitize_notification_text(title.unwrap_or("tty7"), NOTIFY_TITLE_MAX);
-    let body = sanitize_notification_text(body, NOTIFY_BODY_MAX);
+    let source = pane.map_or(super::notification::Source::Default, |id| {
+        super::notification::Source::Pane(id.as_u64())
+    });
+    submit_notification(source, title, body, pane.map(|id| id.as_u64()));
+}
 
-    #[cfg(target_os = "macos")]
-    {
-        macos_notify::deliver(summary, body, pane.map(|p| p.as_u64()));
+fn prepare_notification(
+    source: super::notification::Source,
+    title: Option<&str>,
+    body: &str,
+    pane: Option<u64>,
+) -> super::notification::Notification {
+    super::notification::Notification {
+        source,
+        title: sanitize_notification_text(title.unwrap_or("tty7"), NOTIFY_TITLE_MAX),
+        body: sanitize_notification_text(body, NOTIFY_BODY_MAX),
+        pane,
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if let Some(pane) = pane
-            && try_clickable_notification(&summary, &body, pane.as_u64())
-        {
-            return;
-        }
+}
 
-        std::thread::spawn(move || {
+fn submit_notification(
+    source: super::notification::Source,
+    title: Option<&str>,
+    body: &str,
+    pane: Option<u64>,
+) {
+    use super::notification::Dispatcher;
+    static DISPATCHER: std::sync::OnceLock<Option<Dispatcher>> = std::sync::OnceLock::new();
+    let dispatcher = DISPATCHER.get_or_init(|| {
+        Dispatcher::start(notification_backend)
+            .map_err(|e| log::warn!("failed to start notification worker: {e}"))
+            .ok()
+    });
+    if let Some(dispatcher) = dispatcher {
+        dispatcher.submit(prepare_notification(source, title, body, pane));
+    }
+}
+
+fn notification_backend() -> impl FnMut(super::notification::Notification) {
+    #[cfg(all(target_os = "windows", not(test)))]
+    let mut live = {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        // All WinRT objects and their lifetime stay on this one MTA worker.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        VecDeque::new()
+    };
+    move |n: super::notification::Notification| {
+        #[cfg(target_os = "macos")]
+        macos_notify::deliver(n.title, n.body, n.pane);
+        #[cfg(not(target_os = "macos"))]
+        {
+            #[cfg(all(target_os = "windows", not(test)))]
+            if let Some(pane) = n.pane
+                && crate::core::aumid::toast_app_id().is_some()
+            {
+                if let Some(toast) = show_windows_toast(&n.title, &n.body, pane) {
+                    if live.len() == 32 {
+                        live.pop_front();
+                    }
+                    live.push_back(toast);
+                }
+                return;
+            }
             let mut notif = notify_rust::Notification::new();
-            notif.summary(&summary).body(&body);
-            // Without our own AUMID, the Windows backend falls back to
-            // PowerShell's — icon and name included. Only set ours once the
-            // shell has indexed a shortcut carrying it: for an AUMID it does
-            // not know, `show()` reports success and drops the toast, so the
-            // ugly fallback beats the branded one every time we are not sure.
+            notif.summary(&n.title).body(&n.body);
             #[cfg(target_os = "windows")]
             if let Some(app_id) = crate::core::aumid::toast_app_id() {
                 notif.app_id(app_id);
             }
-            let _ = notif.show();
-        });
+            if notif.show().is_err() {
+                // Backend errors can contain payloads. Do not log them.
+                log::warn!("desktop notification backend failed");
+            }
+        }
     }
 }
 
@@ -3775,95 +3822,20 @@ mod macos_notify {
         });
     }
 
-    /// Hands the notification to the center and returns. `deliverNotification:`
-    /// is an XPC message, so it goes out on a short-lived thread rather than
-    /// from wherever the OSC sequence was parsed — never the UI thread.
+    /// Called only on the shared notification worker, never the UI thread.
     pub(super) fn deliver(title: String, body: String, leaf_id: Option<u64>) {
-        std::thread::spawn(move || {
-            autoreleasepool(|_| {
-                install_delegate();
-                let notification = NSUserNotification::new();
-                notification.setTitle(Some(&NSString::from_str(&title)));
-                notification.setInformativeText(Some(&NSString::from_str(&body)));
-                if let Some(leaf_id) = leaf_id {
-                    let id = super::notification_identifier(leaf_id);
-                    notification.setIdentifier(Some(&NSString::from_str(&id)));
-                }
-                NSUserNotificationCenter::defaultUserNotificationCenter()
-                    .deliverNotification(&notification);
-            });
-        });
-    }
-}
-
-#[cfg(all(target_os = "windows", not(test)))]
-fn try_clickable_notification(title: &str, body: &str, leaf_id: u64) -> bool {
-    // An AUMID the shell has not indexed makes `Show` report success and drops
-    // the toast on the floor, so without one the notify-rust path — which
-    // deliberately keeps PowerShell's identity rather than lose the toast — is
-    // the only one that shows anything at all.
-    if crate::core::aumid::toast_app_id().is_none() {
-        return false;
-    }
-    let Some(tx) = toast_thread() else {
-        return false;
-    };
-    tx.try_send((title.to_string(), body.to_string(), leaf_id))
-        .is_ok()
-}
-
-#[cfg(all(target_os = "windows", not(test)))]
-type ToastRequest = (String, String, u64);
-
-/// Toasts are built, shown and *kept* on one dedicated thread.
-///
-/// A `ToastNotification` has to stay alive for its `Activated` event to reach
-/// us, and Windows parks toasts in Action Center long after they leave the
-/// screen — a thread per toast sleeping out a fixed window would both leak
-/// threads and stop working the moment the timer expired. Keeping them on a
-/// single thread also means the WinRT objects never cross a thread boundary.
-#[cfg(all(target_os = "windows", not(test)))]
-fn toast_thread() -> Option<&'static std::sync::mpsc::SyncSender<ToastRequest>> {
-    use std::sync::OnceLock;
-    use std::sync::mpsc::sync_channel;
-
-    static TX: OnceLock<Option<std::sync::mpsc::SyncSender<ToastRequest>>> = OnceLock::new();
-    TX.get_or_init(|| {
-        let (tx, rx) = sync_channel::<ToastRequest>(32);
-        std::thread::Builder::new()
-            .name("tty7-toasts".into())
-            .spawn(move || toast_loop(rx))
-            .map_err(|e| log::warn!("failed to start the toast thread: {e}"))
-            .ok()
-            .map(|_| tx)
-    })
-    .as_ref()
-}
-
-#[cfg(all(target_os = "windows", not(test)))]
-fn toast_loop(rx: std::sync::mpsc::Receiver<ToastRequest>) {
-    use std::collections::VecDeque;
-    use windows::UI::Notifications::ToastNotification;
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-
-    // MTA lets the Activated callback run on a thread-pool thread without a
-    // message loop of our own.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
-
-    // How many past toasts stay clickable. Dropping the oldest is what bounds
-    // the memory here; there is no useful deadline to expire them on.
-    const MAX_LIVE_TOASTS: usize = 32;
-    let mut live: VecDeque<ToastNotification> = VecDeque::new();
-
-    while let Ok((title, body, leaf_id)) = rx.recv() {
-        if let Some(toast) = show_windows_toast(&title, &body, leaf_id) {
-            if live.len() == MAX_LIVE_TOASTS {
-                live.pop_front();
+        autoreleasepool(|_| {
+            install_delegate();
+            let notification = NSUserNotification::new();
+            notification.setTitle(Some(&NSString::from_str(&title)));
+            notification.setInformativeText(Some(&NSString::from_str(&body)));
+            if let Some(leaf_id) = leaf_id {
+                let id = super::notification_identifier(leaf_id);
+                notification.setIdentifier(Some(&NSString::from_str(&id)));
             }
-            live.push_back(toast);
-        }
+            NSUserNotificationCenter::defaultUserNotificationCenter()
+                .deliverNotification(&notification);
+        });
     }
 }
 
@@ -3949,13 +3921,6 @@ fn reveal_pane(leaf_id: u64) {
     }
 }
 
-#[cfg(not(any(target_os = "macos", all(target_os = "windows", not(test)))))]
-fn try_clickable_notification(_title: &str, _body: &str, _leaf_id: u64) -> bool {
-    // Linux notifications go through notify-rust; click-to-reveal would need a
-    // D-Bus action listener of its own.
-    false
-}
-
 #[cfg(target_os = "windows")]
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -3968,6 +3933,46 @@ fn xml_escape(s: &str) -> String {
 #[cfg(test)]
 mod notification_tests {
     use super::*;
+
+    #[test]
+    fn osc_notification_flood_reaches_guard_with_independent_sources() {
+        use super::super::notification::{Dispatcher, Source};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (tx, rx) = mpsc::channel();
+        let dispatcher = Dispatcher::start(move || {
+            move |n| {
+                tx.send(n).unwrap();
+            }
+        })
+        .unwrap();
+        let source = Source::osc();
+        let other = Source::osc();
+        let mut scanner = OscNotifyScanner::default();
+        let mut notes = Vec::new();
+        // The parser may split a notification at any PTY read boundary.
+        for _ in 0..10_000 {
+            scanner.feed(b"\x1b]777;notify;build;do", &mut notes);
+            scanner.feed(b"ne\x07", &mut notes);
+        }
+        assert_eq!(notes.len(), 10_000);
+        for (title, body) in notes {
+            dispatcher.submit(prepare_notification(source, title.as_deref(), &body, None));
+        }
+        dispatcher.submit(prepare_notification(other, Some("build"), "done", None));
+        for expected in [source, other] {
+            let n = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(n.source, expected);
+            assert_eq!(n.body, "done");
+            assert_eq!(n.pane, None);
+        }
+        assert!(rx.try_recv().is_err());
+        let pane = prepare_notification(Source::Pane(123), None, "done\x1b", Some(123));
+        assert_eq!(pane.pane, Some(123));
+        assert_eq!(pane.title, "tty7");
+        assert_eq!(pane.body, "done");
+    }
 
     #[test]
     fn a_notification_identifier_carries_its_pane_back_out() {

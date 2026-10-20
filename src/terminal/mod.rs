@@ -20,6 +20,7 @@ pub mod input;
 pub(crate) mod interaction_trace;
 mod link_probe;
 mod loopback;
+mod notification;
 pub mod palette;
 pub(crate) mod pane_liveness;
 pub(crate) mod parked_cursor;
