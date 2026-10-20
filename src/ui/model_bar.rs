@@ -743,15 +743,20 @@ fn effort_by_id(id: &str) -> Option<&'static Effort> {
 impl Tty7App {
     /// The sidebar's last row: the model trigger, and the thinking pill beside
     /// it. Compact padding keeps the footer from stealing list space.
-    pub(crate) fn model_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn model_bar(
+        &self,
+        family: gpui::SharedString,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.7);
         let accent: gpui::Hsla =
             gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0).into();
-        let mono = self.font_family.clone();
-        let rem = window.rem_size().as_f32();
+        let sidebar_family = family.to_string();
+        let rem = crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT * scale;
 
         let model = self.current_model(cx);
         let mark = self.current_mark(cx);
@@ -778,9 +783,9 @@ impl Tty7App {
             .unwrap_or_else(|| {
                 div()
                     .text_color(accent)
-                    .text_size(px(9.))
+                    .text_size(px(9. * scale))
                     .font_weight(gpui::FontWeight::BOLD)
-                    .font_family(mono.clone())
+                    .font_family(sidebar_family.clone())
                     .child(mark)
                     .into_any_element()
             });
@@ -906,7 +911,7 @@ impl Tty7App {
                 div()
                     .text_size(px(0.625 * rem))
                     .text_color(muted)
-                    .font_family(mono.clone())
+                    .font_family(sidebar_family.clone())
                     .child(effort.label),
             )
             // The chevron centers in the trailing slot — the same centre

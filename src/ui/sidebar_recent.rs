@@ -8,9 +8,7 @@ use gpui_component::{
 
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
-use crate::ui::recent_sessions::{
-    EmmaStage, MAX_TAGS, RecentBucket, RecentSession, TaskTag, bucket_rows,
-};
+use crate::ui::recent_sessions::{EmmaStage, MAX_TAGS, RecentBucket, TaskTag, bucket_rows};
 use crate::ui::sidebar_rules::compact_time_ago;
 use crate::ui::sidebar_tabs::row_metrics;
 
@@ -110,10 +108,8 @@ impl BucketGeometry {
     /// cells cannot. Both cells drop them together: one numbered cell beside
     /// one bare cell would read as a mistake rather than a squeeze.
     ///
-    /// Dropping the counts is the only squeeze there is, and the premise is
-    /// that the labels of the shipped locales fit without them: they measure
-    /// 140–145 inside the narrowest sidebar's 164. A locale with longer words
-    /// would need a further tier here rather than a wider groove.
+    /// At larger sidebar fonts, labels may also need elision. Divide the
+    /// remaining text room proportionally so both clickable cells still fit.
     pub(crate) fn fitting(label_widths: [f32; 2], count_widths: [f32; 2], available: f32) -> Self {
         let counted = Self::new(label_widths, count_widths);
         if counted.track_width() <= available {
@@ -121,6 +117,14 @@ impl BucketGeometry {
         }
         let mut bare = Self::new(label_widths, [0.; 2]);
         bare.show_counts = false;
+        let text_budget =
+            (available - Self::INSET * 2. - Self::BORDER * 2. - Self::FIXED * 2.).max(0.);
+        let total = label_widths.iter().sum::<f32>();
+        if total > text_budget {
+            for (index, width) in bare.cell_widths.iter_mut().enumerate() {
+                *width = Self::FIXED + label_widths[index] * text_budget / total;
+            }
+        }
         bare
     }
 
@@ -173,6 +177,8 @@ impl Tty7App {
 
     pub(crate) fn sidebar_recent_area(
         &self,
+        family: gpui::SharedString,
+        scale: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -182,8 +188,8 @@ impl Tty7App {
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.7);
         let stages = cx.global::<crate::ui::presets::ActiveEmmaStages>().0;
-        let mono = self.font_family.clone();
-        let rem = window.rem_size().as_f32();
+        let sidebar_family = family.to_string();
+        let rem = crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT * scale;
         // Recent lists persisted Emma tasks, not closed tabs or raw Pi history.
         // Keep the section mounted even when empty so it remains discoverable.
         let now = std::time::SystemTime::now()
@@ -214,7 +220,7 @@ impl Tty7App {
         let chip = |ink: gpui::Hsla, label: String| {
             div()
                 .flex_shrink_0()
-                .h(px(16.))
+                .h(px(16. * scale))
                 .px(px(6.))
                 .rounded(px(4.))
                 .flex()
@@ -298,7 +304,7 @@ impl Tty7App {
                     h_flex()
                         .id(SharedString::from(format!("sidebar-recent-{task_dir}")))
                         .w_full()
-                        .min_h(px(48.))
+                        .min_h(px((32. * scale + 16.).max(48.)))
                         .py(px(6.))
                         .px(px(row_metrics::ROW_PAD))
                         .items_center()
@@ -372,7 +378,7 @@ impl Tty7App {
                                         // the font's default leading is: two
                                         // lines plus the gap plus the padding
                                         // is 48 exactly.
-                                        .line_height(px(16.))
+                                        .line_height(px(16. * scale))
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -384,14 +390,14 @@ impl Tty7App {
                                 .child(
                                     h_flex()
                                         .w_full()
-                                        .h(px(16.))
+                                        .h(px(16. * scale))
                                         .items_center()
                                         .gap(px(4.))
                                         .overflow_hidden()
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .font_family(mono.clone())
+                                                .font_family(sidebar_family.clone())
                                                 .text_size(px(0.625 * rem))
                                                 .text_color(dim)
                                                 .child(format!("#{}", session.seq)),
@@ -404,7 +410,7 @@ impl Tty7App {
                                 .flex_shrink_0()
                                 .text_size(px(0.625 * rem))
                                 .text_color(dim)
-                                .font_family(mono.clone())
+                                .font_family(sidebar_family.clone())
                                 .child(compact_time_ago(now, session.updated_at)),
                         )
                         .on_click(cx.listener({
@@ -457,7 +463,7 @@ impl Tty7App {
             .px(px(row_metrics::LIST_PAD))
             .text_size(px(0.59375 * rem))
             .text_color(dim)
-            .font_family(mono.clone())
+            .font_family(sidebar_family.clone())
             .cursor_pointer()
             .rounded(px(6.))
             // The demo lifts the caption a tier on hover as well as tinting the
@@ -513,8 +519,9 @@ impl Tty7App {
         // folded section shows its caption alone, so the switch is not mounted
         // then: the fold keeps 46px, which fits the caption and nothing more,
         // and the groove would otherwise peek out below it.
-        let filter = (!collapsed && open_count + closed_count > 0)
-            .then(|| self.recent_bucket_filter(open_count, closed_count, window, cx));
+        let filter = (!collapsed && open_count + closed_count > 0).then(|| {
+            self.recent_bucket_filter(open_count, closed_count, family.clone(), scale, window, cx)
+        });
         // The caption remains just above the dock. Giving this section a
         // fixed caption basis and animating only its share of free space lets
         // the tab list take back the rest without either scroll area remounting.
@@ -571,6 +578,8 @@ impl Tty7App {
         &self,
         open: usize,
         closed: usize,
+        family: gpui::SharedString,
+        scale: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -583,10 +592,10 @@ impl Tty7App {
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.7);
         let ok = cx.theme().success;
-        let rem = window.rem_size().as_f32();
+        let rem = crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT * scale;
         let label_size = 0.65625 * rem;
         let font = gpui::Font {
-            family: cx.theme().font_family.clone(),
+            family: family.clone(),
             ..Default::default()
         };
         let labels = [
@@ -618,6 +627,7 @@ impl Tty7App {
             self.sidebar_width.get() - 2. * row_metrics::LIST_PAD,
         );
         let widths = geometry.cell_widths;
+        let cell_h = BucketGeometry::CELL_H.max(label_size * 1.25 + 4.);
         let active = usize::from(self.recent_bucket == RecentBucket::Closed);
         let from = usize::from(self.recent_bucket_from == RecentBucket::Closed);
         let (from_left, from_width) = geometry.pill(from);
@@ -627,7 +637,7 @@ impl Tty7App {
                 .absolute()
                 .top(px(BucketGeometry::INSET))
                 .left(px(left))
-                .h(px(BucketGeometry::CELL_H))
+                .h(px(cell_h))
                 .w(px(width))
                 .rounded(px(5.))
                 .bg(selected_fill)
@@ -705,7 +715,7 @@ impl Tty7App {
                 .absolute()
                 .top(px(BucketGeometry::INSET))
                 .left(px(geometry.cell_left(index)))
-                .h(px(BucketGeometry::CELL_H))
+                .h(px(cell_h))
                 .w(px(widths[index]))
                 .flex_shrink_0()
                 .items_center()
@@ -713,9 +723,10 @@ impl Tty7App {
                 .gap(px(5.))
                 .cursor_pointer()
                 .text_size(px(label_size))
+                .line_height(px(label_size * 1.25))
                 .text_color(ink_to)
                 .child(glyph)
-                .child(div().child(labels[index]))
+                .child(div().min_w_0().truncate().child(labels[index]))
                 .when(geometry.show_counts, |cell| {
                     let count = div()
                         .flex_shrink_0()
@@ -768,7 +779,9 @@ impl Tty7App {
         // by them and every number has one source.
         let track = div()
             .relative()
-            .h(px(BucketGeometry::track_height()))
+            .h(px(cell_h
+                + BucketGeometry::INSET * 2.
+                + BucketGeometry::BORDER * 2.))
             .w(px(geometry.track_width()))
             .rounded(px(6.))
             .border_1()
@@ -978,6 +991,43 @@ mod tests {
         assert!(!fitting.show_counts);
         assert_eq!(fitting.track_width(), 145.);
         assert!(fitting.track_width() <= 164.);
+    }
+
+    #[test]
+    fn large_font_bucket_labels_fit_the_narrow_sidebar() {
+        let geometry = super::BucketGeometry::fitting([80., 110.], [24., 24.], 164.);
+        assert!(!geometry.show_counts);
+        assert!(geometry.track_width() <= 164.01);
+        assert!(
+            geometry
+                .cell_widths
+                .iter()
+                .all(|width| *width > super::BucketGeometry::FIXED)
+        );
+        assert!(geometry.cell_widths[1] > geometry.cell_widths[0]);
+    }
+
+    #[gpui::test]
+    fn recent_rows_grow_with_sidebar_text_not_interface_text(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        for size in [12., 16., 24.] {
+            let mut extents = Vec::new();
+            for count in [19, 20] {
+                app.update_in(&mut vcx, |app, _, cx| {
+                    cx.global_mut::<crate::core::config::Config>()
+                        .sidebar_font_size = size;
+                    app.recent_sessions =
+                        (0..count).map(|i| session(i, EmmaStage::Build)).collect();
+                    cx.notify();
+                });
+                vcx.run_until_parked();
+                extents.push(app.update_in(&mut vcx, |app, _, _| {
+                    app.sidebar_recent_scroll.max_offset().y
+                }));
+            }
+            let expected = (32. * size / 16. + 16.).max(48.);
+            assert_eq!(extents[1] - extents[0], gpui::px(expected), "size={size}");
+        }
     }
 
     #[test]

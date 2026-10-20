@@ -164,6 +164,11 @@ pub struct Config {
     /// out as `null` rather than dropped, so the file still lists what can be
     /// set by hand.
     pub ui_font_family: Option<String>,
+    /// Independent face and root size for the left sidebar only.
+    #[serde(default)]
+    pub sidebar_font_family: Option<String>,
+    #[serde(default = "default_sidebar_font_size")]
+    pub sidebar_font_size: f32,
     pub theme: String,
     pub theme_preset: String,
     pub theme_follow_system: bool,
@@ -710,6 +715,8 @@ impl Default for Config {
             line_height: 1.4,
             ui_font_size: default_ui_font_size(),
             ui_font_family: None,
+            sidebar_font_family: None,
+            sidebar_font_size: default_sidebar_font_size(),
             theme: "light".to_string(),
             theme_preset: "light".to_string(),
             theme_follow_system: false,
@@ -914,6 +921,17 @@ impl Config {
         {
             self.ui_font_family = None;
         }
+        if let Some(family) = &self.sidebar_font_family
+            && family.trim().is_empty()
+        {
+            self.sidebar_font_family = None;
+        }
+        if !self.sidebar_font_size.is_finite() || self.sidebar_font_size <= 0.0 {
+            self.sidebar_font_size = default_sidebar_font_size();
+        }
+        self.sidebar_font_size = self
+            .sidebar_font_size
+            .clamp(SIDEBAR_FONT_SIZE_MIN, SIDEBAR_FONT_SIZE_MAX);
         self.scrollback_limit = self.scrollback_limit.clamp(100, MAX_SCROLLBACK);
         if !self.mouse_scroll_multiplier.is_finite() || self.mouse_scroll_multiplier <= 0.0 {
             self.mouse_scroll_multiplier = Config::default().mouse_scroll_multiplier;
@@ -1424,6 +1442,13 @@ pub const DOCUMENT_RATIO_STOPS: [f32; 3] = [
 pub const UI_FONT_SIZE_DEFAULT: f32 = 16.0;
 pub const UI_FONT_SIZE_MIN: f32 = 12.0;
 pub const UI_FONT_SIZE_MAX: f32 = 24.0;
+pub const SIDEBAR_FONT_SIZE_DEFAULT: f32 = 16.0;
+pub const SIDEBAR_FONT_SIZE_MIN: f32 = 12.0;
+pub const SIDEBAR_FONT_SIZE_MAX: f32 = 24.0;
+
+fn default_sidebar_font_size() -> f32 {
+    SIDEBAR_FONT_SIZE_DEFAULT
+}
 
 /// The terminal's font-size and line-height bounds, shared by `sanitize` and
 /// the GUI's steppers. The GUI used to keep its own, narrower pair (6–48,
@@ -1979,6 +2004,43 @@ mod tests {
         // point: `50 + 1` and `3.0 - 0.05` are legal, so neither click can be
         // turned around by a clamp.
         assert!(50.0 + 1.0 <= FONT_SIZE_MAX && 3.0 - 0.05 >= LINE_HEIGHT_MIN);
+    }
+
+    #[test]
+    fn sidebar_font_settings_default_independently_and_sanitize() {
+        let mut cfg: Config =
+            serde_json::from_str(r#"{"ui_font_size": 20.0, "ui_font_family": "Courier"}"#).unwrap();
+        assert_eq!(cfg.sidebar_font_family, None);
+        assert_eq!(cfg.sidebar_font_size, SIDEBAR_FONT_SIZE_DEFAULT);
+
+        cfg.sidebar_font_family = Some("  ".to_string());
+        cfg.sidebar_font_size = f32::NAN;
+        cfg.sanitize();
+        assert_eq!(cfg.sidebar_font_family, None);
+        assert_eq!(cfg.sidebar_font_size, SIDEBAR_FONT_SIZE_DEFAULT);
+
+        cfg.sidebar_font_size = 100.0;
+        cfg.sanitize();
+        assert_eq!(cfg.sidebar_font_size, SIDEBAR_FONT_SIZE_MAX);
+        cfg.sidebar_font_size = 2.0;
+        cfg.sanitize();
+        assert_eq!(cfg.sidebar_font_size, SIDEBAR_FONT_SIZE_MIN);
+        for invalid in [0.0, -1.0, f32::INFINITY, f32::NEG_INFINITY] {
+            cfg.sidebar_font_size = invalid;
+            cfg.sanitize();
+            assert_eq!(cfg.sidebar_font_size, SIDEBAR_FONT_SIZE_DEFAULT);
+        }
+        for size in [SIDEBAR_FONT_SIZE_MIN, 16.0, SIDEBAR_FONT_SIZE_MAX] {
+            cfg.sidebar_font_family = Some("Missing Sidebar Test Font".into());
+            cfg.sidebar_font_size = size;
+            cfg.sanitize();
+            let restored: Config =
+                serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(restored.sidebar_font_family, cfg.sidebar_font_family);
+            assert_eq!(restored.sidebar_font_size, size);
+            assert_eq!(restored.ui_font_size, 20.0);
+            assert_eq!(restored.ui_font_family.as_deref(), Some("Courier"));
+        }
     }
 
     #[test]

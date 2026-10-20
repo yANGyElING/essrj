@@ -1135,19 +1135,40 @@ pub(crate) fn badge_pop_scale(delta: f32) -> f32 {
 }
 
 impl Tty7App {
-    pub(crate) fn workspace_head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn workspace_head(
+        &self,
+        family: gpui::SharedString,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         if let Some(rename) = self.workspace_rename.as_ref() {
             return h_flex()
                 .id("workspace-rename")
+                .when(cfg!(test), |field| {
+                    field.debug_selector(|| "workspace-rename".into())
+                })
                 .flex_shrink_0()
                 .items_center()
-                .h(px(30.))
+                .min_h(px((30. * scale).max(30.)))
                 .w_full()
                 .px(px(7.))
                 .rounded_md()
                 .bg(cx.theme().sidebar_accent)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(Input::new(&rename.input).appearance(false).xsmall())
+                .child(
+                    Input::new(&rename.input)
+                        .appearance(false)
+                        .xsmall()
+                        .map(|input| {
+                            crate::ui::tab_sidebar::sidebar_inline_input(
+                                input,
+                                family,
+                                13. * scale,
+                                18. * scale,
+                                3. * scale,
+                            )
+                        }),
+                )
                 .into_any_element();
         }
 
@@ -1176,7 +1197,7 @@ impl Tty7App {
         let muted = cx.theme().muted_foreground;
         let accent = gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0);
         let raised = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().popover.base);
-        let mono = self.font_family.clone();
+        let mono = family.to_string();
 
         div()
             .occlude()
@@ -1216,7 +1237,7 @@ impl Tty7App {
                             .border_color(border)
                             .rounded(px(5.))
                             .text_color(accent)
-                            .text_size(px(9.))
+                            .text_size(px(9. * scale))
                             .font_weight(FontWeight::BOLD)
                             .font_family(mono.clone())
                             .child(monogram),
@@ -1229,7 +1250,7 @@ impl Tty7App {
                                 div()
                                     .w_full()
                                     .truncate()
-                                    .text_size(px(13.))
+                                    .text_size(px(13. * scale))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(SharedString::from(current.clone())),
                             )
@@ -1239,7 +1260,7 @@ impl Tty7App {
                                         .w_full()
                                         .truncate()
                                         .mt(px(1.))
-                                        .text_size(px(10.))
+                                        .text_size(px(10. * scale))
                                         .text_color(muted)
                                         .font_family(mono)
                                         .child(subject),

@@ -21,6 +21,22 @@ use crate::ui::sidebar_rules::{resolved_group, sidebar_sections};
 
 pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
 
+/// Keep single-line editor geometry in pixels. `Input::h` only controls
+/// multiline editors; the Styled override is applied after the rem defaults.
+pub(crate) fn sidebar_inline_input(
+    input: gpui_component::input::Input,
+    family: gpui::SharedString,
+    font_size: f32,
+    line_height: f32,
+    padding: f32,
+) -> gpui_component::input::Input {
+    gpui::Styled::h(input, px((line_height + padding * 2.).max(24.)))
+        .font_family(family)
+        .text_size(px(font_size))
+        .line_height(px(line_height))
+        .py(px(padding))
+}
+
 const GRAB_HANDLE_W: f32 = 48.;
 
 /// The demo's flush packing: rows and group headers sit directly on
@@ -493,7 +509,15 @@ impl Tty7App {
     ) -> impl IntoElement + use<> {
         self.ensure_sidebar_activity_timer(cx);
         let width = self.sidebar_px(window, cx);
-        let tabs_area = self.sidebar_tab_list(window, cx);
+        let sidebar_size = cx.global::<Config>().sidebar_font_size;
+        let sidebar_scale = sidebar_size / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT;
+        let sidebar_family = cx
+            .global::<Config>()
+            .sidebar_font_family
+            .clone()
+            .map(gpui::SharedString::from)
+            .unwrap_or_else(|| crate::ui::theme::stock_ui_font(cx));
+        let tabs_area = self.sidebar_tab_list(sidebar_family.clone(), sidebar_scale, window, cx);
 
         let controls = h_flex()
             .flex_shrink_0()
@@ -546,10 +570,11 @@ impl Tty7App {
             .pr(px(10.))
             .pt(px(12.))
             .pb(px(10.))
-            .child(self.workspace_head(cx));
+            .child(self.workspace_head(sidebar_family.clone(), sidebar_scale, cx));
 
-        let agents_area = self.sidebar_agents_area(window, cx);
-        let recent_area = self.sidebar_recent_area(window, cx);
+        let agents_area = self.sidebar_agents_area(sidebar_family.clone(), sidebar_scale, cx);
+        let recent_area =
+            self.sidebar_recent_area(sidebar_family.clone(), sidebar_scale, window, cx);
 
         let container: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
         // Read while there is still a `cx` to read it from: the drag handler
@@ -666,6 +691,11 @@ impl Tty7App {
                 v_flex()
                     .w(px(width - 1.))
                     .h_full()
+                    .font_family(sidebar_family.clone())
+                    .line_height(gpui::relative(1.25))
+                    .text_size(px(
+                        crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT * sidebar_scale
+                    ))
                     .child(crate::ui::app::title_bar_drag(
                         controls.id("sidebar-titlebar-drag"),
                         "sidebar-titlebar-drag",
@@ -689,7 +719,7 @@ impl Tty7App {
                             .child(agents_area)
                             .child(recent_area),
                     )
-                    .child(self.model_bar(window, cx)),
+                    .child(self.model_bar(sidebar_family, sidebar_scale, cx)),
             )
             .children(motion.is_none().then_some(handle));
         match motion {
@@ -1550,6 +1580,113 @@ mod fold_gpui_tests {
             assert_eq!(app.tabs.len(), 2);
             assert!(app.sidebar_close_confirm.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn inline_sidebar_editors_keep_pixel_height_across_interface_sizes(cx: &mut TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        use gpui::px;
+
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        let root = std::env::temp_dir().join("tty7-sidebar-inline-font-layout");
+        app.update_in(&mut vcx, |app, _, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+            plant_repo(app, 0, &root, cx);
+            cx.notify();
+        });
+        for sidebar_size in [12., 16., 24.] {
+            for kind in 0..3 {
+                let mut heights = Vec::new();
+                for ui_size in [12., 24.] {
+                    let editor = app.update_in(&mut vcx, |app, window, cx| {
+                        app.renaming = None;
+                        app.sidebar_group_rename = None;
+                        app.workspace_rename = None;
+                        cx.global_mut::<Config>().sidebar_font_size = sidebar_size;
+                        cx.global_mut::<Config>().ui_font_size = ui_size;
+                        match kind {
+                            0 => app.start_rename(0, window, cx),
+                            1 => app.start_repo_rename(root.clone(), window, cx),
+                            _ => app.start_workspace_rename(window, cx),
+                        }
+                        let editor = match kind {
+                            0 => app.renaming.as_ref().unwrap().input.clone(),
+                            1 => app.sidebar_group_rename.as_ref().unwrap().input.clone(),
+                            _ => app.workspace_rename.as_ref().unwrap().input.clone(),
+                        };
+                        editor.update(cx, |state, cx| state.set_value("Sidebar 编辑", window, cx));
+                        // Inspect the actual Input's style overrides, not only its
+                        // enclosing row (which can hide a clipped inner editor).
+                        let scale = sidebar_size / 16.;
+                        let (font, line, pad) = if kind == 2 {
+                            (13. * scale, 18. * scale, 3. * scale)
+                        } else {
+                            (12.5 * scale, 12.5 * scale * 1.25, 4.)
+                        };
+                        let mut input = sidebar_inline_input(
+                            gpui_component::input::Input::new(&editor),
+                            "Arial".into(),
+                            font,
+                            line,
+                            pad,
+                        );
+                        let style = gpui::Styled::style(&mut input);
+                        assert_eq!(
+                            style.size.height,
+                            Some(px((line + 2. * pad).max(24.)).into())
+                        );
+                        assert_eq!(style.padding.top, Some(px(pad).into()));
+                        assert_eq!(style.padding.bottom, Some(px(pad).into()));
+                        assert!((line + 2. * pad).max(24.) - 2. * pad >= line);
+                        cx.notify();
+                        editor
+                    });
+                    vcx.run_until_parked();
+                    let selector = match kind {
+                        0 => "sidebar-rename-0",
+                        1 => "sidebar-group-rename-0",
+                        _ => "workspace-rename",
+                    };
+                    let bounds = vcx.debug_bounds(selector).unwrap_or_else(|| {
+                        panic!("inline editor {selector} rendered at {sidebar_size}/{ui_size}")
+                    });
+                    let scale = sidebar_size / 16.;
+                    let minimum = if kind == 2 {
+                        (24. * scale).max(24.)
+                    } else {
+                        (12.5 * scale * 1.25 + 8.).max(24.)
+                    };
+                    assert!(
+                        bounds.size.height >= px(minimum),
+                        "{selector} {sidebar_size}/{ui_size}: {bounds:?}"
+                    );
+                    app.read_with(&vcx, |_, cx| {
+                        let content = editor
+                            .read(cx)
+                            .range_to_bounds(&(0..1))
+                            .expect("editor text laid out");
+                        let line = if kind == 2 {
+                            18. * scale
+                        } else {
+                            12.5 * scale * 1.25
+                        };
+                        assert!(
+                            content.size.height >= px(line - 0.1),
+                            "editor line: {content:?}"
+                        );
+                        assert!(
+                            content.top() >= bounds.top() && content.bottom() <= bounds.bottom(),
+                            "editor text must fit within {selector}: {content:?} / {bounds:?}"
+                        );
+                    });
+                    heights.push(bounds.size.height);
+                }
+                assert_eq!(
+                    heights[0], heights[1],
+                    "kind={kind}, sidebar={sidebar_size}"
+                );
+            }
+        }
     }
 
     #[gpui::test]

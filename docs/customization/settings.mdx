@@ -20,7 +20,7 @@ section something is in.
     tty7 server.
   </Card>
   <Card title="Appearance" icon="palette" href="/customization/themes">
-    Theme and colors, interface and terminal fonts, cursor, background image,
+    Theme and colors, interface, sidebar and terminal fonts, cursor, background image,
     transparency, and inactive panes.
   </Card>
   <Card title="Terminal" icon="terminal">
@@ -91,6 +91,27 @@ The file is written atomically, and read forgivingly:
   A UTF-8 BOM at the start of the file is tolerated, which matters if you edited
   it in a Windows editor.
 </Note>
+
+## Sidebar font
+
+**Settings → Appearance → Sidebar font** controls the entire left sidebar,
+including workspaces, tabs, agents, recent tasks and the model footer. Its font
+and size are independent of both the interface and terminal settings. The system
+default means the original system UI font, not your chosen interface font.
+
+The size is a layout baseline: **16** by default, adjustable from **12 to 24**
+in steps of 1. Titles and secondary labels retain their relative sizes. Icons
+are unchanged. Inline sidebar editors use the sidebar font; separate menus,
+tooltips and dialogs keep the interface font.
+
+```json
+{ "sidebar_font_family": null, "sidebar_font_size": 16.0 }
+```
+
+A missing key uses these independent defaults. Blank font names reset to the
+system default, unavailable fonts use native fallback, and out-of-range sizes
+are clamped. Changes save automatically and apply to all main windows; resetting
+one sidebar setting does not change interface or terminal settings.
 
 ## Language
 

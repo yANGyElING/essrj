@@ -1,6 +1,6 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, SharedString, Window, canvas, div,
-    ease_out_quint, fill, point, prelude::*, px, radians,
+    Animation, AnimationExt as _, AnyElement, Context, SharedString, canvas, div, ease_out_quint,
+    fill, point, prelude::*, px, radians,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, h_flex, v_flex,
@@ -24,11 +24,6 @@ const TREE_GAP: f32 = 8.;
 const GUIDE_X: f32 = 16.5;
 /// ...runs from 9px above the first child (into the main row's padding)...
 const GUIDE_TOP_OVERHANG: f32 = 9.;
-/// ...to the LAST child's centre line; every child — including the last —
-/// gets its own 15px rung out to its dot.
-const GUIDE_BOTTOM_INSET: f32 = KID_H / 2.;
-/// Each rung is 1px tall, on the child's centre line.
-const RUNG_Y: f32 = (KID_H - 1.) / 2.;
 /// The child row's content starts 38px in (padding-left 38 in the demo);
 /// the dot's centre then sits 43px from the row's content edge.
 const KID_INDENT: f32 = 38.;
@@ -67,7 +62,8 @@ impl Tty7App {
 
     pub(crate) fn sidebar_agents_area(
         &self,
-        window: &mut Window,
+        family: gpui::SharedString,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
@@ -83,8 +79,10 @@ impl Tty7App {
         let ring: gpui::Hsla = muted.into();
         let phase = self.sidebar_activity_phase.get();
         let stages = cx.global::<crate::ui::presets::ActiveEmmaStages>().0;
-        let mono = self.font_family.clone();
-        let rem = window.rem_size().as_f32();
+        let sidebar_family = family.to_string();
+        let rem = crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT * scale;
+        let row_h = ROW_H.max(0.75 * rem * 1.25 + 8.);
+        let kid_h = KID_H.max(0.75 * rem * 1.25 + 8.);
         // Keep the section mounted even when empty so it stays discoverable
         // — the same contract Recent makes.
         let collapsed = self.sidebar_agents_collapsed;
@@ -130,7 +128,7 @@ impl Tty7App {
                 let main_row = h_flex()
                     .id(SharedString::from(format!("sidebar-agent-{}", agent.id)))
                     .w_full()
-                    .min_h(px(ROW_H))
+                    .min_h(px(row_h))
                     .py(px(4.))
                     .px(px(row_metrics::ROW_PAD))
                     .items_center()
@@ -181,7 +179,7 @@ impl Tty7App {
                             .flex_shrink_0()
                             .text_size(px(0.625 * rem))
                             .text_color(dim)
-                            .font_family(mono.clone())
+                            .font_family(sidebar_family.clone())
                             .child(agent.elapsed.clone()),
                     )
                     .with_animation(
@@ -206,7 +204,7 @@ impl Tty7App {
                 let guide = canvas(
                     move |_, _, _| {},
                     move |_, _, window, _| {
-                        let rule_bottom = (kids_count as f32 * KID_H - GUIDE_BOTTOM_INSET).max(0.);
+                        let rule_bottom = (kids_count as f32 * kid_h - kid_h / 2.).max(0.);
                         window.paint_quad(fill(
                             gpui::Bounds {
                                 origin: point(px(GUIDE_X), px(-GUIDE_TOP_OVERHANG)),
@@ -215,7 +213,7 @@ impl Tty7App {
                             treeline,
                         ));
                         for i in 0..kids_count {
-                            let y = i as f32 * KID_H + RUNG_Y;
+                            let y = i as f32 * kid_h + (kid_h - 1.) / 2.;
                             window.paint_quad(fill(
                                 gpui::Bounds {
                                     origin: point(px(GUIDE_X + 0.5), px(y)),
@@ -265,7 +263,7 @@ impl Tty7App {
                                 kid.id, kid.running, kid.title
                             )))
                             .w_full()
-                            .min_h(px(KID_H))
+                            .min_h(px(kid_h))
                             .py(px(4.))
                             .pl(px(KID_INDENT))
                             .pr(px(row_metrics::ROW_PAD))
@@ -301,7 +299,7 @@ impl Tty7App {
                                     .flex_shrink_0()
                                     .text_size(px(0.625 * rem))
                                     .text_color(dim)
-                                    .font_family(mono.clone())
+                                    .font_family(sidebar_family.clone())
                                     .child(kid.elapsed.clone()),
                             )
                             .tooltip({
@@ -358,7 +356,7 @@ impl Tty7App {
             .px(px(row_metrics::LIST_PAD))
             .text_size(px(0.59375 * rem))
             .text_color(dim)
-            .font_family(mono.clone())
+            .font_family(sidebar_family.clone())
             .cursor_pointer()
             .rounded(px(6.))
             .hover(|s| s.bg(hover).text_color(muted))
@@ -392,11 +390,11 @@ impl Tty7App {
         // the demo's grid-rows 1fr → 0fr fold, run through the same 140ms
         // transition and curve as Recent's.
         let content_height = if agents.is_empty() {
-            36.
+            (0.75 * rem * 1.25 + 16.).max(36.)
         } else {
             agents
                 .iter()
-                .map(|agent| ROW_H + agent.kids.len() as f32 * KID_H + TREE_GAP)
+                .map(|agent| row_h + agent.kids.len() as f32 * kid_h + TREE_GAP)
                 .sum()
         };
         let target = if collapsed { 0. } else { 1. };

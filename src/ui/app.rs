@@ -2635,6 +2635,31 @@ impl Tty7App {
         self.set_ui_font_size(self.ui_font_size(cx) + delta, cx);
     }
 
+    fn set_sidebar_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        use crate::core::config::{SIDEBAR_FONT_SIZE_MAX, SIDEBAR_FONT_SIZE_MIN};
+        let size = size.clamp(SIDEBAR_FONT_SIZE_MIN, SIDEBAR_FONT_SIZE_MAX);
+        let cfg = cx.global_mut::<Config>();
+        if cfg.sidebar_font_size == size {
+            return;
+        }
+        cfg.sidebar_font_size = size;
+        self.persist_settings_config(cx);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    pub(crate) fn sidebar_font_size(&self, cx: &gpui::App) -> f32 {
+        cx.global::<Config>().sidebar_font_size
+    }
+
+    pub(crate) fn change_sidebar_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.set_sidebar_font_size(self.sidebar_font_size(cx) + delta, cx);
+    }
+
+    pub(crate) fn reset_sidebar_font_size(&mut self, cx: &mut Context<Self>) {
+        self.set_sidebar_font_size(Config::default().sidebar_font_size, cx);
+    }
+
     pub(crate) fn reset_ui_font_size(&mut self, cx: &mut Context<Self>) {
         self.set_ui_font_size(Config::default().ui_font_size, cx);
     }
@@ -6779,6 +6804,11 @@ impl Tty7App {
             ),
             L10nKey::SettingsFontSize => self.reset_font_size(cx),
             L10nKey::SettingsUiFontSize => self.reset_ui_font_size(cx),
+            L10nKey::SettingsSidebarFontSize => self.reset_sidebar_font_size(cx),
+            L10nKey::SettingsSidebarFontFamily => self.commit_sidebar_font_family(
+                crate::ui::settings::ui_font_default_label().to_string(),
+                cx,
+            ),
             L10nKey::SettingsLineHeight => self.reset_line_height(cx),
             L10nKey::SettingsFontFamily => {
                 self.commit_font_family(defaults.font_family.clone(), cx)
@@ -6862,13 +6892,16 @@ impl Tty7App {
             L10nKey::SettingsFontFamily
             | L10nKey::SettingsBoldFont
             | L10nKey::SettingsItalicFont
-            | L10nKey::SettingsUiFontFamily => {
-                let (font, bold, italic, ui) = self.build_font_selects(&mut subs, window, cx);
+            | L10nKey::SettingsUiFontFamily
+            | L10nKey::SettingsSidebarFontFamily => {
+                let (font, bold, italic, ui, sidebar) =
+                    self.build_font_selects(&mut subs, window, cx);
                 if let Some(s) = self.active_settings_mut() {
                     s.font_select = font;
                     s.font_bold_select = bold;
                     s.font_italic_select = italic;
                     s.ui_font_select = ui;
+                    s.sidebar_font_select = sidebar;
                 }
             }
             L10nKey::SettingsLanguage => {
@@ -6995,8 +7028,13 @@ impl Tty7App {
     fn build_settings_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus_handle = cx.focus_handle();
         let mut subs = Vec::new();
-        let (font_select, font_bold_select, font_italic_select, ui_font_select) =
-            self.build_font_selects(&mut subs, window, cx);
+        let (
+            font_select,
+            font_bold_select,
+            font_italic_select,
+            ui_font_select,
+            sidebar_font_select,
+        ) = self.build_font_selects(&mut subs, window, cx);
         let language_select = self.build_language_select(&mut subs, window, cx);
         #[cfg(target_os = "windows")]
         let window_backdrop_select = self.build_window_backdrop_select(&mut subs, window, cx);
@@ -7089,6 +7127,7 @@ impl Tty7App {
             font_bold_select,
             font_italic_select,
             ui_font_select,
+            sidebar_font_select,
             language_select,
             #[cfg(target_os = "windows")]
             window_backdrop_select,
@@ -7143,22 +7182,27 @@ impl Tty7App {
         Entity<SelectState<SearchableVec<String>>>,
         Entity<SelectState<SearchableVec<String>>>,
         Entity<SelectState<SearchableVec<String>>>,
+        Entity<SelectState<SearchableVec<String>>>,
     ) {
         let cfg = cx.global::<Config>();
         let family = cfg.font_family.clone();
         let font_bold = cfg.font_family_bold.clone();
         let font_italic = cfg.font_family_italic.clone();
         let ui_font_family = cfg.ui_font_family.clone();
+        let sidebar_font_family = cfg.sidebar_font_family.clone();
         let mut font_names = cx.text_system().all_font_names();
         if !font_names.contains(&family) {
             font_names.push(family.clone());
             font_names.sort_unstable();
         }
-        if let Some(ui_font) = &ui_font_family
-            && !font_names.contains(ui_font)
+        for configured in [&ui_font_family, &sidebar_font_family]
+            .into_iter()
+            .flatten()
         {
-            font_names.push(ui_font.clone());
-            font_names.sort_unstable();
+            if !font_names.contains(configured) {
+                font_names.push(configured.clone());
+                font_names.sort_unstable();
+            }
         }
         let selected_font_index = font_names
             .iter()
@@ -7207,6 +7251,13 @@ impl Tty7App {
             window,
             cx,
         );
+        let sidebar_font_select = build_alt_font_select(
+            &sidebar_font_family,
+            crate::ui::settings::ui_font_default_label(),
+            &font_names,
+            window,
+            cx,
+        );
         subs.push(cx.subscribe_in(
             &font_select,
             window,
@@ -7243,11 +7294,21 @@ impl Tty7App {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &sidebar_font_select,
+            window,
+            |this, _s, ev: &SelectEvent<SearchableVec<String>>, _window, cx| {
+                if let SelectEvent::Confirm(Some(name)) = ev {
+                    this.commit_sidebar_font_family(name.clone(), cx);
+                }
+            },
+        ));
         (
             font_select,
             font_bold_select,
             font_italic_select,
             ui_font_select,
+            sidebar_font_select,
         )
     }
 
@@ -7855,6 +7916,18 @@ impl Tty7App {
             cfg.font_family_italic = family;
         }
         self.persist_settings_config(cx);
+        cx.notify();
+    }
+
+    fn commit_sidebar_font_family(&mut self, name: String, cx: &mut Context<Self>) {
+        let family = (name != crate::ui::settings::ui_font_default_label()).then_some(name);
+        let cfg = cx.global_mut::<Config>();
+        if cfg.sidebar_font_family == family {
+            return;
+        }
+        cfg.sidebar_font_family = family;
+        self.persist_settings_config(cx);
+        cx.refresh_windows();
         cx.notify();
     }
 
@@ -12938,6 +13011,73 @@ mod ui_font_gpui_tests {
                 stock,
                 "Default has to hand the interface back to the system face"
             );
+        });
+    }
+}
+
+#[cfg(test)]
+mod sidebar_font_gpui_tests {
+    use super::test_window::harness;
+    use crate::core::config::Config;
+    use crate::ui::settings::ui_font_default_label;
+    use gpui::TestAppContext;
+    use gpui_component::Theme;
+
+    #[gpui::test]
+    fn sidebar_edits_and_reset_leave_interface_terminal_and_rem_untouched(cx: &mut TestAppContext) {
+        let (app, mut vcx) = harness(cx);
+        let (stock, rem, terminal, terminal_size) = app.update_in(&mut vcx, |app, window, cx| {
+            (
+                crate::ui::theme::stock_ui_font(cx),
+                window.rem_size(),
+                app.font_family.clone(),
+                app.font_size,
+            )
+        });
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.commit_sidebar_font_family("Courier New".into(), cx);
+            app.set_sidebar_font_size(24., cx);
+            assert_eq!(window.rem_size(), rem);
+            assert_eq!(Theme::global(cx).font_family, stock);
+            assert_eq!(app.font_family, terminal);
+            assert_eq!(app.font_size, terminal_size);
+            app.commit_ui_font_family("Arial".into(), window, cx);
+            app.set_ui_font_size(20., cx);
+            assert_eq!(
+                cx.global::<Config>().sidebar_font_family.as_deref(),
+                Some("Courier New")
+            );
+            assert_eq!(app.sidebar_font_size(cx), 24.);
+            assert_eq!(crate::ui::theme::stock_ui_font(cx), stock);
+            app.commit_sidebar_font_family(ui_font_default_label().into(), cx);
+            app.reset_sidebar_font_size(cx);
+            assert_eq!(cx.global::<Config>().sidebar_font_family, None);
+            assert_eq!(app.sidebar_font_size(cx), 16.);
+            assert_eq!(Theme::global(cx).font_family.as_ref(), "Arial");
+            assert_eq!(app.ui_font_size(cx), 20.);
+        });
+    }
+
+    #[gpui::test]
+    fn sidebar_settings_are_shared_by_two_windows(cx: &mut TestAppContext) {
+        let (first, mut first_cx) = harness(cx);
+        let (second, mut second_cx) = harness(cx);
+        first.update_in(&mut first_cx, |app, _, cx| {
+            app.commit_sidebar_font_family("Courier New".into(), cx);
+            app.set_sidebar_font_size(23., cx);
+        });
+        second_cx.run_until_parked();
+        second.update_in(&mut second_cx, |app, _, cx| {
+            assert_eq!(app.sidebar_font_size(cx), 23.);
+            assert_eq!(
+                cx.global::<Config>().sidebar_font_family.as_deref(),
+                Some("Courier New")
+            );
+            app.reset_sidebar_font_size(cx);
+        });
+        first_cx.run_until_parked();
+        first.update_in(&mut first_cx, |app, _, cx| {
+            assert_eq!(app.sidebar_font_size(cx), 16.)
         });
     }
 }

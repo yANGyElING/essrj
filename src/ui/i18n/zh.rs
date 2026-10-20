@@ -12,6 +12,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsNoModified => "没有符合筛选条件的已修改设置。",
         L10nKey::SettingsTerminalFontGroup => "终端文字",
         L10nKey::SettingsInterfaceFontGroup => "界面文字",
+        L10nKey::SettingsSidebarFontGroup => "侧栏文字",
         L10nKey::SettingsUnsavedTitle => "离开前保存更改？",
         L10nKey::SettingsUnsavedBody => "可以保存更改、放弃更改，或继续编辑。",
         L10nKey::SettingsSaveChanges => "保存更改",
@@ -215,11 +216,17 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsFontSizeDesc => "终端文字大小（像素）。",
         L10nKey::SettingsUiFontSize => "界面字号",
         L10nKey::SettingsUiFontSizeDesc => {
-            "终端以外所有地方的文字大小——标签页、面板、设置。非 Retina 显示器上可以调大。"
+            "侧栏和终端以外的界面文字大小——标签页、面板、设置。非 Retina 显示器上可以调大。"
         }
         L10nKey::SettingsUiFontFamily => "界面字体",
-        L10nKey::SettingsUiFontFamilyDesc => {
-            "用于标签页、侧栏、弹窗和设置的字体；默认使用系统 UI 字体。"
+        L10nKey::SettingsUiFontFamilyDesc => "用于侧栏以外的界面文字；默认使用系统 UI 字体。",
+        L10nKey::SettingsSidebarFontFamily => "侧栏字体",
+        L10nKey::SettingsSidebarFontFamilyDesc => {
+            "用于整个左侧栏；默认独立使用系统 UI 字体，不跟随界面字体设置。"
+        }
+        L10nKey::SettingsSidebarFontSize => "侧栏字号",
+        L10nKey::SettingsSidebarFontSizeDesc => {
+            "缩放整个左侧栏文字（12–24）；标题和辅助文字保留大小层级。"
         }
         L10nKey::SettingsLineHeight => "行高",
         L10nKey::SettingsLineHeightDesc => "行间距为字号的倍数。",
@@ -932,7 +939,10 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "行高 行间距 行距 typography line height spacing leading"
         }
         L10nKey::SettingsSearchUiFontFamilyKeywords => {
-            "界面 字体族 UI 字体 标签页 侧栏 interface font family ui typeface"
+            "界面 字体族 UI 字体 interface font family ui typeface"
+        }
+        L10nKey::SettingsSearchSidebarFontKeywords => {
+            "侧栏 字体 字号 左栏 sidebar font family size"
         }
         L10nKey::SettingsSearchNewTabPositionKeywords => {
             "新标签页位置 标签页 顺序 末尾 当前之后 new tab position tabs order end after current"

@@ -15,6 +15,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsNoModified => "No modified settings match this filter.",
         L10nKey::SettingsTerminalFontGroup => "Terminal text",
         L10nKey::SettingsInterfaceFontGroup => "Interface text",
+        L10nKey::SettingsSidebarFontGroup => "Sidebar text",
         L10nKey::SettingsUnsavedTitle => "Save changes before leaving?",
         L10nKey::SettingsUnsavedBody => "Save your changes, discard them, or continue editing.",
         L10nKey::SettingsSaveChanges => "Save changes",
@@ -258,12 +259,20 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsFontSizeDesc => "Terminal text size in pixels.",
         L10nKey::SettingsUiFontSize => "Interface font size",
         L10nKey::SettingsUiFontSizeDesc => {
-            "Text size everywhere outside the terminal — tabs, panels and settings. \
+            "Interface text size outside the sidebar and terminal — tabs, panels and settings. \
              Raise it on a display that is not Retina."
         }
         L10nKey::SettingsUiFontFamily => "Interface font",
         L10nKey::SettingsUiFontFamilyDesc => {
-            "Face used for tabs, sidebars, dialogs and settings; Default uses the system UI font."
+            "Face used for interface text outside the sidebar; Default uses the system UI font."
+        }
+        L10nKey::SettingsSidebarFontFamily => "Sidebar font",
+        L10nKey::SettingsSidebarFontFamilyDesc => {
+            "Face used by the entire left sidebar; Default uses the system UI font independently of the interface font."
+        }
+        L10nKey::SettingsSidebarFontSize => "Sidebar font size",
+        L10nKey::SettingsSidebarFontSizeDesc => {
+            "Scale text in the entire left sidebar (12–24); headings and secondary text keep their hierarchy."
         }
         L10nKey::SettingsLineHeight => "Line height",
         L10nKey::SettingsLineHeightDesc => "Row spacing as a multiple of the font size.",
@@ -1033,7 +1042,10 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSearchKeybindingsTitle => "Keyboard shortcuts",
         L10nKey::SettingsSearchLineHeightKeywords => "typography leading spacing",
         L10nKey::SettingsSearchUiFontFamilyKeywords => {
-            "interface font family ui typeface typography chrome sidebar tab"
+            "interface font family ui typeface typography chrome"
+        }
+        L10nKey::SettingsSearchSidebarFontKeywords => {
+            "sidebar left rail font family size typography"
         }
         L10nKey::SettingsSearchNewTabPositionKeywords => "tabs order end after current",
         L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => {

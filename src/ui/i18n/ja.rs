@@ -12,6 +12,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsNoModified => "この条件に一致する変更済みの設定はありません。",
         L10nKey::SettingsTerminalFontGroup => "ターミナルの文字",
         L10nKey::SettingsInterfaceFontGroup => "インターフェイスの文字",
+        L10nKey::SettingsSidebarFontGroup => "サイドバーの文字",
         L10nKey::SettingsUnsavedTitle => "移動する前に変更を保存しますか？",
         L10nKey::SettingsUnsavedBody => "変更を保存、破棄、または編集を続けられます。",
         L10nKey::SettingsSaveChanges => "変更を保存",
@@ -263,11 +264,19 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsFontSizeDesc => "ターミナルテキストのサイズ（ピクセル）",
         L10nKey::SettingsUiFontSize => "画面の文字サイズ",
         L10nKey::SettingsUiFontSizeDesc => {
-            "ターミナル以外すべての文字サイズ（タブ・パネル・設定）。Retina でないディスプレイでは大きめに"
+            "サイドバーとターミナル以外の文字サイズ（タブ・パネル・設定）。Retina でないディスプレイでは大きめに"
         }
         L10nKey::SettingsUiFontFamily => "画面のフォント",
         L10nKey::SettingsUiFontFamilyDesc => {
-            "タブ、サイドバー、ダイアログ、設定で使用するフォント。デフォルトではシステム UI フォントを使用します。"
+            "サイドバー以外の画面で使用するフォント。デフォルトではシステム UI フォントを使用します。"
+        }
+        L10nKey::SettingsSidebarFontFamily => "サイドバーのフォント",
+        L10nKey::SettingsSidebarFontFamilyDesc => {
+            "左サイドバー全体のフォント。画面フォントとは独立し、デフォルトではシステム UI フォントを使用します。"
+        }
+        L10nKey::SettingsSidebarFontSize => "サイドバーの文字サイズ",
+        L10nKey::SettingsSidebarFontSizeDesc => {
+            "左サイドバー全体の文字を拡大縮小します（12～24）。見出しと補助文字の階層は維持されます。"
         }
         L10nKey::SettingsLineHeight => "行の高さ",
         L10nKey::SettingsLineHeightDesc => "フォントサイズに対する行間の倍率",
@@ -1075,7 +1084,10 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "タイポグラフィ リーディング 行間 line height typography leading spacing"
         }
         L10nKey::SettingsSearchUiFontFamilyKeywords => {
-            "インターフェース フォント ファミリー UI 書体 タブ サイドバー interface font family ui typeface"
+            "インターフェース フォント ファミリー UI 書体 interface font family ui typeface"
+        }
+        L10nKey::SettingsSearchSidebarFontKeywords => {
+            "サイドバー 左 フォント 文字サイズ sidebar font family size"
         }
         L10nKey::SettingsSearchNewTabPositionKeywords => {
             "タブ 順序 末尾 現在のタブの隣 new tab position tabs order end after current"

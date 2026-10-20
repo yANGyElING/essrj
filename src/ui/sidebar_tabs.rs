@@ -119,6 +119,8 @@ struct SidebarInfo {
 impl Tty7App {
     pub(crate) fn sidebar_tab_list(
         &self,
+        family: gpui::SharedString,
+        scale: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -184,27 +186,27 @@ impl Tty7App {
 
         let pointer = window.mouse_position();
         // The row text is measured against real glyphs before it is elided.
-        // Titles are 12.5px (0.78125rem) at MEDIUM — the demo renders every
-        // title at 500, not just the active one — and the branch chip is 10px
-        // in the terminal mono, so each is measured with its own font.
+        // Titles and branch chips use the sidebar face at their own size and
+        // weight, matching the styles used to paint each label.
         let title_font = gpui::Font {
-            family: cx.theme().font_family.clone(),
+            family: family.clone(),
             features: Default::default(),
             fallbacks: None,
             weight: FontWeight::MEDIUM,
             style: Default::default(),
         };
-        let mono_font = gpui::Font {
-            family: SharedString::from(self.font_family.clone()),
+        let meta_font = gpui::Font {
+            family: family.clone(),
             features: Default::default(),
             fallbacks: None,
             weight: Default::default(),
             style: Default::default(),
         };
-        let mono = self.font_family.clone();
-        let rem = window.rem_size().as_f32();
+        let sidebar_family = family.to_string();
+        let rem = crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT * scale;
+        let row_h = row_metrics::ROW_H.max(0.78125 * rem * 1.25 + 8.);
         // The tabs' own title, the demo's `.tabs-group-label` ("tty7" there):
-        // a 22px mono caption over the rows, first child of the scrolling
+        // a 22px caption over the rows, first child of the scrolling
         // list so it travels with them the way the demo's does. Group
         // headers below it keep their own labels when grouping is on.
         list = list.child(
@@ -216,7 +218,7 @@ impl Tty7App {
                 .px(px(row_metrics::LIST_PAD))
                 .text_size(px(0.59375 * rem))
                 .text_color(dim)
-                .font_family(mono.clone())
+                .font_family(sidebar_family.clone())
                 .child(div().truncate().child("EMMA")),
         );
         let rendered = |ix: &usize| !visible_by_section[*ix].is_empty();
@@ -325,9 +327,6 @@ impl Tty7App {
                 let is_confirming = confirm.is_some();
                 let ssh_dot = self.tab_ssh_dot(tab, cx);
                 let agent = tab.agent(cx);
-                let agent_status = tab.agent_status(cx);
-                let agent_live = tab.agent_session_started(cx);
-                let agent_attention = tab.agent_attention_count(cx);
                 let attention_status = tab.agent_attention_unread_status(cx);
                 let remote = tab
                     .pane
@@ -342,7 +341,7 @@ impl Tty7App {
                 .max(48.);
                 let title_size = 0.78125 * rem;
                 let meta_size = 0.625 * rem;
-                // The branch chip: the demo's mono meta at the row's end,
+                // The branch chip: secondary text at the row's end,
                 // carrying the branch and the diff counts. It is measured
                 // before the title so the title elides against exactly the
                 // space the chip leaves; the chip itself is capped at 45% of
@@ -358,7 +357,7 @@ impl Tty7App {
                     let branch_cap = (label_avail * 0.45 - lead).max(24.);
                     let shown_branch = elide_keep_edges(
                         &window.text_system(),
-                        &mono_font,
+                        &meta_font,
                         meta_size,
                         &g.branch,
                         branch_cap,
@@ -379,7 +378,7 @@ impl Tty7App {
                         chip_w = lead
                             + measure_text(
                                 &window.text_system(),
-                                &mono_font,
+                                &meta_font,
                                 meta_size,
                                 &shown_branch,
                             );
@@ -390,7 +389,7 @@ impl Tty7App {
                             .gap(px(row_metrics::BRANCH_GAP))
                             .text_size(px(meta_size))
                             .text_color(muted)
-                            .font_family(mono.clone())
+                            .font_family(sidebar_family.clone())
                             .child(
                                 gpui::svg()
                                     .path("icons/git-branch.svg")
@@ -492,6 +491,9 @@ impl Tty7App {
                 let label_region = match rename_input {
                     Some(input) => div()
                         .id(("sidebar-rename", i))
+                        .when(cfg!(test), |field| {
+                            field.debug_selector(move || format!("sidebar-rename-{i}"))
+                        })
                         .flex_1()
                         .min_w_0()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -501,7 +503,15 @@ impl Tty7App {
                         // and switch away from the name being typed, taking
                         // the focus with it.
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(Input::new(&input).appearance(false))
+                        .child(Input::new(&input).appearance(false).map(|input| {
+                            crate::ui::tab_sidebar::sidebar_inline_input(
+                                input,
+                                family.clone(),
+                                title_size,
+                                title_size * 1.25,
+                                4.,
+                            )
+                        }))
                         .into_any_element(),
                     None => h_flex()
                         .id(("sidebar-label", i))
@@ -638,7 +648,7 @@ impl Tty7App {
                         }
                     })
                     .w_full()
-                    .min_h(px(34.))
+                    .min_h(px(row_h))
                     .py(px(4.))
                     .px(px(row_metrics::ROW_PAD))
                     .items_center()
@@ -768,7 +778,7 @@ impl Tty7App {
                                         } else {
                                             tile.child(
                                                 div()
-                                                    .font_family(mono.clone())
+                                                    .font_family(sidebar_family.clone())
                                                     .text_size(px(12.))
                                                     .text_color(muted)
                                                     .child(">_"),
@@ -926,7 +936,7 @@ impl Tty7App {
                 let branch_el = rep_branch.as_ref().map(|(branch, _, _)| {
                     elide_keep_edges(
                         &window.text_system(),
-                        &mono_font,
+                        &meta_font,
                         meta_size,
                         branch,
                         branch_text_cap,
@@ -951,7 +961,7 @@ impl Tty7App {
                             .gap(px(row_metrics::BRANCH_GAP))
                             .text_size(px(meta_size))
                             .text_color(dim)
-                            .font_family(mono.clone())
+                            .font_family(sidebar_family.clone())
                             .child(
                                 gpui::svg()
                                     .path("icons/git-branch.svg")
@@ -1046,8 +1056,10 @@ impl Tty7App {
                                 format!("sidebar-group-count-{group_ix}").into()
                             })
                         })
-                        .size(px(crate::ui::presets::SIDEBAR_BADGE_GEOMETRY.count))
-                        .text_size(px(9.))
+                        .size(px((crate::ui::presets::SIDEBAR_BADGE_GEOMETRY.count
+                            * scale)
+                            .max(12.)))
+                        .text_size(px(9. * scale))
                         .font_weight(FontWeight::BOLD)
                         .text_color(gpui::white())
                         .bg(color)
@@ -1126,11 +1138,24 @@ impl Tty7App {
                         // folding, so it stops the band's own click.
                         Some(input) => div()
                             .id(("sidebar-group-rename", group_ix))
+                            .when(cfg!(test), |field| {
+                                field.debug_selector(move || {
+                                    format!("sidebar-group-rename-{group_ix}")
+                                })
+                            })
                             .flex_1()
                             .min_w_0()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(Input::new(&input).appearance(false))
+                            .child(Input::new(&input).appearance(false).map(|input| {
+                                crate::ui::tab_sidebar::sidebar_inline_input(
+                                    input,
+                                    family.clone(),
+                                    name_size,
+                                    name_size * 1.25,
+                                    4.,
+                                )
+                            }))
                             .into_any_element(),
                         None => div()
                             .flex_1()
@@ -1265,7 +1290,7 @@ impl Tty7App {
             let sessions: AnyElement = if !rows_mounted {
                 div().into_any_element()
             } else {
-                let extent = rows.len() as f32 * row_metrics::ROW_H;
+                let extent = rows.len() as f32 * row_h;
                 let container = v_flex().relative().gap(px(ROW_GAP)).w_full().children(rows);
                 match fold_here {
                     Some(f) => {
@@ -1450,7 +1475,8 @@ impl Tty7App {
         if self.mod_hint_badges && badge_pos < 9 && confirm.is_none() {
             return crate::ui::tab_strip::trailing_slot()
                 .mr(px(4.))
-                .text_size(px(11.))
+                .text_size(px(11. * self.sidebar_font_size(cx)
+                    / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_active {
                     cx.theme().sidebar_foreground
@@ -1542,6 +1568,7 @@ impl Tty7App {
         };
         let g = crate::ui::presets::SIDEBAR_BADGE_GEOMETRY;
         if attention > 0 {
+            let scale = self.sidebar_font_size(cx) / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT;
             div()
                 .when(cfg!(test), |badge| {
                     badge.debug_selector(move || format!("sidebar-count-{index}").into())
@@ -1549,11 +1576,11 @@ impl Tty7App {
                 .absolute()
                 .right(px(-g.count_overhang))
                 .bottom(px(-g.count_overhang))
-                .size(px(g.count))
+                .size(px((g.count * scale).max(12.)))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(9.))
+                .text_size(px(9. * scale))
                 .font_weight(FontWeight::BOLD)
                 .text_color(gpui::white())
                 .rounded_full()

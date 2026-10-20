@@ -550,6 +550,16 @@ fn settings_search_entries() -> &'static [SearchEntry] {
         },
         SearchEntry {
             section: Appearance,
+            title: SettingsSidebarFontFamily,
+            keywords: SettingsSearchSidebarFontKeywords,
+        },
+        SearchEntry {
+            section: Appearance,
+            title: SettingsSidebarFontSize,
+            keywords: SettingsSearchSidebarFontKeywords,
+        },
+        SearchEntry {
+            section: Appearance,
             title: SettingsLineHeight,
             keywords: SettingsSearchLineHeightKeywords,
         },
@@ -966,6 +976,8 @@ impl SearchEntry {
             L10nKey::SettingsBoldFont => "font_family_bold",
             L10nKey::SettingsItalicFont => "font_family_italic",
             L10nKey::SettingsUiFontFamily => "ui_font_family",
+            L10nKey::SettingsSidebarFontFamily => "sidebar_font_family",
+            L10nKey::SettingsSidebarFontSize => "sidebar_font_size",
             L10nKey::SettingsFontLigatures => "font_features",
             L10nKey::SettingsFontThicken => "font_thicken",
             L10nKey::SettingsOpacity => "window_opacity",
@@ -999,6 +1011,8 @@ impl SearchEntry {
             L10nKey::SettingsDimInactivePanes => t(L10nKey::SettingsDimInactivePanesDesc),
             L10nKey::SettingsFontSize => t(L10nKey::SettingsFontSizeDesc),
             L10nKey::SettingsUiFontFamily => t(L10nKey::SettingsUiFontFamilyDesc),
+            L10nKey::SettingsSidebarFontFamily => t(L10nKey::SettingsSidebarFontFamilyDesc),
+            L10nKey::SettingsSidebarFontSize => t(L10nKey::SettingsSidebarFontSizeDesc),
             L10nKey::SettingsLineHeight => t(L10nKey::SettingsLineHeightDesc),
             L10nKey::SettingsFontFamily => t(L10nKey::SettingsFontFamilyDesc),
             L10nKey::SettingsBoldFont => t(L10nKey::SettingsBoldFontDesc),
@@ -1141,6 +1155,10 @@ impl SearchEntry {
             L10nKey::SettingsBoldFont => cfg.font_family_bold != defaults.font_family_bold,
             L10nKey::SettingsItalicFont => cfg.font_family_italic != defaults.font_family_italic,
             L10nKey::SettingsUiFontFamily => cfg.ui_font_family != defaults.ui_font_family,
+            L10nKey::SettingsSidebarFontFamily => {
+                cfg.sidebar_font_family != defaults.sidebar_font_family
+            }
+            L10nKey::SettingsSidebarFontSize => cfg.sidebar_font_size != defaults.sidebar_font_size,
             L10nKey::SettingsOpacity => cfg.window_opacity != defaults.window_opacity,
             L10nKey::SettingsBlur => cfg.window_blur != defaults.window_blur,
             L10nKey::SettingsBackdrop => cfg.window_backdrop != defaults.window_backdrop,
@@ -1324,6 +1342,7 @@ pub(crate) struct SettingsState {
     pub(crate) font_bold_select: Entity<SelectState<SearchableVec<String>>>,
     pub(crate) font_italic_select: Entity<SelectState<SearchableVec<String>>>,
     pub(crate) ui_font_select: Entity<SelectState<SearchableVec<String>>>,
+    pub(crate) sidebar_font_select: Entity<SelectState<SearchableVec<String>>>,
     pub(crate) language_select: Entity<SelectState<SearchableVec<String>>>,
     #[cfg(target_os = "windows")]
     pub(crate) window_backdrop_select: Entity<SelectState<SearchableVec<String>>>,
@@ -3568,16 +3587,22 @@ impl Tty7App {
         let hover_bg = gpui::rgb(cx.global::<presets::Surfaces>().window.hover);
         let stepper_bg = theme.secondary.opacity(0.35);
         let font_size = self.font_size;
-        let (font_select, font_bold_select, font_italic_select, ui_font_select) =
-            match self.active_settings() {
-                Some(s) => (
-                    s.font_select.clone(),
-                    s.font_bold_select.clone(),
-                    s.font_italic_select.clone(),
-                    s.ui_font_select.clone(),
-                ),
-                None => return div().into_any_element(),
-            };
+        let (
+            font_select,
+            font_bold_select,
+            font_italic_select,
+            ui_font_select,
+            sidebar_font_select,
+        ) = match self.active_settings() {
+            Some(s) => (
+                s.font_select.clone(),
+                s.font_bold_select.clone(),
+                s.font_italic_select.clone(),
+                s.ui_font_select.clone(),
+                s.sidebar_font_select.clone(),
+            ),
+            None => return div().into_any_element(),
+        };
         let cfg = cx.global::<Config>();
         let cursor_style = cfg.cursor_style;
         let cursor_motion = cfg.cursor_motion;
@@ -3657,6 +3682,14 @@ impl Tty7App {
                 cx.listener(|this, _, _w, cx| this.change_ui_font_size(UI_FONT_SIZE_STEP, cx)),
             ),
         );
+        let sidebar_font_size = self.sidebar_font_size(cx);
+        let sidebar_font_size_control = stepper_row(
+            step("sidebar-font-dec", "−", 0)
+                .on_click(cx.listener(|this, _, _w, cx| this.change_sidebar_font_size(-1.0, cx))),
+            format!("{sidebar_font_size:.0}"),
+            step("sidebar-font-inc", "+", 2)
+                .on_click(cx.listener(|this, _, _w, cx| this.change_sidebar_font_size(1.0, cx))),
+        );
 
         let line_height = self.line_height;
         let line_height_control = stepper_row(
@@ -3682,6 +3715,8 @@ impl Tty7App {
         let font_bold_control = font_dropdown(&font_bold_select);
         let font_italic_control = font_dropdown(&font_italic_select);
         let ui_font_family_control = font_dropdown(&ui_font_select);
+        let sidebar_font_family_control = font_dropdown(&sidebar_font_select);
+
         let ligature_switch = crate::ui::theme::switch("font-ligatures", cx)
             .checked(font_ligatures)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_font_ligatures(*on, cx)))
@@ -3764,6 +3799,20 @@ impl Tty7App {
                 t(L10nKey::SettingsUiFontSize),
                 t(L10nKey::SettingsUiFontSizeDesc),
                 ui_font_size_control,
+                cx,
+            ))
+            .child(self.section_rule(cx))
+            .child(self.section_header(t(L10nKey::SettingsSidebarFontGroup), cx))
+            .child(self.settings_row(
+                t(L10nKey::SettingsSidebarFontFamily),
+                t(L10nKey::SettingsSidebarFontFamilyDesc),
+                sidebar_font_family_control,
+                cx,
+            ))
+            .child(self.settings_row(
+                t(L10nKey::SettingsSidebarFontSize),
+                t(L10nKey::SettingsSidebarFontSizeDesc),
+                sidebar_font_size_control,
                 cx,
             ))
             .child(self.section_rule(cx))
@@ -9334,6 +9383,16 @@ mod tests {
                     SettingsSection::Appearance,
                 ),
                 (
+                    "sidebar_font_family",
+                    L10nKey::SettingsSidebarFontFamily,
+                    SettingsSection::Appearance,
+                ),
+                (
+                    "sidebar_font_size",
+                    L10nKey::SettingsSidebarFontSize,
+                    SettingsSection::Appearance,
+                ),
+                (
                     "Shell program",
                     L10nKey::SettingsProgram,
                     SettingsSection::Terminal,
@@ -9359,6 +9418,8 @@ mod tests {
             L10nKey::SettingsFontSize,
             L10nKey::SettingsLanguage,
             L10nKey::SettingsMouseZoom,
+            L10nKey::SettingsSidebarFontFamily,
+            L10nKey::SettingsSidebarFontSize,
         ] {
             crate::ui::i18n::set_locale("en");
             let expected = settings_row_id(t(key), "");
@@ -9380,6 +9441,34 @@ mod tests {
             .map(|e| e.title)
             .collect::<Vec<_>>();
         assert_eq!(changed, vec![L10nKey::SettingsNotifyThreshold]);
+    }
+
+    #[test]
+    fn sidebar_modified_markers_are_independent_and_search_entries_unique() {
+        let mut cfg = Config::default();
+        cfg.sidebar_font_family = Some("Courier New".into());
+        cfg.sidebar_font_size = 24.0;
+        let changed = settings_search_entries()
+            .iter()
+            .filter(|entry| entry.modified(&cfg))
+            .map(|entry| entry.title)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            changed,
+            vec![
+                L10nKey::SettingsSidebarFontFamily,
+                L10nKey::SettingsSidebarFontSize,
+            ]
+        );
+        for key in changed {
+            assert_eq!(
+                settings_search_entries()
+                    .iter()
+                    .filter(|e| e.title == key)
+                    .count(),
+                1
+            );
+        }
     }
 
     /// A shortcut is the first thing someone searching a settings window for a

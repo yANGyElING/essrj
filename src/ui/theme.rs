@@ -603,6 +603,13 @@ struct StockUiFont(gpui::SharedString);
 
 impl gpui::Global for StockUiFont {}
 
+pub(crate) fn stock_ui_font(cx: &gpui::App) -> gpui::SharedString {
+    if let Some(stock) = cx.try_global::<StockUiFont>() {
+        return stock.0.clone();
+    }
+    Theme::global(cx).font_family.clone()
+}
+
 pub(crate) fn apply_theme(mut window: Option<&mut Window>, cx: &mut App) {
     let follow = cx.global::<Config>().theme_follow_system;
     if follow {
