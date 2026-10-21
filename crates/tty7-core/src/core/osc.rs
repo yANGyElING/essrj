@@ -123,7 +123,32 @@ impl OscTokenizer {
     }
 }
 
+/// Titles that never describe a user-visible event: the wire frames tty7's
+/// own integrations ride on OSC 777 over. A notification carrying one of these
+/// titles is internal state in transit, not something a human asked to be
+/// told about, and no consumer — the daemon's sniffer or the GUI's scanner —
+/// may deliver it to the desktop. Both sentinels are declared beside the
+/// channels they name: `cli_agent` and `subagents`.
+///
+/// A rule every caller has to remember to apply is how `tty7://subagents` once
+/// reached the desktop from the GUI while the daemon filtered it, so the
+/// parsers below apply it themselves.
+pub fn is_internal_sentinel(title: Option<&str>) -> bool {
+    matches!(
+        title,
+        Some(crate::core::cli_agent::AGENT_EVENT_SENTINEL) | Some(crate::core::subagents::SENTINEL)
+    )
+}
+
+/// The user-facing notification a payload carries, or `None` when it carries
+/// none — including the internal channels, which are notifications only in
+/// grammar.
 pub fn parse_notification(payload: &[u8]) -> Option<(Option<String>, String)> {
+    let (title, body) = parse_notification_grammar(payload)?;
+    (!is_internal_sentinel(title.as_deref())).then_some((title, body))
+}
+
+fn parse_notification_grammar(payload: &[u8]) -> Option<(Option<String>, String)> {
     if let Some(rest) = payload.strip_prefix(b"9;") {
         let first = rest.split(|&b| b == b';').next().unwrap_or(rest);
         if first.len() == 1 && first[0].is_ascii_digit() {
@@ -242,6 +267,40 @@ impl TitleLifetime {
             self.running = true;
             self.from_command = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod internal_sentinel_tests {
+    use super::{is_internal_sentinel, parse_notification};
+
+    #[test]
+    fn every_agent_channel_is_internal_and_nothing_else_is() {
+        for sentinel in [
+            crate::core::cli_agent::AGENT_EVENT_SENTINEL,
+            crate::core::subagents::SENTINEL,
+        ] {
+            assert!(is_internal_sentinel(Some(sentinel)), "{sentinel}");
+        }
+        assert!(!is_internal_sentinel(Some("build")));
+        assert!(!is_internal_sentinel(None));
+        assert!(!is_internal_sentinel(Some("tty7")));
+    }
+
+    #[test]
+    fn the_parser_itself_withholds_the_internal_channels() {
+        for sentinel in [
+            crate::core::cli_agent::AGENT_EVENT_SENTINEL,
+            crate::core::subagents::SENTINEL,
+        ] {
+            let frame = format!("777;notify;{sentinel};{{\"seq\":1}}");
+            assert_eq!(parse_notification(frame.as_bytes()), None, "{frame}");
+        }
+        // A program's own notification still reads through.
+        assert_eq!(
+            parse_notification(b"777;notify;build;done"),
+            Some((Some("build".to_string()), "done".to_string()))
+        );
     }
 }
 

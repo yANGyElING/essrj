@@ -3532,14 +3532,8 @@ impl OscSniffer {
                 signals.agent_signals.push(AgentSignal::Subagents(part));
             } else if let Some(event) = crate::core::cli_agent::parse_agent_event(payload) {
                 signals.agent_signals.push(AgentSignal::Host(event));
-            } else if let Some((title, body)) = crate::core::osc::parse_notification(payload) {
-                if !matches!(
-                    title.as_deref(),
-                    Some(crate::core::cli_agent::AGENT_EVENT_SENTINEL)
-                        | Some(crate::core::subagents::SENTINEL)
-                ) {
-                    signals.notification = Some(body);
-                }
+            } else if let Some((_, body)) = crate::core::osc::parse_notification(payload) {
+                signals.notification = Some(body);
             }
         });
         signals
@@ -5586,6 +5580,28 @@ mod tests {
         let combined = [final_osc.as_slice(), end.as_slice()].concat();
         apply_signals(&mut st, sniff.feed(&combined));
         assert!(st.subagents.snapshot.is_none());
+    }
+
+    #[test]
+    fn internal_agent_sentinels_are_never_announced_and_real_notifications_are() {
+        let mut sniff = OscSniffer::new();
+        let subagents = concat!(
+            "\x1b]777;notify;tty7://subagents;",
+            r#"{"epoch":"e","seq":1,"index":0,"total":1,"data":"x"}"#,
+            "\x07",
+        );
+        let host = concat!(
+            "\x1b]777;notify;tty7://cli-agent;",
+            r#"{"v":1,"agent":"pi","event":"stop","session_id":"s"}"#,
+            "\x07",
+        );
+        for frame in [subagents, host] {
+            let signals = sniff.feed(frame.as_bytes());
+            assert_eq!(signals.notification, None, "{frame}");
+        }
+        // A program asking for the user's attention still reaches the pane.
+        let signals = sniff.feed(b"\x1b]777;notify;build;done\x07");
+        assert_eq!(signals.notification.as_deref(), Some("done"));
     }
 
     #[test]

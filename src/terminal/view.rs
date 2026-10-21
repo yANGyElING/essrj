@@ -740,6 +740,11 @@ pub struct TerminalView {
     running_title: String,
     running_agent: Option<crate::core::cli_agent::CLIAgent>,
     last_agent_status: Option<crate::core::cli_agent::AgentStatus>,
+    /// The last question this pane asked the user and told the desktop about,
+    /// keyed by turn. A question re-arriving — a pane re-asking, or a status
+    /// stutter between `Waiting` and `Working` inside one turn — is one
+    /// toast, not one per transition.
+    last_agent_question: Option<(u64, Option<String>)>,
     last_agent_session: (Option<String>, Option<Vec<String>>),
     last_subagents: Option<(String, u64)>,
     last_agent_live_state: (Option<String>, Option<String>, Option<String>),
@@ -2401,6 +2406,10 @@ impl TerminalView {
     /// different number from `pane_id`, which the daemon assigns.
     fn notify_pane(&self, lead: Option<&str>, body: &str, cx: &mut Context<Self>) {
         let title = self.notification_title(lead, cx);
+        #[cfg(test)]
+        if let Some(counter) = super::remote::notification_counter_for_test() {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         super::remote::notify_desktop_for_pane(Some(&title), body, Some(cx.entity_id()));
     }
 
@@ -3861,6 +3870,7 @@ impl TerminalView {
             last_subagents: None,
             last_agent_live_state: (None, None, None),
             agent_turn_started: None,
+            last_agent_question: None,
             agent_was_rich: false,
             agent_result_unread: false,
             agent_attention_generation: 0,
@@ -7295,6 +7305,11 @@ impl TerminalView {
         );
         if identity != self.last_agent_session {
             self.last_agent_session = identity;
+            // Another session's question is not the one the user was already
+            // told about, however alike the two read: agent questions are
+            // templated ("needs your permission to use Bash"), so a new
+            // session asking the same thing is a new interruption.
+            self.last_agent_question = None;
             cx.emit(AgentSessionChanged);
         }
 
@@ -7313,6 +7328,7 @@ impl TerminalView {
 
         let status = session.as_ref().map(|s| s.status);
         let turns = session.as_ref().map_or(0, |s| s.turns);
+        let question = session.as_ref().and_then(|s| s.message.clone());
         if adopted_baseline {
             // From here on this app is watching the pane, so a later rebuild
             // must find a mark rather than adopt its own replay.
@@ -7385,11 +7401,19 @@ impl TerminalView {
                 self.agent_turn_started = Some(std::time::Instant::now());
             }
             Some(AgentStatus::Waiting) if rich && notify_allowed => {
-                let body = session
-                    .as_ref()
-                    .and_then(|s| s.message.clone())
-                    .unwrap_or_else(|| t(L10nKey::NotifyAgentWaiting).to_string());
-                self.notify_pane(Some(agent_name), &body, cx);
+                // The same question in the same turn must not re-toast: a pane
+                // re-asking, or its status stuttering Waiting⇄Working between
+                // polls, is one interruption of the user, not one per
+                // transition. A new turn, new text, or a new session is a new
+                // interruption. Skipped rather than returned early, because
+                // arriving at `Waiting` still owes the frame its repaint.
+                let question_key = (turns, question.clone());
+                if self.last_agent_question.as_ref() != Some(&question_key) {
+                    self.last_agent_question = Some(question_key);
+                    let body =
+                        question.unwrap_or_else(|| t(L10nKey::NotifyAgentWaiting).to_string());
+                    self.notify_pane(Some(agent_name), &body, cx);
+                }
             }
             Some(AgentStatus::Done | AgentStatus::Error)
                 if rich
@@ -17641,6 +17665,277 @@ mod gpui_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("the agent status never reached the pane");
+    }
+
+    /// Report a session in `status` on `daemon`, carrying `message`, having
+    /// finished `turns` turns and identified by `session`, then wait for
+    /// `pane` to see it.
+    fn report_agent_status_as(
+        status: crate::core::cli_agent::AgentStatus,
+        message: Option<&str>,
+        turns: u64,
+        session: &str,
+        pane: &gpui::Entity<TerminalView>,
+        cx: &mut TestAppContext,
+        daemon: &mut Stream,
+    ) {
+        use crate::core::cli_agent::AgentSessionState;
+
+        let state = AgentSessionState {
+            status,
+            message: message.map(str::to_string),
+            session_id: Some(session.to_string()),
+            launch_argv: Some(vec!["claude".into()]),
+            rich: true,
+            cwd: None,
+            activity: 0,
+            model: None,
+            provider: None,
+            thinking_level: None,
+            turns,
+        };
+        DaemonMsg::AgentStatus(Some(state.clone()))
+            .encode(daemon)
+            .unwrap();
+        for _ in 0..200 {
+            if cx.update(|cx| pane.read(cx).terminal.agent_session()) == Some(state.clone()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the agent status never reached the pane");
+    }
+
+    /// The same, for the first turn of `sid-abc`.
+    fn report_agent_status_with(
+        status: crate::core::cli_agent::AgentStatus,
+        message: Option<&str>,
+        pane: &gpui::Entity<TerminalView>,
+        cx: &mut TestAppContext,
+        daemon: &mut Stream,
+    ) {
+        report_agent_status_as(status, message, 0, "sid-abc", pane, cx, daemon);
+    }
+
+    #[gpui::test]
+    fn a_repeated_question_is_one_interruption_not_one_toast_per_transition(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::core::cli_agent::AgentStatus;
+
+        let (window_handle, mut daemon) = harness(cx);
+        let pane = window_handle.update(cx, |_, _, cx| cx.entity()).unwrap();
+        cx.update(|cx| {
+            let mut cfg = Config::default();
+            cfg.0.notify_on_command_finish = crate::core::config::NotifyMode::Always;
+            cx.set_global(cfg);
+        });
+
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        crate::terminal::remote::set_notification_counter_for_test(Some(count.clone()));
+
+        report_agent_status_with(AgentStatus::Working, None, &pane, cx, &mut daemon);
+        poll_agent_status_notifying(&window_handle.clone(), cx, true);
+        // The same question, asked and re-asked around a status stutter: five
+        // Waiting transitions, but one interruption.
+        for _ in 0..5 {
+            report_agent_status_with(
+                AgentStatus::Waiting,
+                Some("How should this build?"),
+                &pane,
+                cx,
+                &mut daemon,
+            );
+            poll_agent_status_notifying(&window_handle.clone(), cx, true);
+            report_agent_status_with(AgentStatus::Working, None, &pane, cx, &mut daemon);
+            poll_agent_status_notifying(&window_handle.clone(), cx, true);
+        }
+        // A different question is a new interruption.
+        report_agent_status_with(
+            AgentStatus::Waiting,
+            Some("And how should that one?"),
+            &pane,
+            cx,
+            &mut daemon,
+        );
+        poll_agent_status_notifying(&window_handle.clone(), cx, true);
+
+        crate::terminal::remote::set_notification_counter_for_test(None);
+        assert_eq!(
+            count.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "one toast for the repeated question, one for the new one"
+        );
+    }
+
+    #[gpui::test]
+    fn question_toasts_follow_the_notify_mode(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::AgentStatus;
+        use crate::core::config::NotifyMode;
+
+        let (window_handle, mut daemon) = harness(cx);
+        let pane = window_handle.update(cx, |_, _, cx| cx.entity()).unwrap();
+        let active = window_handle
+            .update(cx, |_, window, _| window.is_window_active())
+            .unwrap();
+
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        crate::terminal::remote::set_notification_counter_for_test(Some(count.clone()));
+
+        // Driven through `poll_foreground`, so the config -> `notify_allowed`
+        // mapping itself is what the assertion covers.
+        for mode in [NotifyMode::Always, NotifyMode::Unfocused, NotifyMode::Never] {
+            let before = count.load(std::sync::atomic::Ordering::SeqCst);
+            cx.update(|cx| {
+                let mut cfg = Config::default();
+                cfg.0.notify_on_command_finish = mode;
+                cx.set_global(cfg);
+            });
+            report_agent_status_with(AgentStatus::Working, None, &pane, cx, &mut daemon);
+            poll_foreground(&window_handle.clone(), cx);
+            // A question of its own per mode: the dedup spans the whole pane,
+            // and this test is about the mode mapping, not about repetition.
+            report_agent_status_with(
+                AgentStatus::Waiting,
+                Some(&format!("How should this build? ({mode:?})")),
+                &pane,
+                cx,
+                &mut daemon,
+            );
+            poll_foreground(&window_handle.clone(), cx);
+            let expected = match mode {
+                NotifyMode::Always => 1,
+                NotifyMode::Unfocused => usize::from(!active),
+                NotifyMode::Never => 0,
+            };
+            assert_eq!(
+                count.load(std::sync::atomic::Ordering::SeqCst) - before,
+                expected,
+                "{mode:?} with an active window of {active}"
+            );
+        }
+
+        crate::terminal::remote::set_notification_counter_for_test(None);
+        assert!(
+            count.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the modes that speak must have been exercised"
+        );
+    }
+
+    /// The same question from another session is a new interruption: agent
+    /// questions are templated, so the text alone cannot say whether the user
+    /// has already been told.
+    #[gpui::test]
+    fn the_same_question_from_another_session_is_a_new_interruption(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::AgentStatus;
+
+        let (window_handle, mut daemon) = harness(cx);
+        let pane = window_handle.update(cx, |_, _, cx| cx.entity()).unwrap();
+        cx.update(|cx| {
+            let mut cfg = Config::default();
+            cfg.0.notify_on_command_finish = crate::core::config::NotifyMode::Always;
+            cx.set_global(cfg);
+        });
+
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        crate::terminal::remote::set_notification_counter_for_test(Some(count.clone()));
+
+        for session in ["sid-one", "sid-two"] {
+            report_agent_status_as(
+                AgentStatus::Working,
+                None,
+                0,
+                session,
+                &pane,
+                cx,
+                &mut daemon,
+            );
+            poll_agent_status_notifying(&window_handle.clone(), cx, true);
+            report_agent_status_as(
+                AgentStatus::Waiting,
+                Some("Claude needs your permission to use Bash"),
+                0,
+                session,
+                &pane,
+                cx,
+                &mut daemon,
+            );
+            poll_agent_status_notifying(&window_handle.clone(), cx, true);
+        }
+
+        crate::terminal::remote::set_notification_counter_for_test(None);
+        assert_eq!(
+            count.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "each session's first question is worth telling"
+        );
+    }
+
+    fn poll_foreground(window: &gpui::WindowHandle<TerminalView>, cx: &mut TestAppContext) {
+        window
+            .update(cx, |view, window, cx| view.poll_foreground(window, cx))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_question_in_a_new_turn_is_a_new_interruption(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::AgentStatus;
+
+        let (window_handle, mut daemon) = harness(cx);
+        let pane = window_handle.update(cx, |_, _, cx| cx.entity()).unwrap();
+        cx.update(|cx| {
+            let mut cfg = Config::default();
+            cfg.0.notify_on_command_finish = crate::core::config::NotifyMode::Always;
+            cx.set_global(cfg);
+        });
+
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        crate::terminal::remote::set_notification_counter_for_test(Some(count.clone()));
+
+        for turns in 0..2 {
+            report_agent_status_as(
+                AgentStatus::Working,
+                None,
+                turns,
+                "sid-abc",
+                &pane,
+                cx,
+                &mut daemon,
+            );
+            poll_agent_status_notifying(&window_handle.clone(), cx, true);
+            report_agent_status_as(
+                AgentStatus::Waiting,
+                Some("How should this build?"),
+                turns,
+                "sid-abc",
+                &pane,
+                cx,
+                &mut daemon,
+            );
+            poll_agent_status_notifying(&window_handle.clone(), cx, true);
+        }
+
+        crate::terminal::remote::set_notification_counter_for_test(None);
+        assert_eq!(
+            count.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the same question in a later turn is worth telling again"
+        );
+    }
+
+    /// Poll the pane's agent status with notification permission stated
+    /// outright, so the counting tests assert on deliveries the pane actually
+    /// attempted.
+    fn poll_agent_status_notifying(
+        window: &gpui::WindowHandle<TerminalView>,
+        cx: &mut TestAppContext,
+        notify_allowed: bool,
+    ) {
+        window
+            .update(cx, |view, window, cx| {
+                view.poll_agent_status(notify_allowed, window, cx);
+            })
+            .unwrap();
     }
 
     /// Poll `pane`'s agent status inside `window` and read its badge back.

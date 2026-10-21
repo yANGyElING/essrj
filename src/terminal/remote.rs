@@ -3614,6 +3614,10 @@ fn submit_notification(
     pane: Option<u64>,
 ) {
     use super::notification::Dispatcher;
+    #[cfg(test)]
+    if notification_counter_for_test().is_some() {
+        return;
+    }
     static DISPATCHER: std::sync::OnceLock<Option<Dispatcher>> = std::sync::OnceLock::new();
     let dispatcher = DISPATCHER.get_or_init(|| {
         Dispatcher::start(notification_backend)
@@ -3675,6 +3679,31 @@ fn notification_backend() -> impl FnMut(super::notification::Notification) {
 /// the whole notification disappear — so clamp both here, once, for all paths.
 const NOTIFY_TITLE_MAX: usize = 96;
 const NOTIFY_BODY_MAX: usize = 512;
+
+/// A test-only window into how many notifications reach the dispatch lane.
+/// Panes that count their `notify_pane` calls bypass the real backends here,
+/// so a counting test asserts on deliveries without touching the desktop.
+///
+/// Per thread: the bin's tests run in parallel, and a counting test must not
+/// borrow another one's tally or silence another one's pane.
+#[cfg(test)]
+type NotificationCounter = std::sync::Arc<std::sync::atomic::AtomicUsize>;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_NOTIFICATION_COUNTER: std::cell::RefCell<Option<NotificationCounter>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_notification_counter_for_test(counter: Option<NotificationCounter>) {
+    TEST_NOTIFICATION_COUNTER.with(|slot| *slot.borrow_mut() = counter);
+}
+
+#[cfg(test)]
+pub(crate) fn notification_counter_for_test() -> Option<NotificationCounter> {
+    TEST_NOTIFICATION_COUNTER.with(|slot| slot.borrow().clone())
+}
 
 fn sanitize_notification_text(s: &str, max_chars: usize) -> String {
     let mut out = String::new();
@@ -3934,6 +3963,24 @@ fn xml_escape(s: &str) -> String {
 mod notification_tests {
     use super::*;
 
+    /// Both sentinels are internal agent channels: the daemon's
+    /// own `OscSniffer` refuses to turn either into a user-facing notification
+    /// (`daemon/pane.rs`), so the GUI scanner must refuse them too.
+    #[test]
+    fn osc_internal_agent_sentinels_never_reach_the_desktop() {
+        for sentinel in [
+            crate::core::cli_agent::AGENT_EVENT_SENTINEL,
+            crate::core::subagents::SENTINEL,
+        ] {
+            let mut scanner = OscNotifyScanner::default();
+            let mut notes = Vec::new();
+            let frame =
+                format!("\x1b]777;notify;{sentinel};{{\"seq\":1,\"index\":0,\"total\":89}}\x07");
+            scanner.feed(frame.as_bytes(), &mut notes);
+            assert!(notes.is_empty(), "{sentinel} surfaced as {:?}", notes);
+        }
+    }
+
     #[test]
     fn osc_notification_flood_reaches_guard_with_independent_sources() {
         use super::super::notification::{Dispatcher, Source};
@@ -4062,14 +4109,9 @@ impl OscNotifyScanner {
 }
 
 fn parse_osc_notification(payload: &[u8]) -> Option<(Option<String>, String)> {
-    if crate::core::cli_agent::parse_agent_event(payload).is_some() {
-        return None;
-    }
-    let (title, body) = crate::core::osc::parse_notification(payload)?;
-    if title.as_deref() == Some(crate::core::cli_agent::AGENT_EVENT_SENTINEL) {
-        return None;
-    }
-    Some((title, body))
+    // `parse_notification` already withholds tty7's own channels; this scanner
+    // adds nothing to that rule, and must not re-derive it.
+    crate::core::osc::parse_notification(payload)
 }
 
 fn connect() -> anyhow::Result<Stream> {
