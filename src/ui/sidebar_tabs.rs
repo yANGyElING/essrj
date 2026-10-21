@@ -106,25 +106,6 @@ pub(crate) mod row_metrics {
     }
 }
 
-/// What a sidebar row rendered, next to what it had to leave out, so the
-/// hover card can be built by comparison instead of deriving the same strings
-/// a second time — the two derivations have to agree, and the shortest way to
-/// guarantee that is to only ever have one.
-struct SidebarRowShown {
-    /// The elided title, and the full string it came from. `None` when the
-    /// row is showing a placeholder (`Shell 3`) rather than a real title,
-    /// which nothing can expand.
-    title: Option<(SharedString, SharedString)>,
-    branch: Option<(SharedString, SharedString, u32, u32)>,
-    /// True when this row's group has a workspace header carrying the
-    /// branch — the row itself renders no branch, so the hover card spells
-    /// the row's own branch out whether or not it would have elided.
-    branch_on_header: bool,
-    /// The full working directory — the one-line row has no second line to
-    /// carry it, so the hover card is the only place it is spelled out.
-    cwd: Option<SharedString>,
-}
-
 #[derive(Clone)]
 pub(crate) struct DragGroup;
 
@@ -132,21 +113,6 @@ impl Render for DragGroup {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
     }
-}
-
-/// Every detail a sidebar row could not fit, collected so the hover card can
-/// be rendered from cloneable data (an `AnyElement` cannot be cloned, but the
-/// tooltip closure has to rebuild its content on every hover).
-#[derive(Clone)]
-struct SidebarInfo {
-    /// Full path, when the row's title was elided.
-    title: Option<SharedString>,
-    /// Full branch plus diff counts, when the row's branch was elided.
-    branch: Option<(SharedString, u32, u32)>,
-    /// Full working directory, when the row's second line was elided.
-    cwd: Option<SharedString>,
-    /// Remote host, when the avatar only shows a dot for it.
-    host: Option<SharedString>,
 }
 
 /// The session's identity is a solid brand disc, without selection-dependent
@@ -390,7 +356,6 @@ impl Tty7App {
                 // space the chip leaves; the chip itself is capped at 45% of
                 // the row so a long branch cannot starve the title.
                 let git = tab.git_status(Some(window), cx);
-                let mut branch_shown: Option<(SharedString, SharedString, u32, u32)> = None;
                 let mut chip: Option<AnyElement> = None;
                 let mut chip_w = 0.;
                 if !is_confirming && let Some(g) = git.as_ref() {
@@ -405,18 +370,8 @@ impl Tty7App {
                         &g.branch,
                         branch_cap,
                     );
-                    branch_shown = Some((
-                        shown_branch.clone(),
-                        SharedString::from(g.branch.clone()),
-                        g.added,
-                        g.removed,
-                    ));
-                    // Under a workspace header the branch lives on the header
-                    // and the row carries none — but it still rides along in
-                    // `branch_shown` for the hover card, which becomes the
-                    // only place the row's own branch (and its divergence
-                    // from the header's) is spelled out. The flat list keeps
-                    // the chip, and with it the budget it reserves.
+                    // Under a workspace header the branch lives on the header.
+                    // The flat list keeps the chip and its reserved budget.
                     if !group_has_header {
                         chip_w = lead
                             + measure_text(
@@ -449,87 +404,42 @@ impl Tty7App {
                 let title_avail = (label_avail - chip_w - row_metrics::GAP).max(32.);
                 // Title: the demo's one-segment name — a path-titled shell
                 // shows its last component (`~/vibe-coding/tty7` → `tty7`),
-                // a title that is not a path shows itself. The whole label
-                // survives as `full_title`, which the hover card spells out
-                // in full; the segment itself is still elided against the
-                // row budget, because one long name can overflow a narrow
-                // rail all by itself.
-                //
-                // `full_title` is the unelided string the card can expand
-                // back to; `None` means the row is showing a placeholder that
-                // no card can improve on.
-                let (shown_title, full_title) =
+                // a title that is not a path shows itself. Elide the segment
+                // against the row budget so long names fit a narrow rail.
+                let shown_title =
                     if let Some(name) = tab.name.as_ref().filter(|n| !n.trim().is_empty()) {
-                        // A renamed tab is elided like anything else — and so
-                        // the card has to be able to spell the name back out.
                         let full = SharedString::from(name.trim().to_string());
-                        let shown = elide_label(
+                        elide_label(
                             &window.text_system(),
                             &title_font,
                             title_size,
                             &full,
                             title_avail,
-                        );
-                        (shown, Some(full))
+                        )
                     } else {
                         let (raw_title, home) = tab.leaf_title_and_home(Some(window), cx);
                         let title = strip_host_prefix(raw_title.trim());
                         let raw = abbreviate_home(title, home.as_deref());
                         if raw.trim().is_empty() {
-                            // Nothing to expand: the row is naming an unnamed
-                            // shell, not hiding a title behind an ellipsis.
-                            let placeholder = SharedString::from(t_fmt(
+                            SharedString::from(t_fmt(
                                 L10nKey::TabUnnamedShell,
                                 &[("n", &((i + 1).to_string()))],
-                            ));
-                            (placeholder, None)
+                            ))
                         } else {
-                            let full = SharedString::from(raw.as_ref());
-                            let shown = elide_label(
+                            elide_label(
                                 &window.text_system(),
                                 &title_font,
                                 title_size,
                                 &last_segment_title(&raw_title),
                                 title_avail,
-                            );
-                            (shown, Some(full))
+                            )
                         }
                     };
-                // The full working directory, for the hover card: the one-line
-                // row has no second line to carry it, so the card is the only
-                // place it is spelled out. Skipped when the title already *is*
-                // the path — a second copy adds noise, not information.
-                let cwd_full: Option<SharedString> = tab
-                    .pane
-                    .focused_or_first(window, cx)
-                    .and_then(|leaf| {
-                        let leaf = leaf.read(cx);
-                        Some((leaf.effective_cwd()?, leaf.display_home(cx)))
-                    })
-                    .map(|(cwd, home)| {
-                        SharedString::from(
-                            abbreviate_home(&cwd.display().to_string(), home.as_deref())
-                                .into_owned(),
-                        )
-                    })
-                    .filter(|cwd| Some(cwd) != full_title.as_ref());
                 let rename_input = self
                     .renaming
                     .as_ref()
                     .filter(|r| r.tab == tab.tree_id.get())
                     .map(|r| r.input.clone());
-
-                let shown = SidebarRowShown {
-                    title: full_title.map(|full| (shown_title.clone(), full)),
-                    branch: branch_shown.clone(),
-                    branch_on_header: group_has_header,
-                    cwd: cwd_full.clone(),
-                };
-                let info = self.sidebar_info(tab, window, cx, &shown);
-                // Colors are captured by value so the tooltip builder (which
-                // borrows no app state) can style the card on its own.
-                let success = cx.theme().success;
-                let danger = cx.theme().danger;
 
                 let label_region = match rename_input {
                     Some(input) => div()
@@ -562,92 +472,6 @@ impl Tty7App {
                         .min_w_0()
                         .items_center()
                         .gap(px(row_metrics::GAP))
-                        .when_some(info, |row, info| {
-                            row.tooltip(move |window, cx| {
-                                // `Tooltip::element` rebuilds its content on
-                                // every hover, so the captured info is cloned
-                                // per call instead of being moved out.
-                                let info = info.clone();
-                                gpui_component::tooltip::Tooltip::element(move |_window, _cx| {
-                                    let card = v_flex()
-                                        .gap_1()
-                                        // The card is the one place that
-                                        // promised the whole string, so a long
-                                        // path wraps here rather than being
-                                        // truncated a second time.
-                                        .when_some(info.title.clone(), |c, title| {
-                                            c.child(
-                                                div()
-                                                    .max_w(px(420.))
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(title),
-                                            )
-                                        })
-                                        .when_some(
-                                            info.branch.clone(),
-                                            |c, (branch, added, removed)| {
-                                                let mut line = h_flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(
-                                                        gpui::svg()
-                                                            .path("icons/git-branch.svg")
-                                                            .flex_shrink_0()
-                                                            .size(px(11.))
-                                                            .text_color(muted),
-                                                    )
-                                                    .child(div().child(branch));
-                                                if added > 0 {
-                                                    line = line.child(
-                                                        div()
-                                                            .text_color(success)
-                                                            .child(format!("+{added}")),
-                                                    );
-                                                }
-                                                if removed > 0 {
-                                                    line = line.child(
-                                                        div()
-                                                            .text_color(danger)
-                                                            .child(format!("−{removed}")),
-                                                    );
-                                                }
-                                                c.child(line)
-                                            },
-                                        )
-                                        .when_some(info.cwd.clone(), |c, cwd| {
-                                            c.child(
-                                                div()
-                                                    .max_w(px(420.))
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(cwd),
-                                            )
-                                        })
-                                        .when_some(info.host.clone(), |c, host| {
-                                            c.child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(
-                                                        gpui::svg()
-                                                            .path("icons/machine-remote.svg")
-                                                            .flex_shrink_0()
-                                                            .size(px(11.))
-                                                            .text_color(muted),
-                                                    )
-                                                    .child(div().truncate().child(host)),
-                                            )
-                                        });
-                                    card
-                                })
-                                .build(window, cx)
-                            })
-                        })
                         .child(
                             div()
                                 .min_w_0()
@@ -1745,57 +1569,6 @@ impl Tty7App {
                 this.ask_before_closing_sidebar_tab(index, cx);
             }))
             .into_any_element()
-    }
-
-    /// What the sidebar row hid: the full title, the full branch and diff
-    /// counts, the working directory, and the remote host the avatar only
-    /// dots. `None` when the row showed everything — a card would add noise,
-    /// not information. The host is included even for an untruncated row,
-    /// because the title strips the `user@host:` prefix the box glyph cannot
-    /// spell out.
-    ///
-    /// Every line is decided by comparing what the row rendered against the
-    /// string it was elided from. Both come from the row itself: deriving
-    /// them here a second time is how a renamed tab ended up with a name the
-    /// row shortened and the card refused to expand.
-    fn sidebar_info(
-        &self,
-        tab: &crate::ui::app::Tab,
-        window: &mut Window,
-        cx: &gpui::App,
-        shown: &SidebarRowShown,
-    ) -> Option<SidebarInfo> {
-        let elided = |pair: &Option<(SharedString, SharedString)>| {
-            pair.as_ref()
-                .filter(|(shown, full)| shown != full)
-                .map(|(_, full)| full.clone())
-        };
-        let mut info = SidebarInfo {
-            title: elided(&shown.title),
-            branch: shown
-                .branch
-                .as_ref()
-                .filter(|(shown_branch, full, _, _)| shown.branch_on_header || shown_branch != full)
-                .map(|(_, full, added, removed)| (full.clone(), *added, *removed)),
-            // The one-line row carries no cwd of its own, so the card is the
-            // only place it is spelled out — it earns its line whenever the
-            // row had one to hide (and the row itself already dropped the
-            // case where the title *is* the path).
-            cwd: shown.cwd.clone(),
-            host: None,
-        };
-        // The host is read off the same leaf the title and cwd came from; a
-        // split tab whose panes sit on different machines would otherwise
-        // name whichever one happens to be first.
-        if let Some(target) = tab.pane.focused_or_first(window, cx).and_then(|leaf| {
-            leaf.read(cx)
-                .remote_context()
-                .map(|r| SharedString::from(r.target.clone()))
-        }) {
-            info.host = Some(target);
-        }
-        (info.title.is_some() || info.branch.is_some() || info.cwd.is_some() || info.host.is_some())
-            .then_some(info)
     }
 }
 
