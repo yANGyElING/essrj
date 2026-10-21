@@ -1195,6 +1195,9 @@ mod fold_gpui_tests {
     use gpui::{BorrowAppContext as _, TestAppContext};
 
     use super::Tty7App;
+    // The inline editors below are built through the sidebar's own styling
+    // helper, which this module has to name.
+    use super::sidebar_inline_input;
     use crate::terminal::git_status::{GitStatusCache, RepoSnapshot};
     use crate::ui::app::test_window::harness_with_tabs;
     use crate::ui::host_ops::HostId;
