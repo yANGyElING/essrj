@@ -27,6 +27,7 @@ pub mod notice;
 pub mod palette;
 pub mod pane;
 pub mod pane_drag;
+pub(crate) mod pane_header;
 pub mod path_display;
 pub mod pending_pane;
 pub mod perf;

@@ -2181,6 +2181,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppMenuFocusNextPane => "次のペインにフォーカス",
         L10nKey::AppMenuFocusPreviousPane => "前のペインにフォーカス",
         L10nKey::AppMenuZoomPane => "ペインを拡大",
+        L10nKey::PaneRestore => "分割レイアウトに戻す",
         L10nKey::AppMenuClearScrollback => "スクロールバックをクリア",
         L10nKey::AppMenuOpenLink => "開く",
         L10nKey::AppMenuRevealInFinder => "Finder に表示",

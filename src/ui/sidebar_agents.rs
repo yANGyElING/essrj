@@ -64,6 +64,7 @@ impl Tty7App {
         &self,
         family: gpui::SharedString,
         scale: f32,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
@@ -397,6 +398,10 @@ impl Tty7App {
                 .map(|agent| row_h + agent.kids.len() as f32 * kid_h + TREE_GAP)
                 .sum()
         };
+        // A long retained tree must not consume all of the shared rail:
+        // keep room for the session list and Recent's controls/viewport.
+        let content_height =
+            content_height.min((window.viewport_size().height.as_f32() * 0.25 - 32.).max(0.));
         let target = if collapsed { 0. } else { 1. };
         let from = self.sidebar_agents_from;
         let progress = self.sidebar_agents_progress.clone();
@@ -413,7 +418,8 @@ impl Tty7App {
                     .px(px(row_metrics::LIST_PAD))
                     .child(label),
             )
-            .child(
+            .child(crate::ui::scrollbar::fit_vertical_scroll(
+                "sidebar-agents-scrollbar",
                 v_flex()
                     .id("sidebar-agents-rows")
                     .track_scroll(&self.sidebar_agents_scroll)
@@ -424,7 +430,8 @@ impl Tty7App {
                     .gap(px(TREE_GAP))
                     .px(px(row_metrics::LIST_PAD))
                     .children(rows),
-            )
+                &self.sidebar_agents_scroll,
+            ))
             .pb(px(4.));
         if cfg!(test) || !crate::ui::tab_strip::badge_motion_enabled() {
             progress.set(target);

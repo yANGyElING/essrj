@@ -1377,11 +1377,14 @@ impl Tty7App {
             });
         }
 
-        // Keep the same scroll container across Recent toggles. Its flex
-        // sibling takes the remaining room when Recent folds to its caption.
-        crate::ui::scrollbar::with_vertical_scrollbar(
+        // Cap the scroll viewport itself, not an auto-height outer div:
+        // percentage height inside that wrapper resolves to the full content
+        // height, leaving the list with no scroll range and later sections
+        // laid out over its rows. Short lists still hug their contents.
+        crate::ui::scrollbar::fit_vertical_scroll(
             "tab-sidebar-scrollbar",
-            list.h_full(),
+            list.min_h_0()
+                .max_h(px(window.viewport_size().height.as_f32() * 0.4)),
             &self.sidebar_scroll,
         )
     }

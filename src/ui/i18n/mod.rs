@@ -1150,6 +1150,7 @@ l10n_keys! {
     AppMenuFocusNextPane,
     AppMenuFocusPreviousPane,
     AppMenuZoomPane,
+    PaneRestore,
     AppMenuClearScrollback,
     AppMenuOpenLink,
     AppMenuRevealInFinder,

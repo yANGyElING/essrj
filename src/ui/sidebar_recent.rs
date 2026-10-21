@@ -528,9 +528,17 @@ impl Tty7App {
         let target = if collapsed { 0. } else { 1. };
         let from = self.sidebar_recent_from;
         let progress = self.sidebar_recent_progress.clone();
+        let min_height = 32.
+            + if collapsed {
+                0.
+            } else {
+                // Preserve a usable row viewport below the caption and
+                // optional filter when the other sidebar sections are long.
+                24. + if filter.is_some() { 32. * scale } else { 0. }
+            };
         let recent_area = v_flex()
             .w_full()
-            .min_h(px(32.))
+            .min_h(px(min_height))
             .flex_basis(px(32.))
             .flex_shrink(0.)
             .overflow_hidden()

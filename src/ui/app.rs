@@ -1001,8 +1001,7 @@ pub struct Tty7App {
     pub(crate) sidebar_collapsed: bool,
     pub(crate) sidebar_scroll: gpui::ScrollHandle,
     pub(crate) reorder: Rc<RefCell<Option<crate::ui::reorder::Reorder>>>,
-    /// The pane the pointer is over, so only that one offers its drag handle.
-    pub(crate) pane_hover: Rc<Cell<Option<gpui::EntityId>>>,
+    /// The pane being dragged and its current landing target.
     pub(crate) pane_drag: crate::ui::pane_drag::PaneDragState,
     /// Where a tab held over the layout would be grafted in, as the last
     /// painted frame read it. The same bargain the pane drag's landing keeps:
@@ -1690,7 +1689,6 @@ impl Tty7App {
             sidebar_collapsed,
             sidebar_scroll: gpui::ScrollHandle::new(),
             reorder: Rc::new(RefCell::new(None)),
-            pane_hover: Rc::new(Cell::new(None)),
             pane_drag: Rc::new(RefCell::new(None)),
             tab_merge: Cell::new(None),
             pane_detach: Cell::new(None),
@@ -4705,6 +4703,90 @@ impl Tty7App {
         }
     }
 
+    /// Header actions always name their pane, never whichever terminal was
+    /// focused before the pointer reached the button.
+    pub(crate) fn close_pane_header(
+        &mut self,
+        id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let Some(slot) = tab
+            .pane
+            .leaves()
+            .into_iter()
+            .find(|slot| slot.entity_id() == id)
+        else {
+            return;
+        };
+        let tab_id = tab.tree_id.get();
+        if let Some(terminal) = slot.terminal() {
+            if let Some(reason) = self.leaf_close_reason(terminal, cx) {
+                self.ask_before_closing(
+                    CloseTarget::Pane {
+                        tab: tab_id,
+                        leaf: id,
+                    },
+                    reason,
+                    window,
+                    cx,
+                );
+            } else {
+                self.close_confirmed_pane(tab_id, id, window, cx);
+            }
+        } else {
+            // A connecting pane has no process to kill; removing its slot also
+            // makes the async spawn completion discard its eventual result.
+            self.maximized = None;
+            match self.tabs[self.active].pane.close_leaf(id) {
+                CloseOutcome::RemoveSelf => self.close_tab_inner(self.active, true, window, cx),
+                CloseOutcome::Collapsed => {
+                    self.focus_active(window, cx);
+                    self.save_session(cx);
+                    cx.notify();
+                }
+                CloseOutcome::NotFound => {}
+            }
+        }
+    }
+
+    pub(crate) fn zoom_pane_header(
+        &mut self,
+        id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let Some(slot) = tab
+            .pane
+            .leaves()
+            .into_iter()
+            .find(|slot| slot.entity_id() == id)
+        else {
+            return;
+        };
+        let Some(terminal) = slot.terminal().cloned() else {
+            return;
+        };
+        if self
+            .maximized
+            .as_ref()
+            .is_some_and(|leaf| leaf.entity_id() == id)
+        {
+            self.maximized = None;
+        } else if tab.pane.leaves().len() > 1 {
+            self.maximized = Some(terminal);
+        }
+        remember_leaf_in(&mut self.tabs, id);
+        self.focus_leaf(&slot, window, cx);
+        cx.notify();
+    }
+
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_pane_inner(window, cx);
     }
@@ -4997,7 +5079,6 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_hover.set(None);
         let Some(from) = self.tabs.iter().position(|t| t.tree_id.get() == source) else {
             return;
         };
@@ -5183,7 +5264,6 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_hover.set(None);
         // Which pane the tab being left comes back to, settled while the one
         // that is leaving is still in it to be ruled out.
         self.remember_active_pane(window, cx);
@@ -5232,7 +5312,6 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_hover.set(None);
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -9420,24 +9499,48 @@ impl Render for Tty7App {
                         .iter()
                         .any(|l| l.entity_id() == leaf.entity_id())
                 });
-                match maximized {
-                    Some(leaf) => div()
-                        .size_full()
-                        .overflow_hidden()
-                        .child(leaf.clone())
-                        .into_any_element(),
-                    None => {
-                        let several = active_tab.pane.leaves().len() > 1;
-                        let chrome = crate::ui::pane::PaneChrome {
-                            dim_inactive: several && cx.global::<Config>().dim_inactive_panes,
-                            rearrangeable: several,
-                            hovered: self.pane_hover.clone(),
-                            lifted: crate::ui::pane_drag::lifted(&self.pane_drag),
-                            drag: self.pane_drag.clone(),
-                        };
-                        active_tab.pane.render(&chrome, window, cx)
-                    }
-                }
+                let leaves = active_tab.pane.leaves();
+                let several = leaves.len() > 1;
+                let lifted = crate::ui::pane_drag::lifted(&self.pane_drag);
+                let headers = if several {
+                    leaves
+                        .iter()
+                        .enumerate()
+                        .map(|(index, slot)| {
+                            (
+                                slot.entity_id(),
+                                self.render_pane_header(
+                                    slot,
+                                    index,
+                                    maximized.is_some(),
+                                    maximized.is_none() && lifted.is_none(),
+                                    cx,
+                                ),
+                            )
+                        })
+                        .collect()
+                } else {
+                    std::collections::HashMap::new()
+                };
+                let mut chrome = crate::ui::pane::PaneChrome {
+                    dim_inactive: maximized.is_none()
+                        && several
+                        && cx.global::<Config>().dim_inactive_panes,
+                    lifted,
+                    headers,
+                };
+                let content = match maximized {
+                    Some(leaf) => crate::ui::pane::Pane::leaf(PaneSlot::Ready(leaf.clone()))
+                        .render(&mut chrome, window, cx),
+                    None => active_tab.pane.render(&mut chrome, window, cx),
+                };
+                div()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .when(several, |d| d.p(px(crate::ui::pane_header::INSET)))
+                    .child(content)
+                    .into_any_element()
             }
         };
 
@@ -14041,6 +14144,10 @@ mod new_window_action_tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "pane_header_tests.rs"]
+mod pane_header_tests;
 
 #[cfg(test)]
 mod close_window_action_tests {

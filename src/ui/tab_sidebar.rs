@@ -572,7 +572,8 @@ impl Tty7App {
             .pb(px(10.))
             .child(self.workspace_head(sidebar_family.clone(), sidebar_scale, cx));
 
-        let agents_area = self.sidebar_agents_area(sidebar_family.clone(), sidebar_scale, cx);
+        let agents_area =
+            self.sidebar_agents_area(sidebar_family.clone(), sidebar_scale, window, cx);
         let recent_area =
             self.sidebar_recent_area(sidebar_family.clone(), sidebar_scale, window, cx);
 
@@ -708,14 +709,7 @@ impl Tty7App {
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex_shrink_0()
-                                    .max_h(px(window.viewport_size().height.as_f32() * 0.4))
-                                    .overflow_hidden()
-                                    .child(tabs_area),
-                            )
+                            .child(tabs_area)
                             .child(agents_area)
                             .child(recent_area),
                     )
@@ -899,25 +893,33 @@ mod tests {
     #[test]
     fn group_badge_counts_tabs_in_the_highest_priority_category() {
         use crate::core::cli_agent::AgentStatus::{Done, Error, Idle, Waiting, Working};
-        let badge = |ss: &[Option<crate::core::cli_agent::AgentStatus>]| {
-            group_badge(ss.iter().copied())
-        };
+        let badge =
+            |ss: &[Option<crate::core::cli_agent::AgentStatus>]| group_badge(ss.iter().copied());
         // Nothing unseen — whatever the live states — draws nothing.
         assert_eq!(badge(&[]), None);
         assert_eq!(badge(&[None, Some(Idle), Some(Working)]), None);
         // Only tabs in the leading attention category contribute to the count.
         assert_eq!(
             badge(&[Some(Waiting), Some(Waiting), Some(Done)]),
-            Some(GroupBadge { status: Waiting, count: 2 })
+            Some(GroupBadge {
+                status: Waiting,
+                count: 2
+            })
         );
         assert_eq!(
             badge(&[Some(Error), Some(Done)]),
-            Some(GroupBadge { status: Done, count: 1 })
+            Some(GroupBadge {
+                status: Done,
+                count: 1
+            })
         );
         // Ask leads even when failures outnumber it.
         assert_eq!(
             badge(&[Some(Error), Some(Error), Some(Waiting)]),
-            Some(GroupBadge { status: Waiting, count: 1 })
+            Some(GroupBadge {
+                status: Waiting,
+                count: 1
+            })
         );
     }
 
@@ -1565,6 +1567,191 @@ mod fold_gpui_tests {
             assert_eq!(app.tabs.len(), 2);
             assert!(app.sidebar_close_confirm.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn sidebar_sections_do_not_overlap_when_sessions_overfill(cx: &mut TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        use gpui::{px, size};
+
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 24);
+        app.update_in(&mut vcx, |app, _, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+            app.sidebar_agents = vec![crate::ui::sidebar_agents::AgentTree {
+                id: "overlap-repro".into(),
+                stage: crate::ui::recent_sessions::EmmaStage::Build,
+                title: "Emma test task".into(),
+                elapsed: "1m".into(),
+                kids: vec![crate::ui::sidebar_agents::SubagentRow {
+                    id: "overlap-child".into(),
+                    name: "Explorer".into(),
+                    title: "Investigating".into(),
+                    elapsed: "1m".into(),
+                    running: true,
+                }],
+            }];
+            cx.notify();
+        });
+        vcx.simulate_resize(size(px(1000.), px(480.)));
+        vcx.run_until_parked();
+        let last = vcx
+            .debug_bounds("sidebar-row-23")
+            .expect("last session row");
+        app.read_with(&vcx, |app, _| {
+            let sessions = app.sidebar_scroll.bounds();
+            let agents = app.sidebar_agents_scroll.bounds();
+            let recent = app.sidebar_recent_scroll.bounds();
+            assert!(
+                agents.top() >= sessions.bottom(),
+                "Agents must follow the session viewport: {sessions:?} / {agents:?}"
+            );
+            assert!(
+                recent.top() >= agents.bottom(),
+                "Recent must follow Agents: {agents:?} / {recent:?}"
+            );
+            assert!(
+                last.bottom() <= sessions.bottom() || app.sidebar_scroll.max_offset().y > px(0.),
+                "overflowing sessions need a scroll range: {last:?} / {sessions:?}"
+            );
+        });
+        let position = app.read_with(&vcx, |app, _| app.sidebar_scroll.bounds().center());
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        vcx.run_until_parked();
+        let last = vcx
+            .debug_bounds("sidebar-row-23")
+            .expect("last session after scrolling");
+        app.read_with(&vcx, |app, _| {
+            let viewport = app.sidebar_scroll.bounds();
+            assert!(app.sidebar_scroll.offset().y < px(0.));
+            assert!(last.top() >= viewport.top() && last.bottom() <= viewport.bottom());
+        });
+    }
+
+    #[gpui::test]
+    fn sidebar_sections_keep_scroll_access_across_sizes(cx: &mut TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::ui::recent_sessions::{EmmaStage, RecentSession};
+        use crate::ui::sidebar_agents::{AgentTree, SubagentRow};
+        use gpui::{point, px, size};
+
+        for tab_count in [2, 24] {
+            let (app, mut vcx, _streams) = harness_with_tabs(cx, tab_count);
+            for font_size in [12., 16., 24.] {
+                for height in [360., 600., 900.] {
+                    for populated in [false, true] {
+                        app.update_in(&mut vcx, |app, _, cx| {
+                            let config = cx.global_mut::<Config>();
+                            config.tab_bar_position = TabBarPosition::Left;
+                            config.sidebar_font_size = font_size;
+                            app.sidebar_agents = if populated {
+                                vec![AgentTree {
+                                    id: "scroll-matrix".into(),
+                                    stage: EmmaStage::Build,
+                                    title: "Emma task".into(),
+                                    elapsed: "1m".into(),
+                                    kids: (0..40)
+                                        .map(|i| SubagentRow {
+                                            id: format!("kid-{i}").into(),
+                                            name: "Explorer".into(),
+                                            title: format!("Task {i}").into(),
+                                            elapsed: "1m".into(),
+                                            running: false,
+                                        })
+                                        .collect(),
+                                }]
+                            } else {
+                                vec![]
+                            };
+                            app.recent_sessions = if populated {
+                                (0..20)
+                                    .map(|i| RecentSession {
+                                        id: format!("recent-{i}"),
+                                        task_dir: format!("20261021000000_{i}"),
+                                        title: format!("Recent {i}"),
+                                        stage: EmmaStage::Build,
+                                        stashed_from: None,
+                                        updated_at: 0,
+                                        seq: i + 1,
+                                        tags: vec![],
+                                    })
+                                    .collect()
+                            } else {
+                                vec![]
+                            };
+                            for scroll in [
+                                &app.sidebar_scroll,
+                                &app.sidebar_agents_scroll,
+                                &app.sidebar_recent_scroll,
+                            ] {
+                                scroll.set_offset(point(px(0.), px(0.)));
+                            }
+                            cx.notify();
+                        });
+                        vcx.simulate_resize(size(px(1000.), px(height)));
+                        vcx.run_until_parked();
+                        app.update_in(&mut vcx, |app, _, cx| {
+                            let sessions = app.sidebar_scroll.bounds();
+                            let agents = app.sidebar_agents_scroll.bounds();
+                            let recent = app.sidebar_recent_scroll.bounds();
+                            let context = format!(
+                                "tabs={tab_count}, font={font_size}, height={height}, populated={populated}: {sessions:?}, {agents:?}, {recent:?}"
+                            );
+                            assert!(agents.top() >= sessions.bottom(), "{context}");
+                            assert!(recent.top() >= agents.bottom(), "{context}");
+                            assert!(sessions.size.height <= px(height * 0.4), "{context}");
+                            assert!(recent.bottom() <= px(height), "{context}");
+                            if tab_count == 24 {
+                                assert!(app.sidebar_scroll.max_offset().y > px(0.), "{context}");
+                            } else if !populated && height >= 600. {
+                                assert_eq!(app.sidebar_scroll.max_offset().y, px(0.), "{context}");
+                            }
+                            assert!(sessions.size.height >= px(34.), "{context}");
+                            if populated {
+                                for scroll in [&app.sidebar_agents_scroll, &app.sidebar_recent_scroll] {
+                                    assert!(scroll.bounds().size.height > px(0.), "{context}");
+                                    assert!(scroll.max_offset().y > px(0.), "{context}");
+                                }
+                            }
+                            for scroll in [
+                                &app.sidebar_scroll,
+                                &app.sidebar_agents_scroll,
+                                &app.sidebar_recent_scroll,
+                            ] {
+                                scroll.scroll_to_bottom();
+                            }
+                            app.recent_bucket = crate::ui::recent_sessions::RecentBucket::Open;
+                            cx.notify();
+                        });
+                        vcx.run_until_parked();
+                        let selector = if tab_count == 24 {
+                            "sidebar-row-23"
+                        } else {
+                            "sidebar-row-1"
+                        };
+                        let last = vcx.debug_bounds(selector).expect("last session laid out");
+                        app.read_with(&vcx, |app, _| {
+                            let sessions = app.sidebar_scroll.bounds();
+                            assert!(
+                                last.bottom() <= sessions.bottom(),
+                                "last session accessible: {last:?} / {sessions:?}"
+                            );
+                            for scroll in [
+                                &app.sidebar_scroll,
+                                &app.sidebar_agents_scroll,
+                                &app.sidebar_recent_scroll,
+                            ] {
+                                assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+                            }
+                        });
+                    }
+                }
+            }
+        }
     }
 
     #[gpui::test]

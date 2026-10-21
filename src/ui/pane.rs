@@ -123,16 +123,10 @@ impl Dir {
 pub(crate) struct PaneChrome {
     /// Fade every pane but the focused one.
     pub dim_inactive: bool,
-    /// Whether a pane can be picked up and put somewhere else. False for a tab
-    /// holding one pane: there is nowhere to move it to.
-    pub rearrangeable: bool,
-    /// The pane whose top edge the pointer is near. The leaves write it as the
-    /// pointer crosses their reveal bands and the same frame's siblings read
-    /// it, so at most one grip is ever drawn.
-    pub hovered: Rc<Cell<Option<gpui::EntityId>>>,
     /// The pane being dragged, drawn faded where it came from.
     pub lifted: Option<gpui::EntityId>,
-    pub drag: crate::ui::pane_drag::PaneDragState,
+    /// Headers are built by the owning app, then consumed by their leaves.
+    pub headers: std::collections::HashMap<gpui::EntityId, gpui::AnyElement>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1020,7 +1014,7 @@ impl Pane<PaneSlot> {
 
     pub(crate) fn render(
         &self,
-        chrome: &PaneChrome,
+        chrome: &mut PaneChrome,
         window: &mut Window,
         cx: &mut App,
     ) -> gpui::AnyElement {
@@ -1030,7 +1024,8 @@ impl Pane<PaneSlot> {
                 let id = v.entity_id();
                 let focused = v.contains_focused(window, cx);
                 let lifted = chrome.lifted == Some(id);
-                let grip = chrome.rearrangeable && chrome.lifted.is_none();
+                let header = chrome.headers.remove(&id);
+                let framed = header.is_some();
                 // The terminal renders itself at this opacity by blending its
                 // colours toward the window background (`TerminalView::dim`,
                 // whose field docs explain why that beats an element-opacity
@@ -1047,27 +1042,42 @@ impl Pane<PaneSlot> {
                     .size_full()
                     .relative()
                     .overflow_hidden()
-                    .when(chrome.rearrangeable, |d| {
-                        d.pt(px(crate::ui::pane_drag::HANDLE_STRIP))
+                    .flex()
+                    .flex_col()
+                    .when(framed, |d| {
+                        d.rounded(px(crate::ui::pane_header::RADIUS))
+                            .border_1()
+                            .border_color(cx.theme().border.opacity(if focused {
+                                0.85
+                            } else {
+                                0.45
+                            }))
                     })
-                    .map(|d| match v {
-                        PaneSlot::Ready(t) => {
-                            t.update(cx, |v, _cx| v.set_dim(dim));
-                            d.child(t.clone())
-                        }
-                        PaneSlot::Connecting(p) => {
-                            d.when(dim < 1., |d| d.opacity(dim)).child(p.clone())
-                        }
-                    })
-                    .when(grip, |d| {
-                        d.child(crate::ui::pane_drag::reveal_band(id, &chrome.hovered))
-                            .child(crate::ui::pane_drag::handle(
-                                id,
-                                chrome.hovered.get() == Some(id),
-                                &chrome.drag,
-                                cx,
-                            ))
-                    })
+                    .when_some(header, |d, header| d.child(header))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_hidden()
+                            // GPUI's overflow mask is rectangular. Keep all
+                            // body painting (including drag fills / overlays)
+                            // inside the straight edges, away from the bottom
+                            // arcs; the title paints its own rounded top.
+                            .when(framed, |d| {
+                                d.px(px(crate::ui::pane_header::CONTENT_INSET))
+                                    .pb(px(crate::ui::pane_header::CONTENT_INSET))
+                            })
+                            .map(|d| match v {
+                                PaneSlot::Ready(t) => {
+                                    t.update(cx, |v, _cx| v.set_dim(dim));
+                                    d.child(t.clone())
+                                }
+                                PaneSlot::Connecting(p) => {
+                                    d.when(dim < 1., |d| d.opacity(dim)).child(p.clone())
+                                }
+                            }),
+                    )
                     .into_any_element()
             }
             Pane::Split {
@@ -1080,7 +1090,6 @@ impl Pane<PaneSlot> {
                 let row = *axis == Axis::Horizontal;
                 let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
 
-                let idle = cx.theme().border;
                 let active = cx.theme().drag_border;
 
                 let container: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
@@ -1140,8 +1149,12 @@ impl Pane<PaneSlot> {
                 .absolute()
                 .size_full();
 
-                let line_color = if dragging.get() { active } else { idle };
-                // The gutter stays 5px so the split looks the same; the target
+                let line_color = if dragging.get() {
+                    active
+                } else {
+                    cx.theme().transparent
+                };
+                // The gutter stays 5px, now empty at rest; the target
                 // is the 8px the sidebar and right-panel edges already hand
                 // you. The extra 1.5px a side reaches into the pane's own 8px
                 // GRID_PAD_X, so it never covers a cell of terminal text.
