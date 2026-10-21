@@ -26,7 +26,7 @@ function project(model) {
         if (model.compat?.[key] !== undefined) compat[key] = structuredClone(model.compat[key]);
     }
     if (model.api === "openai-completions") {
-        // Pi 1.1.0 detects omitted thinking compat from the ORIGINAL catalog identity.
+        // Pi 1.2.0 detects omitted thinking compat from the ORIGINAL catalog identity.
         // Freeze only that wire contract before replacing provider/URL with the pane route.
         const provider = model.provider;
         const url = model.baseUrl ?? "";

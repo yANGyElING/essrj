@@ -84,10 +84,10 @@ pub enum Command {
     Run(RunArgs),
 
     #[command(
-        about = "Run tty7-managed Pi in this pane (Pi SDK 1.1.0 and Node.js required)",
+        about = "Run tty7-managed Pi in this pane (Pi SDK 1.2.0 and Node.js required)",
         long_about = "Run Pi with pane-local model selection and shared tty7 provider policy.\n\
                       Requires $TTY7_PANE in a tty7 pane, Node.js, and\n\
-                      @earendil-works/pi-coding-agent 1.1.0. Set TTY7_PI_SDK to its\n\
+                      @earendil-works/pi-coding-agent 1.2.0. Set TTY7_PI_SDK to its\n\
                       package directory if it cannot be discovered. System pi and shared\n\
                       Pi settings are not changed. Remaining arguments go to Pi;\n\
                       unsupported overrides and management commands fail explicitly.\n\

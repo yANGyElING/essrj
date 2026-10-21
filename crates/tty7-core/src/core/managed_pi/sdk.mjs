@@ -6,8 +6,8 @@ import { ManagedError } from "./control.mjs";
 export async function loadSdk(packageDir) {
     const root = resolve(packageDir);
     const metadata = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    if (metadata.name !== "@earendil-works/pi-coding-agent" || metadata.version !== "1.1.0") {
-        throw new ManagedError("unsupported-sdk-version-requires-1.1.0");
+    if (metadata.name !== "@earendil-works/pi-coding-agent" || metadata.version !== "1.2.0") {
+        throw new ManagedError("unsupported-sdk-version-requires-1.2.0");
     }
     const internal = (path) => import(pathToFileURL(join(root, "dist", path)).href);
     const dependency = (specifier) => {

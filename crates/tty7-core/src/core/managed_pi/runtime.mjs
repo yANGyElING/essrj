@@ -3,7 +3,7 @@ import { watch } from "node:fs";
 import { Control, ManagedError, createIsolatedSettings, physicalModel, providerId, snapshotKey } from "./control.mjs";
 import { createThinkingResolver, publicThinking } from "./thinking.mjs";
 
-// Pi 1.1.0 resolves routes back through its catalog, discarding route.model copies.
+// Pi 1.2.0 resolves routes back through its catalog, discarding route.model copies.
 // Attach this immutable envelope only AFTER that lookup, to a fresh per-request copy.
 // Enumerable symbols survive the SDK's auth/baseUrl spreads without entering JSON,
 // catalog models, virtual route state, session persistence, or provider payloads.

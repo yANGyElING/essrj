@@ -658,8 +658,8 @@ for (const root of [...new Set(candidates)]) {
     try { metadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); }
     catch { continue; }
     if (!['@earendil-works/pi-coding-agent', '@mariozechner/pi-coding-agent'].includes(metadata.name)) continue;
-    if (metadata.name !== '@earendil-works/pi-coding-agent' || metadata.version !== '1.1.0') {
-        console.error('unsupported Pi SDK: tty7 pi requires @earendil-works/pi-coding-agent 1.1.0');
+    if (metadata.name !== '@earendil-works/pi-coding-agent' || metadata.version !== '1.2.0') {
+        console.error('unsupported Pi SDK: tty7 pi requires @earendil-works/pi-coding-agent 1.2.0');
         process.exit(1);
     }
     if (!fs.existsSync(path.join(root, 'dist/index.js'))) {
@@ -667,7 +667,7 @@ for (const root of [...new Set(candidates)]) {
     }
     process.stdout.write(root); process.exit(0);
 }
-console.error('Pi SDK not found; install @earendil-works/pi-coding-agent@1.1.0 or set TTY7_PI_SDK to its package directory');
+console.error('Pi SDK not found; install @earendil-works/pi-coding-agent@1.2.0 or set TTY7_PI_SDK to its package directory');
 process.exit(1);
 "#;
 
@@ -1393,7 +1393,7 @@ mod tests {
         let package = dir.path().join("package.json");
         std::fs::write(
             &package,
-            r#"{"name":"@earendil-works/pi-coding-agent","version":"1.1.0"}"#,
+            r#"{"name":"@earendil-works/pi-coding-agent","version":"1.2.0"}"#,
         )
         .unwrap();
         let discover = || {

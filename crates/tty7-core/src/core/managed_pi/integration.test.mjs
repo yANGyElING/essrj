@@ -213,7 +213,7 @@ test("real SDK async payload boundary rejects capability and effort drift with z
     const context = { messages: [{ role: "user", content: "boundary", timestamp: Date.now() }] };
     const models = f.runtime.services.modelRuntime;
     writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: "old", level: "high" }));
-    // SDK 1.1.0 replaces the router's model with a catalog target. Exercise that
+    // SDK 1.2.0 replaces the router's model with a catalog target. Exercise that
     // real lookup, auth preparation, streamSimple and async extension boundary.
     const resolved = await models.resolveModel(f.runtime.session.model, context.messages, { reason: "user", thinkingLevel: "high" });
     assert.notEqual(resolved.model, models.getModel(resolved.model.provider, resolved.model.id));
