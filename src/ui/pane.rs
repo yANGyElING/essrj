@@ -1025,7 +1025,7 @@ impl Pane<PaneSlot> {
                 let focused = v.contains_focused(window, cx);
                 let lifted = chrome.lifted == Some(id);
                 let header = chrome.headers.remove(&id);
-                let framed = header.is_some();
+                let has_header = header.is_some();
                 // The terminal renders itself at this opacity by blending its
                 // colours toward the window background (`TerminalView::dim`,
                 // whose field docs explain why that beats an element-opacity
@@ -1039,20 +1039,20 @@ impl Pane<PaneSlot> {
                     1.0
                 };
                 div()
+                    .id(("terminal-pane", id.as_u64() as usize))
+                    .group(crate::ui::pane_header::GROUP)
+                    .when(cfg!(test), |d| {
+                        d.debug_selector(move || format!("terminal-pane-{}", id.as_u64()).into())
+                    })
                     .size_full()
                     .relative()
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .when(framed, |d| {
-                        d.rounded(px(crate::ui::pane_header::RADIUS))
-                            .border_1()
-                            .border_color(cx.theme().border.opacity(if focused {
-                                0.85
-                            } else {
-                                0.45
-                            }))
-                    })
+                    .rounded(px(crate::ui::pane_header::RADIUS))
+                    .child(crate::ui::pane_surface::corners(
+                        crate::ui::pane_surface::workspace_color(cx),
+                    ))
                     .when_some(header, |d, header| d.child(header))
                     .child(
                         div()
@@ -1060,13 +1060,12 @@ impl Pane<PaneSlot> {
                             .min_h_0()
                             .min_w_0()
                             .overflow_hidden()
-                            // GPUI's overflow mask is rectangular. Keep all
-                            // body painting (including drag fills / overlays)
-                            // inside the straight edges, away from the bottom
-                            // arcs; the title paints its own rounded top.
-                            .when(framed, |d| {
-                                d.px(px(crate::ui::pane_header::CONTENT_INSET))
-                                    .pb(px(crate::ui::pane_header::CONTENT_INSET))
+                            // Rectangular clipping stays inside the corner arcs,
+                            // even for single/pending panes and drag overlays.
+                            .px(px(crate::ui::pane_header::CONTENT_INSET))
+                            .pb(px(crate::ui::pane_header::CONTENT_INSET))
+                            .when(!has_header, |d| {
+                                d.pt(px(crate::ui::pane_header::CONTENT_INSET))
                             })
                             .map(|d| match v {
                                 PaneSlot::Ready(t) => {
@@ -1185,6 +1184,7 @@ impl Pane<PaneSlot> {
                         }
                     });
                 let divider = div()
+                    .bg(crate::ui::pane_surface::workspace_color(cx))
                     .group("split-divider")
                     .flex_none()
                     .relative()

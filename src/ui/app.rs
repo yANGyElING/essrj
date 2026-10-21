@@ -9514,6 +9514,7 @@ impl Render for Tty7App {
                                     index,
                                     maximized.is_some(),
                                     maximized.is_none() && lifted.is_none(),
+                                    slot.contains_focused(window, cx) || maximized.is_some(),
                                     cx,
                                 ),
                             )
@@ -9538,7 +9539,16 @@ impl Render for Tty7App {
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .when(several, |d| d.p(px(crate::ui::pane_header::INSET)))
+                    .when(cfg!(test), |d| d.debug_selector(|| "terminal-workspace".into()))
+                    .relative()
+                    .p(px(crate::ui::pane_header::INSET))
+                    .child(
+                        // Paint only the frame, not underneath the transparent
+                        // terminal: wallpaper/material must stay unobscured.
+                        div().absolute().inset_0()
+                            .border(px(crate::ui::pane_header::INSET))
+                            .border_color(crate::ui::pane_surface::workspace_color(cx)),
+                    )
                     .child(content)
                     .into_any_element()
             }

@@ -8,9 +8,10 @@ use crate::ui::i18n::{L10nKey, t};
 use crate::ui::pane::PaneSlot;
 use crate::ui::pane_drag::{self, DragPane};
 
-pub(crate) const HEIGHT: f32 = 30.;
+pub(crate) const HEIGHT: f32 = 28.;
 pub(crate) const RADIUS: f32 = 8.;
-pub(crate) const CONTENT_INSET: f32 = RADIUS - 1.;
+pub(crate) const CONTENT_INSET: f32 = RADIUS;
+pub(crate) const GROUP: &str = "terminal-pane";
 pub(crate) const INSET: f32 = 5.;
 
 fn button(
@@ -18,12 +19,17 @@ fn button(
     name: &'static str,
     icon: Icon,
     tip: SharedString,
+    focused: bool,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id((name, id.as_u64() as usize))
         .when(cfg!(test), |d| {
             d.debug_selector(move || format!("{name}-{}", id.as_u64()).into())
+        })
+        // Visibility (not opacity) also removes hidden mouse listeners.
+        .when(!focused, |d| {
+            d.invisible().group_hover(GROUP, |s| s.visible())
         })
         .flex_none()
         .flex()
@@ -49,6 +55,7 @@ impl Tty7App {
         index: usize,
         maximized: bool,
         draggable: bool,
+        focused: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let id = slot.entity_id();
@@ -83,13 +90,14 @@ impl Tty7App {
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-title-{}", id.as_u64()).into())
             })
+            .relative()
             .h_full()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .gap(px(7.))
-            .px(px(9.))
+            .px(px(12.))
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
@@ -102,6 +110,18 @@ impl Tty7App {
                         pane_drag::begin(&drag, id);
                         cx.new(|_| DragPane)
                     })
+            })
+            .when(focused, |d| {
+                d.text_color(cx.theme().foreground).child(
+                    div()
+                        .absolute()
+                        .left(px(4.))
+                        .top(px(8.))
+                        .w(px(2.))
+                        .h(px(12.))
+                        .rounded(px(1.))
+                        .bg(cx.theme().drag_border),
+                )
             })
             .child(match agent {
                 Some(agent) => gpui::svg()
@@ -128,10 +148,6 @@ impl Tty7App {
             .pr(px(3.))
             .text_size(px(12.))
             .text_color(cx.theme().muted_foreground)
-            .bg(cx.theme().sidebar.opacity(0.45))
-            .rounded_t(px(CONTENT_INSET))
-            .border_b_1()
-            .border_color(cx.theme().border.opacity(0.5))
             .child(title_area)
             .when(slot.terminal().is_some(), |d| {
                 let icon = if maximized {
@@ -145,7 +161,7 @@ impl Tty7App {
                     t(L10nKey::AppMenuZoomPane)
                 };
                 d.child(
-                    button(id, "pane-zoom", icon, tip.into(), cx).on_click(cx.listener(
+                    button(id, "pane-zoom", icon, tip.into(), focused, cx).on_click(cx.listener(
                         move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.zoom_pane_header(id, window, cx);
@@ -159,6 +175,7 @@ impl Tty7App {
                     "pane-close",
                     Icon::new(IconName::Close),
                     t(L10nKey::AppMenuClosePaneTab).into(),
+                    focused,
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {

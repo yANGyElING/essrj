@@ -14,7 +14,7 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
         let second = PaneSlot::Ready(other);
         app.tabs[0].pane = Pane::split_node(
             gpui::Axis::Horizontal,
-            0.5,
+            0.37,
             Pane::leaf(first.clone()),
             Pane::leaf(second.clone()),
         );
@@ -28,6 +28,13 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
     let button = |name: &str, id: gpui::EntityId| -> &'static str {
         format!("pane-{name}-{}", id.as_u64()).leak()
     };
+    let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
+    let pane_bounds =
+        |id: gpui::EntityId| -> &'static str { format!("terminal-pane-{}", id.as_u64()).leak() };
+    let split_first = vcx.debug_bounds(pane_bounds(first)).unwrap();
+    assert_eq!(split_first.left() - workspace.left(), gpui::px(5.));
+    assert_eq!(split_first.top() - workspace.top(), gpui::px(5.));
+    assert_eq!(workspace.bottom() - split_first.bottom(), gpui::px(5.));
     let left = vcx.debug_bounds(header(first)).expect("first split header");
     let right = vcx
         .debug_bounds(header(second))
@@ -37,6 +44,8 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
         gpui::px(super::super::pane_header::HEIGHT)
     );
     assert!((right.left() - left.right()).as_f32() >= 5.);
+    vcx.simulate_mouse_move(right.center(), None, Modifiers::none());
+    vcx.run_until_parked();
     let zoom = vcx.debug_bounds(button("zoom", second)).unwrap();
     vcx.simulate_click(zoom.center(), Modifiers::none());
     vcx.run_until_parked();
@@ -46,14 +55,33 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
     });
     assert!(vcx.debug_bounds(header(first)).is_none());
     assert!(vcx.debug_bounds(header(second)).unwrap().size.width > right.size.width);
+    let zoomed = vcx.debug_bounds(pane_bounds(second)).unwrap();
+    assert_eq!(zoomed.left() - workspace.left(), gpui::px(5.));
+    assert_eq!(workspace.right() - zoomed.right(), gpui::px(5.));
+    assert_eq!(workspace.bottom() - zoomed.bottom(), gpui::px(5.));
     let restore = vcx.debug_bounds(button("zoom", second)).unwrap();
     vcx.simulate_click(restore.center(), Modifiers::none());
     vcx.run_until_parked();
     app.update_in(&mut vcx, |app, window, cx| {
         assert!(app.maximized.is_none());
+        let Pane::Split { ratio, .. } = &app.tabs[0].pane else {
+            panic!("split preserved")
+        };
+        assert_eq!(ratio.get(), 0.37);
         let first = app.tabs[0].pane.first_leaf().unwrap();
         app.focus_leaf(&first, window, cx);
     });
+    vcx.run_until_parked();
+    vcx.simulate_mouse_move(left.center(), None, Modifiers::none());
+    vcx.run_until_parked();
+    let hidden_close = gpui::point(right.right() - gpui::px(15.), right.center().y);
+    vcx.simulate_click(hidden_close, Modifiers::none());
+    vcx.run_until_parked();
+    app.update(&mut vcx, |app, _| {
+        assert_eq!(app.tabs[0].pane.leaves().len(), 2)
+    });
+    vcx.simulate_mouse_move(right.center(), None, Modifiers::none());
+    vcx.run_until_parked();
     let close = vcx.debug_bounds(button("close", second)).unwrap();
     vcx.simulate_click(close.center(), Modifiers::none());
     vcx.run_until_parked();
@@ -64,7 +92,12 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
     });
     assert!(
         vcx.debug_bounds(header(first)).is_none(),
-        "single terminal keeps its original chrome"
+        "single terminal has no split header"
+    );
+    let single = vcx.debug_bounds(pane_bounds(first)).unwrap();
+    assert_eq!(
+        single, zoomed,
+        "single/split-zoom use identical outer geometry"
     );
 }
 
