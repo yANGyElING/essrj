@@ -14,7 +14,7 @@ const MAX_AGE: Duration = Duration::from_secs(5);
 const HISTORY_CAPACITY: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Source {
+pub(crate) enum Source {
     Default,
     Pane(u64),
     Osc(u64),
@@ -27,9 +27,20 @@ impl Source {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Standard,
+    AgentAsk {
+        agent: String,
+        context: String,
+        window: gpui::AnyWindowHandle,
+    },
+}
+
 #[derive(Clone, Debug)]
-pub(super) struct Notification {
+pub(crate) struct Notification {
     pub source: Source,
+    pub kind: Kind,
     pub title: String,
     pub body: String,
     pub pane: Option<u64>,
@@ -220,6 +231,7 @@ mod tests {
     fn note(source: u64, body: &str) -> Notification {
         Notification {
             source: Source::Osc(source),
+            kind: Kind::Standard,
             title: "tty7".into(),
             body: body.into(),
             pane: None,

@@ -36,6 +36,7 @@ actions!(
         ForkAgentSessionDown,
         ForkAgentSessionUp,
         CopyAgentSessionId,
+        FocusNextAgentNeedingAttention,
         SplitRight,
         SplitDown,
         FocusNextPane,
@@ -79,6 +80,7 @@ actions!(
         // orphan every custom binding already on disk.
         ShowRightPanelChanges,
         ShowRightPanelFiles,
+        ShowRightPanelGitHub,
         ScmCommit,
         ScmCommitAmend,
         ScmStageAll,

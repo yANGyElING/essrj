@@ -35,6 +35,7 @@ pub enum CommandKind {
     MarkTabUnread,
     ForkAgentSession,
     CopyAgentSessionId,
+    FocusNextAgentNeedingAttention,
     ResetFontSize,
     NextPane,
     PrevPane,
@@ -143,6 +144,7 @@ impl CommandKind {
             MarkTabUnread => "mark-tab-unread",
             ForkAgentSession => "fork-agent-session",
             CopyAgentSessionId => "copy-agent-session-id",
+            FocusNextAgentNeedingAttention => "next-agent-needing-attention",
             ResetFontSize => "reset-font-size",
             NextPane => "next-pane",
             PrevPane => "prev-pane",
@@ -168,6 +170,7 @@ impl CommandKind {
             // even though the panel is now called Source Control.
             ShowRightPanel(RightPanelTab::Scm) => "right-panel-changes",
             ShowRightPanel(RightPanelTab::Files) => "right-panel-files",
+            ShowRightPanel(RightPanelTab::GitHub) => "right-panel-github",
             ClearTerminal => "clear-scrollback",
             FindInTerminal => "find",
             FindNext => "find-next",
@@ -255,6 +258,7 @@ impl CommandKind {
             MarkTabUnread => "MarkTabUnread",
             ForkAgentSession => "ForkAgentSession",
             CopyAgentSessionId => "CopyAgentSessionId",
+            FocusNextAgentNeedingAttention => "FocusNextAgentNeedingAttention",
             ResetFontSize => "ResetFontSize",
             NextPane => "FocusNextPane",
             PrevPane => "FocusPrevPane",
@@ -281,6 +285,7 @@ impl CommandKind {
                 RightPanelTab::Info => "ShowRightPanelInfo",
                 RightPanelTab::Scm => "ShowRightPanelChanges",
                 RightPanelTab::Files => "ShowRightPanelFiles",
+                RightPanelTab::GitHub => "ShowRightPanelGitHub",
             },
             ClearTerminal => "ClearScrollback",
             FindInTerminal => "FindInTerminal",
@@ -469,6 +474,7 @@ impl Command {
             Command::localized(L10nKey::CmdNextTab, SelectNextTab),
             Command::localized(L10nKey::CmdPreviousTab, SelectPrevTab),
             Command::localized(L10nKey::CmdCopyWorkingDirectory, CopyWorkingDirectory),
+            Command::localized(L10nKey::CmdNextAgentNeedingAttention, FocusNextAgentNeedingAttention),
             Command::localized(L10nKey::CmdCopySessionId, CopyAgentSessionId)
                 .with_subtitle(t(L10nKey::CmdCopySessionIdSubtitle)),
             Command::localized(L10nKey::CmdForkSession, ForkAgentSession)
@@ -540,6 +546,10 @@ impl Command {
             Command::localized(
                 L10nKey::CmdRightPanelFiles,
                 ShowRightPanel(RightPanelTab::Files),
+            ),
+            Command::localized(
+                L10nKey::CmdRightPanelGitHub,
+                ShowRightPanel(RightPanelTab::GitHub),
             ),
             Command::localized(L10nKey::CmdChangeTheme, OpenThemePicker),
             Command::localized(L10nKey::CmdResetFontSize, ResetFontSize),

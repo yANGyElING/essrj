@@ -54,6 +54,12 @@ impl WindowsWindowInner {
         let handled = match msg {
             // eagerly activate the window, so calls to `active_window` will work correctly
             WM_MOUSEACTIVATE => {
+                let no_activate = unsafe {
+                    GetWindowLongPtrW(handle, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 != 0
+                };
+                if no_activate {
+                    return LRESULT(MA_NOACTIVATE as isize);
+                }
                 unsafe { SetActiveWindow(handle).ok() };
                 None
             }

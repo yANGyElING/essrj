@@ -1536,6 +1536,10 @@ pub struct WindowOptions {
     /// Whether the window should be shown when created
     pub show: bool,
 
+    /// A topmost Windows notification window that never takes input focus.
+    #[cfg(target_os = "windows")]
+    pub non_activating: bool,
+
     /// The kind of window to create
     pub kind: WindowKind,
 
@@ -1614,6 +1618,9 @@ pub struct WindowParams {
     #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
     pub show: bool,
 
+    #[cfg(target_os = "windows")]
+    pub non_activating: bool,
+
     /// An image to set as the window icon (x11 only)
     #[cfg_attr(feature = "wayland", allow(dead_code))]
     pub icon: Option<Arc<image::RgbaImage>>,
@@ -1672,6 +1679,8 @@ impl Default for WindowOptions {
             }),
             focus: true,
             show: true,
+            #[cfg(target_os = "windows")]
+            non_activating: false,
             kind: WindowKind::Normal,
             is_movable: true,
             is_resizable: true,

@@ -35,6 +35,39 @@ use crate::ui::tab_strip::{
 /// rows' own flush packing (ROW_GAP 0) so the boundary reads without
 /// shouting.
 const GROUP_GAP: f32 = 4.;
+const STATUS_SIZE: f32 = 14.;
+const UNREAD_SIZE: f32 = 16.;
+const UNREAD_GLYPH_SIZE: f32 = 15.;
+
+fn status_color(status: crate::core::cli_agent::AgentStatus, idle: gpui::Hsla) -> gpui::Hsla {
+    use crate::core::cli_agent::AgentStatus::*;
+    match status {
+        Waiting => gpui::rgb(0xbc861d).into(),
+        Done => gpui::rgb(0x279563).into(),
+        Error => gpui::rgb(0xcf4d4d).into(),
+        Working => gpui::rgb(0x191919).into(),
+        Idle => idle,
+    }
+}
+
+fn status_icon(status: crate::core::cli_agent::AgentStatus) -> Option<&'static str> {
+    use crate::core::cli_agent::AgentStatus::*;
+    match status {
+        Waiting => Some("icons/status-ask.svg"),
+        Done => Some("icons/status-done.svg"),
+        Error => Some("icons/status-error.svg"),
+        Working => Some("icons/status-running.svg"),
+        Idle => None,
+    }
+}
+
+fn count_label(count: usize) -> String {
+    if count > 99 {
+        "99+".into()
+    } else {
+        count.to_string()
+    }
+}
 
 /// The row chrome the text budget has to be measured around. These are the
 /// numbers the layout below is built from, not a second guess at it — a row
@@ -48,9 +81,9 @@ pub(crate) mod row_metrics {
     pub(crate) const LIST_PAD: f32 = 8.;
     /// Horizontal padding on the row itself.
     pub(crate) const ROW_PAD: f32 = 8.;
-    /// Approved demo: a quiet 24px circle carrying a 15px brand mark.
+    /// Upstream-style solid brand disc; keep the existing row/text geometry.
     pub(super) const BOX: f32 = 24.;
-    pub(super) const GLYPH: f32 = 15.;
+    pub(super) const GLYPH: f32 = BOX * 0.54;
     /// `gap_2` between the row's children.
     pub(crate) const GAP: f32 = 8.;
     /// What the elision budget holds back for the row's trailing content at
@@ -116,6 +149,18 @@ struct SidebarInfo {
     host: Option<SharedString>,
 }
 
+/// The session's identity is a solid brand disc, without selection-dependent
+/// outlines. Shell/SSH glyphs keep the same slot but have no surrounding chrome.
+fn session_icon_disc(agent: Option<crate::core::cli_agent::CLIAgent>) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(row_metrics::BOX))
+        .rounded_full()
+        .when_some(agent, |disc, agent| disc.bg(gpui::rgb(agent.accent_rgb())))
+}
+
 impl Tty7App {
     pub(crate) fn sidebar_tab_list(
         &self,
@@ -132,20 +177,12 @@ impl Tty7App {
         // dropped between.
         *self.sidebar_slots.borrow_mut() = vec![Bounds::default(); self.tabs.len()];
 
-        // Keep the approved demo's quiet tile blend in the active palette;
-        // selection, hover and text retain their existing theme roles.
-        let tile_fill = gpui::rgb(crate::ui::presets::mix(
-            sf.base,
-            crate::ui::presets::by_id(cx, &crate::ui::theme::effective_preset_id(cx)).foreground,
-            0.035,
-        ));
         let hover = gpui::rgb(sf.hover);
         // The active row's fill: the sidebar's own selected tier. With the
         // section bands flat, the row fill alone carries the selection —
         // the popover tier it used to share with the band sat at ~1%
         // against the rail and vanished inside a band.
         let selected = gpui::rgb(sf.selected);
-        let border: gpui::Hsla = cx.theme().border;
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.7);
@@ -291,16 +328,13 @@ impl Tty7App {
                 .and_then(|i| self.tabs[i].git_status(Some(window), cx))
                 .as_ref()
                 .map(|g| (SharedString::from(g.branch.clone()), g.added, g.removed));
-            // What the folded header's badge counts: the group's unseen
-            // ask/error/done attention, summed across states. An expanded
-            // group never draws it — its rows carry their own dots.
+            // Each tab contributes only its highest-priority unread category.
             let badge = if group_has_header && is_collapsed {
-                group_badge(visible_by_section[group_ix].iter().map(|&i| {
-                    (
-                        self.tabs[i].agent_attention_unread_status(cx),
-                        self.tabs[i].agent_attention_count(cx),
-                    )
-                }))
+                group_badge(
+                    visible_by_section[group_ix]
+                        .iter()
+                        .map(|&i| self.tabs[i].agent_attention_unread_status(cx)),
+                )
             } else {
                 None
             };
@@ -337,7 +371,16 @@ impl Tty7App {
                 // truncation. Rows sit flush under their band — no inset to
                 // hold back, grouped or flat.
                 let label_avail = (row_metrics::text_budget(width)
-                    - if is_confirming { 30. } else { 0. })
+                    - if is_confirming { 30. } else { 0. }
+                    - if tab.agent_working(cx)
+                        && (tab.agent_status(cx)
+                            != Some(crate::core::cli_agent::AgentStatus::Working)
+                            || attention_status.is_some())
+                    {
+                        20.
+                    } else {
+                        0.
+                    })
                 .max(48.);
                 let title_size = 0.78125 * rem;
                 let meta_size = 0.625 * rem;
@@ -725,47 +768,23 @@ impl Tty7App {
                             .flex_shrink_0()
                             .size(px(row_metrics::BOX))
                             .child(
-                                div()
+                                session_icon_disc(agent)
                                     .id(("sidebar-icon", i))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(row_metrics::BOX))
-                                    .border_1()
-                                    .border_color(if agent.is_none() && !remote {
-                                        muted.opacity(0.4)
-                                    } else if is_active {
-                                        border.opacity(0.5)
-                                    } else {
-                                        gpui::transparent_black()
+                                    .when(cfg!(test), |icon| {
+                                        icon.debug_selector(move || {
+                                            format!("sidebar-icon-{i}").into()
+                                        })
                                     })
-                                    .rounded_full()
-                                    .when(agent.is_some() || remote, |tile| tile.bg(tile_fill))
                                     .when_some(agent, |tile, agent| {
-                                        // The brand mark, matched to the theme the
-                                        // way the model bar and the provider
-                                        // settings match it: mono brands tint
-                                        // black on a light theme, colour brands keep
-                                        // their vendor fill. A fixed white mask was
-                                        // a dark-theme assumption — on a light
-                                        // `raised` tile the glyph vanished.
-                                        let mark = agent
-                                            .brand_key()
-                                            .and_then(|key| {
-                                                crate::ui::sidebar_brand::provider_brand_mark(
-                                                    key,
-                                                    row_metrics::GLYPH,
-                                                    crate::ui::theme::theme_dark(cx),
-                                                )
-                                            })
-                                            .unwrap_or_else(|| {
-                                                gpui::svg()
-                                                    .path(agent.icon_path())
-                                                    .size(px(row_metrics::GLYPH))
-                                                    .text_color(muted)
-                                                    .into_any_element()
-                                            });
-                                        tile.child(mark)
+                                        // Match upstream's solid brand field and
+                                        // contrasting mask, not provider artwork
+                                        // intended to sit on a neutral surface.
+                                        tile.child(
+                                            gpui::svg()
+                                                .path(agent.icon_path())
+                                                .size(px(row_metrics::GLYPH))
+                                                .text_color(gpui::rgb(agent.icon_rgb())),
+                                        )
                                     })
                                     .when(agent.is_none(), |tile| {
                                         if remote {
@@ -1025,26 +1044,8 @@ impl Tty7App {
                             icon.rotate(radians(std::f32::consts::FRAC_PI_2 * turn))
                         },
                     );
-                // The one-shot attention badge replaces the fold chevron
-                // while it lasts: an enlarged counted disc in the worst
-                // unseen state's colour, the number spanning every
-                // attention state in the group. Running and idle never
-                // appear here — without unseen attention the slot keeps
-                // its chevron.
                 let badge_el = badge.map(|b| {
-                    use crate::core::cli_agent::AgentStatus::{
-                        Done, Error, Idle, Waiting, Working,
-                    };
-                    let color = match b.status {
-                        Waiting => cx.theme().warning,
-                        Error => cx.theme().danger,
-                        Done => cx.theme().success,
-                        // `group_badge` only ranks the three attention
-                        // states; working and idle never reach the badge.
-                        Working | Idle => {
-                            unreachable!("group_badge ranks attention only")
-                        }
-                    };
+                    let color = status_color(b.status, dim);
                     div()
                         .flex()
                         .flex_shrink_0()
@@ -1056,14 +1057,12 @@ impl Tty7App {
                                 format!("sidebar-group-count-{group_ix}").into()
                             })
                         })
-                        .size(px((crate::ui::presets::SIDEBAR_BADGE_GEOMETRY.count
-                            * scale)
-                            .max(12.)))
-                        .text_size(px(9. * scale))
+                        .size(px(UNREAD_SIZE))
+                        .text_size(px(if b.count > 99 { 8. } else { 10. }))
                         .font_weight(FontWeight::BOLD)
                         .text_color(gpui::white())
                         .bg(color)
-                        .child(b.count.min(9).to_string())
+                        .child(count_label(b.count))
                         .into_any_element()
                 });
                 // Keep the heavyweight button elements out of the list's
@@ -1497,7 +1496,7 @@ impl Tty7App {
     fn sidebar_row_close_slot(
         &self,
         index: usize,
-        is_active: bool,
+        _is_active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = &self.tabs[index];
@@ -1508,7 +1507,9 @@ impl Tty7App {
             .agent_attention_unread_status(cx)
             .or(tab.agent_status(cx));
         let group = SharedString::from(format!("sidebar-tail-{index}"));
-        let badge = self.sidebar_row_status_dot(status, live, attention, index, is_active, cx);
+        let badge = self.sidebar_row_status_badge(status, live, attention, index, cx);
+        let parallel_running =
+            tab.agent_working(cx) && status != Some(crate::core::cli_agent::AgentStatus::Working);
         crate::ui::tab_strip::trailing_slot()
             .id(("sidebar-tail", index))
             .when(cfg!(test), |slot| {
@@ -1516,34 +1517,36 @@ impl Tty7App {
             })
             .group(group.clone())
             .mr(px(4.))
+            .when(parallel_running, |slot| slot.ml(px(20.)))
             .relative()
             .child(
                 div()
                     .absolute()
                     .inset_0()
                     .group_hover(group.clone(), |s| s.opacity(0.))
+                    .when(parallel_running, |slot| {
+                        slot.child(div().absolute().left(px(-20.)).top(px(-3.)).child(
+                            self.sidebar_status_icon(
+                                crate::core::cli_agent::AgentStatus::Working,
+                                false,
+                                index,
+                                cx,
+                            ),
+                        ))
+                    })
                     .child(badge),
             )
             .child(self.sidebar_row_close_button(index, group, has_status, cx))
             .into_any_element()
     }
 
-    /// Approved sidebar badge: 8px plain dot with background isolation, or a
-    /// 12px unread count with no outer ring. Idle is hollow; Working has only
-    /// two brightness levels. Reading clears attention, not the live state.
-    ///
-    /// `live` gates the dot on the tab's agent having reported a session: a
-    /// plain shell, or pi still sitting at its welcome screen, shows no dot —
-    /// the muted placeholder read as "live" when nothing was. An unread
-    /// attention count still shows its disc either way; a count only exists
-    /// once a session does.
-    fn sidebar_row_status_dot(
+    /// Reading removes the filled disc, not the session's current status.
+    fn sidebar_row_status_badge(
         &self,
         status: Option<crate::core::cli_agent::AgentStatus>,
         live: bool,
         attention: usize,
         index: usize,
-        is_active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use crate::core::cli_agent::AgentStatus;
@@ -1551,81 +1554,79 @@ impl Tty7App {
             return div().into_any_element();
         }
         let status = status.unwrap_or(AgentStatus::Idle);
-        let fill = if status == AgentStatus::Working {
-            let alpha = if crate::ui::tab_strip::badge_motion_enabled() {
-                crate::ui::presets::sidebar_badge_alpha(self.sidebar_badge_phase.get())
-            } else {
-                1.
-            };
-            gpui::Hsla::from(gpui::rgb(crate::ui::presets::BADGE_WORKING)).opacity(alpha)
+        let color = status_color(status, cx.theme().muted_foreground);
+        let unread = attention > 0;
+        // Keep the existing 8px trailing anchor and close target unchanged.
+        let size = if unread {
+            UNREAD_SIZE
+        } else if status == AgentStatus::Idle {
+            8.
         } else {
-            crate::ui::presets::badge_fill(
-                status,
-                0.,
-                cx.theme().muted_foreground,
-                *cx.global::<crate::ui::presets::ActiveFills>(),
-            )
+            STATUS_SIZE
         };
-        let g = crate::ui::presets::SIDEBAR_BADGE_GEOMETRY;
-        if attention > 0 {
-            let scale = self.sidebar_font_size(cx) / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT;
-            div()
-                .when(cfg!(test), |badge| {
-                    badge.debug_selector(move || format!("sidebar-count-{index}").into())
+        let badge = div()
+            .when(cfg!(test), |badge| {
+                badge.debug_selector(move || {
+                    if unread {
+                        format!("sidebar-count-{index}")
+                    } else {
+                        format!("sidebar-dot-{index}")
+                    }
+                    .into()
                 })
-                .absolute()
-                .right(px(-g.count_overhang))
-                .bottom(px(-g.count_overhang))
-                .size(px((g.count * scale).max(12.)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(9. * scale))
-                .font_weight(FontWeight::BOLD)
-                .text_color(gpui::white())
-                .rounded_full()
-                .bg(crate::ui::presets::badge_done())
-                .child(attention.min(9).to_string())
+            })
+            .absolute()
+            .top(px((8. - size) / 2.))
+            .left(px((8. - size) / 2.))
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .when(unread, |badge| badge.bg(color))
+            .when(status == AgentStatus::Idle, |badge| {
+                badge.border_1().border_color(color)
+            });
+        if status_icon(status).is_some() {
+            badge
+                .child(self.sidebar_status_icon(status, unread, index, cx))
                 .into_any_element()
         } else {
-            // Same-background isolation belongs to the plain dot only. The
-            // counted disc above deliberately has no ring, border or shadow.
-            let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
-            let base = crate::ui::theme::workspace_surface_color(cx);
-            let row_bg = if is_active {
-                gpui::rgb(sf.selected).into()
-            } else {
-                base
-            };
-            let ring = crate::ui::presets::SIDEBAR_BADGE_RING;
-            let group = SharedString::from(format!("tab-row-{index}"));
-            let dot = div()
-                .when(cfg!(test), |dot| {
-                    dot.debug_selector(move || format!("sidebar-dot-{index}").into())
-                })
-                .absolute()
-                .top(px(ring))
-                .left(px(ring))
-                .size(px(g.dot))
-                .rounded_full()
-                .when(status == AgentStatus::Idle, |d| {
-                    d.border(px(ring)).border_color(fill)
-                })
-                .when(status != AgentStatus::Idle, |d| d.bg(fill.opacity(1.)));
-            div()
-                .absolute()
-                .right(px(-g.dot_overhang - ring))
-                .bottom(px(-g.dot_overhang - ring))
-                .size(px(g.dot + 2. * ring))
-                .rounded_full()
-                .bg(row_bg)
-                .opacity(fill.a)
-                .when(!is_active, |d| {
-                    d.group_hover(group, |s| s.bg(gpui::rgb(sf.hover)))
-                })
-                .child(dot)
-                .into_any_element()
+            badge.into_any_element()
         }
+    }
+
+    fn sidebar_status_icon(
+        &self,
+        status: crate::core::cli_agent::AgentStatus,
+        unread: bool,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> gpui::Svg {
+        gpui::svg()
+            .path(status_icon(status).expect("status has a glyph"))
+            .when(cfg!(test), |icon| {
+                icon.debug_selector(move || format!("sidebar-status-{status:?}-{index}").into())
+            })
+            .size(px(if unread {
+                UNREAD_GLYPH_SIZE
+            } else {
+                STATUS_SIZE
+            }))
+            .text_color(if unread {
+                gpui::white().into()
+            } else {
+                status_color(status, cx.theme().muted_foreground)
+            })
+            .when(
+                status == crate::core::cli_agent::AgentStatus::Working
+                    && crate::ui::tab_strip::badge_motion_enabled(),
+                |icon| {
+                    icon.with_transformation(gpui::Transformation::rotate(radians(
+                        std::f32::consts::TAU * self.sidebar_running_phase.get(),
+                    )))
+                },
+            )
     }
 
     fn sidebar_row_confirm(
@@ -1792,5 +1793,31 @@ impl Tty7App {
         }
         (info.title.is_some() || info.branch.is_some() || info.cwd.is_some() || info.host.is_some())
             .then_some(info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::cli_agent::CLIAgent;
+
+    #[test]
+    fn session_icons_use_solid_brand_fields_without_borders() {
+        for agent in CLIAgent::ALL.into_iter().map(Some).chain([None]) {
+            let mut disc = session_icon_disc(agent);
+            let style = disc.style();
+            assert_eq!(style.size.width, Some(px(24.).into()));
+            assert_eq!(style.size.height, Some(px(24.).into()));
+            assert_eq!(style.border_widths, Default::default());
+            assert_eq!(
+                style.background,
+                agent.map(|agent| gpui::rgb(agent.accent_rgb()).into())
+            );
+        }
+        assert_eq!(CLIAgent::Claude.accent_rgb(), 0xD97757);
+        assert_eq!(CLIAgent::Codex.accent_rgb(), 0x000000);
+        assert_eq!(CLIAgent::Claude.icon_rgb(), 0xFFFFFF);
+        assert_eq!(CLIAgent::Codex.icon_rgb(), 0xFFFFFF);
+        assert_eq!(row_metrics::GLYPH, row_metrics::BOX * 0.54);
     }
 }

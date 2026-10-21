@@ -1855,6 +1855,7 @@ mod tests {
                 provider: None,
                 thinking_level: None,
                 turns: 4,
+                since_ms: Some(1_760_000_000_000),
             })),
             DaemonMsg::AgentStatus(None),
             DaemonMsg::Subagents(None),

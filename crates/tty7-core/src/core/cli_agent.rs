@@ -797,6 +797,9 @@ pub struct AgentSessionState {
     /// later one that finished while nobody was watching (#870).
     #[serde(default)]
     pub turns: u64,
+    /// Daemon epoch milliseconds at the last status transition; absent on older peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
 }
 
 impl AgentStatus {
@@ -813,6 +816,17 @@ impl AgentStatus {
 }
 
 impl AgentSessionState {
+    pub fn note_transition(&mut self, before: Option<AgentStatus>, now_ms: u64) {
+        if before != Some(self.status) {
+            self.since_ms = Some(now_ms);
+        }
+    }
+
+    pub fn status_age_secs(&self, now_ms: u64) -> Option<u64> {
+        self.since_ms
+            .map(|since| now_ms.saturating_sub(since) / 1000)
+    }
+
     fn default_status() -> AgentStatus {
         AgentStatus::Idle
     }
@@ -975,6 +989,24 @@ pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_clock_tracks_transitions_and_reads_old_peers() {
+        let mut s: AgentSessionState = serde_json::from_str(r#"{"status":"done"}"#).unwrap();
+        assert_eq!(s.since_ms, None);
+        assert_eq!(s.status_age_secs(5000), None);
+        s.note_transition(None, 1000);
+        s.note_transition(Some(AgentStatus::Done), 5000);
+        assert_eq!(s.since_ms, Some(1000));
+        s.status = AgentStatus::Waiting;
+        s.note_transition(Some(AgentStatus::Done), 9000);
+        assert_eq!(s.since_ms, Some(9000));
+        assert_eq!(s.status_age_secs(189000), Some(180));
+        assert_eq!(s.status_age_secs(8000), Some(0));
+        let decoded: AgentSessionState =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(decoded, s);
+    }
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()

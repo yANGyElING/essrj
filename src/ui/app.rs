@@ -19,6 +19,7 @@ use crate::core::config::{
     MouseZoomModifier, NewTabPosition, RightClickBehavior, RightPanelTab, ShellConfig,
     TabBarPosition, WindowBackdrop,
 };
+use crate::core::group_key::GroupKey;
 use crate::core::session::{
     Session, SessionAxis, SessionPane, SessionTab, WorkspaceId, WorkspaceStore,
 };
@@ -692,6 +693,16 @@ impl Tab {
         self.agent_row(cx).map(|(_, status)| status)
     }
 
+    pub(crate) fn agent_working(&self, cx: &App) -> bool {
+        self.pane.terminals().into_iter().any(|leaf| {
+            let view = leaf.read(cx);
+            view.agent().is_some()
+                && view.agent_session().is_some_and(|session| {
+                    session.status == crate::core::cli_agent::AgentStatus::Working
+                })
+        })
+    }
+
     /// True once some pane in this tab has an agent that reported a session —
     /// pi has been entered and the conversation is underway. Before that, on
     /// a plain shell or at pi's welcome screen, the sidebar row shows no
@@ -759,8 +770,8 @@ fn attention_unread_status(
     use crate::core::cli_agent::AgentStatus::{Done, Error, Waiting};
     let urgency = |status| match status {
         Waiting => 3,
-        Error => 2,
-        Done => 1,
+        Done => 2,
+        Error => 1,
         _ => 0,
     };
     panes
@@ -930,6 +941,9 @@ pub struct Tty7App {
     pub(crate) sidebar_activity_phase: Cell<f32>,
     /// Independent 1.6s sidebar phase, rendered as two brightness levels.
     pub(crate) sidebar_badge_phase: Cell<f32>,
+    pub(crate) sidebar_running_phase: Cell<f32>,
+    #[cfg(test)]
+    pub(crate) sidebar_motion_for_test: Cell<Option<bool>>,
     pub(crate) sidebar_activity_timer_armed: Cell<bool>,
     pub(crate) shells: ShellInventory,
     pub(crate) shells_host: HostId,
@@ -937,6 +951,7 @@ pub struct Tty7App {
     pub(crate) sftp_panel: crate::ui::sftp::SftpPanelState,
     pub(crate) right_panel: crate::ui::right_panel::RightPanelState,
     pub(crate) scm: crate::ui::scm::ScmPanelState,
+    pub(crate) github: crate::ui::github::GitHubPanelState,
     pub(crate) diff_probes_inflight:
         std::collections::HashSet<(crate::ui::host_ops::HostId, std::path::PathBuf)>,
     pub(crate) diff_probes_restale:
@@ -1622,6 +1637,9 @@ impl Tty7App {
             home_cursor_on: true,
             sidebar_activity_phase: Cell::new(0.),
             sidebar_badge_phase: Cell::new(0.),
+            sidebar_running_phase: Cell::new(0.),
+            #[cfg(test)]
+            sidebar_motion_for_test: Cell::new(None),
             sidebar_activity_timer_armed: Cell::new(false),
             shells: ShellInventory::default(),
             shells_host: HostId::LOCAL,
@@ -1641,6 +1659,7 @@ impl Tty7App {
             },
             sftp_panel,
             right_panel: Default::default(),
+            github: Default::default(),
             scm: crate::ui::scm::ScmPanelState {
                 graph: crate::ui::scm::GraphState {
                     expanded: scm_graph_expanded,
@@ -1725,6 +1744,8 @@ impl Tty7App {
             startup_error,
         };
         if !cfg!(test) && crate::ui::windows::WindowRegistry::count(cx) == 0 {
+            #[cfg(target_os = "windows")]
+            crate::ui::agent_ask_notification::init(cx);
             crate::ui::tray::init(cx);
         }
         app.refresh_shells(cx);
@@ -1902,6 +1923,14 @@ impl Tty7App {
             .cloned()
     }
 
+    // Resolve both before changing `active`: the history is scoped to this
+    // cwd, and seeding only the group would be undone by the new shell's cwd.
+    fn recent_spawn_context(&self, cx: &App) -> Option<(std::path::PathBuf, Option<GroupKey>)> {
+        let cwd = self.recent_workspace_key(cx)?;
+        let group = self.sidebar_group_keys(cx).get(self.active)?.clone();
+        Some((cwd, group.map(GroupKey::Repo)))
+    }
+
     pub(crate) fn open_recent_session(
         &mut self,
         task_dir: String,
@@ -1928,12 +1957,15 @@ impl Tty7App {
         let Some(launch) = ManagedPiLaunch::bundled(args, window, cx) else {
             return;
         };
-        let group = self.spawn_group(None, cx);
+        let Some((cwd, group)) = self.recent_spawn_context(cx) else {
+            window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
+            return;
+        };
         let pane = match new_terminal(
             self.window_workspace(cx),
             Some(self.workspace),
             self.font_size,
-            None,
+            Some(cwd),
             None,
             Some(managed_pi_default_shell(cx)),
             window,
@@ -1956,9 +1988,7 @@ impl Tty7App {
         self.maximized = None;
         let insert_at = self.new_tab_insert_at(cx);
         let new_tab = Tab::new(Pane::leaf(pane));
-        if let Some(group) = group {
-            *new_tab.sidebar_group.borrow_mut() = group;
-        }
+        *new_tab.sidebar_group.borrow_mut() = group;
         self.tabs.insert(insert_at, new_tab);
         self.active = insert_at;
         let slot = self.tabs[insert_at]
@@ -2269,17 +2299,29 @@ impl Tty7App {
         })
     }
 
+    pub(crate) fn agent_waited_for_tab(tab: &Tab, now_ms: u64, cx: &App) -> Option<String> {
+        tab.pane.terminals().into_iter()
+            .filter_map(|l| l.read(cx).agent_session())
+            .filter(|s| s.status == crate::core::cli_agent::AgentStatus::Waiting)
+            .filter_map(|s| s.status_age_secs(now_ms)).max()
+            .map(crate::ui::home::waiting_for)
+    }
     pub(crate) fn agent_rows(&self, cx: &App) -> Vec<crate::ui::tray::AgentRow> {
         use crate::core::cli_agent::AgentStatus;
+        let now_ms = crate::core::config::unix_now().saturating_mul(1000);
         let mut agents = Vec::new();
         for tab in &self.tabs {
             for leaf in tab.pane.terminals() {
                 let view = leaf.read(cx);
                 let Some(agent) = view.agent() else { continue };
-                let status = view
-                    .agent_session()
-                    .map(|s| s.status)
-                    .unwrap_or(AgentStatus::Idle);
+                let session = view.agent_session();
+                let status = session.as_ref().map_or(AgentStatus::Idle, |s| s.status);
+                let since_ms = session.as_ref().and_then(|s| s.since_ms);
+                let waited = session
+                    .as_ref()
+                    .filter(|s| s.status == AgentStatus::Waiting)
+                    .and_then(|s| s.status_age_secs(now_ms))
+                    .map(crate::ui::home::waiting_for);
                 let dir = view
                     .cwd()
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
@@ -2294,10 +2336,59 @@ impl Tty7App {
                     agent,
                     status,
                     detail,
+                    since_ms,
+                    unread: view.agent_result_unread(),
+                    waited,
                 });
             }
         }
         agents
+    }
+
+    /// Reveal the agent pane that has been waiting on the user longest, or
+    /// the next one after the focused pane on a repeated press
+    /// ([`crate::ui::tray::next_needing_attention`]). Every open window's
+    /// agents count, the same set the tray menu lists, and one in another
+    /// window is revealed there the way a tray pick would.
+    pub(crate) fn focus_next_agent_needing_attention(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // In window order, so ties break the same way whichever window the
+        // press lands in. This window's own rows are read from `self`: its
+        // entity is mid-update and cannot be read through the registry.
+        let me = cx.entity_id();
+        let mut rows = Vec::new();
+        let mut seen_self = false;
+        for (_, weak) in crate::ui::windows::WindowRegistry::open_windows(cx) {
+            let Some(app) = weak.upgrade() else { continue };
+            if app.entity_id() == me {
+                seen_self = true;
+                rows.extend(self.agent_rows(cx));
+            } else {
+                rows.extend(app.read(cx).agent_rows(cx));
+            }
+        }
+        if !seen_self {
+            rows.extend(self.agent_rows(cx));
+        }
+        let current = self
+            .focused_leaf(window, cx)
+            .map(|leaf| leaf.entity_id().as_u64());
+        let Some(leaf_id) = crate::ui::tray::next_needing_attention(&rows, current) else {
+            window.push_notification(t(L10nKey::AppNoAgentNeedsAttention), cx);
+            return;
+        };
+        if self.owns_leaf(leaf_id) {
+            self.handle_tray_action(
+                crate::ui::tray::TrayAction::RevealPane { leaf_id },
+                window,
+                cx,
+            );
+        } else {
+            cx.defer(move |cx| crate::ui::tray::reveal_pane(leaf_id, cx));
+        }
     }
 
     pub(crate) fn handle_tray_action(
@@ -6545,6 +6636,7 @@ impl Tty7App {
             CloseTabsToTheRight => self.close_tabs_right_of(self.active, window, cx),
             CopyWorkingDirectory => self.copy_active_cwd(window, cx),
             MarkTabUnread => self.mark_tab_unread(self.active, cx),
+            FocusNextAgentNeedingAttention => self.focus_next_agent_needing_attention(window, cx),
             ForkAgentSession => self.fork_active_pane_session(ForkPlacement::NewTab, window, cx),
             CopyAgentSessionId => self.copy_agent_session_id(self.active, window, cx),
             RenameWorkspace => self.start_workspace_rename(window, cx),
@@ -9819,6 +9911,9 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|this, _: &ShowRightPanelFiles, _window, cx| {
                     this.set_right_panel_tab(crate::core::config::RightPanelTab::Files, cx)
                 }))
+                .on_action(cx.listener(|this, _: &ShowRightPanelGitHub, _window, cx| {
+                    this.set_right_panel_tab(crate::core::config::RightPanelTab::GitHub, cx)
+                }))
                 .on_action(
                     cx.listener(|this, _: &ScmToggleGraph, _window, cx| this.scm_toggle_graph(cx)),
                 )
@@ -9930,6 +10025,7 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|this, _: &MarkTabUnread, _window, cx| {
                     this.mark_tab_unread(this.active, cx)
                 }))
+                .on_action(cx.listener(|this, _: &FocusNextAgentNeedingAttention, window, cx| { this.focus_next_agent_needing_attention(window, cx); }))
                 .on_action(cx.listener(|this, _: &ForkAgentSession, window, cx| {
                     this.fork_active_pane_session(ForkPlacement::NewTab, window, cx)
                 }))
@@ -10209,7 +10305,104 @@ fn managed_pi_session_arguments(session_id: &str, argv: Option<&[String]>) -> Op
 
 #[cfg(test)]
 mod managed_pi_restore_tests {
+    use gpui::BorrowAppContext as _;
+
     use super::{ManagedPiLaunch, managed_pi_session_arguments};
+
+    #[gpui::test]
+    fn recent_spawn_context_inherits_active_group_and_history_cwd(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::GroupKey;
+        use crate::core::config::{Config, SidebarGrouping};
+        use crate::terminal::git_status::{GitStatusCache, RepoSnapshot};
+        use crate::ui::host_ops::HostId;
+        let (app, mut vcx, _streams) = super::test_window::harness_with_tabs(cx, 2);
+        let first = tempfile::TempDir::new().unwrap();
+        let second = tempfile::TempDir::new().unwrap();
+        app.update_in(&mut vcx, |app, _, cx| {
+            cx.update_global::<Config, _>(|config, _| {
+                config.sidebar_grouping = SidebarGrouping::Repo;
+            });
+            for (index, root) in [first.path(), second.path()].into_iter().enumerate() {
+                app.tabs[index].pane.terminals()[0].update(cx, |view, _| {
+                    view.set_git_status_cwd_for_test(Some(root.to_path_buf()));
+                });
+                cx.update_global::<GitStatusCache, _>(|cache, _| {
+                    cache.finish_probe(
+                        HostId::LOCAL,
+                        root,
+                        Some(RepoSnapshot {
+                            root: root.to_path_buf(),
+                            home: root.to_path_buf(),
+                            branch: "main".into(),
+                            counts: Some((0, 0)),
+                        }),
+                    );
+                });
+            }
+            for (index, root) in [first.path(), second.path()].into_iter().enumerate() {
+                app.active = index;
+                let (cwd, group) = app.recent_spawn_context(cx).unwrap();
+                assert_eq!(cwd, root);
+                assert_eq!(Some(cwd.clone()), app.recent_workspace_key(cx));
+                assert!(matches!(group, Some(GroupKey::Repo(ref path)) if path == root));
+            }
+            // Simulate the new shell reporting the inherited cwd. It stays in
+            // the source group even though the target used to be in another.
+            app.active = 0;
+            let (cwd, group) = app.recent_spawn_context(cx).unwrap();
+            *app.tabs[1].sidebar_group.borrow_mut() = group;
+            app.tabs[1].pane.terminals()[0].update(cx, |view, _| {
+                view.set_git_status_cwd_for_test(Some(cwd));
+            });
+            assert_eq!(
+                app.sidebar_group_keys(cx),
+                vec![Some(first.path().to_path_buf()); 2]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn recent_spawn_context_handles_scratch_directory_and_disabled_groups(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::GroupKey;
+        use crate::core::config::{Config, SidebarGrouping};
+        use crate::terminal::git_status::GitStatusCache;
+        use crate::ui::host_ops::HostId;
+        let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+        let folder = tempfile::TempDir::new().unwrap();
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.tabs[0].pane.terminals()[0].update(cx, |view, _| {
+                view.set_git_status_cwd_for_test(Some(folder.path().to_path_buf()));
+            });
+            cx.update_global::<GitStatusCache, _>(|cache, _| {
+                cache.finish_probe(HostId::LOCAL, folder.path(), None);
+            });
+            for grouping in [
+                SidebarGrouping::Repo,
+                SidebarGrouping::RepoOrDirectory,
+                SidebarGrouping::None,
+            ] {
+                cx.update_global::<Config, _>(|config, _| {
+                    config.sidebar_grouping = grouping;
+                });
+                let (cwd, group) = app.recent_spawn_context(cx).unwrap();
+                assert_eq!(cwd, folder.path());
+                if grouping == SidebarGrouping::RepoOrDirectory {
+                    assert!(
+                        matches!(group, Some(GroupKey::Repo(ref path)) if path == folder.path())
+                    );
+                } else {
+                    assert!(group.is_none());
+                }
+            }
+            // No active tab is not a reason to fall back to some other group.
+            app.active = app.tabs.len();
+            assert!(app.recent_spawn_context(cx).is_none());
+        });
+    }
 
     #[gpui::test]
     fn managed_pi_command_waits_for_its_pending_slot_and_rejects_unknown_shell_once(
@@ -12202,6 +12395,25 @@ mod tests {
             super::attention_count([(Some(Waiting), false)].into_iter()),
             0
         );
+    }
+
+    #[test]
+    fn unread_status_prefers_ask_then_done_then_error() {
+        use crate::core::cli_agent::AgentStatus::{Done, Error, Waiting, Working};
+        let status = |panes: &[_]| super::attention_unread_status(panes.iter().copied());
+        assert_eq!(
+            status(&[(Some(Error), true), (Some(Done), true)]),
+            Some(Done)
+        );
+        assert_eq!(
+            status(&[(Some(Done), true), (Some(Waiting), true)]),
+            Some(Waiting)
+        );
+        assert_eq!(
+            status(&[(Some(Waiting), false), (Some(Error), true)]),
+            Some(Error)
+        );
+        assert_eq!(status(&[(Some(Working), true), (None, true)]), None);
     }
 
     #[test]
@@ -14292,5 +14504,119 @@ mod tab_focus_memory_tests {
             );
             assert!(right.read(cx).focus_handle.is_focused(window));
         });
+    }
+}
+
+#[cfg(test)]
+mod attention_navigation_gpui_tests {
+    use super::test_window::harness_with_tabs;
+    use crate::core::actions::FocusNextAgentNeedingAttention;
+    use crate::core::cli_agent::{AgentSessionState, AgentStatus, CLIAgent};
+    use crate::daemon::protocol::DaemonMsg;
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    fn waiting(
+        app: &Entity<super::Tty7App>,
+        vcx: &mut VisualTestContext,
+        streams: &mut [crate::daemon::transport::Stream],
+        index: usize,
+        since_ms: u64,
+    ) {
+        DaemonMsg::Agent(Some(CLIAgent::Pi)).encode(&mut streams[index]).unwrap();
+        DaemonMsg::AgentStatus(Some(AgentSessionState {
+            status: AgentStatus::Waiting,
+            since_ms: Some(since_ms),
+            rich: true,
+            ..Default::default()
+        })).encode(&mut streams[index]).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if app.update_in(vcx, |app, _, cx| {
+                app.tabs[index].pane.terminals()[0].read(cx).agent_session()
+                    .is_some_and(|s| s.since_ms == Some(since_ms))
+            }) { break; }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn action_reaches_the_oldest_waiter_then_cycles(cx: &mut TestAppContext) {
+        cx.update(crate::ui::windows::WindowRegistry::init);
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 3);
+        waiting(&app, &mut vcx, &mut streams, 1, 100);
+        waiting(&app, &mut vcx, &mut streams, 2, 200);
+        app.update_in(&mut vcx, |app, window, cx| app.focus_active(window, cx));
+        for expected in [1, 2, 1] {
+            vcx.dispatch_action(FocusNextAgentNeedingAttention);
+            vcx.run_until_parked();
+            app.update_in(&mut vcx, |app, window, cx| {
+                assert_eq!(app.active, expected);
+                assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(),
+                    app.tabs[expected].pane.first_leaf().unwrap().entity_id());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn notification_reveal_selects_its_pane_and_ignores_a_closed_pane(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, window, cx| {
+            let leaf = app.tabs[1].pane.first_leaf().unwrap().entity_id();
+            app.handle_tray_action(
+                crate::ui::tray::TrayAction::RevealPane { leaf_id: leaf.as_u64() },
+                window, cx,
+            );
+            assert_eq!(app.active, 1);
+            assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(), leaf);
+            // Entity IDs are process-local and never reused. A retired pane's
+            // ID must surface the window without focusing another pane.
+            app.handle_tray_action(
+                crate::ui::tray::TrayAction::RevealPane { leaf_id: u64::MAX },
+                window, cx,
+            );
+            assert_eq!(app.active, 1);
+            assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(), leaf);
+        });
+    }
+
+    #[gpui::test]
+    fn attention_action_without_candidates_stays_put(cx: &mut TestAppContext) {
+        cx.update(crate::ui::windows::WindowRegistry::init);
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, window, cx| app.focus_active(window, cx));
+        vcx.dispatch_action(FocusNextAgentNeedingAttention);
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, window, cx| {
+            assert_eq!(app.active, 0);
+            assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(),
+                app.tabs[0].pane.first_leaf().unwrap().entity_id());
+        });
+    }
+
+    #[gpui::test]
+    fn action_routes_to_another_registered_window(cx: &mut TestAppContext) {
+        use crate::ui::windows::WindowRegistry;
+        cx.update(WindowRegistry::init);
+        let (first, mut first_cx, _first_streams) = harness_with_tabs(cx, 1);
+        let (second, mut second_cx, mut streams) = harness_with_tabs(cx, 2);
+        for (app, vcx) in [(&first, &mut first_cx), (&second, &mut second_cx)] {
+            app.update_in(vcx, |app, window, cx| {
+                let weak = cx.entity().downgrade();
+                WindowRegistry::register(cx, app.workspace, window.window_handle(), weak);
+                app.focus_active(window, cx);
+            });
+        }
+        waiting(&second, &mut second_cx, &mut streams, 1, 100);
+        first_cx.dispatch_action(FocusNextAgentNeedingAttention);
+        first_cx.run_until_parked();
+        second_cx.run_until_parked();
+        second.update_in(&mut second_cx, |app, window, cx| {
+            assert_eq!(app.active, 1);
+            assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(),
+                app.tabs[1].pane.first_leaf().unwrap().entity_id());
+        });
+        first.update_in(&mut first_cx, |app, _, _| assert_eq!(app.active, 0));
     }
 }

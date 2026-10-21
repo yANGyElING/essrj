@@ -20,7 +20,7 @@ pub mod input;
 pub(crate) mod interaction_trace;
 mod link_probe;
 mod loopback;
-mod notification;
+pub(crate) mod notification;
 pub mod palette;
 pub(crate) mod pane_liveness;
 pub(crate) mod parked_cursor;
@@ -40,5 +40,7 @@ mod typeahead;
 pub mod view;
 
 pub(crate) use remote::notify_desktop;
+#[cfg(target_os = "windows")]
+pub(crate) use remote::toast_activated;
 pub use remote::{PaneRoute, PaneWorkspace, RemoteTerminal, attach_refused, attach_unanswered};
 pub use size::TermSize;

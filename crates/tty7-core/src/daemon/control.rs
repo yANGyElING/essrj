@@ -1640,6 +1640,7 @@ mod tests {
                     provider: None,
                     thinking_level: None,
                     turns: 1,
+                    since_ms: None,
                 },
             }])),
             ControlReply::Ok(ReplyOk::AgentStates(Vec::new())),

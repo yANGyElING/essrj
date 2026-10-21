@@ -1,12 +1,12 @@
 ---
 title: "The side panel"
-description: "Info, Source Control, and Files — plus the built-in editor."
+description: "Info, Source Control, Files, and GitHub — plus the built-in editor."
 ---
 
-<kbd>⌘ J</kbd> opens a panel on the right of the window with three tabs. It is
+<kbd>⌘ J</kbd> opens a panel on the right of the window with four tabs. It is
 hidden by default; whichever tab you leave it on is where it opens next time.
 
-The three icons at the top switch tabs, and clicking the lit one puts the panel
+The labels at the top switch tabs, and clicking the lit one puts the panel
 away again.
 
 <Frame caption="The Info tab beside a terminal: session, processes, listening ports">
@@ -59,6 +59,32 @@ while there is something in it.
 Both directions work over a [remote workspace](/remote/workspaces) too, reading
 on one machine and writing on the other, up to the size one control frame can
 carry — past that the panel tells you to use [SFTP](/remote/sftp).
+
+## GitHub
+
+A read-only issue and pull-request browser for the focused pane's repository,
+including remote workspaces. A fork selects its GitHub `upstream` remote before
+`origin`; use the repository menu to choose another remote.
+
+Switch between issues and pull requests, open and closed, and load more rows.
+Click a label to filter, or a row to read its description and comments. Pull
+requests show their branches and changed files; a file opens its supplied patch
+in the built-in diff overlay, without probing the local checkout.
+
+Hover a row for **Open on GitHub**, which opens the issue or pull request in your
+browser. Stacked pull requests are grouped child-before-base with connecting
+lanes; fork branches with the same name are not mistaken for local dependencies.
+Only pull requests already loaded in the list can form a visible stack.
+
+Authentication uses `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token` from
+this machine. Public repositories can be read signed out. Refresh after signing
+in with the GitHub CLI. Requests follow tty7's proxy setting and run off the UI
+thread. GitHub-hosted images are allowed; other remote images remain links,
+and unsafe link targets are disarmed.
+
+**Show Right Panel: GitHub** is available from the command palette and can be
+assigned a shortcut in Settings → Keybindings. This tab does not add content
+search, review/check controls, or any write operation on GitHub.
 
 ## The editor
 

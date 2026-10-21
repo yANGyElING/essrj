@@ -1,3 +1,5 @@
+#[cfg(target_os = "windows")]
+pub(crate) mod agent_ask_notification;
 pub mod app;
 pub mod assets;
 pub mod code_editor;
@@ -10,6 +12,8 @@ pub mod file_tree;
 pub mod forwards;
 pub mod hints;
 pub mod home;
+pub mod github;
+pub mod panel_github;
 #[allow(dead_code)]
 pub mod host_ops;
 #[allow(dead_code)]

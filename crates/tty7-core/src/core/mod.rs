@@ -27,3 +27,5 @@ pub mod term_modes;
 pub mod threads;
 pub mod window_state;
 pub mod worktree;
+
+pub mod github;

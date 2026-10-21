@@ -1325,3 +1325,9 @@ mod tests {
         );
     }
 }
+
+/// Shared Markdown style. Keep the component version pinned by this fork;
+/// its TextViewStyle predates upstream's inline-code background setter.
+pub(crate) fn markdown_style(_cx: &gpui::App) -> gpui_component::text::TextViewStyle {
+    gpui_component::text::TextViewStyle::default()
+}

@@ -24,6 +24,10 @@ impl AssetSource for Assets {
 
 fn agent_icon(path: &str) -> Option<&'static [u8]> {
     let bytes: &'static [u8] = match path {
+        "icons/status-ask.svg" => include_bytes!("../../assets/icons/status-ask.svg"),
+        "icons/status-done.svg" => include_bytes!("../../assets/icons/status-done.svg"),
+        "icons/status-error.svg" => include_bytes!("../../assets/icons/status-error.svg"),
+        "icons/status-running.svg" => include_bytes!("../../assets/icons/status-running.svg"),
         "icons/terminal.svg" => include_bytes!("../../assets/icons/terminal.svg"),
         "icons/clock.svg" => include_bytes!("../../assets/icons/clock.svg"),
         "icons/compass.svg" => include_bytes!("../../assets/icons/compass.svg"),
@@ -51,6 +55,7 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/info.svg" => include_bytes!("../../assets/icons/info.svg"),
         "icons/eye.svg" => include_bytes!("../../assets/icons/eye.svg"),
         "icons/search.svg" => include_bytes!("../../assets/icons/search.svg"),
+        "icons/github.svg" => include_bytes!("../../assets/icons/github.svg"),
         "icons/copy.svg" => include_bytes!("../../assets/icons/copy.svg"),
         "icons/folder.svg" => include_bytes!("../../assets/icons/folder.svg"),
         "icons/file.svg" => include_bytes!("../../assets/icons/file.svg"),
@@ -83,6 +88,18 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/agents/codebuddy.svg" => {
             include_bytes!("../../assets/icons/agents/codebuddy.svg")
         }
+        // The GitHub tab's state glyphs: one shape per state, not one colour.
+        "icons/github/issue-open.svg" => include_bytes!("../../assets/icons/github/issue-open.svg"),
+        "icons/github/issue-closed.svg" => {
+            include_bytes!("../../assets/icons/github/issue-closed.svg")
+        }
+        "icons/github/issue-not-planned.svg" => {
+            include_bytes!("../../assets/icons/github/issue-not-planned.svg")
+        }
+        "icons/github/pr-open.svg" => include_bytes!("../../assets/icons/github/pr-open.svg"),
+        "icons/github/pr-closed.svg" => include_bytes!("../../assets/icons/github/pr-closed.svg"),
+        "icons/github/pr-merged.svg" => include_bytes!("../../assets/icons/github/pr-merged.svg"),
+        "icons/github/pr-draft.svg" => include_bytes!("../../assets/icons/github/pr-draft.svg"),
         _ => return None,
     };
     Some(bytes)
@@ -125,6 +142,10 @@ mod tests {
     #[test]
     fn every_sidebar_icon_resolves() {
         for path in [
+            "icons/status-ask.svg",
+            "icons/status-done.svg",
+            "icons/status-error.svg",
+            "icons/status-running.svg",
             "icons/clock.svg",
             "icons/compass.svg",
             "icons/list-checks.svg",
@@ -148,6 +169,40 @@ mod tests {
         for (key, _) in tty7_core::core::agent_provider::PROVIDER_ICONS {
             let path = format!("icons/agents/{key}.svg");
             assert!(Assets.load(&path).unwrap().is_some(), "missing {path}");
+        }
+    }
+
+    #[test]
+    fn activity_svgs_rasterize_at_both_approved_sizes() {
+        for name in [
+            "status-ask",
+            "status-done",
+            "status-error",
+            "status-running",
+        ] {
+            let source = glyph(name);
+            let tree = resvg::usvg::Tree::from_str(&source, &Default::default()).unwrap();
+            for size in [14, 15] {
+                let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).unwrap();
+                resvg::render(
+                    &tree,
+                    resvg::tiny_skia::Transform::from_scale(
+                        size as f32 / tree.size().width(),
+                        size as f32 / tree.size().height(),
+                    ),
+                    &mut pixmap.as_mut(),
+                );
+                assert!(
+                    pixmap.pixels().iter().any(|pixel| pixel.alpha() > 0),
+                    "blank {name} at {size}px"
+                );
+            }
+        }
+        for name in ["status-done", "status-error"] {
+            let source = glyph(name);
+            assert_eq!(attr(&source, "stroke-width"), "3.2");
+            assert_eq!(attr(&source, "stroke-linecap"), "round");
+            assert_eq!(attr(&source, "stroke-linejoin"), "round");
         }
     }
 

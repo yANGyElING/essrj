@@ -639,10 +639,11 @@ pub(crate) fn chrome_tile(button: Button, selected: bool, cx: &gpui::App) -> But
     chrome_tile_sized(button, TILE_SIZE, TILE_GLYPH, selected, cx)
 }
 
-const RIGHT_PANEL_TABS: [(RightPanelTab, L10nKey); 3] = [
+const RIGHT_PANEL_TABS: [(RightPanelTab, L10nKey); 4] = [
     (RightPanelTab::Info, L10nKey::PanelInfoTitle),
     (RightPanelTab::Scm, L10nKey::PanelChangesTitle),
     (RightPanelTab::Files, L10nKey::PanelFilesTitle),
+    (RightPanelTab::GitHub, L10nKey::PanelGitHubTitle),
 ];
 
 fn right_panel_tab_size(window: &Window) -> f32 {

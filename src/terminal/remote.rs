@@ -1899,7 +1899,7 @@ impl RemoteTerminal {
                                 osc.feed(&out_batch, &mut notes);
                                 for (title, body) in notes {
                                     submit_notification(
-                                        notification_source, title.as_deref(), &body, None,
+                                        notification_source, title.as_deref(), &body, None, super::notification::Kind::Standard,
                                     );
                                 }
                                 mode_tok.feed(&out_batch, |payload| {
@@ -3590,7 +3590,37 @@ pub(crate) fn notify_desktop_for_pane(title: Option<&str>, body: &str, pane: Opt
     let source = pane.map_or(super::notification::Source::Default, |id| {
         super::notification::Source::Pane(id.as_u64())
     });
-    submit_notification(source, title, body, pane.map(|id| id.as_u64()));
+    submit_notification(
+        source,
+        title,
+        body,
+        pane.map(|id| id.as_u64()),
+        super::notification::Kind::Standard,
+    );
+}
+
+/// Submit an agent ask after the existing Waiting permission, edge and
+/// question-deduplication checks have passed.
+pub(crate) fn notify_agent_ask_for_pane(
+    title: Option<&str>,
+    body: &str,
+    pane: EntityId,
+    agent: &str,
+    context: &str,
+    window: gpui::AnyWindowHandle,
+) {
+    let source = super::notification::Source::Pane(pane.as_u64());
+    submit_notification(
+        source,
+        title,
+        body,
+        Some(pane.as_u64()),
+        super::notification::Kind::AgentAsk {
+            agent: sanitize_notification_text(agent, NOTIFY_TITLE_MAX),
+            context: sanitize_notification_text(context, NOTIFY_BODY_MAX),
+            window,
+        },
+    );
 }
 
 fn prepare_notification(
@@ -3598,9 +3628,11 @@ fn prepare_notification(
     title: Option<&str>,
     body: &str,
     pane: Option<u64>,
+    kind: super::notification::Kind,
 ) -> super::notification::Notification {
     super::notification::Notification {
         source,
+        kind,
         title: sanitize_notification_text(title.unwrap_or("tty7"), NOTIFY_TITLE_MAX),
         body: sanitize_notification_text(body, NOTIFY_BODY_MAX),
         pane,
@@ -3612,6 +3644,7 @@ fn submit_notification(
     title: Option<&str>,
     body: &str,
     pane: Option<u64>,
+    kind: super::notification::Kind,
 ) {
     use super::notification::Dispatcher;
     #[cfg(test)]
@@ -3625,7 +3658,7 @@ fn submit_notification(
             .ok()
     });
     if let Some(dispatcher) = dispatcher {
-        dispatcher.submit(prepare_notification(source, title, body, pane));
+        dispatcher.submit(prepare_notification(source, title, body, pane, kind));
     }
 }
 
@@ -3640,6 +3673,11 @@ fn notification_backend() -> impl FnMut(super::notification::Notification) {
         VecDeque::new()
     };
     move |n: super::notification::Notification| {
+        #[cfg(all(target_os = "windows", not(test)))]
+        if matches!(n.kind, super::notification::Kind::AgentAsk { .. }) {
+            crate::ui::agent_ask_notification::show(n);
+            return;
+        }
         #[cfg(target_os = "macos")]
         macos_notify::deliver(n.title, n.body, n.pane);
         #[cfg(not(target_os = "macos"))]
@@ -3648,7 +3686,7 @@ fn notification_backend() -> impl FnMut(super::notification::Notification) {
             if let Some(pane) = n.pane
                 && crate::core::aumid::toast_app_id().is_some()
             {
-                if let Some(toast) = show_windows_toast(&n.title, &n.body, pane) {
+                if let Some(toast) = show_windows_toast(&n.title, &n.body, notification_identifier(pane)) {
                     if live.len() == 32 {
                         live.pop_front();
                     }
@@ -3723,10 +3761,12 @@ fn sanitize_notification_text(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// What a click on a macOS notification has to carry back: the pane to reveal.
+/// What a click on a notification has to carry back: the pane to reveal.
 ///
-/// It rides in the notification's `identifier`, which is the one field the
-/// center hands back verbatim on activation without a dictionary round trip.
+/// On macOS it rides in the notification's `identifier`, which is the one
+/// field the center hands back verbatim on activation without a dictionary
+/// round trip. On Windows it is the toast's `launch` attribute, which comes
+/// back as the `invokedArgs` of a COM activation (`core::toast_activator`).
 /// Shape: `tty7-pane-<pid>-<leaf>-<seq>`.
 ///
 /// The pid is what makes a stale identifier fail closed. Notifications outlive
@@ -3734,13 +3774,14 @@ fn sanitize_notification_text(s: &str, max_chars: usize) -> String {
 /// whatever process now owns the bundle id — a relaunched tty7, or a second
 /// instance running alongside. A leaf id is a gpui entity id, which a fresh
 /// process hands out again in the same order, so without the pid that click
-/// would reveal an unrelated pane. The sequence number keeps two notifications
-/// for the same pane apart — the center treats a repeated identifier as
-/// "replace the earlier one".
-#[cfg(any(target_os = "macos", test))]
+/// would reveal an unrelated pane. On Windows that is the *only* kind of click
+/// a process COM launched for the purpose can receive. The sequence number
+/// keeps two notifications for the same pane apart — the center treats a
+/// repeated identifier as "replace the earlier one".
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 const NOTIFICATION_ID_PREFIX: &str = "tty7-pane-";
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn notification_identifier(leaf_id: u64) -> String {
     use std::sync::atomic::AtomicU64;
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -3749,7 +3790,7 @@ fn notification_identifier(leaf_id: u64) -> String {
     format!("{NOTIFICATION_ID_PREFIX}{pid}-{leaf_id}-{seq}")
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn leaf_id_in_identifier(identifier: &str) -> Option<u64> {
     let rest = identifier.strip_prefix(NOTIFICATION_ID_PREFIX)?;
     let (pid, rest) = rest.split_once('-')?;
@@ -3868,11 +3909,31 @@ mod macos_notify {
     }
 }
 
+/// The toast's XML. `launch` is what Windows hands back on a click — as the
+/// `invokedArgs` of a COM activation, and as the `Arguments` of the in-process
+/// `Activated` event.
+#[cfg(any(target_os = "windows", test))]
+fn toast_xml(title: &str, body: &str, launch: &str) -> String {
+    format!(
+        r#"<toast launch="{}" activationType="foreground">
+  <visual>
+    <binding template="ToastText02">
+      <text id="1">{}</text>
+      <text id="2">{}</text>
+    </binding>
+  </visual>
+</toast>"#,
+        xml_escape(launch),
+        xml_escape(title),
+        xml_escape(body)
+    )
+}
+
 #[cfg(all(target_os = "windows", not(test)))]
 fn show_windows_toast(
     title: &str,
     body: &str,
-    leaf_id: u64,
+    launch: String,
 ) -> Option<windows::UI::Notifications::ToastNotification> {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::Foundation::TypedEventHandler;
@@ -3881,18 +3942,7 @@ fn show_windows_toast(
 
     let app_id = crate::core::aumid::toast_app_id()?;
 
-    let xml = format!(
-        r#"<toast>
-  <visual>
-    <binding template="ToastText02">
-      <text id="1">{}</text>
-      <text id="2">{}</text>
-    </binding>
-  </visual>
-</toast>"#,
-        xml_escape(title),
-        xml_escape(body)
-    );
+    let xml = toast_xml(title, body, &launch);
 
     let doc = match XmlDocument::new() {
         Ok(d) => {
@@ -3918,7 +3968,7 @@ fn show_windows_toast(
 
     if let Err(e) = toast.Activated(&TypedEventHandler::new(
         move |_sender: &Option<ToastNotification>, _args: &Option<IInspectable>| {
-            reveal_pane(leaf_id);
+            toast_activated(&launch);
             Ok(())
         },
     )) {
@@ -3941,16 +3991,72 @@ fn show_windows_toast(
     Some(toast)
 }
 
+/// What a click on a Windows toast asks for. A pane this process notified
+/// about is revealed; anything else — a toast from an earlier tty7, one
+/// without a pane, a launch string we do not recognize — still brings tty7
+/// forward, which is what the user clicked a tty7 toast for.
+#[cfg(any(target_os = "windows", test))]
+fn toast_click_action(launch: &str) -> crate::ui::tray::TrayAction {
+    use crate::ui::tray::TrayAction;
+    match leaf_id_in_identifier(launch) {
+        Some(leaf_id) => TrayAction::RevealPane { leaf_id },
+        None => TrayAction::ShowWindow,
+    }
+}
+
+/// The last few `launch` strings acted on. A click on the popup can arrive
+/// twice — through COM and through the toast object's `Activated` event — and
+/// must reveal once. Identifiers are unique per toast, so a repeat is that
+/// same click; an empty one (a toast without a pane) is never deduplicated.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+struct RecentActivations(std::collections::VecDeque<String>);
+
+#[cfg(any(target_os = "windows", test))]
+impl RecentActivations {
+    const KEEP: usize = 8;
+
+    fn first_time(&mut self, launch: &str) -> bool {
+        if launch.is_empty() {
+            return true;
+        }
+        if self.0.iter().any(|seen| seen == launch) {
+            return false;
+        }
+        if self.0.len() == Self::KEEP {
+            self.0.pop_front();
+        }
+        self.0.push_back(launch.to_string());
+        true
+    }
+}
+
+/// A click on a tty7 toast, from whichever path delivered it. Runs on a COM or
+/// WinRT callback thread, so it only touches the tray channel — queued there
+/// when this process has no dispatch loop yet (a launch COM made to deliver
+/// the click).
+#[cfg(target_os = "windows")]
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn toast_activated(launch: &str) {
+    static RECENT: std::sync::Mutex<RecentActivations> =
+        std::sync::Mutex::new(RecentActivations(std::collections::VecDeque::new()));
+    let first = RECENT
+        .lock()
+        .map(|mut recent| recent.first_time(launch))
+        .unwrap_or(true);
+    if first {
+        crate::ui::tray::send_or_queue(toast_click_action(launch));
+    }
+}
+
 /// Ask the tray dispatch loop to bring `leaf_id` to the front. Runs on whatever
 /// thread the platform hands the activation to, so it only touches the channel.
 #[cfg(any(target_os = "macos", all(target_os = "windows", not(test))))]
 fn reveal_pane(leaf_id: u64) {
-    if let Some(tx) = crate::ui::tray::sender() {
-        let _ = tx.try_send(crate::ui::tray::TrayAction::RevealPane { leaf_id });
-    }
+    crate::ui::tray::send_or_queue(crate::ui::tray::TrayAction::RevealPane { leaf_id });
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -3983,7 +4089,7 @@ mod notification_tests {
 
     #[test]
     fn osc_notification_flood_reaches_guard_with_independent_sources() {
-        use super::super::notification::{Dispatcher, Source};
+        use super::super::notification::{Dispatcher, Kind, Source};
         use std::sync::mpsc;
         use std::time::Duration;
 
@@ -4005,20 +4111,46 @@ mod notification_tests {
         }
         assert_eq!(notes.len(), 10_000);
         for (title, body) in notes {
-            dispatcher.submit(prepare_notification(source, title.as_deref(), &body, None));
+            dispatcher.submit(prepare_notification(source, title.as_deref(), &body, None, Kind::Standard));
         }
-        dispatcher.submit(prepare_notification(other, Some("build"), "done", None));
+        dispatcher.submit(prepare_notification(other, Some("build"), "done", None, Kind::Standard));
         for expected in [source, other] {
             let n = rx.recv_timeout(Duration::from_secs(2)).unwrap();
             assert_eq!(n.source, expected);
             assert_eq!(n.body, "done");
             assert_eq!(n.pane, None);
+            assert_eq!(n.kind, Kind::Standard);
         }
         assert!(rx.try_recv().is_err());
-        let pane = prepare_notification(Source::Pane(123), None, "done\x1b", Some(123));
+        let pane = prepare_notification(Source::Pane(123), None, "done\x1b", Some(123), Kind::Standard);
         assert_eq!(pane.pane, Some(123));
         assert_eq!(pane.title, "tty7");
         assert_eq!(pane.body, "done");
+    }
+
+    #[gpui::test]
+    fn agent_ask_keeps_explicit_kind_and_shared_dispatch_policy(cx: &mut gpui::TestAppContext) {
+        use super::super::notification::{Dispatcher, Kind, Source};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let owner = cx.add_window(|_, _| gpui::EmptyView);
+        let (tx, rx) = mpsc::channel();
+        let dispatcher = Dispatcher::start(move || move |n| { tx.send(n).unwrap(); }).unwrap();
+        let ask = prepare_notification(Source::Pane(91), Some("agent · project"), "请确认\x1b权限", Some(91), Kind::AgentAsk {
+            agent: "Cursor".into(), context: "northwind · session".into(), window: owner.into(),
+        });
+        dispatcher.submit(ask.clone());
+        dispatcher.submit(ask);
+        // A different kind does not bypass the existing per-pane rate gate.
+        dispatcher.submit(prepare_notification(Source::Pane(91), None, "done", Some(91), Kind::Standard));
+        dispatcher.submit(prepare_notification(Source::Pane(92), None, "done", Some(92), Kind::Standard));
+        let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first.pane, Some(91));
+        assert_eq!(first.body, "请确认权限");
+        assert!(matches!(first.kind, Kind::AgentAsk { agent, context, window } if agent == "Cursor" && context == "northwind · session" && window == owner.into()));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().kind, Kind::Standard);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -4076,7 +4208,72 @@ mod notification_tests {
         assert_eq!(sanitize_notification_text("short", 8), "short");
     }
 
+    /// Pulls the `launch` attribute back out the way the shell would see it.
+    fn launch_attribute(xml: &str) -> String {
+        let start = xml
+            .find(r#"launch=""#)
+            .expect("toast has a launch attribute")
+            + 8;
+        let len = xml[start..].find('"').expect("closed attribute");
+        xml[start..start + len].to_string()
+    }
+
+    /// #1179: a toast clicked from notification history is only reported over
+    /// COM, as the toast's `launch` string. Without one the pane is lost.
+    #[test]
+    fn a_toast_carries_its_pane_in_the_launch_attribute() {
+        let xml = toast_xml("title", "body", &notification_identifier(42));
+        assert_eq!(
+            toast_click_action(&launch_attribute(&xml)),
+            crate::ui::tray::TrayAction::RevealPane { leaf_id: 42 }
+        );
+    }
+
+    #[test]
+    fn a_toast_from_another_process_only_shows_the_window() {
+        let other_pid = std::process::id().wrapping_add(1);
+        let stale = format!("{NOTIFICATION_ID_PREFIX}{other_pid}-42-0");
+        let xml = toast_xml("title", "body", &stale);
+        assert_eq!(
+            toast_click_action(&launch_attribute(&xml)),
+            crate::ui::tray::TrayAction::ShowWindow
+        );
+        assert_eq!(
+            toast_click_action(""),
+            crate::ui::tray::TrayAction::ShowWindow
+        );
+    }
+
+    #[test]
+    fn one_click_delivered_twice_reveals_once() {
+        let mut recent = RecentActivations::default();
+        let a = notification_identifier(1);
+        let b = notification_identifier(1);
+        assert!(recent.first_time(&a));
+        assert!(!recent.first_time(&a));
+        assert!(recent.first_time(&b));
+        // Toasts without a pane all share the empty launch string.
+        assert!(recent.first_time(""));
+        assert!(recent.first_time(""));
+    }
+
+    /// The real WinRT XML parser must accept the document and hand the launch
+    /// string back verbatim. Parses only; shows nothing.
     #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_parses_the_toast_and_keeps_its_launch_string() {
+        use windows::Data::Xml::Dom::XmlDocument;
+        let id = notification_identifier(7);
+        let doc = XmlDocument::new().expect("XmlDocument");
+        doc.LoadXml(&toast_xml("a & <b>", "\"c\" 'd'", &id).into())
+            .expect("toast xml parses");
+        let launch = doc
+            .DocumentElement()
+            .and_then(|root| root.GetAttribute(&"launch".into()))
+            .expect("launch attribute");
+        assert_eq!(launch.to_string(), id);
+    }
+
     #[test]
     fn xml_escaping_covers_every_entity_once() {
         assert_eq!(

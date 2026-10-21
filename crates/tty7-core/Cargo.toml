@@ -227,5 +227,7 @@ remote-install = [
     "dep:system-configuration-sys",
 ]
 
+github = ["remote-install"]
+
 [lints]
 workspace = true

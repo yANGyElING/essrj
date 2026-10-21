@@ -3,14 +3,8 @@ use std::path::{Path, PathBuf};
 use crate::core::config::SidebarGrouping;
 use crate::ui::i18n::{L10nKey, t};
 
-/// What a FOLDED workspace header shows in place of its fold affordance:
-/// the group's unseen attention, counted. Every session sitting in an
-/// ask/error/done state the user has not yet viewed contributes one to
-/// the count — the number spans those states, it is not the count of the
-/// highest — and the colour is the highest-priority state among them
-/// (Waiting (ask) > Error > Done). `None` means no unseen attention: the
-/// fold chevron keeps the slot and no dot of any kind is drawn — running
-/// and idle never appear here.
+/// A folded group's highest-priority unread category (ask > done > error).
+/// Each input is one tab's unread status, regardless of its pane count.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct GroupBadge {
     pub(crate) status: crate::core::cli_agent::AgentStatus,
@@ -18,24 +12,21 @@ pub(crate) struct GroupBadge {
 }
 
 pub(crate) fn group_badge(
-    statuses: impl Iterator<Item = (Option<crate::core::cli_agent::AgentStatus>, usize)>,
+    statuses: impl Iterator<Item = Option<crate::core::cli_agent::AgentStatus>>,
 ) -> Option<GroupBadge> {
     use crate::core::cli_agent::AgentStatus::{Done, Error, Waiting};
-    // Highest attention first. A tab may contain several panes, so its count
-    // must be added in full even though it contributes only one colour.
-    let rank = [Waiting, Error, Done];
+    let rank = [Waiting, Done, Error];
     let mut counts = [0usize; 3];
-    for (status, count) in statuses {
-        let Some(status) = status else { continue };
+    for status in statuses.flatten() {
         if let Some(i) = rank.iter().position(|r| *r == status) {
-            counts[i] += count;
+            counts[i] += 1;
         }
     }
     for (i, &status) in rank.iter().enumerate() {
         if counts[i] > 0 {
             return Some(GroupBadge {
                 status,
-                count: counts.iter().sum(),
+                count: counts[i],
             });
         }
     }

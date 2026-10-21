@@ -1285,6 +1285,8 @@ impl Window {
             titlebar,
             focus,
             show,
+            #[cfg(target_os = "windows")]
+            non_activating,
             kind,
             is_movable,
             is_resizable,
@@ -1315,6 +1317,8 @@ impl Window {
                 is_minimizable,
                 focus,
                 show,
+                #[cfg(target_os = "windows")]
+                non_activating,
                 display_id,
                 window_min_size,
                 icon,

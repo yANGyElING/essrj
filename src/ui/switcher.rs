@@ -170,6 +170,7 @@ struct TabRow {
     agent: Option<crate::core::cli_agent::CLIAgent>,
     status: Option<crate::core::cli_agent::AgentStatus>,
     unread: usize,
+    waited: Option<String>,
     ssh: Option<u32>,
     active: bool,
     /// Branch and diff counts, the same line the tab sidebar shows. Only this
@@ -981,6 +982,7 @@ impl Tty7App {
     /// process has of windows it does not own.
     fn tab_rows_for(&self, id: WorkspaceId, cx: &App) -> Vec<TabRow> {
         if id == self.workspace {
+            let now_ms = crate::core::config::unix_now().saturating_mul(1000);
             let order = match self.switcher.as_ref().is_some_and(|sw| sw.mru) {
                 true => self.tabs_by_mru(),
                 false => (0..self.tabs.len()).collect(),
@@ -1008,6 +1010,7 @@ impl Tty7App {
                         agent: tab.agent(cx),
                         status: tab.agent_status(cx),
                         unread: tab.agent_unread_count(cx),
+                        waited: Self::agent_waited_for_tab(tab, now_ms, cx),
                         ssh: self.tab_ssh_dot(tab, cx),
                         active: i == self.active,
                         git: tab.git_status(None, cx),
@@ -1053,6 +1056,7 @@ impl Tty7App {
                 agent: v.agent,
                 status: v.status,
                 unread: 0,
+                waited: None,
                 ssh: None,
                 active: Some(v.id) == active,
                 git: git(v.cwd.as_deref()),
@@ -3031,6 +3035,12 @@ impl Tty7App {
                             )
                             .children(subtitle),
                     )
+                    .children(tab.waited.clone().map(|waited| {
+                        div()
+                            .text_size(gpui::rems(11. / 16.))
+                            .text_color(muted)
+                            .child(waited)
+                    }))
                     .when(tab.active, |r| {
                         r.child(
                             div()
@@ -3625,6 +3635,7 @@ mod tests {
             agent: None,
             status: None,
             unread: 0,
+            waited: None,
             ssh: None,
             active: false,
             git: None,

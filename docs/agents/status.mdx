@@ -81,6 +81,24 @@ Two, both following your **Settings → General → Notifications** policy:
 Which means that by default — *When unfocused* — you are told the instant you
 are the bottleneck, and left alone while you are watching.
 
+On Windows, clicking a notification in notification history restores tty7 and
+reveals its source pane while that pane and process still exist. A notification
+from an earlier process brings tty7 forward without selecting an unrelated pane.
+
+## Jump to the next agent that needs you
+
+Press **Ctrl+Shift+U** on Windows/Linux (**Cmd+Shift+U** on macOS), or run
+**Next agent needing attention** from the command palette. Waiting agents come
+first, longest wait first; unread finished turns follow. Press again to cycle
+through the queue across all open windows. With nothing needing attention, tty7
+shows a hint and leaves focus where it is.
+
+The tray and this window's workspace switcher show how long an agent has been
+waiting. `tty7 agents` includes a **FOR** column for the current status's age.
+Older servers that do not report the timestamp remain usable but show no age.
+The shortcut can be rebound in Settings → Keybindings; Linux input methods that
+reserve Ctrl+Shift+U may require a different binding.
+
 ## The tray icon
 
 tty7 keeps a status item in the system tray (menu bar on macOS). It flips to an

@@ -46,9 +46,13 @@ manual grant in **System Settings → Privacy & Security → Full Disk Access**.
 |---|---|
 | **Update checks** | A request to the GitHub releases API every six hours, plus the download when you accept one. Turn it off with `check_for_updates: false`. |
 | **Remote server installs** | Downloading a `tty7-server` binary for a machine you connected to — or, for WSL, copying the one already bundled with your install. |
-| **Everything else** | Nothing. There is no telemetry, no analytics, and no account. |
+| **GitHub panel** | Opening the GitHub tab requests the selected repository's issues, pull requests and details from GitHub's API. Requests include the repository owner/name and the selected filters or issue/PR number. Authentication uses local `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`; public repositories also work signed out. These credentials are used for GitHub API requests, not sent to image hosts. |
+| **GitHub images** | Viewing issue/PR text can fetch images hosted by GitHub, including signed private attachment URLs supplied by GitHub. Images on other hosts remain links and are not loaded automatically. Opening an external link hands its URL to your browser. |
+| **Telemetry and analytics** | tty7 sends no telemetry or analytics and requires no tty7 account. Programs you run in panes and remote connections have their own network activity. |
 
-Both of the above honour `http_proxy`. [Updates →](/reference/updates#proxies)
+Update checks, remote server downloads and GitHub API requests honour `http_proxy`.
+The GitHub image client uses the proxy setting from application launch; restart
+tty7 after changing it to update image requests. [Updates →](/reference/updates#proxies)
 
 ## What is stored, and where
 

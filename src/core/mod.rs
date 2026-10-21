@@ -17,3 +17,6 @@ pub mod shell_quote;
 pub mod ssh_config;
 pub mod update;
 pub mod window_state;
+
+#[cfg(target_os = "windows")]
+pub mod toast_activator;

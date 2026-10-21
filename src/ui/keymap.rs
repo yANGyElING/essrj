@@ -331,6 +331,7 @@ pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
         ("ForkAgentSessionDown", ""),
         ("ForkAgentSessionUp", ""),
         ("CopyAgentSessionId", ""),
+        ("FocusNextAgentNeedingAttention", "secondary-shift-u"),
         ("StopWorkspace", ""),
         ("DeleteWorkspace", ""),
         ("RenameWorkspace", ""),
@@ -545,6 +546,7 @@ pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
         ("ShowRightPanelInfo", ""),
         ("ShowRightPanelChanges", ""),
         ("ShowRightPanelFiles", ""),
+        ("ShowRightPanelGitHub", ""),
         ("EditorSave", "secondary-s"),
         ("OpenSshProfiles", ""),
         ("RestartSshSession", "secondary-shift-r"),
@@ -771,6 +773,10 @@ fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
             CommandGroup::View,
             t(L10nKey::CmdRightPanelFiles).to_string(),
         ),
+        "ShowRightPanelGitHub" => (
+            CommandGroup::View,
+            t(L10nKey::CmdRightPanelGitHub).to_string(),
+        ),
         "FindInTerminal" => (
             CommandGroup::Terminal,
             t(L10nKey::CmdFindInTerminal).to_string(),
@@ -826,6 +832,7 @@ fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
             CommandGroup::Agents,
             t(L10nKey::CmdCopySessionId).to_string(),
         ),
+        "FocusNextAgentNeedingAttention" => (CommandGroup::Agents, t(L10nKey::CmdNextAgentNeedingAttention).to_string()),
         "TogglePalette" => (
             CommandGroup::Application,
             t(L10nKey::AppMenuCommandPalette).to_string(),
@@ -1365,6 +1372,7 @@ fn make_binding(action: &str, keystroke: &str) -> Option<KeyBinding> {
         "ForkAgentSessionDown" => KeyBinding::new(keystroke, ForkAgentSessionDown, None),
         "ForkAgentSessionUp" => KeyBinding::new(keystroke, ForkAgentSessionUp, None),
         "CopyAgentSessionId" => KeyBinding::new(keystroke, CopyAgentSessionId, None),
+        "FocusNextAgentNeedingAttention" => KeyBinding::new(keystroke, FocusNextAgentNeedingAttention, None),
         "SplitRight" => KeyBinding::new(keystroke, SplitRight, None),
         "SplitDown" => KeyBinding::new(keystroke, SplitDown, None),
         "FocusNextPane" => KeyBinding::new(keystroke, FocusNextPane, None),
@@ -1414,6 +1422,7 @@ fn make_binding(action: &str, keystroke: &str) -> Option<KeyBinding> {
         "ShowRightPanelInfo" => KeyBinding::new(keystroke, ShowRightPanelInfo, None),
         "ShowRightPanelChanges" => KeyBinding::new(keystroke, ShowRightPanelChanges, None),
         "ShowRightPanelFiles" => KeyBinding::new(keystroke, ShowRightPanelFiles, None),
+        "ShowRightPanelGitHub" => KeyBinding::new(keystroke, ShowRightPanelGitHub, None),
         "ScmCommit" => KeyBinding::new(keystroke, ScmCommit, action_context(action)),
         "ScmCommitAmend" => KeyBinding::new(keystroke, ScmCommitAmend, action_context(action)),
         "ScmStageAll" => KeyBinding::new(keystroke, ScmStageAll, None),
@@ -1534,6 +1543,7 @@ mod tests {
             "ShowRightPanelInfo",
             "ShowRightPanelChanges",
             "ShowRightPanelFiles",
+            "ShowRightPanelGitHub",
         ] {
             assert!(bindable.contains(action), "{action} has nowhere to bind to");
             assert!(

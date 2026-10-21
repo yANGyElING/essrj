@@ -897,47 +897,27 @@ mod tests {
     }
 
     #[test]
-    fn group_badge_sums_unseen_attention_across_states() {
+    fn group_badge_counts_tabs_in_the_highest_priority_category() {
         use crate::core::cli_agent::AgentStatus::{Done, Error, Idle, Waiting, Working};
         let badge = |ss: &[Option<crate::core::cli_agent::AgentStatus>]| {
-            group_badge(
-                ss.iter()
-                    .copied()
-                    .map(|status| (status, usize::from(status.is_some()))),
-            )
+            group_badge(ss.iter().copied())
         };
         // Nothing unseen — whatever the live states — draws nothing.
         assert_eq!(badge(&[]), None);
         assert_eq!(badge(&[None, Some(Idle), Some(Working)]), None);
-        // The number spans every attention state; the colour is the worst.
+        // Only tabs in the leading attention category contribute to the count.
         assert_eq!(
             badge(&[Some(Waiting), Some(Waiting), Some(Done)]),
-            Some(GroupBadge {
-                status: Waiting,
-                count: 3
-            })
+            Some(GroupBadge { status: Waiting, count: 2 })
         );
         assert_eq!(
             badge(&[Some(Error), Some(Done)]),
-            Some(GroupBadge {
-                status: Error,
-                count: 2
-            })
+            Some(GroupBadge { status: Done, count: 1 })
         );
-        // Ask leads the colour even when failures outnumber it.
+        // Ask leads even when failures outnumber it.
         assert_eq!(
             badge(&[Some(Error), Some(Error), Some(Waiting)]),
-            Some(GroupBadge {
-                status: Waiting,
-                count: 3
-            })
-        );
-        assert_eq!(
-            group_badge([(Some(Waiting), 2usize), (Some(Done), 1usize)].into_iter()),
-            Some(GroupBadge {
-                status: Waiting,
-                count: 3,
-            })
+            Some(GroupBadge { status: Waiting, count: 1 })
         );
     }
 
@@ -1384,6 +1364,7 @@ mod fold_gpui_tests {
                 provider: None,
                 thinking_level: None,
                 turns: 0,
+                since_ms: None,
             })),
             &mut streams[1],
             &mut vcx,
@@ -1501,6 +1482,7 @@ mod fold_gpui_tests {
                 provider: None,
                 thinking_level: None,
                 turns: 0,
+                since_ms: None,
             })),
             &mut streams[1],
             &mut vcx,
@@ -1731,6 +1713,7 @@ mod fold_gpui_tests {
                 provider: None,
                 thinking_level: None,
                 turns: 0,
+                since_ms: None,
             })),
             &mut streams[1],
             &mut vcx,

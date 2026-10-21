@@ -418,6 +418,9 @@ impl WindowsWindow {
             directx_devices,
             invalidate_devices,
         } = creation_info;
+        // Alpha-composited notifications need DirectComposition even when the
+        // opaque main-window swap chain is selected via the diagnostic flag.
+        let disable_direct_composition = disable_direct_composition && !params.non_activating;
         register_window_class(icon);
         let parent_hwnd = if params.kind == WindowKind::Dialog {
             let parent_window = unsafe { GetActiveWindow() };
@@ -468,6 +471,9 @@ impl WindowsWindow {
 
             (dwexstyle, dwstyle)
         };
+        if params.non_activating {
+            dwexstyle |= WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        }
         if !disable_direct_composition {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
@@ -480,6 +486,11 @@ impl WindowsWindow {
         }
         .or_else(WindowsDisplay::primary_monitor)
         .context("failed to find any monitor")?;
+        // Create passive windows on their target monitor from the outset. A
+        // CW_USEDEFAULT HWND may acquire another monitor's DPI before placement.
+        let initial_rect = params
+            .non_activating
+            .then(|| params.bounds.to_device_pixels(display.scale_factor()));
         let appearance = system_appearance().unwrap_or_default();
         let mut context = WindowCreateContext {
             inner: None,
@@ -507,10 +518,10 @@ impl WindowsWindow {
                 WINDOW_CLASS_NAME,
                 &window_name,
                 dwstyle,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                initial_rect.map_or(CW_USEDEFAULT, |b| b.origin.x.0),
+                initial_rect.map_or(CW_USEDEFAULT, |b| b.origin.y.0),
+                initial_rect.map_or(CW_USEDEFAULT, |b| b.size.width.0),
+                initial_rect.map_or(CW_USEDEFAULT, |b| b.size.height.0),
                 parent_hwnd,
                 None,
                 Some(hinstance.into()),
@@ -528,13 +539,20 @@ impl WindowsWindow {
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
         this.state.border_offset.update(hwnd)?;
-        let placement = retrieve_window_placement(
+        let mut placement = retrieve_window_placement(
             hwnd,
             display,
             params.bounds,
-            this.state.scale_factor.get(),
+            initial_placement_scale(
+                params.non_activating,
+                display.scale_factor(),
+                this.state.scale_factor.get(),
+            ),
             &this.state.border_offset,
         )?;
+        if params.non_activating {
+            placement.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+        }
         if params.show {
             unsafe { SetWindowPlacement(hwnd, &placement)? };
         } else {
@@ -1489,6 +1507,10 @@ fn calculate_client_rect(
     }
 }
 
+fn initial_placement_scale(non_activating: bool, target: f32, initial_hwnd: f32) -> f32 {
+    if non_activating { target } else { initial_hwnd }
+}
+
 fn retrieve_window_placement(
     hwnd: HWND,
     display: WindowsDisplay,
@@ -1610,8 +1632,21 @@ fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::ClickState;
-    use gpui::{DevicePixels, MouseButton, point};
+    use super::{ClickState, initial_placement_scale};
+    use gpui::{Bounds, DevicePixels, MouseButton, point, px, size};
+
+    #[test]
+    fn passive_initial_placement_uses_target_dpi_not_default_hwnd_dpi() {
+        let bounds = Bounds::new(point(px(-476.), px(64.)), size(px(452.), px(105.)));
+        for (target, initial) in [(1.5, 1.), (2., 1.), (1., 2.)] {
+            let physical = bounds.to_device_pixels(initial_placement_scale(true, target, initial));
+            assert_eq!(physical.origin.x.0, (-476. * target).round() as i32);
+            assert_eq!(physical.origin.y.0, (64. * target).round() as i32);
+            assert_eq!(physical.size.width.0, (452. * target).round() as i32);
+            assert_eq!(physical.size.height.0, (105. * target).round() as i32);
+            assert_eq!(initial_placement_scale(false, target, initial), initial);
+        }
+    }
     use std::time::Duration;
 
     #[test]

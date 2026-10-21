@@ -2413,6 +2413,21 @@ impl TerminalView {
         super::remote::notify_desktop_for_pane(Some(&title), body, Some(cx.entity_id()));
     }
 
+    fn notify_agent_ask(&self, lead: Option<&str>, body: &str, cx: &mut Context<Self>) {
+        let title = self.notification_title(lead, cx);
+        let context = [
+            self.owner_workspace.and_then(|id| crate::ui::machine_mirror::display_name_for(cx, id)),
+            stated_title(&self.title).map(str::to_owned),
+        ].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        #[cfg(test)]
+        if let Some(counter) = super::remote::notification_counter_for_test() {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        super::remote::notify_agent_ask_for_pane(
+            Some(&title), body, cx.entity_id(), lead.unwrap_or("Agent"), &context, self.input_window,
+        );
+    }
+
     fn notification_title(&self, lead: Option<&str>, cx: &App) -> String {
         let host = self
             .workspace
@@ -7412,7 +7427,7 @@ impl TerminalView {
                     self.last_agent_question = Some(question_key);
                     let body =
                         question.unwrap_or_else(|| t(L10nKey::NotifyAgentWaiting).to_string());
-                    self.notify_pane(Some(agent_name), &body, cx);
+                    self.notify_agent_ask(Some(agent_name), &body, cx);
                 }
             }
             Some(AgentStatus::Done | AgentStatus::Error)
@@ -17500,6 +17515,7 @@ mod gpui_tests {
                 provider: None,
                 thinking_level: None,
                 turns: 0,
+                since_ms: None,
             }))
             .encode(daemon)
             .unwrap();
@@ -17559,6 +17575,7 @@ mod gpui_tests {
             provider: None,
             thinking_level: None,
             turns: 0,
+            since_ms: None,
         }))
         .encode(&mut daemon)
         .unwrap();
@@ -17654,6 +17671,7 @@ mod gpui_tests {
             provider: None,
             thinking_level: None,
             turns,
+            since_ms: None,
         };
         DaemonMsg::AgentStatus(Some(state.clone()))
             .encode(daemon)
@@ -17693,6 +17711,7 @@ mod gpui_tests {
             provider: None,
             thinking_level: None,
             turns,
+            since_ms: None,
         };
         DaemonMsg::AgentStatus(Some(state.clone()))
             .encode(daemon)
@@ -18385,6 +18404,7 @@ mod gpui_tests {
             provider: None,
             thinking_level: None,
             turns: 0,
+            since_ms: None,
         }))
         .encode(&mut daemon)
         .unwrap();

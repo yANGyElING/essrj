@@ -106,6 +106,9 @@ pub(crate) const ROW_GLYPH: f32 = crate::ui::app::TILE_GLYPH;
 /// from a different angle, and a fill that bleeds 4px under Source Control and
 /// 6px under Info is a panel whose rows visibly do not belong to each other.
 pub(crate) const ROW_INSET: f32 = 6.;
+pub(crate) const TEXT_INSET: f32 = CONTENT_INSET + ROW_INSET;
+pub(crate) const ROW_FILL_RADIUS: gpui::Pixels = px(6.);
+pub(crate) const TAB_TEXT: f32 = 12.5 * STEP;
 
 /// Whether this forward is the one that reaches `port` on the far side.
 ///
@@ -471,6 +474,7 @@ impl Tty7App {
             RightPanelTab::Info => self.render_panel_info(window, cx),
             RightPanelTab::Scm => self.render_panel_scm(window, cx),
             RightPanelTab::Files => self.render_panel_files(window, cx),
+            RightPanelTab::GitHub => self.render_panel_github(window, cx),
         };
         let (backing, handle) = self.right_panel_resize(window, cx);
 

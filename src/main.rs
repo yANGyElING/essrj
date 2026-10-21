@@ -728,7 +728,7 @@ fn main() {
                 log::warn!("Cannot publish initial provider configuration: {error}");
             }
         }
-        cx.set_global(config);
+        install_initial_gui_config(cx, config);
         crate::ui::theme::refresh_system_appearance(cx);
         crate::core::session::WorkspaceStore::init(cx);
         crate::ui::windows::WindowRegistry::init(cx);
@@ -751,6 +751,12 @@ fn main() {
             notify_config_load_failed(cx, config_outcome, true);
         }
     });
+}
+
+/// Install launch-time settings and the image client before any window renders.
+fn install_initial_gui_config(cx: &mut gpui::App, config: Config) {
+    cx.set_global(config);
+    crate::core::update::install_image_client(cx);
 }
 
 /// The watcher tick, from a reloaded file to the keys the app dispatches on.
@@ -789,10 +795,19 @@ mod config_reload_tests {
         crate::core::config::set_config_dir(dir);
 
         gpui_component::init(cx);
-        cx.set_global(config);
+        super::install_initial_gui_config(cx, config);
         crate::ui::windows::WindowRegistry::init(cx);
         crate::ui::presets::load_registry(cx);
         crate::ui::keymap::init(cx);
+    }
+
+    #[gpui::test]
+    fn launch_settings_install_a_real_image_client(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let before = cx.http_client();
+            super::install_initial_gui_config(cx, Config::default());
+            assert!(!std::sync::Arc::ptr_eq(&before, &cx.http_client()));
+        });
     }
 
     fn bound_to_split_right(config: &mut Config, key: &str) {
