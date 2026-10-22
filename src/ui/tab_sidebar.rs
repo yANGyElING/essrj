@@ -596,6 +596,21 @@ impl Tty7App {
             self.sidebar_agents_area(sidebar_family.clone(), sidebar_scale, window, cx);
         let recent_area =
             self.sidebar_recent_area(sidebar_family.clone(), sidebar_scale, window, cx);
+        // A folded section keeps its caption on screen, but the column's slack
+        // would otherwise hang underneath it and leave the caption floating in
+        // the middle of the rail. An elastic gap ahead of the folded caption
+        // carries that slack instead, so a folded section reads as a footer at
+        // the foot of the sidebar — both of them stacked when both are folded.
+        // A folded Agents under an expanded Recent is the one case a gap
+        // cannot fix: Recent grows into the slack, so the folded caption has
+        // to travel below Recent's rows instead of sitting above them. The two
+        // sections swap places in that case, which keeps every folded caption
+        // on the bottom edge of the rail.
+        let agents_folded = self.sidebar_agents_collapsed;
+        let recent_folded = self.sidebar_recent_collapsed;
+        let gap_before_agents = agents_folded && recent_folded;
+        let gap_before_recent = recent_folded && !agents_folded;
+        let swap_sections = agents_folded && !recent_folded;
 
         let container: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
         // Read while there is still a `cx` to read it from: the drag handler
@@ -725,13 +740,18 @@ impl Tty7App {
                     ))
                     .child(workspace_head)
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .child(tabs_area)
-                            .child(agents_area)
-                            .child(recent_area),
+                        {
+                            let col = v_flex().flex_1().min_h_0().w_full().child(tabs_area);
+                            if swap_sections {
+                                col.child(recent_area).child(agents_area).into_any_element()
+                            } else {
+                                col.when(gap_before_agents, |col| col.child(div().flex_1()))
+                                    .child(agents_area)
+                                    .when(gap_before_recent, |col| col.child(div().flex_1()))
+                                    .child(recent_area)
+                                    .into_any_element()
+                            }
+                        },
                     )
                     .child(self.model_bar(sidebar_family, sidebar_scale, cx)),
             )
@@ -1587,6 +1607,50 @@ mod fold_gpui_tests {
             assert_eq!(app.tabs.len(), 2);
             assert!(app.sidebar_close_confirm.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn folded_sections_sink_to_the_bottom_of_the_sidebar(cx: &mut TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        use gpui::{px, size};
+
+        // Every combination of folded sections must leave each folded caption
+        // on the bottom edge of the rail, just above the model bar.
+        for (agents_folded, recent_folded) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+            app.update_in(&mut vcx, |app, _, cx| {
+                cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+                app.sidebar_agents_collapsed = agents_folded;
+                app.sidebar_recent_collapsed = recent_folded;
+                app.sidebar_agents_gen += 1;
+                app.sidebar_recent_gen += 1;
+                cx.notify();
+            });
+            vcx.simulate_resize(size(px(1000.), px(600.)));
+            vcx.run_until_parked();
+            let dock = vcx
+                .debug_bounds("model-bar-trigger")
+                .expect("model bar trigger");
+            let agents = vcx.debug_bounds("sidebar-agents-caption");
+            let recent = vcx.debug_bounds("sidebar-recent-caption");
+            let context = format!("agents_folded={agents_folded}, recent_folded={recent_folded}");
+            if agents_folded {
+                let caption = agents.unwrap_or_else(|| panic!("{context}: Agents caption"));
+                assert!(
+                    caption.bottom() <= dock.top(),
+                    "{context}: a folded Agents caption must sit on the rail's bottom edge: {caption:?} / {dock:?}"
+                );
+            }
+            if recent_folded {
+                let caption = recent.unwrap_or_else(|| panic!("{context}: Recent caption"));
+                assert!(
+                    caption.bottom() <= dock.top(),
+                    "{context}: a folded Recent caption must sit on the rail's bottom edge: {caption:?} / {dock:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]

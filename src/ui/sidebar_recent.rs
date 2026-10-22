@@ -456,6 +456,9 @@ impl Tty7App {
         let chevron_target = if collapsed { 0. } else { 1. };
         let label = h_flex()
             .id("sidebar-recent-toggle")
+            .when(cfg!(test), |label| {
+                label.debug_selector(move || "sidebar-recent-caption".to_string())
+            })
             .w_full()
             .min_h(px(24.))
             .items_center()

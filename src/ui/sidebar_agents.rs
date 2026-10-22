@@ -350,6 +350,9 @@ impl Tty7App {
         let chevron_target = if collapsed { 0. } else { 1. };
         let label = h_flex()
             .id("sidebar-agents-toggle")
+            .when(cfg!(test), |label| {
+                label.debug_selector(move || "sidebar-agents-caption".to_string())
+            })
             .w_full()
             .min_h(px(24.))
             .items_center()

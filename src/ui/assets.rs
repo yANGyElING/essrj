@@ -26,6 +26,7 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
     let bytes: &'static [u8] = match path {
         "icons/status-ask.svg" => include_bytes!("../../assets/icons/status-ask.svg"),
         "icons/status-done.svg" => include_bytes!("../../assets/icons/status-done.svg"),
+        "icons/status-done-small.svg" => include_bytes!("../../assets/icons/status-done-small.svg"),
         "icons/status-error.svg" => include_bytes!("../../assets/icons/status-error.svg"),
         "icons/status-running.svg" => include_bytes!("../../assets/icons/status-running.svg"),
         "icons/terminal.svg" => include_bytes!("../../assets/icons/terminal.svg"),
@@ -144,6 +145,7 @@ mod tests {
         for path in [
             "icons/status-ask.svg",
             "icons/status-done.svg",
+            "icons/status-done-small.svg",
             "icons/status-error.svg",
             "icons/status-running.svg",
             "icons/clock.svg",
@@ -182,7 +184,7 @@ mod tests {
         ] {
             let source = glyph(name);
             let tree = resvg::usvg::Tree::from_str(&source, &Default::default()).unwrap();
-            for size in [14, 15] {
+            for size in [10, 11] {
                 let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).unwrap();
                 resvg::render(
                     &tree,

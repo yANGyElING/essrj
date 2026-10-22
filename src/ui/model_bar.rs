@@ -792,6 +792,9 @@ impl Tty7App {
 
         let trigger = h_flex()
             .id("model-trigger")
+            .when(cfg!(test), |trigger| {
+                trigger.debug_selector(move || "model-bar-trigger".to_string())
+            })
             .relative()
             .flex_1()
             .min_w_0()

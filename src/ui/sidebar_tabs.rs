@@ -35,9 +35,18 @@ use crate::ui::tab_strip::{
 /// rows' own flush packing (ROW_GAP 0) so the boundary reads without
 /// shouting.
 const GROUP_GAP: f32 = 4.;
-const STATUS_SIZE: f32 = 14.;
-const UNREAD_SIZE: f32 = 16.;
-const UNREAD_GLYPH_SIZE: f32 = 15.;
+/// A read status mark's own box. It matches the 8px trailing slot it centers
+/// in — the same size as the demo's `.dot-iso i` — so a read mark stays a
+/// quiet speck beside the title and the unread disc is the only mark that
+/// ever outgrows the slot.
+const STATUS_SIZE: f32 = 8.;
+/// The unread disc: the demo's `.ndisc`, 12px with no ring around it.
+const UNREAD_SIZE: f32 = 12.;
+/// The glyph inside that disc. One step under `STATUS_SIZE`, and the tick it
+/// draws is smaller still: `status-done`'s path spans 15 of its 24 units, so a
+/// 10px box leaves the tick itself about 1.5px of air inside the 12px disc
+/// instead of touching it the way a 15px glyph in a 16px disc did.
+const UNREAD_GLYPH_SIZE: f32 = 10.;
 
 fn status_color(status: crate::core::cli_agent::AgentStatus, idle: gpui::Hsla) -> gpui::Hsla {
     use crate::core::cli_agent::AgentStatus::*;
@@ -81,8 +90,11 @@ pub(crate) mod row_metrics {
     pub(crate) const LIST_PAD: f32 = 8.;
     /// Horizontal padding on the row itself.
     pub(crate) const ROW_PAD: f32 = 8.;
-    /// Upstream-style solid brand disc; keep the existing row/text geometry.
-    pub(super) const BOX: f32 = 24.;
+    /// Upstream-style solid brand disc, stepped down off the demo's 24px: the
+    /// avatar is the row's loudest mark and at 24 it outranked the title it
+    /// sits beside. The glyph keeps its share of the disc, so both shrink
+    /// together.
+    pub(super) const BOX: f32 = 20.;
     pub(super) const GLYPH: f32 = BOX * 0.54;
     /// `gap_2` between the row's children.
     pub(crate) const GAP: f32 = 8.;
@@ -622,7 +634,13 @@ impl Tty7App {
                                             tile.child(
                                                 div()
                                                     .font_family(sidebar_family.clone())
-                                                    .text_size(px(12.))
+                                                    // The shell's mark is a glyph
+                                                    // like any other in this
+                                                    // disc, so it takes the
+                                                    // disc's own glyph size
+                                                    // instead of a size of its
+                                                    // own.
+                                                    .text_size(px(row_metrics::GLYPH))
                                                     .text_color(muted)
                                                     .child(">_"),
                                             )
@@ -882,7 +900,7 @@ impl Tty7App {
                             })
                         })
                         .size(px(UNREAD_SIZE))
-                        .text_size(px(if b.count > 99 { 8. } else { 10. }))
+                        .text_size(px(if b.count > 99 { 7. } else { 9. }))
                         .font_weight(FontWeight::BOLD)
                         .text_color(gpui::white())
                         .bg(color)
@@ -1430,8 +1448,16 @@ impl Tty7App {
         index: usize,
         cx: &Context<Self>,
     ) -> gpui::Svg {
+        // Inside the unread disc the tick gets its own glyph: `status-done`'s
+        // path spans 15 of its 24 units, so even at the smaller box its stroke
+        // reached the disc's edge. `status-done-small` keeps the same weight
+        // but draws a shorter tick, which leaves the disc a clean ring of air.
+        let path = match (status, unread) {
+            (crate::core::cli_agent::AgentStatus::Done, true) => "icons/status-done-small.svg",
+            _ => status_icon(status).expect("status has a glyph"),
+        };
         gpui::svg()
-            .path(status_icon(status).expect("status has a glyph"))
+            .path(path)
             .when(cfg!(test), |icon| {
                 icon.debug_selector(move || format!("sidebar-status-{status:?}-{index}").into())
             })
@@ -1529,9 +1555,15 @@ impl Tty7App {
         has_status: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Body ink, not the muted tier. The ✕ only exists while the pointer is
+        // on it, and it is drawn at 1.5px of stroke in an 8px box — at
+        // `muted_foreground` that hairline disappeared into the row's own hover
+        // fill on a light theme, so the one control the pointer summoned was
+        // the one it could not see. `foreground` clears every theme's floor on
+        // every fill a row can be painted in.
         let variant = ButtonCustomVariant::new(cx)
             .color(cx.theme().transparent)
-            .foreground(cx.theme().muted_foreground)
+            .foreground(cx.theme().foreground)
             .hover(cx.theme().transparent)
             .active(cx.theme().transparent);
         Button::new(("sidebar-close", index))
@@ -1582,8 +1614,8 @@ mod tests {
         for agent in CLIAgent::ALL.into_iter().map(Some).chain([None]) {
             let mut disc = session_icon_disc(agent);
             let style = disc.style();
-            assert_eq!(style.size.width, Some(px(24.).into()));
-            assert_eq!(style.size.height, Some(px(24.).into()));
+            assert_eq!(style.size.width, Some(px(row_metrics::BOX).into()));
+            assert_eq!(style.size.height, Some(px(row_metrics::BOX).into()));
             assert_eq!(style.border_widths, Default::default());
             assert_eq!(
                 style.background,
