@@ -61,6 +61,12 @@ pub(crate) const BREATH_MS: u64 = 2000;
 /// repaints a dedicated one-second clock would cost.
 pub(crate) const BADGE_BREATH_MS: u64 = 1000;
 
+/// One full turn of the running row's arc glyph. The same one-second
+/// beat the reference stylesheet spins its loader at — and the same
+/// [`ACTIVITY_PHASE_MS`] tick lands twenty samples on every turn, so
+/// the rotation reads as motion instead of a stepped sweep.
+pub(crate) const RUNNING_SPIN_MS: u64 = 1000;
+
 /// Only an uncounted working badge moves. An unread count covers the live
 /// badge, and waiting attention uses a static row hint.
 fn sidebar_phase_status(
@@ -220,6 +226,10 @@ impl Tty7App {
                             // point in the breath instead of resuming mid-swell.
                             this.sidebar_activity_phase.set(0.);
                             this.sidebar_badge_phase.set(0.);
+                            // The arc glyph picks up where it stopped too — a
+                            // spinner that reappears mid-turn reads as though
+                            // the last turn never ended.
+                            this.sidebar_running_phase.set(0.);
                             this.sidebar_activity_timer_armed.set(false);
                             return false;
                         }
@@ -238,6 +248,16 @@ impl Tty7App {
                                 0.
                             };
                         this.sidebar_badge_phase.set(badge_phase % 1.);
+                        // The running arc's spin rides the same tick: unlike the
+                        // breaths it only ever advances, so a working tab says
+                        // "in motion" with the one shape that cannot say it at rest.
+                        let running_phase = this.sidebar_running_phase.get()
+                            + if animated {
+                                ACTIVITY_PHASE_MS as f32 / RUNNING_SPIN_MS as f32
+                            } else {
+                                0.
+                            };
+                        this.sidebar_running_phase.set(running_phase % 1.);
                         this.refresh_subagents(cx);
                         cx.notify();
                         true
