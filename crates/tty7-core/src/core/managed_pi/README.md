@@ -1,6 +1,6 @@
 # tty7 managed Pi
 
-This is a tty7-owned SDK launcher for **`@earendil-works/pi-coding-agent` 1.2.0** on Node >=22.19. It uses the exported `InteractiveMode`, not an alternate client. It does not modify the installed Pi package or the system `pi` command.
+This is a tty7-owned SDK launcher for **`@earendil-works/pi-coding-agent` 1.2.0 or newer** on Node >=22.19. It uses the exported `InteractiveMode`, not an alternate client. It does not modify the installed Pi package or the system `pi` command.
 
 ## Rust integration
 
@@ -65,7 +65,7 @@ ACK contains no credentials, URLs or raw parser/server errors. Adopted means the
 - Native target `T = C - O - 16384` for auto, or the configured positive absolute `T <= C - O - 16384`. Native reserve is `C - T`. Native `enabled` and `keepRecentTokens` remain inherited. A session-local public `SettingsManager.getCompactionSettings` policy resolves this on each read; `applyOverrides` alone is insufficient because save/reload/trust rebuilds settings synchronously. No prototype/global package methods or private `_checkCompaction` methods are modified. When a route becomes blocked, post-response native checks skip new compaction so an already-sent response can settle; every new actual model send still refuses.
 - `session_before_compact` remains untouched. Magic Context or another extension may cancel or replace native summaries; tty7 does not claim to set its threshold or disable it.
 
-The SDK adapter uses only the coding-agent public entry and public pi-ai API/util modules. There are **no coding-agent private main/trust/theme/http/file-processor imports**. Public method composition and Pi 1.2.0 virtual-routing semantics are nevertheless version-sensitive and deliberately guarded by the exact version check.
+The SDK adapter uses only the coding-agent public entry and public pi-ai API/util modules. There are **no coding-agent private main/trust/theme/http/file-processor imports**. Public method composition and Pi virtual-routing semantics are version-sensitive, so the launcher accepts a **supported version range** (1.2.0 and newer) and then verifies the public surface it depends on at load time: a missing or renamed entry point fails closed with `unsupported-sdk-capabilities` instead of a version-shaped message. The user upgrades Pi on their own schedule, and the launcher keeps working as long as the public entry points it composes still exist.
 
 ## Settings, resources and trust
 
@@ -85,7 +85,7 @@ Supported common invocation:
 - thinking, tool selection/exclusion, resource paths/disabling, system prompt/appending, theme/display, approve/no-approve, offline;
 - registered extension long flags are validated by the SDK resource services.
 
-Explicitly rejected: CLI provider/model/models/API-key overrides (choose in tty7), JSON/RPC/mode/export/list-models, nonterminal startup resume chooser (use `--session`), binary/image `@files`, a saved `httpProxy` setting (no public SDK dispatcher configurator), and unknown/invalid flags. Images via the standard TUI/read tool are not replaced. Top-level package/config/auth/MCP management commands instruct the user to run the original `pi`, never call its private main or silently modify shared configuration. The internal llama.cpp management extension has no public factory and is not installed by this launcher. This is a bounded compatibility implementation, not complete CLI parity.
+Explicitly rejected: CLI provider/model/models/API-key overrides (choose in tty7), JSON/RPC/mode/export/list-models, nonterminal startup resume chooser (use `--session`), binary/image `@files`, and unknown/invalid flags. A saved `httpProxy` setting is honored: the proxy is applied to the process environment and to Pi's own HTTP stack (undici) before the first request, so a managed session reaches the same endpoints an ordinary Pi session would. Images via the standard TUI/read tool are not replaced. Top-level package/config/auth/MCP management commands instruct the user to run the original `pi`, never call its private main or silently modify shared configuration. The internal llama.cpp management extension has no public factory and is not installed by this launcher. This is a bounded compatibility implementation, not complete CLI parity.
 
 ## Verification
 

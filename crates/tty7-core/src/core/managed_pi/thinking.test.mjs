@@ -84,11 +84,22 @@ test("catalog reasoning without wire control is Off-only; boolean Baseten templa
         const body = await capture(capability.fields, "off");
         for (const key of ["reasoning_effort", "reasoning", "thinking", "enable_thinking", "chat_template_args", "chat_template_kwargs"]) assert.equal(body[key], undefined);
     }
-    const id = "moonshotai/Kimi-K2.5";
-    const capability = resolve({ api: "openai-completions", thinkingOverrides: { relay: { mode: "template", provider: "baseten", model: id, api: "open_ai_chat" } } }, "relay");
-    assert.deepEqual(capability.supported, ["off", "high"]);
-    assert.equal(capability.toggleOnly, true);
-    const original = Object.values(ai.thinkingCatalog.baseten).find(model => model.id === id);
+    // The Baseten boolean template model is picked from the installed SDK's
+    // live catalog: Pi renames and retires catalog entries between releases,
+    // and a template that names a retired model must fail closed, not be
+    // asserted as a working toggle.
+    const baseten = Object.values(ai.thinkingCatalog.baseten ?? {});
+    const template = baseten.find(model => model.compat?.chatTemplateArgs?.enable_thinking
+        && model.thinkingLevelMap);
+    assert.ok(template, "the installed SDK catalog has no Baseten boolean template model");
+    const capability = resolve({ api: "openai-completions", thinkingOverrides: { relay: { mode: "template", provider: "baseten", model: template.id, api: "open_ai_chat" } } }, "relay");
+    // "toggle only" means the boolean template is the only wire control. A
+    // catalog entry that also supports reasoning effort exposes more levels;
+    // both shapes must keep the template's boolean toggle on the wire.
+    const effort = template.compat?.supportsReasoningEffort === true;
+    assert.deepEqual(capability.supported, effort ? ["off", "high", "max"] : ["off", "high"]);
+    assert.equal(capability.toggleOnly, !effort);
+    const original = template;
     assert.deepEqual(capability.fields.thinkingLevelMap, original.thinkingLevelMap);
     assert.deepEqual((await capture(capability.fields, "off")).chat_template_args, { enable_thinking: false });
     assert.deepEqual((await capture(capability.fields, "high")).chat_template_args, { enable_thinking: true });

@@ -658,8 +658,13 @@ for (const root of [...new Set(candidates)]) {
     try { metadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); }
     catch { continue; }
     if (!['@earendil-works/pi-coding-agent', '@mariozechner/pi-coding-agent'].includes(metadata.name)) continue;
-    if (metadata.name !== '@earendil-works/pi-coding-agent' || metadata.version !== '1.2.0') {
-        console.error('unsupported Pi SDK: tty7 pi requires @earendil-works/pi-coding-agent 1.2.0');
+    if (metadata.name !== '@earendil-works/pi-coding-agent') continue;
+    const version = /^(\d+)\.(\d+)\.(\d+)/.exec(String(metadata.version || ''));
+    const major = version ? Number(version[1]) : 0;
+    const minor = version ? Number(version[2]) : 0;
+    const supported = version && (major >= 2 || (major === 1 && minor >= 2));
+    if (!supported) {
+        console.error('unsupported Pi SDK: tty7 pi requires @earendil-works/pi-coding-agent 1.2.0 or newer');
         process.exit(1);
     }
     if (!fs.existsSync(path.join(root, 'dist/index.js'))) {
@@ -667,7 +672,7 @@ for (const root of [...new Set(candidates)]) {
     }
     process.stdout.write(root); process.exit(0);
 }
-console.error('Pi SDK not found; install @earendil-works/pi-coding-agent@1.2.0 or set TTY7_PI_SDK to its package directory');
+console.error('Pi SDK not found; install @earendil-works/pi-coding-agent@1.2.0 or newer, or set TTY7_PI_SDK to its package directory');
 process.exit(1);
 "#;
 
@@ -1386,16 +1391,11 @@ mod tests {
     }
 
     #[test]
-    fn node_discovery_accepts_only_supported_explicit_fixture() {
+    fn node_discovery_accepts_supported_version_range() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("dist")).unwrap();
         std::fs::write(dir.path().join("dist/index.js"), "export {};").unwrap();
         let package = dir.path().join("package.json");
-        std::fs::write(
-            &package,
-            r#"{"name":"@earendil-works/pi-coding-agent","version":"1.2.0"}"#,
-        )
-        .unwrap();
         let discover = || {
             let mut command =
                 sdk_discovery_command(OsStr::new("node"), Some(dir.path().as_os_str()));
@@ -1409,23 +1409,36 @@ mod tests {
                 .output()
                 .expect("Node.js is required for managed Pi SDK tests")
         };
-        let output = discover();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            PathBuf::from(String::from_utf8(output.stdout).unwrap()),
-            dir.path()
-        );
-        std::fs::write(
-            package,
-            r#"{"name":"@earendil-works/pi-coding-agent","version":"2.0.0"}"#,
-        )
-        .unwrap();
-        let output = discover();
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("requires"));
+        // The pin is a supported range: the user upgrades Pi on their own
+        // schedule, so every release at or above the minimum must be found.
+        for version in ["1.2.0", "1.3.0", "1.4.0", "2.0.0", "3.1.4"] {
+            std::fs::write(
+                &package,
+                format!(r#"{{"name":"@earendil-works/pi-coding-agent","version":"{version}"}}"#),
+            )
+            .unwrap();
+            let output = discover();
+            assert!(
+                output.status.success(),
+                "Pi {version} must be accepted: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                PathBuf::from(String::from_utf8(output.stdout).unwrap()),
+                dir.path()
+            );
+        }
+        // A release below the minimum predates the public entry points the
+        // launcher composes and must be rejected.
+        for version in ["1.1.0", "1.0.4", "0.9.0"] {
+            std::fs::write(
+                &package,
+                format!(r#"{{"name":"@earendil-works/pi-coding-agent","version":"{version}"}}"#),
+            )
+            .unwrap();
+            let output = discover();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("requires"));
+        }
     }
 }

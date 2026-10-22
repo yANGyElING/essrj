@@ -6,7 +6,7 @@ import test from "node:test";
 import { createServer } from "node:http";
 import { Control, capacity, createIsolatedSettings } from "./control.mjs";
 import { ManagedSession, createManagedDispatch, installCompactionPolicy } from "./runtime.mjs";
-import { parseManagedArgs, validateManagedArgs } from "./launcher.mjs";
+import { parseManagedArgs, validateManagedArgs, applyHttpProxy } from "./launcher.mjs";
 
 const UUID = "11111111-1111-4111-8111-111111111111";
 function fixture(t) {
@@ -376,4 +376,33 @@ test("managed flags and unsupported Pi arguments are explicit", () => {
     assert.throws(() => validateManagedArgs({ diagnostics: [], model: "override" }), /unsupported-argument-model/);
     assert.throws(() => validateManagedArgs({ diagnostics: [], mode: "rpc" }), /unsupported-argument-mode/);
     assert.throws(() => validateManagedArgs({ diagnostics: [], fork: "x", continue: true }), /conflicting-session/);
+});
+
+test("a saved httpProxy setting is applied to the environment and Pi's HTTP stack, and no proxy stays untouched", () => {
+    const previous = { http: process.env.HTTP_PROXY, https: process.env.HTTPS_PROXY };
+    const undici = {
+        EnvHttpProxyAgent: class { constructor(options) { this.options = options; } },
+        setGlobalDispatcher(dispatcher) { this.dispatcher = dispatcher; },
+        install() { this.installed = true; },
+    };
+    try {
+        delete process.env.HTTP_PROXY; delete process.env.HTTPS_PROXY;
+        assert.equal(applyHttpProxy("http://127.0.0.1:7890", undici), true);
+        assert.equal(process.env.HTTP_PROXY, "http://127.0.0.1:7890");
+        assert.equal(process.env.HTTPS_PROXY, "http://127.0.0.1:7890");
+        assert.ok(undici.dispatcher instanceof undici.EnvHttpProxyAgent);
+        assert.equal(undici.installed, true);
+        // An empty or missing setting must not touch anything.
+        assert.equal(applyHttpProxy("", undici), false);
+        assert.equal(applyHttpProxy(undefined, undici), false);
+        // A Pi install without undici still gets the environment proxy.
+        delete process.env.HTTP_PROXY; delete process.env.HTTPS_PROXY;
+        assert.equal(applyHttpProxy("http://127.0.0.1:7890", undefined), false);
+        assert.equal(process.env.HTTP_PROXY, "http://127.0.0.1:7890");
+    } finally {
+        for (const [key, value] of Object.entries(previous)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    }
 });

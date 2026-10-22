@@ -193,15 +193,24 @@ test("real SDK no-control Auto is Off-only and Baseten boolean template publishe
         assert.equal(ack.thinking.effective, "off");
         for (const key of ["reasoning_effort", "reasoning", "thinking", "enable_thinking", "chat_template_args", "chat_template_kwargs"]) assert.equal(f.records.at(-1).body[key], undefined);
     }
+    // The Baseten boolean template model is picked from the installed SDK's
+    // live catalog; Pi retires and renames catalog entries between releases.
+    const baseten = Object.values(f.ai.thinkingCatalog.baseten ?? {});
+    const template = baseten.find(model => model.compat?.chatTemplateArgs?.enable_thinking
+        && model.thinkingLevelMap);
+    assert.ok(template, "the installed SDK catalog has no Baseten boolean template model");
     f.selection.id = "relay"; f.selection.selectionRevision = "baseten";
-    f.provider.thinkingOverrides = { relay: { mode: "template", provider: "baseten", model: "moonshotai/Kimi-K2.5", api: "open_ai_chat" } }; f.save();
+    f.provider.thinkingOverrides = { relay: { mode: "template", provider: "baseten", model: template.id, api: "open_ai_chat" } }; f.save();
+    // A catalog entry that also supports reasoning effort exposes more levels
+    // than the pure boolean toggle; both shapes keep the boolean on the wire.
+    const effort = template.compat?.supportsReasoningEffort === true;
     for (const level of ["high", "off"]) {
         writeFileSync(join(f.dir, "effort-1"), JSON.stringify({ v: 3, paneId: 1, instanceId: f.control.instanceId, revision: `baseten-${level}`, level }));
         await f.runtime.session.prompt("Boolean template");
         assert.deepEqual(f.records.at(-1).body.chat_template_args, { enable_thinking: level === "high" });
         const ack = JSON.parse(readFileSync(join(f.dir, "ack-1")));
-        assert.deepEqual(ack.thinking.supported, ["off", "high"]);
-        assert.equal(ack.thinking.toggleOnly, true);
+        assert.deepEqual(ack.thinking.supported, effort ? ["off", "high", "max"] : ["off", "high"]);
+        assert.equal(ack.thinking.toggleOnly, !effort);
         assert.equal(ack.thinking.effective, level);
     }
 });

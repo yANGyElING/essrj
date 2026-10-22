@@ -77,8 +77,10 @@ system `pi` command and its installation remain unchanged. An ordinary Pi
 process that was already running must be closed and reopened through this
 entry to use the full policy.
 
-The first supported SDK is `@earendil-works/pi-coding-agent` **1.1.0**, with
-Node.js **22.19 or newer**. Installation is detected from PATH/npm; set
+The first supported SDK is `@earendil-works/pi-coding-agent` **1.2.0 or newer**,
+with Node.js **22.19 or newer**. You can upgrade Pi whenever you like; tty7
+verifies the public SDK entry points it uses instead of pinning one exact
+build. Installation is detected from PATH/npm; set
 `TTY7_PI_SDK` to its package directory when automatic detection cannot find it.
 Unsupported versions and arguments fail explicitly rather than silently
 running without the policy.

@@ -7,6 +7,26 @@ import { Control, ManagedError, createIsolatedSettings } from "./control.mjs";
 import { createManagedRuntimeFactory } from "./runtime.mjs";
 import { loadSdk } from "./sdk.mjs";
 
+// A saved `httpProxy` setting is a user configuration, not a policy violation:
+// Pi's own client applies it, so managed Pi must too. The proxy is applied to
+// the process environment and to Pi's HTTP stack (undici, Pi's own
+// dependency) before any request is made. Requests still go through the
+// managed dispatch gate, which rewrites authentication headers and rejects
+// redirects, so the proxy never becomes a credential-forwarding path.
+export function applyHttpProxy(httpProxy, undici) {
+    const proxy = typeof httpProxy === "string" ? httpProxy.trim() : "";
+    if (!proxy) return false;
+    process.env.HTTP_PROXY ??= proxy;
+    process.env.HTTPS_PROXY ??= proxy;
+    if (!undici || typeof undici.EnvHttpProxyAgent !== "function") return false;
+    const dispatcher = new undici.EnvHttpProxyAgent({ allowH2: false, proxyTunnel: true });
+    undici.setGlobalDispatcher(dispatcher);
+    // Keep fetch and the dispatcher on the same undici implementation: Node's
+    // bundled fetch and npm undici disagree about compressed responses.
+    if (typeof undici.install === "function") undici.install();
+    return true;
+}
+
 export function parseManagedArgs(argv) {
     const managed = {};
     let index = 0;
@@ -124,7 +144,7 @@ export async function launch(argv = process.argv.slice(2)) {
     const parsed = sdk.parseArgs(options.args);
     if (parsed.version) { console.log(`tty7 managed Pi / ${sdk.VERSION}`); return; }
     if (parsed.help) {
-        console.log("tty7 managed Pi: pane-local model and shared provider policy; Pi 1.2.0 only.");
+        console.log(`tty7 managed Pi: pane-local model and shared provider policy; Pi ${loaded.version} (1.2.0 or newer).`);
         console.log("Model/API-key/mode/export/list-models overrides are rejected. See managed_pi/README.md.");
         return;
     }
@@ -134,7 +154,7 @@ export async function launch(argv = process.argv.slice(2)) {
     const cwd = process.cwd();
     const agentDir = sdk.getAgentDir();
     const startupSettings = createIsolatedSettings(sdk, { cwd, agentDir });
-    if (startupSettings.getGlobalSettings().httpProxy) throw new ManagedError("httpProxy-setting-unsupported-use-process-proxy");
+    applyHttpProxy(startupSettings.getGlobalSettings().httpProxy, loaded.undici);
     const sessionDir = parsed.sessionDir ?? process.env.PI_CODING_AGENT_SESSION_DIR ?? startupSettings.getSessionDir();
     const sessionManager = await createSessionManager(sdk, parsed, cwd, sessionDir);
     if (parsed.name !== undefined) sessionManager.appendSessionInfo(parsed.name.trim());
