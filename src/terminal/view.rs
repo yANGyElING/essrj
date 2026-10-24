@@ -811,8 +811,7 @@ pub struct TerminalView {
     editor_goal_col: Option<usize>,
     pub(super) hovered_link: Option<HoveredLink>,
     /// How opaque the pane wants this terminal painted this frame: 1.0 at
-    /// rest, [`crate::ui::pane::INACTIVE_DIM`] for an unfocused pane in a
-    /// split, [`crate::ui::pane::LIFTED_DIM`] while the pane is being
+    /// rest (also for inactive panes), [`crate::ui::pane::LIFTED_DIM`] while the pane is being
     /// dragged. The pane leaf computes it and stores it here, because the
     /// dim is applied by blending the terminal's own colours toward the
     /// window background instead of the pane's element opacity — an opacity

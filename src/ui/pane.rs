@@ -17,9 +17,6 @@ const DIVIDER_THICKNESS: f32 = 5.;
 /// here so that field's docs can point at the real numbers instead of
 /// duplicating them.
 pub(crate) const LIFTED_DIM: f32 = 0.45;
-/// How opaque an unfocused pane in a split paints while `dim_inactive_panes`
-/// is on.
-pub(crate) const INACTIVE_DIM: f32 = 0.55;
 
 #[derive(Clone)]
 pub enum PaneSlot {
@@ -121,8 +118,11 @@ impl Dir {
 
 /// What a tab wants drawn around its panes this frame.
 pub(crate) struct PaneChrome {
-    /// Fade every pane but the focused one.
+    /// Tint only the background of panes other than `current`.
     pub dim_inactive: bool,
+    pub current: Option<gpui::EntityId>,
+    pub reservations:
+        std::collections::HashMap<gpui::EntityId, crate::ui::pane_header::Reservation>,
     /// The pane being dragged, drawn faded where it came from.
     pub lifted: Option<gpui::EntityId>,
     /// Headers are built by the owning app, then consumed by their leaves.
@@ -772,6 +772,80 @@ impl<L: Clone> Pane<L> {
         out
     }
 
+    /// Keep title actions usable without changing the saved split proportions.
+    pub(crate) fn minimum_width(&self, left: f32, right: f32) -> f32 {
+        match self {
+            Pane::Empty => 0.,
+            Pane::Leaf(_) => 84. + left + right,
+            Pane::Split {
+                axis, a, b, ratio, ..
+            } => {
+                if *axis == Axis::Horizontal {
+                    let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
+                    (a.minimum_width(left, 0.) / r).max(b.minimum_width(0., right) / (1. - r))
+                        + DIVIDER_THICKNESS
+                } else {
+                    a.minimum_width(left, right)
+                        .max(b.minimum_width(left, right))
+                }
+            }
+        }
+    }
+
+    /// Pixel layout includes the gutter, unlike normalized navigation rectangles.
+    pub(crate) fn pixel_rects(&self, area: Rect) -> Vec<(L, Rect)> {
+        let mut out = Vec::new();
+        self.collect_pixel_rects(area, &mut out);
+        out
+    }
+
+    fn collect_pixel_rects(&self, area: Rect, out: &mut Vec<(L, Rect)>) {
+        match self {
+            Pane::Empty => {}
+            Pane::Leaf(v) => out.push((v.clone(), area)),
+            Pane::Split {
+                axis, a, b, ratio, ..
+            } => {
+                let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
+                if *axis == Axis::Horizontal {
+                    let room = (area.w - DIVIDER_THICKNESS).max(0.);
+                    a.collect_pixel_rects(
+                        Rect {
+                            w: room * r,
+                            ..area
+                        },
+                        out,
+                    );
+                    b.collect_pixel_rects(
+                        Rect {
+                            x: area.x + room * r + DIVIDER_THICKNESS,
+                            w: room * (1. - r),
+                            ..area
+                        },
+                        out,
+                    );
+                } else {
+                    let room = (area.h - DIVIDER_THICKNESS).max(0.);
+                    a.collect_pixel_rects(
+                        Rect {
+                            h: room * r,
+                            ..area
+                        },
+                        out,
+                    );
+                    b.collect_pixel_rects(
+                        Rect {
+                            y: area.y + room * r + DIVIDER_THICKNESS,
+                            h: room * (1. - r),
+                            ..area
+                        },
+                        out,
+                    );
+                }
+            }
+        }
+    }
+
     fn collect_rects(&self, area: Rect, out: &mut Vec<(L, Rect)>) {
         match self {
             Pane::Leaf(v) => out.push((v.clone(), area)),
@@ -1022,25 +1096,14 @@ impl Pane<PaneSlot> {
             Pane::Empty => div().into_any_element(),
             Pane::Leaf(v) => {
                 let id = v.entity_id();
-                let focused = v.contains_focused(window, cx);
+                let focused = chrome.current == Some(id);
                 let lifted = chrome.lifted == Some(id);
                 let header = chrome.headers.remove(&id);
                 let has_header = header.is_some();
-                // The terminal renders itself at this opacity by blending its
-                // colours toward the window background (`TerminalView::dim`,
-                // whose field docs explain why that beats an element-opacity
-                // style). The connecting screen has no stacked content, so it
-                // keeps the plain opacity style.
-                let dim = if lifted {
-                    LIFTED_DIM
-                } else if chrome.dim_inactive && !focused {
-                    INACTIVE_DIM
-                } else {
-                    1.0
-                };
+                let dim = if lifted { LIFTED_DIM } else { 1.0 };
+                let reservation = chrome.reservations.remove(&id).unwrap_or_default();
                 div()
                     .id(("terminal-pane", id.as_u64() as usize))
-                    .group(crate::ui::pane_header::GROUP)
                     .when(cfg!(test), |d| {
                         d.debug_selector(move || format!("terminal-pane-{}", id.as_u64()).into())
                     })
@@ -1049,10 +1112,9 @@ impl Pane<PaneSlot> {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .rounded(px(crate::ui::pane_header::RADIUS))
-                    .child(crate::ui::pane_surface::corners(
-                        crate::ui::pane_surface::workspace_color(cx),
-                    ))
+                    .when(chrome.dim_inactive && !focused, |d| {
+                        d.bg(crate::ui::pane_surface::inactive_tint(cx))
+                    })
                     .when_some(header, |d, header| d.child(header))
                     .child(
                         div()
@@ -1060,8 +1122,7 @@ impl Pane<PaneSlot> {
                             .min_h_0()
                             .min_w_0()
                             .overflow_hidden()
-                            // Rectangular clipping stays inside the corner arcs,
-                            // even for single/pending panes and drag overlays.
+                            .pt(px(reservation.body_top))
                             .px(px(crate::ui::pane_header::CONTENT_INSET))
                             .pb(px(crate::ui::pane_header::CONTENT_INSET))
                             .when(!has_header, |d| {
@@ -1151,9 +1212,9 @@ impl Pane<PaneSlot> {
                 let line_color = if dragging.get() {
                     active
                 } else {
-                    cx.theme().transparent
+                    cx.theme().foreground.opacity(0.12)
                 };
-                // The gutter stays 5px, now empty at rest; the target
+                // The gutter stays 5px; the target
                 // is the 8px the sidebar and right-panel edges already hand
                 // you. The extra 1.5px a side reaches into the pane's own 8px
                 // GRID_PAD_X, so it never covers a cell of terminal text.
@@ -1184,7 +1245,6 @@ impl Pane<PaneSlot> {
                         }
                     });
                 let divider = div()
-                    .bg(crate::ui::pane_surface::workspace_color(cx))
                     .group("split-divider")
                     .flex_none()
                     .relative()
@@ -1370,6 +1430,60 @@ mod tests {
         split(&mut pane, 0, Axis::Vertical, 3);
         assert_eq!(pane.leaves(), vec![0, 3, 1, 2]);
         assert_eq!(pane.first_leaf(), Some(0));
+    }
+
+    #[test]
+    fn pixel_layout_and_minimum_width_preserve_gutters_and_ratios() {
+        let pane = TestPane::split_node(
+            Axis::Horizontal,
+            0.25,
+            TestPane::leaf(0),
+            TestPane::split_node(Axis::Vertical, 0.5, TestPane::leaf(1), TestPane::leaf(2)),
+        );
+        let area = Rect {
+            x: 5.,
+            y: 5.,
+            w: 405.,
+            h: 205.,
+        };
+        let rects = pane.pixel_rects(area);
+        assert_eq!(
+            rects,
+            vec![
+                (
+                    0,
+                    Rect {
+                        x: 5.,
+                        y: 5.,
+                        w: 100.,
+                        h: 205.
+                    }
+                ),
+                (
+                    1,
+                    Rect {
+                        x: 110.,
+                        y: 5.,
+                        w: 300.,
+                        h: 100.
+                    }
+                ),
+                (
+                    2,
+                    Rect {
+                        x: 110.,
+                        y: 110.,
+                        w: 300.,
+                        h: 100.
+                    }
+                ),
+            ]
+        );
+        let width = pane.minimum_width(100., 172.);
+        for (leaf, rect) in pane.pixel_rects(Rect { w: width, ..area }) {
+            let reserve = if leaf == 0 { 100. } else { 172. };
+            assert!(rect.w >= 84. + reserve - 0.001);
+        }
     }
 
     #[test]

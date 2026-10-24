@@ -129,14 +129,46 @@ impl Render for DragGroup {
 
 /// The session's identity is a solid brand disc, without selection-dependent
 /// outlines. Shell/SSH glyphs keep the same slot but have no surrounding chrome.
-fn session_icon_disc(agent: Option<crate::core::cli_agent::CLIAgent>) -> gpui::Div {
+pub(crate) fn session_icon(
+    agent: Option<crate::core::cli_agent::CLIAgent>,
+    remote: bool,
+    size: f32,
+    family: gpui::SharedString,
+    ink: gpui::Hsla,
+) -> gpui::Div {
+    let glyph = size * 0.54;
     div()
         .flex()
         .items_center()
         .justify_center()
-        .size(px(row_metrics::BOX))
+        .size(px(size))
         .rounded_full()
-        .when_some(agent, |disc, agent| disc.bg(gpui::rgb(agent.accent_rgb())))
+        .when_some(agent, |disc, agent| {
+            disc.bg(gpui::rgb(agent.accent_rgb())).child(
+                gpui::svg()
+                    .path(agent.icon_path())
+                    .size(px(glyph))
+                    .text_color(gpui::rgb(agent.icon_rgb())),
+            )
+        })
+        .when(agent.is_none(), |disc| {
+            if remote {
+                disc.child(
+                    gpui::svg()
+                        .path("icons/machine-remote.svg")
+                        .size(px(glyph))
+                        .text_color(ink),
+                )
+            } else {
+                disc.child(
+                    div()
+                        .font_family(family)
+                        .text_size(px(glyph))
+                        .text_color(ink)
+                        .child(">_"),
+                )
+            }
+        })
 }
 
 impl Tty7App {
@@ -360,6 +392,15 @@ impl Tty7App {
                         0.
                     })
                 .max(48.);
+                let pane_count = tab.pane.leaves().len();
+                let split_w = crate::ui::sidebar_panes::trigger_width(pane_count, scale);
+                let label_avail = (label_avail
+                    - if split_w > 0. {
+                        split_w + row_metrics::GAP
+                    } else {
+                        0.
+                    })
+                .max(16.);
                 let title_size = 0.78125 * rem;
                 let meta_size = 0.625 * rem;
                 // The branch chip: secondary text at the row's end,
@@ -604,48 +645,17 @@ impl Tty7App {
                             .flex_shrink_0()
                             .size(px(row_metrics::BOX))
                             .child(
-                                session_icon_disc(agent)
-                                    .id(("sidebar-icon", i))
-                                    .when(cfg!(test), |icon| {
-                                        icon.debug_selector(move || {
-                                            format!("sidebar-icon-{i}").into()
-                                        })
-                                    })
-                                    .when_some(agent, |tile, agent| {
-                                        // Match upstream's solid brand field and
-                                        // contrasting mask, not provider artwork
-                                        // intended to sit on a neutral surface.
-                                        tile.child(
-                                            gpui::svg()
-                                                .path(agent.icon_path())
-                                                .size(px(row_metrics::GLYPH))
-                                                .text_color(gpui::rgb(agent.icon_rgb())),
-                                        )
-                                    })
-                                    .when(agent.is_none(), |tile| {
-                                        if remote {
-                                            tile.child(
-                                                gpui::svg()
-                                                    .path("icons/machine-remote.svg")
-                                                    .size(px(row_metrics::GLYPH))
-                                                    .text_color(muted),
-                                            )
-                                        } else {
-                                            tile.child(
-                                                div()
-                                                    .font_family(sidebar_family.clone())
-                                                    // The shell's mark is a glyph
-                                                    // like any other in this
-                                                    // disc, so it takes the
-                                                    // disc's own glyph size
-                                                    // instead of a size of its
-                                                    // own.
-                                                    .text_size(px(row_metrics::GLYPH))
-                                                    .text_color(muted)
-                                                    .child(">_"),
-                                            )
-                                        }
-                                    }),
+                                session_icon(
+                                    agent,
+                                    remote,
+                                    row_metrics::BOX,
+                                    sidebar_family.clone().into(),
+                                    muted,
+                                )
+                                .id(("sidebar-icon", i))
+                                .when(cfg!(test), |icon| {
+                                    icon.debug_selector(move || format!("sidebar-icon-{i}").into())
+                                }),
                             )
                             .when_some(ssh_dot, |wrap, rgb| {
                                 wrap.child(
@@ -665,6 +675,16 @@ impl Tty7App {
                             .into_any_element(),
                     )
                     .child(label_region)
+                    .when(pane_count > 1, |row| {
+                        row.child(self.pane_picker_trigger(
+                            tab.tree_id.get(),
+                            pane_count,
+                            scale,
+                            row_h - 8.,
+                            window,
+                            cx,
+                        ))
+                    })
                     .child(self.sidebar_row_trailing(i, badge_pos, is_active, confirm, cx));
 
                 let menu_app = cx.entity().downgrade();
@@ -1612,7 +1632,13 @@ mod tests {
     #[test]
     fn session_icons_use_solid_brand_fields_without_borders() {
         for agent in CLIAgent::ALL.into_iter().map(Some).chain([None]) {
-            let mut disc = session_icon_disc(agent);
+            let mut disc = session_icon(
+                agent,
+                false,
+                row_metrics::BOX,
+                "monospace".into(),
+                gpui::rgb(0x808080).into(),
+            );
             let style = disc.style();
             assert_eq!(style.size.width, Some(px(row_metrics::BOX).into()));
             assert_eq!(style.size.height, Some(px(row_metrics::BOX).into()));

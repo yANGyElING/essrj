@@ -495,7 +495,7 @@ impl Tab {
         }
     }
 
-    fn focus_target(&self) -> Option<crate::ui::pane::PaneSlot> {
+    pub(crate) fn focus_target(&self) -> Option<crate::ui::pane::PaneSlot> {
         match self.last_focused {
             Some(id) => self.pane.leaf_matching_or_first(|l| l.entity_id() == id),
             None => self.pane.first_leaf(),
@@ -929,6 +929,7 @@ pub struct Tty7App {
     pub(crate) mod_hint_gen: u64,
     pub(crate) record_gen: u64,
     pub(crate) home_focus: gpui::FocusHandle,
+    pub(crate) pane_picker: Option<crate::ui::sidebar_panes::PanePicker>,
     /// Whether the home page's cursor block is on this half-second.
     ///
     /// A `bool` a timer flips, not a per-frame animation — the same shape the
@@ -945,6 +946,7 @@ pub struct Tty7App {
     #[cfg(test)]
     pub(crate) sidebar_motion_for_test: Cell<Option<bool>>,
     pub(crate) sidebar_activity_timer_armed: Cell<bool>,
+    pub(crate) pane_target_phase: Cell<f32>,
     pub(crate) shells: ShellInventory,
     pub(crate) shells_host: HostId,
     pub(crate) loopback_panel: LoopbackForwardPanelState,
@@ -1633,6 +1635,7 @@ impl Tty7App {
             mod_hint_gen: 0,
             record_gen: 0,
             home_focus: cx.focus_handle(),
+            pane_picker: None,
             home_cursor_on: true,
             sidebar_activity_phase: Cell::new(0.),
             sidebar_badge_phase: Cell::new(0.),
@@ -1640,6 +1643,7 @@ impl Tty7App {
             #[cfg(test)]
             sidebar_motion_for_test: Cell::new(None),
             sidebar_activity_timer_armed: Cell::new(false),
+            pane_target_phase: Cell::new(0.),
             shells: ShellInventory::default(),
             shells_host: HostId::LOCAL,
             loopback_panel: LoopbackForwardPanelState {
@@ -2403,32 +2407,7 @@ impl Tty7App {
         match action {
             TrayAction::ShowWindow => surface_window(window, cx),
             TrayAction::RevealPane { leaf_id } => {
-                let tab_ix = self.tabs.iter().position(|t| {
-                    t.pane
-                        .leaves()
-                        .iter()
-                        .any(|l| l.entity_id().as_u64() == leaf_id)
-                });
-                if let Some(ix) = tab_ix {
-                    self.activate(ix, window, cx);
-                    if self
-                        .maximized
-                        .as_ref()
-                        .is_some_and(|m| m.entity_id().as_u64() != leaf_id)
-                    {
-                        self.maximized = None;
-                    }
-                    if let Some(leaf) = self.tabs[ix]
-                        .pane
-                        .leaves()
-                        .into_iter()
-                        .find(|l| l.entity_id().as_u64() == leaf_id)
-                    {
-                        self.tabs[ix].last_focused = Some(leaf.entity_id());
-                        self.focus_leaf(&leaf, window, cx);
-                    }
-                    cx.notify();
-                }
+                self.reveal_pane(leaf_id, window, cx);
                 surface_window(window, cx);
             }
             TrayAction::SetNotifyMode(mode) => self.set_notify_mode(mode, cx),
@@ -4703,6 +4682,41 @@ impl Tty7App {
         }
     }
 
+    pub(crate) fn reveal_pane(
+        &mut self,
+        leaf_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((index, slot)) = self.tabs.iter().enumerate().find_map(|(i, tab)| {
+            tab.pane
+                .leaves()
+                .into_iter()
+                .find(|l| l.entity_id().as_u64() == leaf_id)
+                .map(|slot| (i, slot))
+        }) else {
+            return false;
+        };
+        self.activate(index, window, cx);
+        if self
+            .maximized
+            .as_ref()
+            .is_some_and(|m| m.entity_id() != slot.entity_id())
+        {
+            self.maximized = None;
+        }
+        self.tabs[index].last_focused = Some(slot.entity_id());
+        self.focus_leaf(&slot, window, cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn local_window_chrome(&self, cx: &App) -> bool {
+        cfg!(target_os = "windows")
+            && !self.tabs.is_empty()
+            && cx.global::<Config>().tab_bar_position == TabBarPosition::Left
+    }
+
     /// Header actions always name their pane, never whichever terminal was
     /// focused before the pointer reached the button.
     pub(crate) fn close_pane_header(
@@ -4714,7 +4728,20 @@ impl Tty7App {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let Some(slot) = tab
+        self.close_named_pane(tab.tree_id.get(), id, window, cx);
+    }
+
+    pub(crate) fn close_named_pane(
+        &mut self,
+        tab_id: tty7_core::core::machine::TabId,
+        id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == tab_id) else {
+            return;
+        };
+        let Some(slot) = self.tabs[index]
             .pane
             .leaves()
             .into_iter()
@@ -4722,7 +4749,6 @@ impl Tty7App {
         else {
             return;
         };
-        let tab_id = tab.tree_id.get();
         if let Some(terminal) = slot.terminal() {
             if let Some(reason) = self.leaf_close_reason(terminal, cx) {
                 self.ask_before_closing(
@@ -4740,11 +4766,15 @@ impl Tty7App {
         } else {
             // A connecting pane has no process to kill; removing its slot also
             // makes the async spawn completion discard its eventual result.
-            self.maximized = None;
-            match self.tabs[self.active].pane.close_leaf(id) {
-                CloseOutcome::RemoveSelf => self.close_tab_inner(self.active, true, window, cx),
+            if index == self.active {
+                self.maximized = None;
+            }
+            match self.tabs[index].pane.close_leaf(id) {
+                CloseOutcome::RemoveSelf => self.close_tab_inner(index, true, window, cx),
                 CloseOutcome::Collapsed => {
-                    self.focus_active(window, cx);
+                    if index == self.active {
+                        self.focus_active(window, cx);
+                    }
                     self.save_session(cx);
                     cx.notify();
                 }
@@ -9481,7 +9511,61 @@ impl Render for Tty7App {
         // blank and write again.
         let tab_landing = self.tab_landing(window, cx);
         let detach_caret = self.detach_caret(window, cx);
+        let local_chrome = self.local_window_chrome(cx);
         let strip = self.tab_strip(!vertical, window, cx);
+        let local_window_controls = local_chrome.then(|| {
+            let chrome = self.window_chrome(window, cx);
+            let width = crate::ui::tab_strip::trailing_chrome_w(window.is_fullscreen());
+            let controls = if window_controls_drawn(window.is_fullscreen()) {
+                TitleBar::new()
+                    .h(px(TITLE_BAR_HEIGHT))
+                    .pl_0()
+                    .border_0()
+                    .bg(cx.theme().transparent)
+                    .border_color(cx.theme().transparent)
+                    .child(chrome)
+                    .into_any_element()
+            } else {
+                div()
+                    .h(px(TITLE_BAR_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .child(chrome)
+                    .into_any_element()
+            };
+            div()
+                .occlude()
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(px(width))
+                .h(px(TITLE_BAR_HEIGHT))
+                .when(cfg!(test), |d| {
+                    d.debug_selector(|| "local-window-chrome".into())
+                })
+                .child(controls)
+                .into_any_element()
+        });
+        let local_leading_controls = (local_chrome && !rail).then(|| {
+            let controls = self.collapsed_window_chrome(cx);
+            title_bar_drag(
+                div()
+                    .id("local-leading-chrome")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h(px(TITLE_BAR_HEIGHT))
+                    .w(px(crate::ui::tab_strip::collapsed_chrome_w()))
+                    .flex()
+                    .items_center()
+                    .pl(px(tile_trailing_inset()))
+                    .child(controls),
+                "local-leading-chrome",
+                window,
+                cx,
+            )
+            .into_any_element()
+        });
         let sidebar_fading = self.sidebar_motion.is_some_and(|motion| motion.closing);
         let sidebar = (rail || sidebar_fading).then(|| self.tab_sidebar(window, cx));
         let ssh_status = self
@@ -9502,31 +9586,133 @@ impl Render for Tty7App {
                 let leaves = active_tab.pane.leaves();
                 let several = leaves.len() > 1;
                 let lifted = crate::ui::pane_drag::lifted(&self.pane_drag);
-                let headers = if several {
-                    leaves
-                        .iter()
-                        .enumerate()
-                        .map(|(index, slot)| {
-                            (
-                                slot.entity_id(),
-                                self.render_pane_header(
-                                    slot,
-                                    index,
-                                    maximized.is_some(),
-                                    maximized.is_none() && lifted.is_none(),
-                                    slot.contains_focused(window, cx) || maximized.is_some(),
-                                    cx,
-                                ),
-                            )
-                        })
-                        .collect()
+                let current = maximized.map(|leaf| leaf.entity_id()).or_else(|| {
+                    active_tab
+                        .pane
+                        .focused_leaf(window, cx)
+                        .or_else(|| active_tab.focus_target())
+                        .map(|slot| slot.entity_id())
+                });
+                let sidebar_w = if rail {
+                    self.sidebar_px(window, cx)
                 } else {
-                    std::collections::HashMap::new()
+                    0.
                 };
+                let panel_w = if self.right_panel_open(cx) {
+                    self.right_panel_px(window, cx)
+                } else {
+                    0.
+                };
+                let document_w = self.document_dock_px(window, cx).unwrap_or(0.);
+                let viewport = window.viewport_size();
+                let visible_tree = maximized.map(|leaf| Pane::leaf(PaneSlot::Ready(leaf.clone())));
+                let render_tree = visible_tree.as_ref().unwrap_or(&active_tab.pane);
+                let leading = if local_chrome && !rail {
+                    crate::ui::tab_strip::collapsed_chrome_w()
+                } else {
+                    0.
+                };
+                let trailing = if local_chrome && panel_w == 0. && document_w == 0. {
+                    crate::ui::tab_strip::trailing_chrome_w(window.is_fullscreen())
+                } else {
+                    0.
+                };
+                let available = (viewport.width.as_f32()
+                    - sidebar_w
+                    - panel_w
+                    - document_w
+                    - 2. * crate::ui::pane_header::INSET)
+                    .max(0.);
+                let tree_width = if local_chrome {
+                    available.max(render_tree.minimum_width(leading, trailing))
+                } else {
+                    available
+                };
+                let scroll = window
+                    .use_keyed_state("terminal-workspace-scroll", cx, |_, _| {
+                        gpui::ScrollHandle::new()
+                    })
+                    .read(cx)
+                    .clone();
+                let scroll_x = if local_chrome {
+                    scroll
+                        .offset()
+                        .x
+                        .as_f32()
+                        .clamp((available - tree_width).min(0.), 0.)
+                } else {
+                    0.
+                };
+                let area = crate::ui::pane::Rect {
+                    x: sidebar_w + crate::ui::pane_header::INSET + scroll_x,
+                    y: crate::ui::pane_header::INSET,
+                    w: tree_width,
+                    h: (viewport.height.as_f32() - 2. * crate::ui::pane_header::INSET).max(0.),
+                };
+                let patches = if local_chrome {
+                    let width = crate::ui::tab_strip::trailing_chrome_w(window.is_fullscreen());
+                    let mut patches = vec![Bounds {
+                        origin: point(viewport.width - px(width), px(0.)),
+                        size: size(px(width), px(TITLE_BAR_HEIGHT)),
+                    }];
+                    if !rail {
+                        patches.push(Bounds {
+                            origin: point(px(0.), px(0.)),
+                            size: size(
+                                px(crate::ui::tab_strip::collapsed_chrome_w()),
+                                px(TITLE_BAR_HEIGHT),
+                            ),
+                        });
+                    }
+                    patches
+                } else {
+                    Vec::new()
+                };
+                let reservations: std::collections::HashMap<_, _> = render_tree
+                    .pixel_rects(area)
+                    .into_iter()
+                    .map(|(slot, rect)| {
+                        (
+                            slot.entity_id(),
+                            crate::ui::pane_header::Reservation::for_bounds(
+                                Bounds {
+                                    origin: point(px(rect.x), px(rect.y)),
+                                    size: size(px(rect.w), px(rect.h)),
+                                },
+                                &patches,
+                            ),
+                        )
+                    })
+                    .collect();
+                let headers = leaves
+                    .iter()
+                    .enumerate()
+                    .map(|(index, slot)| {
+                        (
+                            slot.entity_id(),
+                            self.render_pane_header(
+                                slot,
+                                index,
+                                maximized.is_some(),
+                                several && maximized.is_none() && lifted.is_none(),
+                                current == Some(slot.entity_id()),
+                                several,
+                                reservations
+                                    .get(&slot.entity_id())
+                                    .copied()
+                                    .unwrap_or_default(),
+                                window,
+                                cx,
+                            ),
+                        )
+                    })
+                    .collect();
                 let mut chrome = crate::ui::pane::PaneChrome {
                     dim_inactive: maximized.is_none()
                         && several
                         && cx.global::<Config>().dim_inactive_panes,
+                    current,
+                    reservations,
                     lifted,
                     headers,
                 };
@@ -9535,6 +9721,26 @@ impl Render for Tty7App {
                         .render(&mut chrome, window, cx),
                     None => active_tab.pane.render(&mut chrome, window, cx),
                 };
+                let content = div()
+                    .relative()
+                    .h_full()
+                    .flex_none()
+                    .when(local_chrome, |d| d.w(px(tree_width)))
+                    .when(!local_chrome, |d| d.w_full())
+                    .child(
+                        gpui::canvas(
+                            {
+                                let area = self.pane_area.clone();
+                                move |bounds, _, _| area.set(Some(bounds))
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(content)
+                    .when_some(self.pane_landing(window, cx), |d, el| d.child(el))
+                    .when_some(tab_landing, |d, el| d.child(el));
                 div()
                     .size_full()
                     .min_w_0()
@@ -9549,7 +9755,17 @@ impl Render for Tty7App {
                             .border(px(crate::ui::pane_header::INSET))
                             .border_color(crate::ui::pane_surface::workspace_color(cx)),
                     )
-                    .child(content)
+                    .child(
+                        div()
+                            .id("terminal-workspace-scroll")
+                            .size_full()
+                            .overflow_hidden()
+                            .when(local_chrome, |d| {
+                                d.overflow_x_scroll().track_scroll(&scroll)
+                            })
+                            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                            .child(content),
+                    )
                     .into_any_element()
             }
         };
@@ -9593,25 +9809,12 @@ impl Render for Tty7App {
             .flex_1()
             .relative()
             .overflow_hidden()
-            .child(
-                gpui::canvas(
-                    {
-                        let area = self.pane_area.clone();
-                        move |bounds, _window, _cx| area.set(Some(bounds))
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
             .child(body)
             // The subagent run viewer floats over the workspace like the other
             // overlays; it never takes width from the terminal grid.
             .when_some(self.render_subagent_view(window, cx), |this, el| {
                 this.child(el)
             })
-            .when_some(self.pane_landing(window, cx), |this, el| this.child(el))
-            .when_some(tab_landing, |this, el| this.child(el))
             .when_some(self.render_remote_workspace_strip(cx), |this, el| {
                 this.child(el)
             })
@@ -9641,7 +9844,7 @@ impl Render for Tty7App {
         // spans the workspace and leaves the strip above the column empty, so
         // the header goes up into it; on macOS the column already reaches the
         // top of the window and its own first row lands there.
-        let document_chrome = if cfg!(target_os = "macos") {
+        let document_chrome = if cfg!(target_os = "macos") || local_chrome {
             crate::ui::document_column::DocumentChrome::Dock
         } else {
             crate::ui::document_column::DocumentChrome::DockHoisted
@@ -9694,9 +9897,12 @@ impl Render for Tty7App {
         // Windows and Linux the window controls live at the right end of the
         // title bar, so the bar has to span the workspace rather than sit
         // inside the terminal column with a column drawn to the right of it.
-        let panel_below_title_bar =
-            (right_panel.is_some() || document_column.is_some()) && !cfg!(target_os = "macos");
-        let (column_title_bar, spanning_title_bar) = if panel_below_title_bar {
+        let panel_below_title_bar = (right_panel.is_some() || document_column.is_some())
+            && !cfg!(target_os = "macos")
+            && !local_chrome;
+        let (column_title_bar, spanning_title_bar) = if local_chrome {
+            (None, None)
+        } else if panel_below_title_bar {
             (None, Some(title_bar))
         } else {
             (Some(title_bar), None)
@@ -10180,6 +10386,8 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|_, _: &ReportIssue, _window, cx| cx.open_url(ISSUES_URL)))
                 .children(bg_image)
                 .child(main_layout)
+                .children(local_window_controls)
+                .children(local_leading_controls)
                 // Window-level because the strip lives in the title bar and the
                 // sidebar down the side: the caret between two tabs is in
                 // neither of the boxes the rest of the drag feedback is drawn
@@ -10203,6 +10411,7 @@ impl Render for Tty7App {
                 })
                 .children(self.render_switcher(window, cx))
                 .children(self.render_ws_menu(window, cx))
+                .children(self.render_pane_picker(window, cx))
                 .children(self.render_model_menu(window, cx))
                 .children(self.render_think_menu(window, cx))
                 .when_some(self.palette.clone(), |this, palette| this.child(palette))

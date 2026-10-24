@@ -49,6 +49,7 @@ pub mod sftp;
 pub mod sftp_host;
 pub mod sidebar_agents;
 pub mod sidebar_brand;
+pub(crate) mod sidebar_panes;
 pub mod sidebar_recent;
 pub mod sidebar_rules;
 pub mod sidebar_tabs;

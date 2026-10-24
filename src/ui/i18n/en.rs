@@ -2098,6 +2098,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::AppMenuFocusPreviousPane => "Focus Previous Pane",
         L10nKey::AppMenuZoomPane => "Zoom Pane",
         L10nKey::PaneRestore => "Restore Split Layout",
+        L10nKey::PanePickerTitle => "Panes",
         L10nKey::AppMenuClearScrollback => "Clear Scrollback",
         L10nKey::AppMenuOpenLink => "Open",
         L10nKey::AppMenuRevealInFinder => "Show in Finder",

@@ -1345,16 +1345,15 @@ impl Tty7App {
         let active = self.tab_code().and_then(|c| c.active_file());
         let name = active.map(|f| f.label());
         let dirty = active.is_some_and(|f| f.dirty);
-        // `TITLE_BAR_LEAD` is the room macOS's traffic lights need. Only a
-        // header that starts at the left edge of the window has them to clear,
-        // and a docked column never does.
-        let lead = if self.left_panel_open(cx) || chrome.is_dock() {
-            crate::ui::app::CONTENT_INSET
-        } else {
-            crate::ui::app::TITLE_BAR_LEAD
-        };
+        let local = self.local_window_chrome(cx);
+        let (lead, trailing) = chrome.header_padding(
+            local,
+            self.left_panel_open(cx),
+            self.right_panel_open(cx),
+            window.is_fullscreen(),
+        );
         let row = h_flex().id("editor-header");
-        let row = if chrome.header_is_title_strip() {
+        let row = if chrome.header_is_title_strip(local) {
             crate::ui::app::title_bar_drag(row, "editor-header", window, cx)
         } else {
             row
@@ -1365,7 +1364,7 @@ impl Tty7App {
             .items_center()
             .gap_1p5()
             .pl(px(lead))
-            .pr(px(crate::ui::app::tile_trailing_inset()))
+            .pr(px(trailing))
             .border_b_1()
             .border_color(cx.theme().border)
             .child(

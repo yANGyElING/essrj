@@ -652,21 +652,20 @@ impl Tty7App {
             }
             _ => (String::new(), 0, 0, 0, 0),
         };
-        // See `render_editor_header`: the traffic-light inset belongs to a
-        // header that starts at the window's left edge, which a column's does
-        // not.
-        let lead = if self.left_panel_open(cx) || chrome.is_dock() {
-            crate::ui::app::CONTENT_INSET
-        } else {
-            crate::ui::app::TITLE_BAR_LEAD
-        };
+        let local = self.local_window_chrome(cx);
+        let (lead, trailing) = chrome.header_padding(
+            local,
+            self.left_panel_open(cx),
+            self.right_panel_open(cx),
+            window.is_fullscreen(),
+        );
         let mono = SharedString::from(self.font_family.clone());
         let subject = source_subject(&overlay.source, branch);
         let subject_takes_the_slack =
             chrome.is_dock() && !subject.is_rev && subject.label.is_none();
         let menu_app = cx.entity().downgrade();
         let row = h_flex().id("diff-overlay-header");
-        let row = if chrome.header_is_title_strip() {
+        let row = if chrome.header_is_title_strip(local) {
             crate::ui::app::title_bar_drag(row, "diff-overlay-header", window, cx)
         } else {
             row
@@ -674,7 +673,7 @@ impl Tty7App {
         row.flex_shrink_0()
             .h(px(crate::ui::app::TITLE_BAR_HEIGHT))
             .pl(px(lead))
-            .pr(px(crate::ui::app::tile_trailing_inset()))
+            .pr(px(trailing))
             .gap_2()
             .items_center()
             .border_b_1()

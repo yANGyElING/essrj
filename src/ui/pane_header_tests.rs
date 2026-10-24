@@ -44,6 +44,15 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
         gpui::px(super::super::pane_header::HEIGHT)
     );
     assert!((right.left() - left.right()).as_f32() >= 5.);
+    let mark = vcx
+        .debug_bounds(format!("pane-mark-{}", first.as_u64()).leak())
+        .unwrap();
+    let title = vcx
+        .debug_bounds(format!("pane-title-{}", first.as_u64()).leak())
+        .unwrap();
+    assert_eq!(mark.left() - left.left(), gpui::px(12.));
+    assert_eq!(mark.size.width, gpui::px(15.));
+    assert_eq!(title.left() - left.left(), gpui::px(35.));
     vcx.simulate_mouse_move(right.center(), None, Modifiers::none());
     vcx.run_until_parked();
     let zoom = vcx.debug_bounds(button("zoom", second)).unwrap();
@@ -90,10 +99,14 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
         assert_eq!(app.tabs[0].pane.leaves().len(), 1);
         assert_eq!(app.tabs[0].pane.first_leaf().unwrap().entity_id(), first);
     });
-    assert!(
-        vcx.debug_bounds(header(first)).is_none(),
-        "single terminal has no split header"
+    assert_eq!(
+        vcx.debug_bounds(header(first)).unwrap().size.height,
+        gpui::px(28.),
+        "a single terminal keeps its internal title"
     );
+    let zoom = vcx.debug_bounds(button("zoom", first)).unwrap();
+    vcx.simulate_click(zoom.center(), Modifiers::none());
+    app.update(&mut vcx, |app, _| assert!(app.maximized.is_none()));
     let single = vcx.debug_bounds(pane_bounds(first)).unwrap();
     assert_eq!(
         single, zoomed,

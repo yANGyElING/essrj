@@ -486,6 +486,10 @@ impl Tty7App {
                 .w(px(width))
                 .h_full()
                 .child(backing)
+                .children(
+                    self.local_window_chrome(cx)
+                        .then(|| div().flex_none().h(px(crate::ui::app::TITLE_BAR_HEIGHT))),
+                )
                 .bg(crate::ui::theme::workspace_surface_color(cx))
                 .border_l_1()
                 .border_color(cx.theme().sidebar_border)

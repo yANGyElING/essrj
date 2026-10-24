@@ -40,9 +40,7 @@ pub(crate) enum DocumentChrome {
     /// The historical full-workspace overlay.
     Fill,
     /// A column beside the terminal, carrying its own header as its first row.
-    /// macOS only: there the title bar lives inside the terminal column, so the
-    /// document column runs to the top of the window and its header lands in
-    /// the title strip by itself.
+    /// With local window chrome, the column reaches the window's top edge.
     Dock,
     /// A column beside the terminal whose header has been lifted into the
     /// spanning title bar above it.
@@ -75,11 +73,35 @@ impl DocumentChrome {
     /// column only on macOS, where the column reaches the top of the window
     /// anyway. False for a plain docked header, which sits inside the workspace
     /// and would be a second, fake title bar if it moved the window.
-    pub(crate) fn header_is_title_strip(self) -> bool {
+    pub(crate) fn header_is_title_strip(self, local: bool) -> bool {
         match self {
             DocumentChrome::Fill | DocumentChrome::DockHoisted => true,
-            DocumentChrome::Dock => cfg!(target_os = "macos"),
+            DocumentChrome::Dock => cfg!(target_os = "macos") || local,
         }
+    }
+
+    pub(crate) fn header_padding(
+        self,
+        local: bool,
+        left_open: bool,
+        right_open: bool,
+        fullscreen: bool,
+    ) -> (f32, f32) {
+        let mut lead = if left_open || self.is_dock() {
+            crate::ui::app::CONTENT_INSET
+        } else {
+            crate::ui::app::TITLE_BAR_LEAD
+        };
+        let mut tail = crate::ui::app::tile_trailing_inset();
+        if local {
+            if self == Self::Fill && !left_open {
+                lead += crate::ui::tab_strip::collapsed_chrome_w();
+            }
+            if self.renders_own_header() && !right_open {
+                tail += crate::ui::tab_strip::trailing_chrome_w(fullscreen);
+            }
+        }
+        (lead, tail)
     }
 }
 
@@ -763,8 +785,8 @@ mod gpui_tests {
 
     /// The complaint in #625: opening a file must leave the terminal on screen.
     /// The column is half of what the terminal and the document share, and the
-    /// terminal's own laid-out area gives up exactly that width — which is what
-    /// makes the PTY reflow rather than hide half its columns under a card.
+    /// terminal tree gives up that width plus its two frame insets, so the PTY
+    /// reflows instead of hiding half its columns under a card.
     #[gpui::test]
     fn opening_the_code_panel_docks_a_column_beside_the_terminal(cx: &mut TestAppContext) {
         let (app, mut vcx) = window(cx, 1440.);
@@ -781,18 +803,21 @@ mod gpui_tests {
             "half the terminal column, not half the window: {docked} of {body}"
         );
 
-        // The terminal is laid out at what is left, not at the full width with
-        // a card over half of it. `pane_area` is the rectangle the grid sizes
-        // itself from, so this is the assertion the PTY reflow rests on.
+        // pane_area measures the tree inside the workspace frame, which is
+        // also the coordinate space used by pane/tab drop targets.
         let pane = app
             .update_in(&mut vcx, |app, _, _| app.pane_area.get())
             .expect("the body area painted");
+        let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
+        let inset = px(crate::ui::pane_header::INSET);
+        assert_eq!(pane.left(), workspace.left() + inset);
+        assert_eq!(pane.right(), workspace.right() - inset);
         assert!(
-            (pane.size.width.as_f32() - (body - docked)).abs() < 1.5,
-            "terminal laid out at {} of a {body} body beside a {docked} column",
-            pane.size.width.as_f32()
+            (workspace.size.width.as_f32() - (body - docked)).abs() < 1.5,
+            "workspace laid out at {} of a {body} body beside a {docked} column",
+            workspace.size.width.as_f32()
         );
-        assert!(pane.size.width.as_f32() >= TERMINAL_MIN_W);
+        assert!(workspace.size.width.as_f32() >= TERMINAL_MIN_W);
     }
 
     /// Esc — which is what `toggle_code_panel` runs — puts the width back.

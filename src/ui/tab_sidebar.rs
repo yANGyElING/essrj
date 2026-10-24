@@ -145,6 +145,14 @@ impl Tty7App {
         if !crate::ui::tab_strip::badge_motion_enabled() {
             return false;
         }
+        // Pane target marks use the same 2200ms phase, including idle shells.
+        if self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| !tab.pane.leaves().is_empty())
+        {
+            return true;
+        }
         // The viewer uses the same badge phase even when its host is idle
         // and both navigation surfaces are hidden.
         if self.tabs.get(self.active).is_some_and(|tab| {
@@ -226,6 +234,7 @@ impl Tty7App {
                             // point in the breath instead of resuming mid-swell.
                             this.sidebar_activity_phase.set(0.);
                             this.sidebar_badge_phase.set(0.);
+                            this.pane_target_phase.set(0.);
                             // The arc glyph picks up where it stopped too — a
                             // spinner that reappears mid-turn reads as though
                             // the last turn never ended.
@@ -248,6 +257,15 @@ impl Tty7App {
                                 0.
                             };
                         this.sidebar_badge_phase.set(badge_phase % 1.);
+                        this.pane_target_phase.set(
+                            (this.pane_target_phase.get()
+                                + if animated {
+                                    ACTIVITY_PHASE_MS as f32 / 2200.
+                                } else {
+                                    0.
+                                })
+                                % 1.,
+                        );
                         // The running arc's spin rides the same tick: unlike the
                         // breaths it only ever advances, so a working tab says
                         // "in motion" with the one shape that cannot say it at rest.
@@ -1926,9 +1944,11 @@ mod fold_gpui_tests {
                         } else {
                             12.5 * scale * 1.25
                         };
-                        assert!(
-                            content.size.height >= px(line - 0.1),
-                            "editor line: {content:?}"
+                        // GPUI rounds TextStyle's line height to logical pixels.
+                        assert_eq!(
+                            content.size.height,
+                            px(line).round(),
+                            "editor line {selector} {sidebar_size}/{ui_size}: {content:?}"
                         );
                         assert!(
                             content.top() >= bounds.top() && content.bottom() <= bounds.bottom(),

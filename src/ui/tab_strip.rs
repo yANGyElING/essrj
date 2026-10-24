@@ -702,6 +702,15 @@ pub(crate) fn trailing_chrome_w(fullscreen: bool) -> f32 {
     trailing_chrome_tiles_w() + crate::ui::app::window_controls_w(fullscreen)
 }
 
+pub(crate) fn collapsed_chrome_w() -> f32 {
+    // Window mark + its padding, two existing tiles and their two gaps.
+    crate::ui::app::CONTENT_INSET - tile_trailing_inset()
+        + crate::ui::app::WINDOW_MARK_SIZE
+        + 4.
+        + 4.
+        + 2. * crate::ui::app::TILE_SIZE
+}
+
 pub(crate) fn chrome_tile_sized(
     button: Button,
     tile: f32,
@@ -2418,49 +2427,7 @@ impl Tty7App {
             .child(self.new_tab_button("tab-add", cx));
 
         let rail_collapsed = !show_chips && !self.left_panel_open(cx);
-        let left_group = rail_collapsed.then(|| {
-            h_flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(2.))
-                .ml(px(crate::ui::app::title_bar_hug_offset()))
-                .when_some(crate::ui::app::window_mark(), |group, mark| {
-                    group.child(
-                        div()
-                            .flex_shrink_0()
-                            .pl(px(crate::ui::app::CONTENT_INSET
-                                - crate::ui::app::tile_trailing_inset()))
-                            .pr(px(4.))
-                            .child(mark),
-                    )
-                })
-                // The logo above stays put: it is the window's mark, not a
-                // control, and a window that loses its identity when nobody is
-                // pointing at it reads as a different window.
-                .child(
-                    div()
-                        .occlude()
-                        .flex_shrink_0()
-                        .child(self.new_tab_button("titlebar-add-collapsed", cx)),
-                )
-                .child(
-                    div().occlude().flex_shrink_0().child(
-                        chrome_tile(
-                            Button::new("titlebar-expand-sidebar")
-                                .icon(Icon::empty().path("icons/panel-left.svg")),
-                            false,
-                            cx,
-                        )
-                        .rounded_lg()
-                        .tooltip_element(chord_tooltip(
-                            t(L10nKey::TabTooltipShowSidebar),
-                            "ToggleLeftPanel",
-                            cx,
-                        ))
-                        .on_click(cx.listener(|this, _, _window, cx| this.toggle_left_panel(cx))),
-                    ),
-                )
-        });
+        let left_group = rail_collapsed.then(|| self.collapsed_window_chrome(cx));
 
         // macOS places these controls in the open panel's own title bar, and
         // drops them while a docked document holds the right edge.
@@ -2490,6 +2457,54 @@ impl Tty7App {
                 ),
                 None => this.child(chrome),
             })
+    }
+
+    pub(crate) fn collapsed_window_chrome(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(2.))
+            .ml(px(crate::ui::app::title_bar_hug_offset()))
+            .when_some(crate::ui::app::window_mark(), |group, mark| {
+                group.child(
+                    div()
+                        .flex_shrink_0()
+                        .pl(px(
+                            crate::ui::app::CONTENT_INSET - crate::ui::app::tile_trailing_inset()
+                        ))
+                        .pr(px(4.))
+                        .child(mark),
+                )
+            })
+            // The logo above stays put: it is the window's mark, not a
+            // control, and a window that loses its identity when nobody is
+            // pointing at it reads as a different window.
+            .child(
+                div()
+                    .occlude()
+                    .flex_shrink_0()
+                    .child(self.new_tab_button("titlebar-add-collapsed", cx)),
+            )
+            .child(
+                div().occlude().flex_shrink_0().child(
+                    chrome_tile(
+                        Button::new("titlebar-expand-sidebar")
+                            .icon(Icon::empty().path("icons/panel-left.svg")),
+                        false,
+                        cx,
+                    )
+                    .rounded_lg()
+                    .tooltip_element(chord_tooltip(
+                        t(L10nKey::TabTooltipShowSidebar),
+                        "ToggleLeftPanel",
+                        cx,
+                    ))
+                    .on_click(cx.listener(|this, _, _window, cx| this.toggle_left_panel(cx))),
+                ),
+            )
     }
 }
 
