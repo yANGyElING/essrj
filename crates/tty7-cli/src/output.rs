@@ -609,12 +609,14 @@ mod tests {
                     name: "pwsh".into(),
                     depth: 0,
                     foreground: false,
+                    ..Default::default()
                 },
                 ProcEntry {
                     pid: 200,
                     name: "cargo".into(),
                     depth: 1,
                     foreground: true,
+                    ..Default::default()
                 },
             ],
             ports: vec![PortEntry {
@@ -653,6 +655,7 @@ mod tests {
                 name: "zsh".into(),
                 depth: 0,
                 foreground: true,
+                ..Default::default()
             }],
             ports: Vec::new(),
             probe: PortProbe::Unavailable("lsof: program not found".into()),

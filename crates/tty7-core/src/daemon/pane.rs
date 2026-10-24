@@ -3100,7 +3100,7 @@ fn apply_signals(st: &mut PaneState, signals: SniffSignals) {
                     .agent_session
                     .as_ref()
                     .and_then(|s| s.session_id.as_deref());
-                if st.subagents.apply(part, host) {
+                if st.subagents.apply(part, host, unix_ms()) {
                     notify(st, DaemonMsg::Subagents(st.subagents.snapshot.clone()));
                 }
             }
@@ -3166,6 +3166,19 @@ fn apply_agent_signals(
         let was = sess.status;
         sess.apply_event(event);
         sess.note_transition(Some(was), now_ms);
+        // A subagent cannot outlive its turn: the stop event is ground truth
+        // that every run has ended. One the snapshot still calls Running is a
+        // completion the push channel lost — the emitter never re-sends
+        // sealed runs — so settle it interrupted at the last batch's arrival
+        // instead of letting the sidebar time it forever.
+        if matches!(
+            event.kind,
+            crate::core::cli_agent::AgentEventKind::Stop
+                | crate::core::cli_agent::AgentEventKind::StopFailure
+        ) && st.subagents.finalize_running()
+        {
+            notify(st, DaemonMsg::Subagents(st.subagents.snapshot.clone()));
+        }
     }
 
     if let Some(body) = notification
@@ -5600,6 +5613,50 @@ mod tests {
         let combined = [final_osc.as_slice(), end.as_slice()].concat();
         apply_signals(&mut st, sniff.feed(&combined));
         assert!(st.subagents.snapshot.is_none());
+    }
+
+    #[test]
+    fn subagent_runs_still_running_at_turn_end_settle_interrupted() {
+        use crate::core::subagents::{Mode, Run, Snapshot, Status};
+        let mut st = test_state(true);
+        let mut sniff = OscSniffer::new();
+        let start = b"\x1b]777;notify;tty7://cli-agent;{\"v\":1,\"agent\":\"pi\",\"event\":\"session-start\",\"session_id\":\"host\"}\x07";
+        apply_signals(&mut st, sniff.feed(start));
+        let running = Snapshot {
+            v: 1,
+            session_id: "host".into(),
+            epoch: "test".into(),
+            seq: 1,
+            runs: vec![Run {
+                id: "r".into(),
+                name: "Explore".into(),
+                title: "task".into(),
+                status: Status::Running,
+                started_at: 1_000,
+                completed_at: None,
+                mode: Mode::Live,
+                truncated: false,
+                events: vec![],
+            }],
+            partial: false,
+        };
+        let osc = crate::core::subagents::encode_snapshot(&serde_json::to_string(&running).unwrap())
+            .unwrap();
+        apply_signals(&mut st, sniff.feed(&osc));
+        assert_eq!(st.subagents.snapshot.as_ref(), Some(&running));
+
+        let (tx, rx) = mpsc::channel();
+        st.subscriber = Some(tx);
+        let stop = b"\x1b]777;notify;tty7://cli-agent;{\"v\":1,\"agent\":\"pi\",\"event\":\"stop\",\"session_id\":\"host\"}\x07";
+        apply_signals(&mut st, sniff.feed(stop));
+        let snapshot = st.subagents.snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.runs[0].status, Status::Interrupted);
+        assert_eq!(snapshot.epoch, "test");
+        assert!(snapshot.runs[0].completed_at.is_some_and(|end| end >= 1_000));
+        assert!(rx.try_iter().any(|msg| matches!(
+            msg,
+            DaemonMsg::Subagents(Some(s)) if s.runs[0].status == Status::Interrupted
+        )));
     }
 
     #[test]
