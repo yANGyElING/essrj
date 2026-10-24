@@ -105,6 +105,18 @@ test("catalog reasoning without wire control is Off-only; boolean Baseten templa
     assert.deepEqual((await capture(capability.fields, "high")).chat_template_args, { enable_thinking: true });
 });
 
+test("custom openai-completions relay of an uncataloged model keeps the effort selector usable", () => {
+    const resolve = createThinkingResolver({ getSupportedThinkingLevels: (fields) => fields.reasoning ? ["off", "minimal", "low", "medium", "high"] : ["off"] });
+    const capability = resolve({ api: "openai-completions", builtin: null }, "zcode/GLM-5.3");
+    assert.equal(capability.source, "auto-relay");
+    assert.deepEqual(capability.supported, ["off", "minimal", "low", "medium", "high"]);
+    assert.equal(capability.toggleOnly, false);
+    // Builtins and other APIs still fail closed to Off-only.
+    assert.deepEqual(resolve({ api: "openai-completions", builtin: "zai" }, "zcode/GLM-5.3").supported, ["off"]);
+    assert.deepEqual(resolve({ api: "openai-responses", builtin: null }, "zcode/GLM-5.3").supported, ["off"]);
+    assert.deepEqual(resolve({ api: "anthropic-messages", builtin: null }, "zcode/GLM-5.3").supported, ["off"]);
+});
+
 test("invalid explicit declarations fail closed; finite profiles have fixed maps and toggles", { skip: !sdkPath }, async () => {
     const { ai } = await loadSdk(sdkPath);
     const resolve = createThinkingResolver(ai);

@@ -103,6 +103,14 @@ export function createThinkingResolver(ai, catalog = ai.thinkingCatalog ?? {}) {
                 fields = project(matches[0]); source = "auto-catalog";
             } else if (matches.length) source = "auto-conflict";
         }
+        // Custom providers relay private or proxied models the shared catalog will
+        // never list (e.g. an agent-router "zcode/GLM-5.3"). For those, adopt the plain
+        // OpenAI reasoning-effort contract: the GUI selector stays usable, and a wrong
+        // guess surfaces as an upstream API error instead of a silently disabled menu.
+        if (source === "auto-unknown" && provider.api === "openai-completions" && provider.builtin == null) {
+            fields = { reasoning: true, compat: { thinkingFormat: "openai", supportsReasoningEffort: true } };
+            source = "auto-relay";
+        }
         // reasoning=true alone is not a wire control (e.g. workers-ai's OpenAI
         // adapter with supportsReasoningEffort=false). Off means no control here.
         const control = chatControl(fields, provider.api);
