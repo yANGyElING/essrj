@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>tty7 · 单区块源切换 · 一体化设计</title>
+<style>
+:root{color-scheme:light dark;--surface:#fff;--document:#f3f4f6;--track:#edeef0;--pill:#fff;--border:#d8dade;--divider:#e3e4e8;--fg:#16181d;--muted:#5c6470;--dim:#9aa0aa;--accent:#1f6bf0;--warn:#b5822a;--mono:Hack,Consolas,monospace;--sans:"Segoe UI","Microsoft YaHei",sans-serif}
+body.dark{--surface:#19191c;--document:#111113;--track:#292d34;--pill:#414650;--border:#38383b;--divider:#2e2e31;--fg:#e4e4e7;--muted:#9b9b9e;--dim:#6f6f73;--accent:#a5b4fc;--warn:#b5822a}
+*{box-sizing:border-box}body{margin:0;background:var(--document);color:var(--fg);font:14px/1.4 var(--sans)}
+button{color:inherit;border:0;background:transparent;cursor:pointer;padding:0;font:inherit}
+.page{max-width:1060px;margin:0 auto;padding:26px 20px 70px}
+h1{font-size:19px;margin:0 0 6px}
+.sub{font-size:13px;color:var(--muted);margin:0 0 22px;max-width:82ch}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;align-items:start}
+.opt{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.opt-head{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--divider)}
+.opt-head .tag{font:700 10px var(--mono);color:var(--accent)}
+.opt-head h2{font-size:13.5px;margin:0}
+.opt-head .pick{margin-left:auto;font:10px var(--mono);color:var(--success);border:1px solid var(--success);border-radius:99px;padding:2px 8px}
+.note{padding:10px 14px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--divider)}
+.verdict{padding:10px 14px 14px;font-size:12px;color:var(--muted)}
+.verdict ul{margin:6px 0 0;padding-left:18px}.verdict li{margin:3px 0}
+.ok{color:var(--success)}.no{color:#c43c43}.warn{color:var(--warn)}
+.frame{display:flex;justify-content:center;padding:14px 10px;background:var(--document);border-bottom:1px solid var(--divider)}
+.sidebar{width:260px;height:470px;background:var(--surface);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;overflow:hidden;padding:12px 0}
+.cap{display:flex;align-items:center;gap:6px;padding:4px 10px 8px;font:9.5px var(--mono);color:var(--dim);letter-spacing:1px}
+.rows{flex:1;overflow:auto;padding:0 8px}
+.row{display:flex;align-items:center;min-height:30px;padding:4px 8px;gap:8px;border-radius:6px;font-size:12px;color:var(--muted)}
+.row:hover{background:rgba(127,127,127,.1)}
+.row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .tm{font:10px var(--mono);color:var(--dim)}
+.dot{width:8px;height:8px;border-radius:50%;display:block;flex:none}
+.row svg{width:14px;height:14px;flex:none;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+/* ============ T1: leading icon cell inside the same track ============ */
+.seg{display:flex;gap:2px;background:var(--track);border:1px solid var(--border);border-radius:6px;padding:2px;flex:1;margin:0 8px 6px}
+.cell{height:20px;border-radius:4px;font:9.5px var(--mono);color:var(--muted);display:flex;align-items:center;justify-content:center;gap:5px;flex:1;min-width:0}
+.cell.active{background:var(--pill);border:1px solid var(--border);color:var(--fg)}
+.cell .n{font-size:9px;color:var(--dim)}
+.cell.src{flex:0 0 26px;padding:0}
+.cell.src svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .18s}
+.cell.src::after{content:"";width:1px;height:12px;background:var(--border);margin-left:6px}
+.cell.src.on-idea svg{transform:rotate(-12deg) scale(1.05);color:var(--accent)}
+/* ============ T2: docked button outside, shared edge ============ */
+.segwrap{display:flex;margin:0 8px 6px;flex:1}
+.dock{flex:0 0 30px;height:26px;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);border-radius:6px 0 0 6px;background:var(--track);border-right:0}
+.dock svg{width:14px;height:14px;stroke:var(--muted);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:all .18s}
+.dock.on-idea{background:var(--pill)}.dock.on-idea svg{stroke:var(--accent);transform:rotate(-12deg)}
+.seg2{flex:1;border-radius:0 6px 6px 0}
+/* ============ T3: segmented icon pair with sliding pill ============ */
+.pair{display:flex;position:relative;gap:2px;background:var(--track);border:1px solid var(--border);border-radius:6px;padding:2px;flex:0 0 52px;margin:0 8px 6px;height:26px}
+.pair .pcell{flex:1;height:20px;display:flex;align-items:center;justify-content:center;position:relative;z-index:2}
+.pair .pcell svg{width:13px;height:13px;stroke:var(--muted);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.pair .pcell.on svg{stroke:var(--fg)}
+.pair .pslide{position:absolute;top:2px;bottom:2px;left:2px;width:24px;background:var(--pill);border:1px solid var(--border);border-radius:4px;z-index:1;transition:left .18s cubic-bezier(.4,0,.2,1)}
+.hint{font:10px var(--mono);color:var(--dim);text-align:center;padding:6px 8px}
+.ruler{display:flex;justify-content:space-between;font:9px var(--mono);color:var(--dim);margin:2px 8px}
+.ruler .bar{height:3px;border-radius:2px;background:linear-gradient(90deg,var(--accent) 0 82%,var(--dim) 82%);flex:1;margin:6px 4px 0}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>单区块源切换：做成桶 tab 的一部分，而不是旁边多一个控件</h1>
+<p class="sub">约束：窄侧栏内容宽 ≈164px，现有两格 CJK 桶切换已占 ≈145px——任何"独立的、带文字的"切换控件都塞不下，硬塞就是之前被否掉的丑方案。优雅解法是让源切换<b>复用分段控件的视觉语言</b>：图标化（跨语言零成本）、同一圆角轨道、同一 pill 语法。三个变体都可点击。</p>
+<div class="cols">
+
+<div class="opt">
+<div class="opt-head"><span class="tag">T1</span><h2>内嵌首格：图标格并入轨道</h2><span class="pick">推荐</span></div>
+<div class="note">源切换是同一分段控件的第一个固定格：history 图标 ↔ 灯泡图标，右侧以 1px 竖线与两个桶格轻隔。图标即状态（当前 = 历史钟表；切到想法时变灯泡并微倾 + 着 accent 色）。行宽只多 26px：计数在窄态自动让位（145→去计数后仍有余量）。</div>
+<div class="frame"><aside class="sidebar">
+<div class="cap">RECENT</div>
+<div class="seg" id="t1">
+<button class="cell src" title="历史 ↔ 想法" aria-label="切换源"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+<button class="cell active">进行中<span class="n">3</span></button>
+<button class="cell">已关闭<span class="n">2</span></button>
+</div>
+<div class="rows">
+<div class="row"><svg viewBox="0 0 24 24" stroke="var(--accent)"><circle cx="12" cy="12" r="10"/><path d="M16 8l-2.5 5.5L8 16l2.5-5.5z"/></svg><span class="t">调整工作区切换体验</span><span class="tm">5m</span></div>
+<div class="row"><svg viewBox="0 0 24 24" stroke="#9a6700"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span class="t">排查终端输入延迟</span><span class="tm">3h</span></div>
+</div>
+<div class="hint">↳ 点最左图标格：图标变灯泡，行内容换成想法</div>
+</aside></div>
+<div class="verdict">判定：<span class="ok">采用（推荐）</span>
+<ul><li class="ok">一个控件、一个语法：源格与桶格同轨道同 pill，视觉上零新增"东西"。</li><li class="ok">图标无文案 → en/ja/zh 零 i18n、零宽度差异；tooltip 仍可本地化。</li><li class="ok">竖线分隔暗示"前格是另一层级"，避免 Design Noted 说的 tab/过滤器混淆。</li><li class="warn">图标含义需要 tooltip 兜底；首次可加一次性微光提示。</li></ul></div>
+</div>
+
+<div class="opt">
+<div class="opt-head"><span class="tag">T2</span><h2>左停靠钮：共享边缘的外挂按钮</h2></div>
+<div class="note">源按钮停靠在分段控件左侧，抹掉中间圆角与边框形成"一体两件"。选中时按钮浮起为 pill（与激活桶格同材质），图标换灯泡 + accent。像 VS Code 面包屑旁的小切换。</div>
+<div class="frame"><aside class="sidebar">
+<div class="cap">RECENT</div>
+<div class="segwrap">
+<button class="dock" id="t2" title="历史 ↔ 想法"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+<div class="seg seg2">
+<button class="cell active">进行中<span class="n">3</span></button>
+<button class="cell">已关闭<span class="n">2</span></button>
+</div>
+</div>
+<div class="rows">
+<div class="row"><span class="dot" style="background:var(--dim)"></span><span class="t">（内容区不变）</span><span class="tm">5m</span></div>
+</div>
+<div class="hint">↳ 点左钮：浮起并变灯泡</div>
+</aside></div>
+<div class="verdict">判定：<span class="no">备选</span>
+<ul><li class="ok">比 T1 多 4px，但仍是单复合控件。</li><li class="no">共享边缘的接缝在 dark 主题 1px 边框下容易显脏（GPUI 手绘边框，无 inset shadow 可救）。</li><li class="no">外挂感比内嵌格强，"它是这里的一员"说服力弱于 T1。</li></ul></div>
+</div>
+
+<div class="opt">
+<div class="opt-head"><span class="tag">T3</span><h2>前置迷你双格：自己的滑动 pill</h2></div>
+<div class="note">两个 26px 图标格组成迷你分段（钟表/灯泡），带自己的滑动 pill 动画——复刻桶 tab 的滑动 pill 语法，只是图标化。视觉最"贵"，但也最重。</div>
+<div class="frame"><aside class="sidebar">
+<div class="cap">RECENT</div>
+<div style="display:flex;gap:6px;margin:0 8px 6px">
+<div class="pair" id="t3">
+<span class="pslide"></span>
+<button class="pcell on" data-i="0" title="历史"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+<button class="pcell" data-i="1" title="想法"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg></button>
+</div>
+<div class="seg" style="margin:0">
+<button class="cell active">进行中<span class="n">3</span></button>
+<button class="cell">已关闭<span class="n">2</span></button>
+</div>
+</div>
+<div class="rows">
+<div class="row"><span class="dot" style="background:var(--dim)"></span><span class="t">（内容区不变）</span><span class="tm">5m</span></div>
+</div>
+<div class="hint">↳ 迷你格自带滑动 pill，与右侧同语法</div>
+</aside></div>
+<div class="verdict">判定：<span class="no">不推荐</span>
+<ul><li class="no">52px + 6px 间隙 + 145px ≈ 203px，超出 164px 近 40px——必须牺牲计数或加窄态隐藏，几何测试全改。</li><li class="no">两个分段并排 = 回到"两层切换控件"，正是研究里所有产品都避免的形态。</li><li class="ok">滑动 pill 动画本身优雅，可挪去 T1 的源格上（激活时 pill 滑入源格）。</li></ul></div>
+</div>
+</div>
+
+<div class="cols" style="margin-top:20px">
+<div class="opt">
+<div class="opt-head"><span class="tag">宽度账</span><h2>为什么只有图标能活</h2></div>
+<div class="note" style="border-bottom:0">
+<div class="ruler"><span>0</span><div class="bar"></div><span>164px</span></div>
+带文字的源切换（"想法/历史"）≈ 90px，加间隙后 145+96 ≈ 241px —— 放不下。<br>
+T1 图标格：145 + 26 + 2(间隙) ≈ 173px，超 9px → 桶格去计数（−12px）后 161px，安全。<br>
+T2：+30px，同账。T3：+58px，需要砍更多 —— 这就是它被否的原因。<br><br>
+<b>行为语义</b>：源格切换时，caption 文案随源变化（RECENT ↔ IDEAS，走 i18n 的 SidebarRecentGroup / 新增 SidebarIdeasGroup），桶 tab 语义复用（想法也有"进行中/已关闭"：pending/running/paused → 进行中；implemented/discarded → 已关闭）。这样"Recent 是否改名"的原始问题也顺带解决：名字跟随源。
+</div>
+</div>
+</div>
+</div>
+<script>
+'use strict';
+const HIST='<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>';
+const BULB='<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/>';
+// T1
+const t1=document.getElementById('t1'),t1src=t1.querySelector('.src');
+t1src.addEventListener('click',()=>{
+  const idea=t1src.classList.toggle('on-idea');
+  t1src.querySelector('svg').innerHTML=idea?BULB:HIST;
+  document.querySelectorAll('#t1 .cell:not(.src) .n').forEach(n=>n.style.display=idea?'none':'');
+});
+// T2
+const t2=document.getElementById('t2');
+t2.addEventListener('click',()=>{
+  const idea=t2.classList.toggle('on-idea');
+  t2.querySelector('svg').innerHTML=idea?BULB:HIST;
+});
+// T3 sliding pill
+const t3=document.getElementById('t3'),slide=t3.querySelector('.pslide');
+t3.querySelectorAll('.pcell').forEach(c=>c.addEventListener('click',()=>{
+  t3.querySelectorAll('.pcell').forEach(x=>x.classList.toggle('on',x===c));
+  slide.style.left=(2+c.dataset.i*26)+'px';
+}));
+</script>
+</body>
+</html>

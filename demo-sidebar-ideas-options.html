@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tty7 · Sidebar 想法列表 · 三方案对比</title>
+<style>
+/* Options demo for decision-making. Reuses tokens/metrics of demo-sidebar-current.html
+   (logical px, sidebar width 260 default). No network dependencies. */
+:root{color-scheme:light dark;--surface:#fff;--document:#f3f4f6;--raised:#f6f7f9;--hover:#eceef1;--selected:#e2e5ea;--border:#d8dade;--divider:#e3e4e8;--fg:#16181d;--muted:#5c6470;--dim:#9aa0aa;--accent:#1f6bf0;--tile:#f1f2f5;--working:#5a7fb5;--warning:#92651c;--danger:#c43c43;--success:#28794b;--pending:#8a8f98;--running:#5a86c8;--paused:#b5822a;--mono:Hack,Consolas,"Cascadia Mono",monospace;--sans:"Segoe UI","Microsoft YaHei",sans-serif}
+body.dark{--surface:#19191c;--document:#111113;--raised:#242427;--hover:#252528;--selected:#303033;--border:#38383b;--divider:#2e2e31;--fg:#e4e4e7;--muted:#9b9b9e;--dim:#6f6f73;--accent:#a5b4fc;--tile:#222225;--working:#7799cf;--warning:#e5b567;--danger:#e06c75;--success:#639d7c;--pending:#8a8f98;--running:#7799cf;--paused:#e5b567}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%}body{background:var(--document);color:var(--fg);font:14px/1.3 var(--sans);-webkit-font-smoothing:antialiased}button{color:inherit;border:0;background:transparent;cursor:pointer;padding:0;font:inherit}
+.icon{width:15px;height:15px;flex:none;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.muted{color:var(--muted)}
+
+/* page chrome */
+.page{max-width:1120px;margin:0 auto;padding:24px 20px 48px}
+.page-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:6px}
+.page-head h1{font-size:18px;margin:0}
+.page-head .sel{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.page-head select{border:1px solid var(--border);background:var(--surface);color:var(--fg);border-radius:6px;padding:3px 6px}
+.page-sub{font-size:12.5px;color:var(--muted);margin:0 0 20px}
+.page-sub code{font:11px var(--mono)}
+
+/* three option columns */
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px;align-items:start}
+.opt{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.opt-head{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--divider)}
+.opt-head .tag{font:700 10px var(--mono);letter-spacing:.5px;color:var(--accent)}
+.opt-head h2{font-size:13.5px;margin:0;font-weight:600}
+.opt-head .pick{margin-left:auto;font:10px var(--mono);color:var(--success);border:1px solid var(--success);border-radius:99px;padding:2px 8px}
+.opt-note{padding:10px 14px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--divider);min-height:38px}
+.opt-note b{color:var(--fg);font-weight:600}
+.verdict{padding:10px 14px 14px;font-size:12px;color:var(--muted)}
+.verdict ul{margin:6px 0 0;padding-left:18px}
+.verdict li{margin:3px 0}
+.verdict .ok{color:var(--success)}
+.verdict .no{color:var(--danger)}
+.verdict .warn{color:var(--warning)}
+
+/* mini sidebar frame (same grammar as demo-sidebar-current.html) */
+.frame{display:flex;justify-content:center;padding:16px 12px;background:var(--document);border-bottom:1px solid var(--divider)}
+.sidebar{width:260px;flex:none;display:flex;flex-direction:column;height:520px;background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.ws-head{flex:none;padding:12px 10px 8px}
+.workspace{width:100%;min-height:38px;padding:4px 6px;border:1px solid transparent;border-radius:6px;display:flex;align-items:center;gap:8px;text-align:left}
+.workspace:hover{border-color:var(--border);background:var(--raised)}
+.monogram{width:24px;height:24px;flex:none;border:1px solid var(--border);border-radius:5px;display:flex;align-items:center;justify-content:center;font:700 9px var(--mono);color:var(--accent)}
+.workspace-copy{flex:1;min-width:0}
+.workspace-name{display:block;font-size:13px;font-weight:600}
+.workspace-path{display:block;margin-top:1px;font:10px/1.25 var(--mono);color:var(--muted)}
+
+.tabs{padding:0 8px 6px;flex:none}
+.caption{font:9.5px var(--mono);color:var(--dim);letter-spacing:1px;padding:4px 8px}
+.group-head{display:flex;align-items:center;height:26px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:500;gap:6px}
+.group-head:hover{background:var(--hover)}
+.group-head .icon{width:12px;height:12px;color:var(--dim)}
+.session{display:flex;align-items:center;min-height:30px;padding:3px 8px 3px 20px;gap:8px;border-radius:6px;font-size:12px;color:var(--muted)}
+.session:hover{background:var(--hover)}
+.session .avatar{width:20px;height:20px;flex:none;border-radius:50%;background:var(--tile);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font:700 8px var(--mono);color:var(--muted)}
+.session .tail{margin-left:auto;width:8px;height:8px;border-radius:50%;background:var(--working);flex:none}
+.session.idle .tail{background:var(--dim)}
+
+/* section shell = .recent grammar from demo-sidebar-current.html */
+.section{display:flex;flex-direction:column;flex:1 0 46px;min-height:46px;overflow:hidden;padding-bottom:8px;border-top:1px solid transparent}
+.section + .section{border-top:1px solid var(--divider)}
+.section-heading{padding:8px 8px 0;flex:none}
+.section-toggle{width:100%;height:24px;padding:0 8px;display:flex;align-items:center;justify-content:space-between;border-radius:6px;color:var(--dim);font:9.5px var(--mono);text-align:left;letter-spacing:.5px}
+.section-toggle:hover{background:var(--hover);color:var(--muted)}
+.section-toggle .icon{width:12px;height:12px;transform:rotate(90deg)}
+.section-toggle .cnt{font-size:9px;margin-left:6px;color:var(--dim)}
+
+/* segmented bucket switch (mirrors RecentBucket grammar, 2 cells) */
+.buckets{display:flex;gap:2px;background:var(--tile);border:1px solid var(--border);border-radius:6px;padding:2px;margin:4px 8px 4px}
+.bucket{flex:1;height:20px;border-radius:4px;font:9.5px var(--mono);color:var(--muted);display:flex;align-items:center;justify-content:center;gap:4px;min-width:0}
+.bucket:hover{color:var(--fg)}
+.bucket.active{background:var(--surface);border:1px solid var(--border);color:var(--fg)}
+.bucket .n{font-size:9px;color:var(--dim)}
+.bucket.active .n{color:var(--muted)}
+
+.rows{overflow:auto;padding:0 8px;scrollbar-width:thin}
+.row{display:flex;align-items:center;width:100%;min-height:30px;padding:4px 8px;gap:8px;border-radius:6px;text-align:left}
+.row:hover{background:var(--hover)}
+.row.selected{background:var(--selected)}
+.row-ic{width:18px;flex:none;display:flex;justify-content:center}
+.row-ic .icon{width:14px;height:14px}
+.row-title{flex:1;font-size:12px;color:var(--muted);min-width:0}
+.row.selected .row-title,.row:hover .row-title{color:var(--fg)}
+.row-time{flex:none;color:var(--dim);font:10px var(--mono)}
+/* idea status dot: 8x8, existing badge system */
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dotc,var(--pending));display:block}
+.row-title.discarded{text-decoration:line-through;color:var(--dim)}
+/* idea→session link glyph in session rows (option B) */
+.link-ic{width:11px;height:11px;color:var(--dim);flex:none;margin-left:4px}
+.empty{padding:8px;font-size:12px;color:var(--dim)}
+
+.legend{margin-top:22px;padding:12px 16px;background:var(--surface);border:1px solid var(--border);border-radius:10px;font-size:12.5px;color:var(--muted)}
+.legend dl{display:flex;flex-wrap:wrap;gap:8px 24px;margin:8px 0 0}
+.legend .d{display:flex;align-items:center;gap:6px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="page-head">
+    <h1>Sidebar 想法列表 · 三个方案</h1>
+    <label class="sel">主题
+      <select id="theme" aria-label="主题"><option value="light">浅色</option><option value="dark">深色</option></select>
+    </label>
+  </div>
+  <p class="page-sub">三栏同一份演示数据（3 条进行中会话、2 条已关闭会话、3 条进行中想法、2 条已归档想法）。侧栏固定默认宽 260px；窄侧栏（内容约 164px）时方案 A 的三格切换更挤。桶标签可点击切换。</p>
+
+  <div class="cols">
+
+    <!-- ============ Option A ============ -->
+    <div class="opt">
+      <div class="opt-head"><span class="tag">方案 A</span><h2>第三个 tab：进行中 / 想法 / 已归档</h2></div>
+      <div class="opt-note"><b>加一个实体 tab。</b>复用现有切换控件，但“进行中/已关闭”本是会话生命周期过滤，混入想法后语义变成换源。</div>
+      <div class="frame"><aside class="sidebar" aria-label="方案 A 侧栏">
+        <div class="ws-head"><div class="workspace"><span class="monogram">T</span><span class="workspace-copy"><span class="workspace-name truncate">tty7</span><span class="workspace-path truncate">~/vibe-coding/tty7</span></span></div></div>
+        <div class="tabs"><div class="caption">EMMA</div>
+          <div class="group-head"><svg class="icon" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>tty7</div>
+          <div class="session"><span class="avatar">P</span><span class="row-title truncate">实现想法列表</span><span class="tail"></span></div>
+          <div class="session idle"><span class="avatar">C</span><span class="row-title truncate">检查窗口布局</span><span class="tail"></span></div>
+        </div>
+        <section class="section" data-opt="a">
+          <div class="section-heading"><div class="section-toggle"><span>最近<span class="cnt">5</span></span><svg class="icon" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></div></div>
+          <div class="buckets" role="tablist" data-buckets="a">
+            <button class="bucket" data-b="open" role="tab">进行中</button>
+            <button class="bucket active" data-b="ideas" role="tab">想法</button>
+            <button class="bucket" data-b="closed" role="tab">已归档</button>
+          </div>
+          <div class="rows" id="a-rows"></div>
+        </section>
+      </aside></div>
+      <div class="verdict">判定：<span class="no">不采用</span>
+        <ul>
+          <li class="no">切换语义被破坏：从生命周期过滤变成换实体。</li>
+          <li class="no">想法自有 5 状态，塞进“想法”单格后再无筛选余地。</li>
+          <li class="warn">三格标签在窄侧栏（约 164px 内容宽）放不下。</li>
+          <li class="ok">改动最小：复用现有分段控件。</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- ============ Option B ============ -->
+    <div class="opt">
+      <div class="opt-head"><span class="tag">方案 B</span><h2>独立“想法”区</h2><span class="pick">推荐</span></div>
+      <div class="opt-note"><b>想法区放在最近区上方。</b>两区同构：可折叠、各自两桶切换。漏斗视角：先看要做什么，再看做过什么。</div>
+      <div class="frame"><aside class="sidebar" aria-label="方案 B 侧栏">
+        <div class="ws-head"><div class="workspace"><span class="monogram">T</span><span class="workspace-copy"><span class="workspace-name truncate">tty7</span><span class="workspace-path truncate">~/vibe-coding/tty7</span></span></div></div>
+        <div class="tabs"><div class="caption">EMMA</div>
+          <div class="group-head"><svg class="icon" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>tty7</div>
+          <div class="session"><span class="avatar">P</span><span class="row-title truncate">实现想法列表</span><span class="tail"></span></div>
+          <div class="session idle"><span class="avatar">C</span><span class="row-title truncate">检查窗口布局</span><svg class="link-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg><span class="tail"></span></div>
+        </div>
+        <section class="section" data-opt="b-ideas">
+          <div class="section-heading"><div class="section-toggle"><span>想法<span class="cnt">3</span></span><svg class="icon" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></div></div>
+          <div class="buckets" role="tablist" data-buckets="bi">
+            <button class="bucket active" data-b="active" role="tab">进行中<span class="n">3</span></button>
+            <button class="bucket" data-b="archived" role="tab">已归档<span class="n">2</span></button>
+          </div>
+          <div class="rows" id="bi-rows"></div>
+        </section>
+        <section class="section" data-opt="b-recent">
+          <div class="section-heading"><div class="section-toggle"><span>最近<span class="cnt">3</span></span><svg class="icon" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></div></div>
+          <div class="buckets" role="tablist" data-buckets="br">
+            <button class="bucket active" data-b="open" role="tab">进行中<span class="n">3</span></button>
+            <button class="bucket" data-b="closed" role="tab">已关闭<span class="n">2</span></button>
+          </div>
+          <div class="rows" id="br-rows"></div>
+        </section>
+      </aside></div>
+      <div class="verdict">判定：<span class="ok">采用（推荐）</span>
+        <ul>
+          <li class="ok">实体分域：会话区、想法区各自的两桶切换语义一致。</li>
+          <li class="ok">最近区不改名、不动，编号与排序语义完整保留。</li>
+          <li class="ok">双向关联：会话行带想法小图标（第二条已绑定）。</li>
+          <li class="warn">纵向多占一段；想法库不存在时整区隐藏。</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- ============ Option C ============ -->
+    <div class="opt">
+      <div class="opt-head"><span class="tag">方案 C</span><h2>并入最近区，改名“活动”</h2></div>
+      <div class="opt-note"><b>想法与会话混排。</b>按时间混在一列，区名改为“活动”。不新增区块，但两类行结构不同，混排后扫描成本上升。</div>
+      <div class="frame"><aside class="sidebar" aria-label="方案 C 侧栏">
+        <div class="ws-head"><div class="workspace"><span class="monogram">T</span><span class="workspace-copy"><span class="workspace-name truncate">tty7</span><span class="workspace-path truncate">~/vibe-coding/tty7</span></span></div></div>
+        <div class="tabs"><div class="caption">EMMA</div>
+          <div class="group-head"><svg class="icon" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>tty7</div>
+          <div class="session"><span class="avatar">P</span><span class="row-title truncate">实现想法列表</span><span class="tail"></span></div>
+          <div class="session idle"><span class="avatar">C</span><span class="row-title truncate">检查窗口布局</span><span class="tail"></span></div>
+        </div>
+        <section class="section" data-opt="c">
+          <div class="section-heading"><div class="section-toggle"><span>活动<span class="cnt">8</span></span><svg class="icon" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></div></div>
+          <div class="buckets" role="tablist" data-buckets="c">
+            <button class="bucket active" data-b="open" role="tab">进行中<span class="n">6</span></button>
+            <button class="bucket" data-b="closed" role="tab">已关闭<span class="n">4</span></button>
+          </div>
+          <div class="rows" id="c-rows"></div>
+        </section>
+      </aside></div>
+      <div class="verdict">判定：<span class="no">不采用</span>
+        <ul>
+          <li class="no">序号语义破碎：#1 是会话、#2 是想法，快捷键与计数混乱。</li>
+          <li class="no">行结构两套（stage 图标 vs 状态点），混排难扫读。</li>
+          <li class="warn">改名波及三语言 i18n 键，收益低。</li>
+          <li class="ok">不新增纵向区块。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="legend">
+    想法状态点（8×8，沿用现有徽标体系）：
+    <dl>
+      <span class="d"><i class="dot" style="--dotc:var(--pending)"></i>待实现</span>
+      <span class="d"><i class="dot" style="--dotc:var(--running)"></i>运行中</span>
+      <span class="d"><i class="dot" style="--dotc:var(--paused)"></i>暂停</span>
+      <span class="d"><i class="dot" style="--dotc:var(--success)"></i>已完成</span>
+      <span class="d"><i class="dot" style="--dotc:var(--dim)"></i><s>已废弃</s></span>
+    </dl>
+  </div>
+</div>
+
+<script>
+'use strict';
+const ICONS={
+  compass:'<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M16 8l-2.5 5.5L8 16l2.5-5.5z"/></svg>',
+  package:'<svg class="icon" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg>',
+  search:'<svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
+  archive:'<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg>',
+  check:'<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.5-5.5"/></svg>'
+};
+const sessions={open:[
+  ['compass','var(--accent)','调整工作区切换体验','5m'],
+  ['package','var(--build,#1b7c83)','还原左侧 sidebar 布局','2h'],
+  ['search','var(--hunt,#9a6700)','排查终端输入延迟','3h']
+],closed:[
+  ['archive','var(--muted)','模型菜单交互细节','1d'],
+  ['check','var(--success)','修复窗口拖拽区域','2d']
+]};
+const ideas={active:[
+  ['var(--pending)','支持侧栏想法清单','10m','待实现'],
+  ['var(--running)','终端分屏交互打磨','1h','运行中'],
+  ['var(--paused)','GPU 驱动黑屏排查','3d','暂停']
+],archived:[
+  ['var(--success)','未读徽标去重','2d','已完成'],
+  ['var(--dim)','改用 SQLite 存会话','5d','已废弃']
+]};
+function ideaRow(it,sel){const [c,t,time,label]=it;return `<button class="row${sel?' selected':''}" title="想法 · ${label}"><span class="row-ic"><i class="dot" style="--dotc:${c}"></i></span><span class="row-title truncate${label==='已废弃'?' discarded':''}">${t}</span><span class="row-time">${time}</span></button>`}
+function sessRow(s,sel){const [ic,c,t,time]=s;return `<button class="row${sel?' selected':''}"><span class="row-ic" style="color:${c}">${ICONS[ic]}</span><span class="row-title truncate">${t}</span><span class="row-time">${time}</span></button>`}
+const renderers={
+  'a-rows':b=>b==='ideas'?ideas.active.map((x,i)=>ideaRow(x,i===0)).join(''):b==='open'?sessions.open.map((x,i)=>sessRow(x,i===0)).join(''):sessions.closed.map(x=>sessRow(x)).join(''),
+  'bi-rows':b=>ideas[b].map((x,i)=>ideaRow(x,i===0)).join(''),
+  'br-rows':b=>sessions[b==='open'?'open':'closed'].map((x,i)=>sessRow(x,b==='open'&&i===0)).join(''),
+  'c-rows':b=>{ // merged by recency: interleave the same fixtures
+    const open=[...sessions.open.map(s=>['s',s]),...ideas.active.map(i=>['i',i])];
+    const closed=[...sessions.closed.map(s=>['s',s]),...ideas.archived.map(i=>['i',i])];
+    const src=b==='open'?open:closed;let n=0;
+    return src.map(([k,x])=>k==='s'?sessRow(x,n++===0):ideaRow(x)).join('');
+  }
+};
+function paint(id,b){document.getElementById(id).innerHTML=renderers[id](b)}
+for(const id of Object.keys(renderers))paint(id,id==='br-rows'?'open':id==='bi-rows'?'active':id==='a-rows'?'ideas':'open');
+document.querySelectorAll('[data-buckets]').forEach(bar=>{
+  const map={a:'a-rows',bi:'bi-rows',br:'br-rows',c:'c-rows'};
+  bar.addEventListener('click',e=>{const btn=e.target.closest('.bucket');if(!btn)return;
+    bar.querySelectorAll('.bucket').forEach(b=>b.classList.toggle('active',b===btn));
+    paint(map[bar.dataset.buckets],btn.dataset.b);
+  });
+});
+document.querySelectorAll('.row').forEach(()=>{}); // rows re-render; selection is fixture-static
+document.addEventListener('click',e=>{const row=e.target.closest('.row');if(!row)return;const box=row.parentElement;box.querySelectorAll('.row').forEach(r=>r.classList.toggle('selected',r===row))});
+document.getElementById('theme').onchange=e=>document.documentElement.setAttribute('data-theme',e.target.value)||document.body.classList.toggle('dark',e.target.value==='dark');
+</script>
+</body>
+</html>

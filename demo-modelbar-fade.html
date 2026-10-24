@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>tty7 sidebar — 模型栏上方过渡 · 渐隐/磨砂</title>
+<style>
+  :root {
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue",
+      Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+      "Liberation Mono", monospace;
+    --bg: #191b20; --fg: #e2e5eb; --muted: #9aa3ad; --dim: #6f7680;
+    --hover: rgba(127,127,127,.12); --selected: #262b33; --divider: #2a2e35;
+    --ok: #279563; --warn: #bc861d; --err: #cf4d4d; --accent: #78a8f5;
+    --fade-h: 28px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #0d0f12; color: #d7dae0;
+    font-family: var(--sans); padding: 32px 40px 64px;
+  }
+  h1 { font-size: 17px; font-weight: 650; margin: 0 0 4px; color: #f2f4f7; }
+  .sub { font-size: 12px; color: #8b919b; margin: 0 0 26px; line-height: 1.7; max-width: 920px; }
+  .sub b { color: #c6cbd3; font-weight: 600; }
+  .sub code { font-family: var(--mono); font-size: 11px; background: #1a1d22; padding: 1px 5px; border-radius: 4px; }
+
+  .stage { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+  .card { display: flex; flex-direction: column; gap: 12px; }
+  .card-head { display: flex; flex-direction: column; gap: 3px; max-width: 264px; }
+  .card-title { font-size: 12.5px; font-weight: 650; color: #e8eaee; display: flex; align-items: center; gap: 8px; }
+  .pill { font: 700 9px var(--mono); letter-spacing: .06em; border-radius: 99px; padding: 2px 8px; }
+  .pill.now { color: #98a0ab; border: 1px solid #3a4049; }
+  .pill.rec { color: #8fd4ae; border: 1px solid #2c5c44; }
+  .pill.na  { color: #d98a8a; border: 1px solid #5c2c2c; }
+  .card-note { font-size: 11px; line-height: 1.65; color: #7d838d; }
+  .card-note b { color: #aab0ba; font-weight: 600; }
+  .verdict { font-size: 11px; line-height: 1.65; color: #7d838d; padding: 0 2px; }
+  .verdict .ok { color: #8fd4ae; } .verdict .no { color: #d98a8a; }
+
+  /* ============ 侧栏：与 tab_sidebar.rs 同构 ============ */
+  .sidebar {
+    width: 260px; flex: 0 0 auto; display: flex; flex-direction: column;
+    height: 430px;
+    border: 1px solid var(--divider); background: var(--bg); color: var(--fg);
+    border-radius: 10px; box-shadow: 0 18px 44px rgba(0,0,0,.45);
+    overflow: hidden;
+  }
+  .list-cap {
+    flex: 0 0 auto; min-height: 22px; display: flex; align-items: center;
+    margin: 8px 8px 0; padding: 0 8px;
+    font-family: var(--mono); font-size: 9.5px; letter-spacing: .06em; color: var(--dim);
+  }
+  /* 滚动区：flex-1 min-h-0 overflow hidden；行列表循环上移 */
+  .scrollzone { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; margin: 0 8px; }
+  .scroller { display: flex; flex-direction: column; animation: roll 16s linear infinite; }
+  .scrollzone:hover .scroller { animation-play-state: paused; }
+  @keyframes roll { to { transform: translateY(-50%); } }
+
+  .trow {
+    position: relative; display: flex; align-items: center; gap: 8px;
+    min-height: 34px; padding: 4px 8px; border-radius: 6px; cursor: pointer;
+  }
+  .trow:hover { background: var(--hover); }
+  .trow.glow { background: rgba(188,134,29,.10); }
+  .ava { flex: 0 0 auto; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; }
+  .disc { border-radius: 50%; display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+  .plain { font-family: var(--mono); color: var(--muted); font-weight: 600; font-size: 9.7px; }
+  .b18 .disc svg { width: 9.7px; height: 9.7px; }
+  .ttitle {
+    flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 500; color: var(--fg);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tail { flex: 0 0 auto; width: 8px; height: 8px; margin-right: 4px; position: relative; }
+  .mark { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); border-radius: 50%; }
+  .dot9 { width: 9px; height: 9px; }
+  .udisc11 { width: 11px; height: 11px; display: flex; align-items: center; justify-content: center; }
+  .udisc11 svg { width: 9px; height: 9px; color: #fff; }
+  .g9 { width: 9px; height: 9px; } .g9 svg { width: 9px; height: 9px; }
+  .ok { background: var(--ok); } .warn { background: var(--warn); } .errd { background: var(--err); }
+  .c-ok { color: var(--ok); } .c-warn { color: var(--warn); } .c-err { color: var(--err); } .c-run { color: #8fa0b3; }
+  .ring { border: 1.5px solid var(--muted); }
+
+  /* ============ 模型栏（model_bar）：px10 pt4 pb4 ============ */
+  .mbar {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+    padding: 4px 10px;
+  }
+  .trigger {
+    position: relative; flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+    gap: 7px; padding: 4px 6px; border-radius: 6px; cursor: pointer;
+  }
+  .trigger:hover { background: var(--hover); }
+  .brandtile {
+    flex: 0 0 auto; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center;
+    border: 1px solid var(--divider); border-radius: 5px;
+    color: var(--accent); font-family: var(--mono); font-size: 9px; font-weight: 700;
+  }
+  .mlabel { flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 500; color: var(--fg);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chev { color: var(--dim); display: flex; }
+  .thinkpill {
+    position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 5px;
+    padding: 3px 6px; border-radius: 6px; cursor: pointer;
+  }
+  .thinkpill:hover { background: var(--hover); }
+  .thinkpill .d { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .thinkpill .t { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+
+  /* ============ 过渡处理 ============ */
+  /* T1/T2：渐隐带，罩在滚动内容之上、模型栏之下 */
+  .fade {
+    position: absolute; left: 0; right: 0; bottom: 0; height: var(--fade-h);
+    background: linear-gradient(to bottom, rgba(25,27,32,0) 0%, rgba(25,27,32,.62) 62%, #191b20 100%);
+    pointer-events: none;
+  }
+  /* T2：模型栏自身加发丝线 + 呼吸空间 */
+  .mbar.hair { border-top: 1px solid rgba(42,46,53,.55); padding-top: 7px; }
+  /* T3：真磨砂（backdrop-filter）—— gpui 无元素级 blur，仅参考 */
+  .frost {
+    position: absolute; left: -8px; right: -8px; bottom: 0; height: 40px;
+    background: rgba(25,27,32,.30);
+    -webkit-backdrop-filter: blur(7px); backdrop-filter: blur(7px);
+    pointer-events: none;
+  }
+  .frost + .mbar, .sidebar.frosted .mbar {
+    position: relative; background: rgba(25,27,32,.42);
+    -webkit-backdrop-filter: blur(7px); backdrop-filter: blur(7px);
+  }
+
+  .panel {
+    background: #14161a; border: 1px solid var(--divider); border-radius: 10px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; max-width: 900px;
+  }
+  .panel h3 { margin: 0; font-size: 12.5px; font-weight: 650; color: #e8eaee; }
+  .panel .p-note { font-size: 11px; color: #7d838d; line-height: 1.7; }
+  .panel .p-note b { color: #aab0ba; }
+  pre.map { margin: 0; font: 11px/1.75 var(--mono); color: #aab0ba; background: #101216;
+    border: 1px solid var(--divider); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }
+  pre.map .c { color: #67707c; } pre.map .k { color: #a5b4fc; } pre.map .n { color: #8fd4ae; }
+</style>
+</head>
+<body>
+
+<h1>模型栏上方的过渡：让滚动内容"沉入"底部，而不是硬切</h1>
+<p class="sub">
+  现状:滚动内容(EMMA/AGENTS/RECENT)到模型切换栏之间是<b>硬切</b> —— 行在任何位置被截断,栏浮在同一底色上。
+  方案:在栏上方做<b>渐隐带</b>(内容溶入表面色)。
+  <b>能力边界</b>:gpui 支持 <code>linear_gradient</code>(多段 alpha 渐变)✅,但<b>没有元素级 backdrop blur</b>
+  (只有窗口级 Mica/Acrylic 和 box-shadow 模糊)❌ —— 真·磨砂做不了,T3 仅作视觉参考。
+  四个侧栏内容一致并<b>自动上滚</b>,悬停可暂停细看。
+</p>
+
+<div class="stage">
+
+  <!-- ============ BEFORE ============ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">当前 <span class="pill now">BEFORE</span></div>
+      <div class="card-note">无任何过渡:行被滚动视口<b>齐边截断</b>,与模型栏之间只剩同一底色的硬边界。</div>
+    </div>
+    <aside class="sidebar">
+      <div class="list-cap">EMMA</div>
+      <div class="scrollzone"><div class="scroller" id="rows0"></div></div>
+      <div class="mbar">
+        <div class="trigger"><span class="brandtile">P</span><span class="mlabel">pi-4.5 · plan</span><span class="chev"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></span></div>
+        <div class="thinkpill"><span class="d"></span><span class="t">high</span><span class="chev"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></span></div>
+      </div>
+    </aside>
+    <div class="verdict">判定:<span class="no">问题所在</span> —— 内容截断位置随滚动跳变,底部边缘"闪"。</div>
+  </div>
+
+  <!-- ============ T1 ============ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">T1 纯渐隐 <span class="pill rec">推荐</span></div>
+      <div class="card-note">栏上方 <b>28px 渐隐带</b>:透明 → 表面色(62% 处 0.62 → 底部不透明),罩在内容之上、栏之下。<b>不改动模型栏本身</b>。</div>
+    </div>
+    <aside class="sidebar">
+      <div class="list-cap">EMMA</div>
+      <div class="scrollzone"><div class="scroller" id="rows1"></div><div class="fade"></div></div>
+      <div class="mbar">
+        <div class="trigger"><span class="brandtile">P</span><span class="mlabel">pi-4.5 · plan</span><span class="chev"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></span></div>
+        <div class="thinkpill"><span class="d"></span><span class="t">high</span><span class="chev"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></span></div>
+      </div>
+    </aside>
+    <div class="verdict">判定:<span class="ok">采用</span> —— 一个 <code>linear_gradient</code> 叠层即可,零结构改动;行在到达栏之前先"退场"。</div>
+  </div>
+
+  <!-- ============ T2 ============ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">T2 渐隐 + 发丝线 <span class="pill rec">备选</span></div>
+      <div class="card-note">同 28px 渐隐,另给模型栏<b>顶部发丝线</b>(divider 55%)与 3px 呼吸空间 —— 渐隐负责"内容退场",发丝线负责"栏落地"。</div>
+    </div>
+    <aside class="sidebar">
+      <div class="list-cap">EMMA</div>
+      <div class="scrollzone"><div class="scroller" id="rows2"></div><div class="fade"></div></div>
+      <div class="mbar hair">
+        <div class="trigger"><span class="brandtile">P</span><span class="mlabel">pi-4.5 · plan</span><span class="chev"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></span></div>
+        <div class="thinkpill"><span class="d"></span><span class="t">high</span><span class="chev"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></span></div>
+      </div>
+    </aside>
+    <div class="verdict">判定:<span class="ok">T1 的加强版</span> —— 层次更清楚;代价是栏多占 4px、多一条线,略"重"。</div>
+  </div>
+
+  <!-- ============ T3 ============ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">T3 真·磨砂 <span class="pill na">gpui 不可实现</span></div>
+      <div class="card-note">CSS <code>backdrop-filter: blur(7px)</code> + 半透明表面的理想效果。<b>仅视觉参考</b>:gpui 无元素级 backdrop blur,需改渲染器才能实现。</div>
+    </div>
+    <aside class="sidebar frosted">
+      <div class="list-cap">EMMA</div>
+      <div class="scrollzone"><div class="scroller" id="rows3"></div><div class="frost"></div></div>
+      <div class="mbar">
+        <div class="trigger"><span class="brandtile">P</span><span class="mlabel">pi-4.5 · plan</span><span class="chev"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></span></div>
+        <div class="thinkpill"><span class="d"></span><span class="t">high</span><span class="chev"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></span></div>
+      </div>
+    </aside>
+    <div class="verdict">判定:<span class="no">不采用</span> —— 效果最好但超出 gpui 能力;T1 已拿到 80% 的观感。</div>
+  </div>
+</div>
+
+<div class="stage" style="margin-top:28px">
+  <div class="card" style="max-width:920px">
+    <div class="panel">
+      <h3>gpui 落地映射(tab_sidebar.rs,model_bar 挂载处)</h3>
+      <pre class="map"><span class="c">// 滚动内容列(tabs/recent/agents)包进一个 relative 容器,叠层挂在它的底部:</span>
+.child(
+    v_flex()
+        .<span class="k">relative</span>()                      <span class="c">// 新增:给叠层一个坐标系</span>
+        .flex_1().min_h_0().w_full()
+        .child(tabs_area)
+        .child(recent_area).child(agents_area)   <span class="c">// 现有结构不变</span>
+        .child(
+            <span class="k">div</span>().<span class="k">absolute</span>()               <span class="c">// 画在内容之上、bar 之下(后声明者后画)</span>
+                .bottom_0().left_0().right_0()
+                .h(<span class="n">px(28.)</span>)
+                .<span class="k">bg</span>(gpui::linear_gradient(
+                    <span class="n">180.</span>,                           <span class="c">// to bottom</span>
+                    [<span class="n">(bg, 0.0)</span>, <span class="n">(bg, 0.62)</span> <span class="k">at</span> <span class="n">0.62</span>, <span class="n">(bg, 1.0)</span> <span class="k">at</span> <span class="n">1.0</span>],
+                )),
+        ),
+)
+.child(self.model_bar(...))                        <span class="c">// 不变</span></pre>
+      <div class="p-note">
+        <b>要点:</b>① 渐变 3 段:0 → 0.62(62% 处)→ 1.0,28px;<code>linear_gradient</code> 的 angle 180 = 自上而下,alpha 渐变直接可用。
+        ② 叠层是无 handler 的普通 div,gpui 命中测试不会拦住行点击/悬停(实现时验证 group_hover 关闭按钮的 ✕)。
+        ③ 浅色主题换 surface 色即可;fade 高度 24–32 可调,建议 28(≈行高 34 的 80%)。
+        ④ T2 的发丝线 = model_bar 外层加 <code>.border_t_1().border_color(divider.opacity(0.55)).pt(px(7.))</code>。
+        ⑤ 已知取舍:渐隐带压住行的 hover 填色与状态点(它们也一起淡出)—— 所有采用此模式的产品(macOS 侧栏 / VS Code)同样如此。
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const TICK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12.5l4 4L18.5 8"/></svg>';
+const ASK  = '<svg viewBox="0 0 256 256" fill="currentColor"><path d="M196,96c0,29.47-24.21,54.05-56,59.06V156a12,12,0,0,1-24,0V144a12,12,0,0,1,12-12c24.26,0,44-16.15,44-36s-19.74-36-44-36S84,76.15,84,96a12,12,0,0,1-24,0c0-33.08,30.5-60,68-60S196,62.92,196,96Zm-68,92a20,20,0,1,0,20,20A20,20,0,0,0,128,188Z"/></svg>';
+const EXCL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M12 15v-10"/><path d="M12 19v.01"/></svg>';
+const RUN  = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg>';
+const BRAND = '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg>';
+
+// [title, avatar(html), mark(html), glow]
+const rows = [
+  ['重构登录流程',      `<span class="disc" style="background:#D97757">${BRAND}</span>`, `<span class="mark g9 c-run">${RUN}</span>`, false],
+  ['修复构建脚本',      `<span class="disc" style="background:#000">${BRAND}</span>`,    `<span class="mark udisc11 warn">${ASK}</span>`, true],
+  ['排查终端输入延迟',  `<span class="plain">&gt;_</span>`,                              `<span class="mark dot9 warn"></span>`, false],
+  ['迁移配置模块',      `<span class="disc" style="background:#D97757">${BRAND}</span>`, `<span class="mark udisc11 ok">${TICK}</span>`, false],
+  ['清理废弃 API',      `<span class="plain">&gt;_</span>`,                              `<span class="mark dot9 ok"></span>`, false],
+  ['数据库连接失败',    `<span class="plain">&gt;_</span>`,                              `<span class="mark udisc11 errd">${EXCL}</span>`, false],
+  ['侧栏视觉走查',      `<span class="plain">&gt;_</span>`,                              `<span class="mark g9 c-err">${EXCL}</span>`, false],
+  ['多标签布局',        `<span class="disc" style="background:#D97757">${BRAND}</span>`, `<span class="mark g9 c-run">${RUN}</span>`, false],
+  ['临时 shell',        `<span class="plain">&gt;_</span>`,                              `<span class="mark g9 ring"></span>`, false],
+  ['更新依赖版本',      `<span class="disc" style="background:#000">${BRAND}</span>`,    `<span class="mark dot9 ok"></span>`, false],
+];
+const html = rows.map(([t, ava, mark, glow]) =>
+  `<div class="trow${glow ? ' glow' : ''}"><span class="ava">${ava}</span><span class="ttitle">${t}</span><span class="tail">${mark}</span></div>`
+).join('');
+for (const id of ['rows0', 'rows1', 'rows2', 'rows3']) {
+  document.getElementById(id).innerHTML = html + html; // 双份列表做无缝循环
+}
+</script>
+</body>
+</html>

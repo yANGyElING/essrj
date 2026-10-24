@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>tty7 · Recent × Ideas · 研究后的重设计</title>
+<style>
+:root{color-scheme:light dark;--surface:#fff;--document:#f3f4f6;--track:#edeef0;--pill:#fff;--border:#d8dade;--divider:#e3e4e8;--fg:#16181d;--muted:#5c6470;--dim:#9aa0aa;--accent:#1f6bf0;--success:#28794b;--warn:#b5822a;--mono:Hack,Consolas,monospace;--sans:"Segoe UI","Microsoft YaHei",sans-serif}
+body.dark{--surface:#19191c;--document:#111113;--track:#292d34;--pill:#414650;--border:#38383b;--divider:#2e2e31;--fg:#e4e4e7;--muted:#9b9b9e;--dim:#6f6f73;--accent:#a5b4fc;--success:#639d7c;--warn:#b5822a}
+*{box-sizing:border-box}body{margin:0;background:var(--document);color:var(--fg);font:14px/1.4 var(--sans)}
+button{color:inherit;border:0;background:transparent;cursor:pointer;padding:0;font:inherit}
+.page{max-width:1060px;margin:0 auto;padding:26px 20px 70px}
+h1{font-size:19px;margin:0 0 6px}
+.sub{font-size:13px;color:var(--muted);margin:0 0 8px;max-width:80ch}
+.findings{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 18px;font-size:12.5px;color:var(--muted);margin:14px 0 22px}
+.findings b{color:var(--fg)}.findings ul{margin:6px 0 0;padding-left:18px}.findings li{margin:4px 0}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;align-items:start}
+.opt{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.opt-head{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--divider)}
+.opt-head .tag{font:700 10px var(--mono);color:var(--accent)}
+.opt-head h2{font-size:13.5px;margin:0}
+.opt-head .pick{margin-left:auto;font:10px var(--mono);color:var(--success);border:1px solid var(--success);border-radius:99px;padding:2px 8px}
+.note{padding:10px 14px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--divider)}
+.verdict{padding:10px 14px 14px;font-size:12px;color:var(--muted)}
+.verdict ul{margin:6px 0 0;padding-left:18px}.verdict li{margin:3px 0}
+.ok{color:var(--success)}.no{color:#c43c43}.warn{color:#92651c}
+.frame{display:flex;justify-content:center;padding:14px 10px;background:var(--document);border-bottom:1px solid var(--divider)}
+.sidebar{width:260px;height:500px;background:var(--surface);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;overflow:hidden;padding:12px 0}
+.rows{flex:1;overflow:auto;padding:0 8px}
+.row{display:flex;align-items:center;min-height:30px;padding:4px 8px;gap:8px;border-radius:6px;font-size:12px;color:var(--muted)}
+.row:hover{background:rgba(127,127,127,.1)}
+.row .ic{width:18px;flex:none;display:flex;justify-content:center}
+.row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .tm{font:10px var(--mono);color:var(--dim)}
+/* section header = the source; collapsible */
+.sect{margin-bottom:2px}
+.sect-cap{display:flex;align-items:center;gap:6px;width:100%;padding:5px 10px;font:9.5px var(--mono);color:var(--dim);letter-spacing:1px;text-transform:uppercase}
+.sect-cap:hover{color:var(--muted)}
+.sect-cap .chev{transition:transform .15s}
+.sect.closed .chev{transform:rotate(-90deg)}
+.sect-cap svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sect-cap .cnt{margin-left:auto;font-size:9px;color:var(--dim)}
+/* bucket switch: identical grammar to today's control */
+.swrow{display:flex;gap:6px;padding:2px 8px 6px}
+.seg{display:flex;gap:2px;background:var(--track);border:1px solid var(--border);border-radius:6px;padding:2px;flex:1}
+.seg .cell{height:20px;border-radius:4px;font:9.5px var(--mono);color:var(--muted);display:flex;align-items:center;justify-content:center;gap:5px;flex:1;min-width:0}
+.seg .cell.active{background:var(--pill);border:1px solid var(--border);color:var(--fg)}
+.seg .cell .n{font-size:9px;color:var(--dim)}
+.dot{width:8px;height:8px;border-radius:50%;display:block;flex:none}
+.hint{font:10px var(--mono);color:var(--dim);text-align:center;padding:6px 8px}
+/* variant 2: unified dropdown in caption */
+.cap{display:flex;align-items:center;gap:6px;padding:4px 10px 8px;font:9.5px var(--mono);color:var(--dim);letter-spacing:1px}
+.menu{position:relative}
+.menu>button{display:flex;align-items:center;gap:5px;background:var(--track);border:1px solid var(--border);border-radius:5px;height:20px;padding:0 8px;font:9.5px var(--mono);color:var(--fg);margin-left:auto}
+.menu>button svg{width:10px;height:10px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round}
+.pop{position:absolute;right:0;top:24px;background:var(--pill);border:1px solid var(--border);border-radius:7px;box-shadow:0 6px 20px rgba(0,0,0,.18);min-width:120px;z-index:5;padding:4px;display:none}
+.menu.open .pop{display:block}
+.pop button{display:flex;align-items:center;gap:7px;width:100%;padding:5px 8px;border-radius:5px;font-size:11px;color:var(--muted);text-align:left}
+.pop button:hover{background:rgba(127,127,127,.12)}
+.pop button svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.pop .chk{margin-left:auto;opacity:0}.pop button.on .chk{opacity:1}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>研究后的重设计：源不是过滤器，而是分组</h1>
+<p class="sub">调研了 VS Code、Slack、Things 3、Linear 的处理方式（来源见下方），它们的共识是：<b>绝不在同一处叠两层切换控件</b>。“看哪个源”这类互斥的主要导航被升格为分组/区块本身；“生命周期”只是区块内部的一个过滤器。下面的 demo 可点击。</p>
+<div class="findings"><b>研究依据</b>
+<ul>
+<li><b>Things 3</b>：侧栏 = Inbox / Today / Areas→Projects 多个并列折叠区块。没有“模式切换”，源即分组。</li>
+<li><b>VS Code</b>：源切换（Explorer/SCM/Search）在 Activity Bar 图标栏，属更高层级；进入某视图后才出现视图内过滤。“切换上下文”与“过滤内容”被空间上分离。</li>
+<li><b>Slack 新 Activity</b>：单一视图 + 顶部一排 filter chips，只切一维；Threads 的教训（设计长文）是模式切换让用户重复读消息——多一层模式代价很高。</li>
+<li><b>UX Movement</b>：排序/过滤用分段按钮，下拉藏选项会导致用户困惑；但这是指<b>一维</b>过滤。</li>
+<li><b>Design Noted</b>：tabs 用于切换“对等区块”，不要和过滤器混在一个控件里。</li>
+</ul></div>
+<div class="cols">
+
+<div class="opt">
+<div class="opt-head"><span class="tag">重设计 A</span><h2>双区块：想法成为独立折叠区</h2><span class="pick">推荐</span></div>
+<div class="note">「最近」保持原样；下方新增「想法」折叠区块，自带自己的进行中/已关闭切换。源 = 分组标题，零模式切换。想法库为空时整块不渲染。</div>
+<div class="frame"><aside class="sidebar">
+<div class="sect" id="a1">
+<button class="sect-cap" data-s="a1"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>最近</button>
+<div class="swrow"><div class="seg" data-b="a1">
+<button class="cell active">进行中<span class="n">3</span></button>
+<button class="cell">已关闭<span class="n">2</span></button>
+</div></div>
+<div class="rows" data-for="a1">
+<div class="row"><span class="ic"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M16 8l-2.5 5.5L8 16l2.5-5.5z"/></svg></span><span class="t">调整工作区切换体验</span><span class="tm">5m</span></div>
+<div class="row"><span class="ic"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9a6700" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span><span class="t">排查终端输入延迟</span><span class="tm">3h</span></div>
+</div>
+</div>
+<div class="sect" id="a2">
+<button class="sect-cap" data-s="a2"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>想法<span class="cnt">4</span></button>
+<div class="swrow"><div class="seg" data-b="a2">
+<button class="cell active">进行中<span class="n">3</span></button>
+<button class="cell">已关闭<span class="n">1</span></button>
+</div></div>
+<div class="rows" data-for="a2">
+<div class="row"><span class="ic"><span class="dot" style="background:var(--dim)"></span></span><span class="t">支持侧栏想法清单</span><span class="tm">10m</span></div>
+<div class="row"><span class="ic"><span class="dot" style="background:var(--accent)"></span></span><span class="t">终端分屏交互打磨</span><span class="tm">1h</span></div>
+<div class="row"><span class="ic"><span class="dot" style="background:var(--warn)"></span></span><span class="t">GPU 驱动黑屏排查</span><span class="tm">3d</span></div>
+</div>
+</div>
+<div class="hint">↳ 无想法数据时只有「最近」，与今天完全一致</div>
+</aside></div>
+<div class="verdict">判定：<span class="ok">采用（推荐）</span>
+<ul><li class="ok">完全消除了两层切换：源=区块标题（带折叠），生命周期=区块内唯一过滤器，各归其位。</li><li class="ok">145px 的桶切换不再和任何东西争行宽；计数保得住。</li><li class="ok">Things 3 / VS Code Explorer 同构，用户零学习成本。</li><li class="ok">两个源可同时可见（A 区开着、B 区开着），模式切换做不到。</li></ul></div>
+</div>
+
+<div class="opt">
+<div class="opt-head"><span class="tag">重设计 B</span><h2>caption 行尾下拉：源收进菜单</h2></div>
+<div class="note">「最近 ▾」点击弹出 想法/最近 互斥菜单（VS Code 视图选择器风格）。省一行，但藏起了选项、多一次点击。</div>
+<div class="frame"><aside class="sidebar">
+<div class="cap">最近
+<span class="menu" id="mm">
+<button>想法/最近 <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+<span class="pop">
+<button class="on"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5"/><path d="M12 7v5l3 2"/></svg>会话历史<span class="chk">✓</span></button>
+<button><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg>想法<span class="chk">✓</span></button>
+</span></span>
+</div>
+<div class="swrow"><div class="seg" data-b="b1">
+<button class="cell active">进行中<span class="n">3</span></button>
+<button class="cell">已关闭<span class="n">2</span></button>
+</div></div>
+<div class="rows">
+<div class="row"><span class="ic"><span class="dot" style="background:var(--dim)"></span></span><span class="t">（源未切换时的历史行）</span><span class="tm">5m</span></div>
+</div>
+<div class="hint">↳ 互斥；点击 caption 打开菜单（已实现，试试）</div>
+</aside></div>
+<div class="verdict">判定：<span class="no">备选</span>
+<ul><li class="warn">选项被藏进菜单：UX Movement 明确指出下拉用于用户任务相关的过滤会导致困惑。</li><li class="no">互斥模式切换 = Slack Threads 教训：同一信息可能要在两个模式间来回看。</li><li class="ok">零额外纵向空间，是窄侧栏的无奈最优。</li></ul></div>
+</div>
+</div>
+<div class="findings" style="margin-top:20px"><b>四个问题的回答</b>
+<ul>
+<li><b>① 顶尖专家会做而未被要求的事</b>：质疑“在 Recent 里加 idea 切换”这个前提本身（实体不对等：会话是工作区级的、想法是用户全局的）；先设计空态与降级路径（~/.emma/ideas 不存在时 UI 零残留）；为折叠状态、键盘导航、i18n 三语长度（进行中/In progress/進行中）预留几何空间。</li>
+<li><b>② 从哪些原始素材入手</b>：不是我的 demo，而是真实产品的第一手界面——VS Code 的 Activity Bar/ViewPane 源码与 UX guidelines、Slack Design 官方博客（Threads 设计复盘、Activity 重设计）、Things 3 实机侧栏、Linear 的 filter bar；以及本仓库 sidebar_recent.rs 的实测几何（164px/145px 约束）。</li>
+<li><b>③ 具体方法与工具</b>：竞品拆解（IA 对照表）、设计系统规范比对（Material 3 chips、Volvo/Helios/Visa filter patterns）、UX Movement / Design Noted 的控件选型法则、可点击 HTML 原型做走查。</li>
+<li><b>④ 除你我之外什么能证明结果正确</b>：现有 sidebar_recent.rs 底部的几何断言测试（90/108/204/145 等精确数值）——重设计后这些断言应原样通过；对真实 ~/.emma/ideas 数据的只读解析测试；三语 locale 下文案宽度测量；以及上述产品公开的设计依据作为模式正确性的外部参照。</li>
+</ul></div>
+</div>
+<script>
+'use strict';
+document.querySelectorAll('.sect-cap').forEach(b=>b.addEventListener('click',()=>{
+  const s=document.getElementById(b.dataset.s);s.classList.toggle('closed');
+  s.querySelector('.rows').style.display=s.classList.contains('closed')?'none':'';
+  s.querySelectorAll('.swrow').forEach(r=>r.style.display=s.classList.contains('closed')?'none':'');
+}));
+document.querySelectorAll('.seg').forEach(seg=>seg.addEventListener('click',e=>{
+  const c=e.target.closest('.cell');if(!c)return;
+  seg.querySelectorAll('.cell').forEach(x=>x.classList.toggle('active',x===c));
+}));
+const mm=document.getElementById('mm');
+mm.querySelector('button').addEventListener('click',e=>{e.stopPropagation();mm.classList.toggle('open')});
+mm.querySelectorAll('.pop button').forEach(b=>b.addEventListener('click',e=>{
+  e.stopPropagation();mm.querySelectorAll('.pop button').forEach(x=>x.classList.toggle('on',x===b));
+  mm.querySelector('.pop').parentElement.querySelector('button').firstChild.textContent=b.textContent.replace('✓','').trim()+' ';
+  mm.classList.remove('open');
+}));
+document.addEventListener('click',()=>mm.classList.remove('open'));
+</script>
+</body>
+</html>

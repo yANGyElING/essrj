@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>tty7 sidebar — 行状态改圆点 · 头像与标记微调</title>
+<style>
+  :root {
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue",
+      Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+      "Liberation Mono", monospace;
+    --bg: #191b20; --fg: #e2e5eb; --muted: #9aa3ad; --dim: #6f7680;
+    --hover: rgba(127,127,127,.12); --selected: #262b33; --divider: #2a2e35;
+    --ok: #279563; --warn: #bc861d; --err: #cf4d4d; --accent: #78a8f5;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #0d0f12; color: #d7dae0;
+    font-family: var(--sans); padding: 32px 40px 64px;
+  }
+  h1 { font-size: 17px; font-weight: 650; margin: 0 0 4px; color: #f2f4f7; }
+  .sub { font-size: 12px; color: #8b919b; margin: 0 0 26px; line-height: 1.7; max-width: 900px; }
+  .sub b { color: #c6cbd3; font-weight: 600; }
+  .sub code { font-family: var(--mono); font-size: 11px; background: #1a1d22; padding: 1px 5px; border-radius: 4px; }
+
+  .stage { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+  .card { display: flex; flex-direction: column; gap: 12px; }
+  .card-head { display: flex; flex-direction: column; gap: 3px; max-width: 270px; }
+  .card-title { font-size: 12.5px; font-weight: 650; color: #e8eaee; display: flex; align-items: center; gap: 8px; }
+  .pill { font: 700 9px var(--mono); letter-spacing: .06em; border-radius: 99px; padding: 2px 8px; }
+  .pill.now { color: #98a0ab; border: 1px solid #3a4049; }
+  .pill.new { color: #8fd4ae; border: 1px solid #2c5c44; }
+  .card-note { font-size: 11px; line-height: 1.65; color: #7d838d; }
+  .card-note b { color: #aab0ba; font-weight: 600; }
+
+  /* ============ 侧栏框架：与 sidebar_tabs.rs 同构 ============ */
+  .sidebar {
+    width: 260px; flex: 0 0 auto; display: flex; flex-direction: column;
+    border: 1px solid var(--divider); background: var(--bg); color: var(--fg);
+    border-radius: 10px; box-shadow: 0 18px 44px rgba(0,0,0,.45);
+    padding: 10px 0 12px;
+  }
+  .list-cap {
+    min-height: 22px; display: flex; align-items: center;
+    margin: 0 8px; padding: 0 8px;
+    font-family: var(--mono); font-size: 9.5px; letter-spacing: .06em;
+    color: var(--dim);
+  }
+  .rows { padding: 0 8px; display: flex; flex-direction: column; }
+
+  .trow {
+    position: relative; display: flex; align-items: center; gap: 8px;
+    min-height: 34px; padding: 4px 8px; border-radius: 6px; cursor: pointer;
+  }
+  .trow:hover { background: var(--hover); }
+  .trow.sel { background: var(--selected); }
+  .trow.glow { background: rgba(188,134,29,.10); }
+  .trow.glow:hover { background: rgba(188,134,29,.16); }
+
+  /* 头像盘：当前 BOX=20 / 调整后 18；glyph = BOX*0.54 */
+  .ava { flex: 0 0 auto; position: relative; display: flex; align-items: center; justify-content: center; }
+  .ava.b20 { width: 20px; height: 20px; }
+  .ava.b18 { width: 18px; height: 18px; }
+  .disc { border-radius: 50%; display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+  .disc svg { display: block; }
+  .plain { font-family: var(--mono); color: var(--muted); font-weight: 600; }
+  .b20 .plain { font-size: 10.8px; }
+  .b18 .plain { font-size: 9.7px; }
+  .b20 .disc svg { width: 10.8px; height: 10.8px; }
+  .b18 .disc svg { width: 9.7px; height: 9.7px; }
+
+  .ttitle {
+    flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 500;
+    color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  /* 行尾 8px 槽（trailing_slot），标记在槽内居中（与代码的 (8-size)/2 等效） */
+  .tail { flex: 0 0 auto; width: 8px; height: 8px; margin-right: 4px; position: relative; }
+  .mark { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); border-radius: 50%; }
+  .mark svg { display: block; }
+
+  /* —— 当前：图形标记 8px；未读盘 12px + 白色 10px 图形 —— */
+  .g8  { width: 8px; height: 8px; }
+  .g8 svg { width: 8px; height: 8px; }
+  .udisc12 { width: 12px; height: 12px; display: flex; align-items: center; justify-content: center; }
+  .udisc12 svg { width: 10px; height: 10px; color: #fff; }
+
+  /* —— 调整后：圆点 读 9px / 未读 11px；保留的图形 9px —— */
+  .dot9  { width: 9px; height: 9px; }
+  .dot11 { width: 11px; height: 11px; }
+  .g9  { width: 9px; height: 9px; }
+  .g9 svg { width: 9px; height: 9px; }
+  .udisc11 { width: 11px; height: 11px; display: flex; align-items: center; justify-content: center; }
+  .udisc11 svg { width: 9px; height: 9px; color: #fff; }
+  .udisc { border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+
+  /* 分组头折叠带 + 未读计数盘（badge_el） */
+  .band { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 8px; margin: 2px 8px 0; border-radius: 6px; cursor: pointer; }
+  .band:hover { background: var(--hover); }
+  .band-name { flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .band .chev { color: var(--dim); display: flex; }
+  .badge { border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; line-height: 1; flex: 0 0 auto; }
+  .badge12 { width: 12px; height: 12px; font-size: 9px; }
+  .badge11 { width: 11px; height: 11px; font-size: 9px; }
+
+  .ok   { background: var(--ok); }
+  .warn { background: var(--warn); }
+  .errd { background: var(--err); }
+  .c-ok   { color: var(--ok); }
+  .c-warn { color: var(--warn); }
+  .c-err  { color: var(--err); }
+  .c-run  { color: #8fa0b3; }
+  .ring { border: 1.5px solid var(--muted); }
+  .spin { animation: rot 1.2s linear infinite; }
+  @keyframes rot { to { transform: translate(-50%,-50%) rotate(360deg); } }
+  .spin { transform-origin: 0 0; } /* keep translate + rotate composable below */
+
+  /* ============ 放大对照 / 尺寸阶梯 ============ */
+  .panel {
+    background: #14161a; border: 1px solid var(--divider); border-radius: 10px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .panel h3 { margin: 0; font-size: 12.5px; font-weight: 650; color: #e8eaee; }
+  .panel .p-note { font-size: 11px; color: #7d838d; line-height: 1.65; }
+  .mx { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 18px; }
+  .mx-row { display: contents; }
+  .mx-cell { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+  .mx-cell .swatch {
+    flex: 0 0 auto; width: 54px; height: 54px; border-radius: 8px;
+    background: var(--bg); border: 1px solid var(--divider);
+    display: flex; align-items: center; justify-content: center; position: relative;
+  }
+  .zoom3 { transform: scale(3); }
+  .zoom2 { transform: scale(2); }
+  .mx-cap { font: 10px var(--mono); color: #8b919b; line-height: 1.5; }
+  .mx-cap b { color: #c6cbd3; }
+  .mx-cap .tag { color: var(--accent); }
+  .ladder { display: flex; gap: 22px; align-items: flex-end; }
+  .rung { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .rung .well {
+    width: 44px; height: 44px; border-radius: 8px; background: var(--bg);
+    border: 1px solid var(--divider); display: flex; align-items: center; justify-content: center; position: relative;
+  }
+  .rung .lab { font: 10px var(--mono); color: #8b919b; text-align: center; line-height: 1.5; }
+  .rung .lab b { color: #c6cbd3; }
+  .rung.pick .well { border-color: #2c5c44; }
+  .rung.pick .lab b { color: #8fd4ae; }
+  .centered { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); border-radius: 50%; }
+  .centered.zoom3 { transform: translate(-50%,-50%) scale(3); }
+  .centered.zoom2 { transform: translate(-50%,-50%) scale(2); }
+
+  table.const { border-collapse: collapse; font: 11px var(--mono); color: #aab0ba; }
+  table.const td { padding: 4px 10px 4px 0; border-bottom: 1px solid #1e2126; vertical-align: top; }
+  table.const td:first-child { color: #d7dae0; white-space: nowrap; }
+  table.const .arrow { color: var(--accent); }
+  .unchanged { font-size: 11px; color: #7d838d; line-height: 1.8; }
+  .unchanged b { color: #aab0ba; font-weight: 600; }
+</style>
+</head>
+<body>
+
+  <h1>EMMA 行状态改圆点 · 头像盘与状态标记尺寸微调</h1>
+<p class="sub">
+  五项调整：<b>① 左侧头像盘</b> 20px → <b>18px</b>（再小一点，glyph 随 54% 同比缩到 ≈9.7px）；
+  <b>② 行尾已读状态标记</b> 8px → <b>9px</b>（再大一点，全部状态统一）；
+  <b>③ 已完成</b>：勾形图标 → <b>绿色圆点</b>（已读）；未读 = 放大绿盘 + <b>内嵌白色小勾</b>；
+  <b>④ 询问用户</b>：问号 → <b>黄色圆点</b>（已读）；未读 = 放大黄盘 + <b>内嵌白色问号</b>，未读尺寸<b>全局统一 11px</b>；
+  <b>⑤ 分组头折叠</b>：放大圆盘中间放<b>该组未读数量</b>——已完成未读 3 个 → 绿盘内数字 <b>3</b>；
+  计数盘<b>替换 chevron</b> 占据行尾同一槽位，与各行状态点<b>同一条右缘中线对齐</b>。
+  左右两栏内容相同，便于对比。
+</p>
+
+<div class="stage">
+
+  <!-- ================= 当前 ================= -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">当前实现 <span class="pill now">BEFORE</span></div>
+      <div class="card-note">头像盘 <b>20px</b>；已读标记 <b>8px</b> 图形（勾 / 问号 / 感叹号 / 弧线）；
+        未读 = <b>12px</b> 实心盘 + 白色 10px 图形。</div>
+    </div>
+    <div class="sidebar">
+      <div class="list-cap">EMMA</div>
+      <div class="band">
+        <span class="band-name">vibe-coding/essrj</span>
+        <span class="tail"><span class="mark badge badge12 ok">3</span></span>
+      </div>
+      <div class="band">
+        <span class="band-name">vibe-coding/other</span>
+        <span class="tail"><span class="mark chev"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span></span>
+      </div>
+      <div class="rows">
+        <div class="trow sel">
+          <span class="ava b20"><span class="disc" style="background:#D97757"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+          <span class="ttitle">重构登录流程</span>
+          <span class="tail"><span class="mark g8 c-run"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+        </div>
+        <div class="trow glow">
+          <span class="ava b20"><span class="disc" style="background:#000"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+          <span class="ttitle">修复构建脚本</span>
+          <span class="tail"><span class="mark udisc12 warn"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M196,96c0,29.47-24.21,54.05-56,59.06V156a12,12,0,0,1-24,0V144a12,12,0,0,1,12-12c24.26,0,44-16.15,44-36s-19.74-36-44-36S84,76.15,84,96a12,12,0,0,1-24,0c0-33.08,30.5-60,68-60S196,62.92,196,96Zm-68,92a20,20,0,1,0,20,20A20,20,0,0,0,128,188Z"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b20 plain">&gt;_</span>
+          <span class="ttitle">排查终端输入延迟</span>
+          <span class="tail"><span class="mark g8 c-warn"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M196,96c0,29.47-24.21,54.05-56,59.06V156a12,12,0,0,1-24,0V144a12,12,0,0,1,12-12c24.26,0,44-16.15,44-36s-19.74-36-44-36S84,76.15,84,96a12,12,0,0,1-24,0c0-33.08,30.5-60,68-60S196,62.92,196,96Zm-68,92a20,20,0,1,0,20,20A20,20,0,0,0,128,188Z"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b20"><span class="disc" style="background:#D97757"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+          <span class="ttitle">迁移配置模块</span>
+          <span class="tail"><span class="mark udisc12 ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12.5l4 4L18.5 8"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b20 plain">&gt;_</span>
+          <span class="ttitle">清理废弃 API</span>
+          <span class="tail"><span class="mark g8 c-ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5l10 -10"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b20 plain">&gt;_</span>
+          <span class="ttitle">数据库连接失败</span>
+          <span class="tail"><span class="mark udisc12 errd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M12 15v-10"/><path d="M12 19v.01"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b20 plain">&gt;_</span>
+          <span class="ttitle">侧栏视觉走查</span>
+          <span class="tail"><span class="mark g8 c-err"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M12 15v-10"/><path d="M12 19v.01"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b20 plain">&gt;_</span>
+          <span class="ttitle">临时 shell</span>
+          <span class="tail"><span class="mark g8 ring"></span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 调整后 ================= -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">调整后 <span class="pill new">AFTER · 推荐</span></div>
+      <div class="card-note">头像盘 <b>18px</b>；已读标记 <b>9px</b>；
+        已完成 = <b>绿色圆点</b>、询问 = <b>黄色圆点</b>（读 9px）；
+        未读 = 放大彩盘 <b>全局统一 11px</b>，内嵌白色小勾 / 问号 / 感叹号；
+        分组头折叠计数盘跟随 11px，中间是<b>未读数量</b>。错误/运行/空闲保持图形语言，仅尺寸 8→9。</div>
+    </div>
+    <div class="sidebar">
+      <div class="list-cap">EMMA</div>
+      <div class="band">
+        <span class="band-name">vibe-coding/essrj</span>
+        <span class="tail"><span class="mark badge badge11 ok">3</span></span>
+      </div>
+      <div class="band">
+        <span class="band-name">vibe-coding/other</span>
+        <span class="tail"><span class="mark chev"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span></span>
+      </div>
+      <div class="rows">
+        <div class="trow sel">
+          <span class="ava b18"><span class="disc" style="background:#D97757"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+          <span class="ttitle">重构登录流程</span>
+          <span class="tail"><span class="mark g9 c-run"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+        </div>
+        <div class="trow glow">
+          <span class="ava b18"><span class="disc" style="background:#000"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+          <span class="ttitle">修复构建脚本</span>
+          <span class="tail"><span class="mark udisc11 warn"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M196,96c0,29.47-24.21,54.05-56,59.06V156a12,12,0,0,1-24,0V144a12,12,0,0,1,12-12c24.26,0,44-16.15,44-36s-19.74-36-44-36S84,76.15,84,96a12,12,0,0,1-24,0c0-33.08,30.5-60,68-60S196,62.92,196,96Zm-68,92a20,20,0,1,0,20,20A20,20,0,0,0,128,188Z"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b18 plain">&gt;_</span>
+          <span class="ttitle">排查终端输入延迟</span>
+          <span class="tail"><span class="mark dot9 warn"></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b18"><span class="disc" style="background:#D97757"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+          <span class="ttitle">迁移配置模块</span>
+          <span class="tail"><span class="mark udisc11 ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12.5l4 4L18.5 8"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b18 plain">&gt;_</span>
+          <span class="ttitle">清理废弃 API</span>
+          <span class="tail"><span class="mark dot9 ok"></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b18 plain">&gt;_</span>
+          <span class="ttitle">数据库连接失败</span>
+          <span class="tail"><span class="mark udisc11 errd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M12 15v-10"/><path d="M12 19v.01"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b18 plain">&gt;_</span>
+          <span class="ttitle">侧栏视觉走查</span>
+          <span class="tail"><span class="mark g9 c-err"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M12 15v-10"/><path d="M12 19v.01"/></svg></span></span>
+        </div>
+        <div class="trow">
+          <span class="ava b18 plain">&gt;_</span>
+          <span class="ttitle">临时 shell</span>
+          <span class="tail"><span class="mark g9 ring"></span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 放大对照 ================= -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">状态 × 读/未读（3× 放大）</div>
+      <div class="card-note">调整后的行尾标记逐个放大。<b>已读 = 纯色圆点</b>；
+        <b>未读 = 放大圆盘 + 内嵌白色图形</b>（勾 / 问号 / 感叹号），分组头则是<b>数量数字</b>。读/未读靠"尺寸 + 有无内嵌"双重区分。</div>
+    </div>
+    <div class="panel">
+      <div class="mx">
+        <div class="mx-cell"><span class="swatch"><span class="centered dot9 warn zoom3"></span></span>
+          <span class="mx-cap"><b>询问 · 已读</b><br>黄点 9px<br><span class="tag">问号 → 圆点</span></span></div>
+        <div class="mx-cell"><span class="swatch"><span class="centered dot9 ok zoom3"></span></span>
+          <span class="mx-cap"><b>已完成 · 已读</b><br>绿点 9px<br><span class="tag">勾 → 圆点</span></span></div>
+        <div class="mx-cell"><span class="swatch"><span class="centered g9 c-run zoom3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+          <span class="mx-cap"><b>运行中</b><br>弧线 9px<br>不变（仅 +1px）</span></div>
+        <div class="mx-cell"><span class="swatch"><span class="centered udisc11 warn zoom3"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M196,96c0,29.47-24.21,54.05-56,59.06V156a12,12,0,0,1-24,0V144a12,12,0,0,1,12-12c24.26,0,44-16.15,44-36s-19.74-36-44-36S84,76.15,84,96a12,12,0,0,1-24,0c0-33.08,30.5-60,68-60S196,62.92,196,96Zm-68,92a20,20,0,1,0,20,20A20,20,0,0,0,128,188Z"/></svg></span></span>
+          <span class="mx-cap"><b>询问 · 未读</b><br>黄盘 11px + 问号 9px<br><span class="tag">全局统一</span></span></div>
+        <div class="mx-cell"><span class="swatch"><span class="centered udisc11 ok zoom3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12.5l4 4L18.5 8"/></svg></span></span>
+          <span class="mx-cap"><b>已完成 · 未读</b><br>绿盘 11px + 小勾 9px<br><span class="tag">全局统一</span></span></div>
+        <div class="mx-cell"><span class="swatch"><span class="centered g9 c-err zoom3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M12 15v-10"/><path d="M12 19v.01"/></svg></span></span>
+          <span class="mx-cap"><b>错误 · 已读</b><br>感叹号 9px<br>不变（仅 +1px）</span></div>
+        <div class="mx-cell"><span class="swatch"><span class="centered g9 ring zoom3"></span></span>
+          <span class="mx-cap"><b>空闲 · 已读</b><br>空心环 9px<br>不变（仅 +1px）</span></div>
+        <div class="mx-cell"><span class="swatch"><span class="centered udisc11 errd zoom3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M12 15v-10"/><path d="M12 19v.01"/></svg></span></span>
+          <span class="mx-cap"><b>错误 · 未读</b><br>红盘 11px + 白色 9px<br>尺寸随全局 12→11</span></div>
+        <div class="mx-cell"><span class="swatch"><span class="centered" style="width:18px;height:18px;border-radius:50%;background:#D97757;display:flex;align-items:center;justify-content:center;transform:translate(-50%,-50%) scale(1.6)"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" style="width:9.7px;height:9.7px"><path d="M12 3a9 9 0 1 0 9 9"/></svg></span></span>
+          <span class="mx-cap"><b>头像盘</b><br>20px → <b>18px</b><br>glyph 54% 同比</span></div>
+        <div class="mx-cell"><span class="swatch"><span class="centered badge badge11 ok zoom2">3</span></span>
+          <span class="mx-cap"><b>分组头 · 计数盘</b><br>绿盘 11px + 数字 9px<br><span class="tag">该组未读数量</span></span></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>未读尺寸阶梯（2× 放大）</h3>
+      <div class="p-note">已读固定 <b>9px 纯圆点</b>；未读圆盘候选 10 / 11 / 12（现状），内嵌小勾按比例 8 / 9 / 10px。
+        10 里的小勾偏挤、12 相对 9 偏大，<b>推荐 11</b>：比已读大 2px，内嵌图形有呼吸空间。</div>
+      <div class="ladder">
+        <div class="rung">
+          <span class="well"><span class="centered dot9 ok"></span></span>
+          <span class="lab"><b>9px</b><br>已读圆点</span>
+        </div>
+        <div class="rung">
+          <span class="well"><span class="udisc" style="width:10px;height:10px;background:var(--ok);transform:scale(2);transform-origin:center"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" style="width:8px;height:8px"><path d="M6 12.5l4 4L18.5 8"/></svg></span></span>
+          <span class="lab">10px<br>候选 · 勾 8px 偏挤</span>
+        </div>
+        <div class="rung pick">
+          <span class="well"><span class="udisc" style="width:11px;height:11px;background:var(--ok);transform:scale(2);transform-origin:center"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" style="width:9px;height:9px"><path d="M6 12.5l4 4L18.5 8"/></svg></span></span>
+          <span class="lab"><b>11px · 推荐</b><br>未读 · 勾 9px</span>
+        </div>
+        <div class="rung">
+          <span class="well"><span class="udisc" style="width:12px;height:12px;background:var(--ok);transform:scale(2);transform-origin:center"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" style="width:10px;height:10px"><path d="M6 12.5l4 4L18.5 8"/></svg></span></span>
+          <span class="lab">12px<br>现状 · 勾 10px</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="stage" style="margin-top:28px">
+  <div class="card" style="max-width:900px">
+    <div class="panel">
+      <h3>gpui 常量映射（sidebar_tabs.rs）</h3>
+      <table class="const">
+        <tr><td>row_metrics::BOX</td><td>20 <span class="arrow">→</span> 18</td><td>左侧头像盘；GLYPH = BOX*0.54 同比 10.8 → 9.72</td></tr>
+        <tr><td>STATUS_SIZE</td><td>8 <span class="arrow">→</span> 9</td><td>已读状态标记统一 +1px（圆点与保留的图形）</td></tr>
+        <tr><td>UNREAD_SIZE</td><td>12 <span class="arrow">→</span> 11</td><td>未读圆盘全局统一：已完成/询问/错误的未读盘、分组头计数盘同尺寸</td></tr>
+        <tr><td>UNREAD_GLYPH_SIZE</td><td>10 <span class="arrow">→</span> 9</td><td>未读盘内嵌白色图形统一 9px：小勾（done-small）/ 问号 / 感叹号；分组头为数字</td></tr>
+        <tr><td>status_icon()</td><td>Done / Waiting <span class="arrow">→</span> 仅未读盘内</td><td>已读改画纯色圆点（不再引 SVG）；未读盘内保留 status-done-small / status-ask；Error / Working 不变</td></tr>
+        <tr><td>badge_el（分组头）</td><td>12 <span class="arrow">→</span> 11</td><td>折叠时展示该组未读数量（现有 group_badge 语义：优先级最高类别的个数）；数字 9px 白色，99+ 时 7px 不变；<b>替换 chevron</b> 占据行尾 8px 槽，与行状态点同一中线（现有行为）</td></tr>
+      </table>
+      <div class="unchanged">
+        <b>保持不变：</b>运行中旋转弧线、错误感叹号、空闲空心环（仅尺寸 8→9）；询问未读的行底 warning 10% 辉光；
+        行高 34 / 字级 / 圆角 / 间距；SSH 角标 7px；行尾 8px 槽与关闭按钮热区。<br>
+        <b>读/未读区分：</b>尺寸（9 vs 11）+ 未读有内嵌白色图形，双重信号；已完成 = 绿（#279563）、询问 = 黄（#bc861d）、错误 = 红（#cf4d4d）。
+      </div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>

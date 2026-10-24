@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AGENTS · 失联子代理收敛 — demo</title>
+    <style>
+      :root {
+        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue",
+          Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+          "Liberation Mono", monospace;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        margin: 0;
+        background: #0d0f12;
+        color: #d7dae0;
+        font-family: var(--sans);
+        padding: 32px 40px 64px;
+      }
+
+      h1 { font-size: 17px; font-weight: 650; letter-spacing: 0.01em; margin: 0 0 4px; color: #f2f4f7; }
+      h2 { font-size: 13px; font-weight: 650; color: #e8eaee; margin: 40px 0 4px; }
+      .sub { font-size: 12px; color: #8b919b; margin: 0 0 24px; line-height: 1.65; max-width: 860px; }
+      .sub code, .note code {
+        font-family: var(--mono); font-size: 11px; background: #1a1d22;
+        padding: 1px 5px; border-radius: 4px;
+      }
+      .sub b, .note b { color: #c6ccd6; }
+
+      .stage { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+      .card { display: flex; flex-direction: column; gap: 12px; }
+      .card-head { display: flex; flex-direction: column; gap: 3px; max-width: 260px; }
+      .card-title { font-size: 12.5px; font-weight: 650; color: #e8eaee; }
+      .card-note { font-size: 11px; line-height: 1.6; color: #7d838d; }
+
+      /* ---------- 控制台（交互模拟的按钮与读数） ---------- */
+      .console {
+        width: 100%; max-width: 920px;
+        display: flex; flex-direction: column; gap: 10px;
+        background: #13161b; border: 1px solid #23272e; border-radius: 10px;
+        padding: 14px 16px; margin-bottom: 26px;
+      }
+      .console-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+      .btn {
+        appearance: none; border: 1px solid #2c3138; background: #1b1f25;
+        color: #c6ccd6; font-family: var(--sans); font-size: 12px;
+        padding: 6px 12px; border-radius: 7px; cursor: pointer;
+      }
+      .btn:hover { background: #232830; color: #eef1f5; }
+      .btn.primary { border-color: #3d5a8c; background: #22304a; color: #dbe7fa; }
+      .btn.primary:hover { background: #2a3c5e; }
+      .console .readout {
+        font-family: var(--mono); font-size: 11px; color: #8b919b; line-height: 1.7;
+      }
+      .console .readout b { color: #c6ccd6; font-weight: 600; }
+      .readout .amber { color: #d9a441; }
+
+      /* ---------- the sidebar（尺寸/配色照搬 demo-agents.html） ---------- */
+      .sidebar {
+        width: 220px; flex: 0 0 auto;
+        display: flex; flex-direction: column;
+        border-radius: 10px; overflow: hidden;
+        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+        background: var(--bg); color: var(--fg);
+      }
+      .sidebar.dark {
+        --bg: #191b20; --fg: #e2e5eb; --muted: #9aa3ad;
+        --dim: rgba(154, 163, 173, 0.72); --line: #3c4148;
+        --hover: #292d33; --selected: #343941; --accent: #78a8f5;
+        --raised: #22262c; --working: #8fb8f8;
+        --warn: #e0b65f; --ok: #78bd95;
+        --treeline: #5a6169; --ref-disc: #8fc4e4; --ring: #7d8285;
+        /* 新增：失联（连接中断）的琥珀环 —— 暗档，取 status-dots 的 waiting amber */
+        --stale: #bc861d;
+      }
+      .side-tag {
+        font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em;
+        color: #7d838d; text-transform: uppercase; margin: 2px 0 -4px 2px;
+      }
+      .side-tag.after { color: #85cc9f; }
+
+      .sb-top { flex: 0 0 auto; height: 40px; display: flex; align-items: center; justify-content: flex-end; padding-right: 10px; }
+      .ws-head { padding: 12px 10px 10px; flex: 0 0 auto; }
+      .ws-row {
+        display: flex; align-items: center; gap: 8px; min-height: 38px;
+        padding: 4px 6px; border-radius: 6px; border: 1px solid transparent;
+      }
+      .mono-tile {
+        flex: 0 0 auto; width: 24px; height: 24px; display: flex; align-items: center;
+        justify-content: center; border: 1px solid var(--line); border-radius: 5px;
+        color: var(--accent); font-family: var(--mono); font-size: 9px; font-weight: 700;
+      }
+      .ws-name { font-size: 12px; font-weight: 600; color: var(--fg); }
+      .ws-sub { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-height: 1.2; }
+
+      .list-cap {
+        flex: 0 0 auto; min-height: 22px; display: flex; align-items: center;
+        margin: 0 8px; padding: 0 8px; font-family: var(--mono);
+        font-size: 9.5px; letter-spacing: 0.06em; color: var(--dim);
+      }
+      .band {
+        flex: 0 0 auto; margin: 0 8px; min-height: 38px; display: flex;
+        align-items: center; gap: 7px; padding: 0 8px; border-radius: 6px;
+      }
+      .band-name { flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 500; color: var(--fg); }
+      .band-chip { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+      .tabs { flex: 0 1 auto; padding: 0 8px; display: flex; flex-direction: column; }
+      .trow {
+        display: flex; align-items: center; gap: 8px; min-height: 34px;
+        padding: 4px 8px; border-radius: 6px;
+      }
+      .trow.sel { background: var(--selected); }
+      .tile {
+        position: relative; flex: 0 0 auto; width: 22px; height: 22px;
+        display: flex; align-items: center; justify-content: center;
+        border: 1px solid var(--line); border-radius: 50%;
+        background: var(--raised); color: var(--muted);
+      }
+      .sdot {
+        position: absolute; right: -2.5px; bottom: -2.5px; width: 11.5px; height: 11.5px;
+        border-radius: 50%; border: 2px solid var(--bg);
+      }
+      .sdot.working { background: var(--working); }
+      .ttitle { flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tdigit { flex: 0 0 auto; font-family: var(--mono); font-size: 10px; color: var(--dim); }
+
+      .sec { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+      .sec-head { flex: 0 0 auto; padding: 10px 8px 0; }
+      .sec-cap {
+        display: flex; align-items: center; justify-content: space-between;
+        min-height: 24px; padding: 0 8px; border-radius: 6px;
+        font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.06em;
+        color: var(--dim); cursor: pointer; text-transform: uppercase;
+      }
+      .sec-cap:hover { background: var(--hover); color: var(--muted); }
+      .rows { padding: 4px 8px 12px; display: flex; flex-direction: column; }
+
+      .rrow {
+        display: flex; align-items: center; gap: 8px; min-height: 32px;
+        padding: 4px 8px; border-radius: 6px; cursor: pointer;
+      }
+      .rrow:hover { background: var(--hover); }
+      .rrow.main .rtitle { color: var(--fg); font-weight: 500; }
+      .rtitle { flex: 1 1 auto; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+      .rtime { flex: 0 0 auto; font-family: var(--mono); font-size: 10px; color: var(--dim); }
+
+      /* 子代理树：竖线 x=16.5，横档 17→32，10px 状态圆点（demo-agents.html 1:1） */
+      .tree + .tree { margin-top: 8px; }
+      .kids { position: relative; display: flex; flex-direction: column; }
+      .kids::before {
+        content: ""; position: absolute; left: 16.5px; top: -9px; bottom: 16px;
+        width: 1px; background: var(--treeline);
+      }
+      .krow {
+        position: relative; display: flex; align-items: center; gap: 10px;
+        min-height: 32px; padding: 4px 8px 4px 38px; border-radius: 6px;
+      }
+      .krow:hover { background: var(--hover); }
+      .krow::before {
+        content: ""; position: absolute; left: 17px; top: 15.5px;
+        width: 15px; height: 1px; background: var(--treeline);
+      }
+      .tdot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; }
+      .tdot.run { background: var(--ref-disc); animation: breath 1s linear infinite; }
+      .tdot.done { border: 1.5px solid var(--ring); }
+      /* 提案 A：失联 = 琥珀空心环（与“已完成”同构，颜色取警示暗档） */
+      .tdot.stale { border: 1.5px solid var(--stale); }
+      /* 提案 B：暗蓝实心不呼吸 */
+      .tdot.stale-b { background: var(--ref-disc); opacity: 0.4; }
+      /* 提案 C：虚线环 */
+      .tdot.stale-c { border: 1.5px dashed var(--stale); }
+      .krow .rtitle { color: var(--muted); font-weight: 400; }
+      .krow .rtitle .suffix { color: var(--dim); }
+      .krow.stale-row .rtime { color: var(--stale); }
+      .br { animation: breath 1s linear infinite; }
+      @keyframes breath { 0%, 49.99% { opacity: 1; } 50%, 100% { opacity: 0.55; } }
+
+      .mb { flex: 0 0 auto; padding: 8px; }
+      .mb-trigger {
+        display: flex; align-items: center; gap: 7px; padding: 4px 6px;
+        border-radius: 6px; min-height: 30px;
+      }
+      .mb-mark { flex: 0 0 auto; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; color: var(--accent); font-family: var(--mono); font-size: 9px; font-weight: 700; }
+      .mb-label { flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 500; color: var(--fg); }
+
+      /* 时钟芯片：1s 定时器是否仍在跑（subagent_clock_needed 的外显） */
+      .clock-chip {
+        display: inline-flex; align-items: center; gap: 6px;
+        font-family: var(--mono); font-size: 10px; color: var(--dim);
+        border: 1px solid #2c3138; border-radius: 6px; padding: 4px 8px;
+        background: #13161b; margin: 0 2px;
+      }
+      .clock-chip .lamp { width: 7px; height: 7px; border-radius: 50%; background: #3a4048; }
+      .clock-chip.on { color: #c6ccd6; border-color: #33405a; }
+      .clock-chip.on .lamp { background: var(--working, #8fb8f8); animation: breath 1s linear infinite; }
+
+      /* ---------- 状态点词汇（1x 行 + 3x 放大） ---------- */
+      .vocab { display: flex; flex-direction: column; gap: 10px; width: 460px; }
+      .vrow {
+        display: flex; align-items: center; gap: 14px;
+        background: #13161b; border: 1px solid #23272e; border-radius: 10px;
+        padding: 10px 14px;
+      }
+      .vrow.reco { border-color: #574421; background: #171408; }
+      .vzoom { flex: 0 0 auto; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; }
+      .vdot { width: 30px; height: 30px; border-radius: 50%; }
+      .vdot.run { background: var(--ref-disc); animation: breath 1s linear infinite; }
+      .vdot.done { border: 4.5px solid var(--ring); }
+      .vdot.stale { border: 4.5px solid var(--stale); }
+      .vdot.stale-b { background: var(--ref-disc); opacity: 0.4; }
+      .vdot.stale-c { border: 4.5px dashed var(--stale); }
+      .vtext { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .vname { font-size: 12px; font-weight: 600; color: #d7dae0; }
+      .vname .tag {
+        font-size: 10px; font-weight: 700; color: #d9a441; border: 1px solid #574421;
+        border-radius: 4px; padding: 1px 5px; margin-left: 6px; letter-spacing: 0.04em;
+      }
+      .vdesc { font-size: 11px; color: #7d838d; line-height: 1.55; }
+      .vrow .sample { flex: 0 0 auto 190px; display: flex; align-items: center; gap: 10px; font-size: 12px; color: #9aa3ad; }
+
+      /* ---------- 收敛规则时间轴 ---------- */
+      .rules { width: 100%; max-width: 920px; display: flex; flex-direction: column; gap: 16px; }
+      .timeline {
+        display: flex; align-items: center; gap: 0; font-family: var(--mono);
+        font-size: 10px; color: #8b919b; flex-wrap: wrap; row-gap: 10px;
+      }
+      .tl-seg { display: flex; align-items: center; }
+      .tl-line { width: 46px; height: 1px; background: #3a4048; }
+      .tl-line.lost { background: repeating-linear-gradient(90deg, #3a4048 0 4px, transparent 4px 7px); }
+      .tl-node { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 74px; }
+      .tl-node .mark { font-size: 12px; }
+      .tl-node .lab { white-space: nowrap; }
+      .tl-node .sub2 { color: #5f656e; font-size: 9px; white-space: nowrap; }
+      .tl-node .mark.ok { color: #78bd95; } .tl-node .mark.blue { color: #8fb8f8; }
+      .tl-node .mark.amber { color: #d9a441; } .tl-node .mark.red { color: #d97b6c; }
+      .rule-grid { display: flex; flex-wrap: wrap; gap: 14px; }
+      .rule {
+        flex: 1 1 280px; background: #13161b; border: 1px solid #23272e;
+        border-radius: 10px; padding: 12px 14px;
+      }
+      .rule h3 { margin: 0 0 6px; font-size: 12px; font-weight: 650; color: #d7dae0; }
+      .rule h3 .lv {
+        font-family: var(--mono); font-size: 9.5px; font-weight: 700; color: #8fb8f8;
+        border: 1px solid #33405a; border-radius: 4px; padding: 1px 5px; margin-right: 6px;
+      }
+      .rule p { margin: 0; font-size: 11px; line-height: 1.65; color: #7d838d; }
+      .rule p b { color: #aab0ba; font-weight: 600; }
+
+      /* ---------- gpui 常量对照 ---------- */
+      .const-table {
+        font-family: var(--mono); font-size: 11px; color: #9aa3ad;
+        border-collapse: collapse; max-width: 920px;
+      }
+      .const-table th, .const-table td {
+        text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid #1e2228;
+        vertical-align: top; line-height: 1.6;
+      }
+      .const-table th { color: #d7dae0; font-weight: 650; white-space: nowrap; }
+      .const-table td:first-child { color: #c6ccd6; white-space: nowrap; }
+      .const-table .new { color: #d9a441; }
+    </style>
+  </head>
+  <body>
+    <h1>AGENTS · 失联子代理收敛 — BEFORE / AFTER</h1>
+    <p class="sub">
+      现状：子代理快照是<b>纯推送、无对账</b>的 —— 最后一批「完成」快照一旦丢失，store 里的 run 永远停在
+      <code>Running</code>，sidebar 的时间无限累加、蓝点永远呼吸、1s 定时器永不停止。
+      本 demo 确认提案：<b>R1</b> 主代理 turn 边界收敛（pane 改 store）＋ <b>R2</b> 心跳失联兜底（仅显示层冻结）。
+      下面控制台的每个动作会同时驱动左右两个 sidebar —— 左边是现状，右边是提案。
+    </p>
+
+    <!-- ============ 交互模拟控制台 ============ -->
+    <div class="console">
+      <div class="console-row">
+        <button class="btn" id="b-add">① 新增运行中子代理</button>
+        <button class="btn" id="b-done">② 完成 · 快照送达</button>
+        <button class="btn" id="b-lost">③ 完成 · 最后一批丢失</button>
+        <button class="btn primary" id="b-stop">④ 主代理 turn 结束</button>
+        <button class="btn" id="b-reset">重置</button>
+      </div>
+      <div class="console-row readout" id="readout"></div>
+    </div>
+
+    <div class="stage" id="sim-stage">
+      <div class="card">
+        <div class="side-tag">BEFORE · 现状（bug）</div>
+        <div id="side-before"></div>
+        <div class="clock-chip" id="clock-before"><span class="lamp"></span><span>1s 时钟</span></div>
+      </div>
+      <div class="card">
+        <div class="side-tag after">AFTER · 提案</div>
+        <div id="side-after"></div>
+        <div class="clock-chip" id="clock-after"><span class="lamp"></span><span>1s 时钟</span></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">怎么看这个模拟</div>
+          <div class="card-note note">
+            加载时已预置三行：<b>已完成</b>（空心环 · 时间冻结）、<b>运行中</b>（实心呼吸 · 计时）、
+            <b>失联行</b>（它其实已经停了，但最后一批快照丢了 —— 左边永远当它还在跑）。
+            <br /><br />
+            ③ 会让最近一个运行行变成失联：AFTER 侧先进入 <b>失联判定窗口</b>（demo 8s，提案 30s），
+            窗口内仍按运行渲染（可能只是安静），超时后切琥珀环、时间冻结在<b>最后一批到达时刻</b>。
+            <br /><br />
+            ④ 是硬收敛：主代理 turn 结束时不可能还有活着的子代理，AFTER 侧立即把所有 running / 失流行
+            判为「连接中断」。BEFORE 侧对 ③④ 都<b>无任何反应</b> —— 这正是你看到的问题。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 状态点词汇 ============ -->
+    <h2>状态点词汇 · 「连接中断」的标记选型</h2>
+    <p class="sub" style="margin-bottom: 16px">
+      圆点语言现状只有两档：运行中（实心蓝 · 呼吸）与已完成（空心灰环）。中断需要第三档 ——
+      语义是「<b>异常终止但我们不确定结果</b>」，介于两者之间。右侧 sample 是 1:1 的行内效果（含标题后缀与冻结时间）。
+    </p>
+    <div class="stage">
+      <div class="vocab" id="vocab"></div>
+    </div>
+
+    <!-- ============ 收敛规则 ============ -->
+    <h2>收敛规则 · 时间轴</h2>
+    <p class="sub" style="margin-bottom: 16px">
+      一批「完成」快照在 <span style="color:#d97b6c">✕</span> 处丢失后，系统里再没有任何东西能纠正它。
+      两条规则分别从「确定的事实」和「失联推断」补上这一步：
+    </p>
+    <div class="rules">
+      <div class="timeline" id="timeline"></div>
+      <div class="rule-grid">
+        <div class="rule">
+          <h3><span class="lv">R1</span>turn 边界收敛 · 改 store</h3>
+          <p>
+            pane 已经收到主代理的 <code>stop</code> / <code>session-end</code> / 换 agent —— 这是<b>确定的事实</b>：
+            子代理是 turn 内的工具，不可能活过 turn。
+            此时把 store 里仍为 <code>Running</code> 的 run 置为 <code>Interrupted</code>，
+            <code>completed_at</code> 取<b>最后一个 part 的到达时刻</b>（pane 记录的墙钟，不虚增时长），
+            然后照常 <code>notify</code>。对所有 agent 生效，不依赖上报端修复。
+          </p>
+        </div>
+        <div class="rule">
+          <h3><span class="lv">R2</span>心跳失联兜底 · 仅显示层</h3>
+          <p>
+            主 agent 还在干活、turn 没结束时 R1 帮不上忙 —— 靠心跳：bridge 对 running run
+            每 <b>10s</b> 重发一次元数据心跳（同 seq 幂等）；终端侧 <b>&gt;30s</b> 未见任何新 seq 时，
+            该行<b>按中断渲染并冻结计时，但不动 store</b> —— 只是「很可能丢了」的推断，
+            迟到的真快照到达时自动纠正回真实状态。
+          </p>
+        </div>
+        <div class="rule">
+          <h3><span class="lv">L2</span>数据面补强 · 不进 UI</h3>
+          <p>
+            根因侧同步修：<code>sender.dispose()</code> 改为先 drain 在途批次再停（现在会立刻 kill
+            收尾快照）；bridge 对刚 sealed 的 run 有限次重发。这两条减少「真的丢」，R1/R2 负责「丢了也能收敛」。
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ gpui 常量对照 ============ -->
+    <h2>gpui 实现对照</h2>
+    <table class="const-table">
+      <tr><th>项</th><th>值 / 位置</th></tr>
+      <tr><td>DOT（子行状态点）</td><td>10px，<code>sidebar_agents.rs</code> DOT —— 不变</td></tr>
+      <tr><td>运行中</td><td>实心 <code>BADGE_WORKING</code>，500ms 相位呼吸 —— 不变</td></tr>
+      <tr><td>已完成</td><td>空心环 1.5px muted —— 不变</td></tr>
+      <tr><td class="new">连接中断（新）</td><td class="new">空心环 1.5px 琥珀 <code>#bc861d</code>（status-dots 的 waiting amber 暗档；demo 变量 <code>--stale</code>）</td></tr>
+      <tr><td class="new">时间冻结</td><td class="new">R1：<code>completed_at = 最后 part 到达时刻</code>（pane 记墙钟）；R2：显示层冻结于同一时刻</td></tr>
+      <tr><td>标题后缀</td><td>非 running 行 <code>{title} · {status_label}</code>；<code>SubagentInterrupted</code> 现成文案「连接中断」</td></tr>
+      <tr><td class="new">subagent_clock_needed</td><td class="new">排除「已按中断渲染」的行 —— 失联行不再永远点亮 1s 定时器</td></tr>
+      <tr><td class="new">STALE_GRACE_S</td><td class="new">30（R2 失联阈值；心跳间隔 10s）—— demo 里加速为 8s</td></tr>
+      <tr><td>状态切换动画</td><td>TRANSITION_MS 140，同折叠加载曲线</td></tr>
+    </table>
+
+    <h2>待确认</h2>
+    <p class="sub" style="margin-bottom:0">
+      ① 中断标记选 <b>A（琥珀空心环，推荐）</b> / B（暗蓝实心）/ C（虚线环）？
+      ② R2 失联阈值 30s 是否合适（心跳 10s 一发，最坏晚 30s 纠正）？
+      ③ R1 冻结时刻取「最后 part 到达」而非「stop 时刻」——接受吗？（避免给安静了很久的 run 虚增时长）
+    </p>
+
+    <script>
+      const PATHS = {
+        chev: '<path d="m9 6 6 6-6 6"/>',
+        chevUp: '<path d="m6 15 6-6 6 6"/>',
+        plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
+        panel: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
+        term: '<path d="M4 5h16v14H4z"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>',
+        branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+        zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+        package: '<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+      };
+      const svg = (name, size = 14) =>
+        `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:${size}px;height:${size}px">${PATHS[name]}</svg>`;
+
+      /* ================= 交互模拟 ================= */
+
+      const GRACE_MS = 8000; // demo 失联阈值（提案 30000）
+      const TASKS = [
+        ["Explore", "sweep sidebar metrics"],
+        ["Bash", "cargo check --workspace"],
+        ["Explore", "subagent bridge flush rules"],
+        ["Edit", "demo-subagent-stale.html"],
+        ["Explore", "pane boundary clear paths"],
+      ];
+      let taskIdx = 0;
+      let seq = 0;
+
+      // state: running | done | orphan（完成但批次丢失，store 仍以为在跑）
+      // doneAt: 正常完成的时刻；lastHeardAt: 最后一个 part 到达时刻
+      let runs = [];
+      // R1 已触发（主代理 turn 结束）：失联判定窗口被跳过，AFTER 侧立即收敛
+      let stopped = false;
+
+      const fmt = (ms) => {
+        const s = Math.max(0, Math.round(ms / 1000));
+        return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+      };
+
+      const seed = () => {
+        const now = Date.now();
+        stopped = false;
+        runs = [
+          { id: ++seq, name: "Explore", title: "sidebar_recent.rs row metrics", startedAt: now - 83000, lastHeardAt: now - 83000, state: "done", doneAt: now - 42000 },
+          { id: ++seq, name: "Bash", title: "cargo check --workspace", startedAt: now - 95000, lastHeardAt: now, state: "running" },
+          { id: ++seq, name: "Explore", title: "subagent bridge flush rules", startedAt: now - 221000, lastHeardAt: now - 6000, state: "orphan" },
+        ];
+      };
+
+      // AFTER 侧对每行的判定：orphan 超过 grace → 按「连接中断」渲染（不动数据）
+      const afterView = (r, now) => {
+        if (r.state === "running") return { dot: "run", live: true, suffix: "", frozenAt: null };
+        if (r.state === "done") return { dot: "done", live: false, suffix: "已完成", frozenAt: r.doneAt };
+        // R1：turn 已结束 —— 硬事实，跳过失联窗口立即收敛
+        if (stopped) return { dot: "stale", live: false, suffix: "连接中断", frozenAt: r.lastHeardAt };
+        const lostFor = now - r.lastHeardAt;
+        if (lostFor < GRACE_MS) return { dot: "run", live: true, suffix: "", frozenAt: null, grace: GRACE_MS - lostFor };
+        return { dot: "stale", live: false, suffix: "连接中断", frozenAt: r.lastHeardAt };
+      };
+      // BEFORE 侧：store 说什么就是什么 —— orphan 永远当 running
+      const beforeView = (r) =>
+        r.state === "done"
+          ? { dot: "done", live: false, suffix: "已完成", frozenAt: r.doneAt }
+          : { dot: "run", live: true, suffix: "", frozenAt: null };
+
+      const krow = (r, view, now) => {
+        const elapsed = view.frozenAt != null ? view.frozenAt - r.startedAt : now - r.startedAt;
+        return `
+        <div class="krow ${view.dot === "stale" ? "stale-row" : ""}">
+          <span class="tdot ${view.dot}"></span>
+          <span class="rtitle">${r.name} · ${r.title}${view.suffix ? ` <span class="suffix">· ${view.suffix}</span>` : ""}</span>
+          <span class="rtime">${fmt(elapsed)}</span>
+        </div>`;
+      };
+
+      const sidebar = (side, now) => {
+        const view = side === "before" ? beforeView : afterView;
+        const kids = runs.map((r) => krow(r, view(r, now), now)).join("");
+        return `
+        <div class="sidebar dark" style="height:640px">
+          <div class="sb-top"></div>
+          <div class="ws-head">
+            <div class="ws-row">
+              <div class="mono-tile">t7</div>
+              <div style="min-width:0">
+                <div class="ws-name">essrj</div>
+                <div class="ws-sub">D:\\Personal\\vibe-coding\\essrj</div>
+              </div>
+            </div>
+          </div>
+          <div class="list-cap">EMMA</div>
+          <div class="band">
+            <div class="band-name">essrj</div>
+            <div class="band-chip">${svg("branch", 11)}main</div>
+          </div>
+          <div class="tabs">
+            <div class="trow sel">
+              <div class="tile"><span class="sdot working br"></span></div>
+              <div class="ttitle">essrj</div><div class="tdigit">1</div>
+            </div>
+            <div class="trow">
+              <div class="tile"></div>
+              <div class="ttitle">PowerShell</div><div class="tdigit">2</div>
+            </div>
+          </div>
+          <div class="sec open">
+            <div class="sec-head">
+              <div class="sec-cap">AGENTS <span style="color:var(--dim)">${svg("chev", 12)}</span></div>
+            </div>
+            <div class="rows">
+              <div class="tree">
+                <div class="rrow main">
+                  <span style="flex:0 0 auto;width:18px;height:18px;display:flex;align-items:center;justify-content:center;color:#7fd4cf">${svg("package", 14)}</span>
+                  <span class="rtitle">Sidebar subagent tree</span>
+                  <span class="rtime">2m</span>
+                </div>
+                <div class="kids">${kids}</div>
+              </div>
+            </div>
+          </div>
+          <div style="flex:1 1 auto"></div>
+          <div class="mb">
+            <div class="mb-trigger">
+              <span class="mb-mark">z</span>
+              <span class="mb-label">GLM-5.3</span>
+              <span style="color:var(--dim)">${svg("chevUp", 12)}</span>
+            </div>
+          </div>
+        </div>`;
+      };
+
+      const clockNeeded = (side, now) =>
+        runs.some((r) => {
+          if (side === "before") return r.state !== "done";
+          const v = afterView(r, now);
+          return v.live;
+        });
+
+      const render = () => {
+        const now = Date.now();
+        document.getElementById("side-before").innerHTML = sidebar("before", now);
+        document.getElementById("side-after").innerHTML = sidebar("after", now);
+        document.getElementById("clock-before").className = "clock-chip" + (clockNeeded("before", now) ? " on" : "");
+        document.getElementById("clock-after").className = "clock-chip" + (clockNeeded("after", now) ? " on" : "");
+
+        const orphans = runs.filter((r) => r.state === "orphan");
+        let readout = `<b>runs:</b> ${runs.length} · ` +
+          runs.map((r) => `${r.name}(${r.state})`).join(" ") + "<br />";
+        if (orphans.length) {
+          const worst = Math.max(...orphans.map((r) => now - r.lastHeardAt));
+          const left = Math.max(0, GRACE_MS - worst);
+          readout += stopped
+            ? `<b>R1 已触发</b>：turn 结束是硬事实，AFTER 侧已<b>立即</b>把失行/失流行收敛为「连接中断」（时间冻结在各行最后一批到达时刻）；BEFORE 侧仍在计时（bug）`
+            : left > 0
+            ? `<span class="amber">失联判定窗口</span>：最后一批丢失 ${Math.round(worst / 1000)}s，<b>${Math.ceil(left / 1000)}s</b> 后 AFTER 侧按「连接中断」渲染（提案阈值 30s，demo 加速为 8s）`
+            : `失联超过阈值 —— AFTER 侧已按「连接中断」渲染，时间冻结在最后一批到达时刻；BEFORE 侧仍在计时（bug）`;
+        } else {
+          readout += "无失流行。按 ③ 可制造一个：完成事件发生，但最后一批快照丢失。";
+        }
+        document.getElementById("readout").innerHTML = readout;
+      };
+
+      const runningRun = () => [...runs].reverse().find((r) => r.state === "running");
+
+      document.getElementById("b-add").onclick = () => {
+        stopped = false; // 新的运行行 = 新一轮 turn
+        const [name, title] = TASKS[taskIdx++ % TASKS.length];
+        runs.push({ id: ++seq, name, title, startedAt: Date.now(), lastHeardAt: Date.now(), state: "running" });
+        render();
+      };
+      document.getElementById("b-done").onclick = () => {
+        const r = runningRun(); if (!r) return;
+        r.state = "done"; r.doneAt = Date.now(); r.lastHeardAt = Date.now();
+        render();
+      };
+      document.getElementById("b-lost").onclick = () => {
+        const r = runningRun(); if (!r) return;
+        // 它其实完成了 —— 但承载 completed 的那批 part 丢了，store 还停在 Running
+        r.state = "orphan"; r.lastHeardAt = Date.now();
+        render();
+      };
+      document.getElementById("b-stop").onclick = () => {
+        // R1：turn 结束是硬事实 —— 仍标 Running 的行（含失联行）全部立即收敛为 Interrupted。
+        // 一直真在跑的行冻结在 stop 时刻（它活到现在）；失联行冻结在最后一批到达时刻。
+        const now = Date.now();
+        for (const r of runs) {
+          if (r.state === "running") { r.state = "orphan"; r.lastHeardAt = now; }
+        }
+        stopped = true;
+        render();
+      };
+      document.getElementById("b-reset").onclick = () => { seed(); render(); };
+
+      seed();
+      render();
+      setInterval(render, 250);
+
+      /* ================= 状态点词汇 ================= */
+
+      const VOCAB = [
+        { cls: "run", name: "运行中", desc: "实心蓝（BADGE_WORKING），500ms 相位呼吸。心跳持续，计时增长。", sample: { suffix: "", time: "1m 35s", live: true } },
+        { cls: "done", name: "已完成", desc: "空心灰环（muted 1.5px）。completed_at 冻结计时，标题后缀「· 已完成」。", sample: { suffix: "已完成", time: "41s" } },
+        { cls: "stale", name: "连接中断 · 提案 A", reco: true, desc: "琥珀空心环（#bc861d，与「已完成」同构、颜色取警示暗档）。时间冻结在最后一批到达时刻，后缀「· 连接中断」，不再呼吸、不再点亮 1s 定时器。", sample: { suffix: "连接中断", time: "3m 41s", amber: true } },
+        { cls: "stale-b", name: "提案 B · 暗蓝实心", desc: "「冻结的运行」。不呼吸了但仍是实心 —— 10px 下与运行中难分辨，扫视时仍像在跑。", sample: { suffix: "连接中断", time: "3m 41s", amber: true, dimDot: true } },
+        { cls: "stale-c", name: "提案 C · 虚线环", desc: "虚线示意「不完整」。但 10px 圆上 1.5px 虚线退化为锯齿，且与树形细线（实线）打架。", sample: { suffix: "连接中断", time: "3m 41s", amber: true, dashDot: true } },
+      ];
+
+      document.getElementById("vocab").innerHTML = VOCAB.map((v) => `
+        <div class="vrow ${v.reco ? "reco" : ""}">
+          <div class="vzoom"><div class="vdot ${v.cls}"></div></div>
+          <div class="vtext">
+            <div class="vname">${v.name}${v.reco ? '<span class="tag">推荐</span>' : ""}</div>
+            <div class="vdesc">${v.desc}</div>
+          </div>
+          <div class="sample">
+            <span class="tdot ${v.sample.dimDot ? "stale-b" : v.sample.dashDot ? "stale-c" : v.cls}" style="width:10px;height:10px;border-width:1.5px"></span>
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Explore · 子任务标题${v.sample.suffix ? ` <span style="color:#7d838d">· ${v.sample.suffix}</span>` : ""}</span>
+            <span style="font-family:var(--mono);font-size:10px;color:${v.sample.amber ? "#bc861d" : "rgba(154,163,173,.72)"}">${v.sample.time}</span>
+          </div>
+        </div>`).join("");
+
+      /* ================= 时间轴 ================= */
+
+      document.getElementById("timeline").innerHTML = `
+        <div class="tl-seg">
+          <div class="tl-node"><span class="mark blue">●</span><span class="lab">started_at</span><span class="sub2">store: Running</span></div>
+          <div class="tl-line"></div>
+          <div class="tl-node"><span class="mark" style="color:#5f656e">│││</span><span class="lab">parts 持续送达</span><span class="sub2">seq 单调前进</span></div>
+          <div class="tl-line"></div>
+          <div class="tl-node"><span class="mark red">✕</span><span class="lab">最后一批丢失</span><span class="sub2">完成状态永远没到</span></div>
+          <div class="tl-line lost"></div>
+          <div class="tl-node"><span class="mark amber">◌</span><span class="lab">失联窗口 ≤30s</span><span class="sub2">R2 · 仍按运行渲染</span></div>
+          <div class="tl-line lost"></div>
+          <div class="tl-node"><span class="mark amber">◉</span><span class="lab">连接中断</span><span class="sub2">时间冻结在 ✕ 处</span></div>
+        </div>
+        <div class="tl-seg" style="margin-top:6px">
+          <div class="tl-node"><span class="mark ok">▼</span><span class="lab">主代理 stop</span><span class="sub2">R1 · 硬事实</span></div>
+          <div class="tl-line"></div>
+          <div class="tl-node"><span class="mark amber">◉</span><span class="lab">立即收敛</span><span class="sub2">不等失联窗口</span></div>
+          <div style="width:24px"></div>
+          <div class="tl-node"><span class="mark" style="color:#5f656e">↺</span><span class="lab">迟到的真快照</span><span class="sub2">R2 显示层自动纠正</span></div>
+        </div>`;
+    </script>
+  </body>
+</html>

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>tty7 · Recent 源切换 options · UI 变体对比</title>
+<style>
+:root{color-scheme:light dark;--surface:#fff;--document:#f3f4f6;--track:#edeef0;--pill:#fff;--border:#d8dade;--divider:#e3e4e8;--fg:#16181d;--muted:#5c6470;--dim:#9aa0aa;--accent:#1f6bf0;--success:#28794b;--mono:Hack,Consolas,monospace;--sans:"Segoe UI","Microsoft YaHei",sans-serif}
+body.dark{--surface:#19191c;--document:#111113;--track:#292d34;--pill:#414650;--border:#38383b;--divider:#2e2e31;--fg:#e4e4e7;--muted:#9b9b9e;--dim:#6f6f73;--accent:#a5b4fc;--success:#639d7c}
+*{box-sizing:border-box}body{margin:0;background:var(--document);color:var(--fg);font:14px/1.35 var(--sans)}
+button{color:inherit;border:0;background:transparent;cursor:pointer;padding:0;font:inherit}
+.page{max-width:1080px;margin:0 auto;padding:24px 20px 60px}
+h1{font-size:18px;margin:0 0 4px}
+.sub{font-size:12.5px;color:var(--muted);margin:0 0 20px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px;align-items:start}
+.opt{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.opt-head{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--divider)}
+.opt-head .tag{font:700 10px var(--mono);color:var(--accent)}
+.opt-head h2{font-size:13.5px;margin:0}
+.opt-head .pick{margin-left:auto;font:10px var(--mono);color:var(--success);border:1px solid var(--success);border-radius:99px;padding:2px 8px}
+.note{padding:10px 14px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--divider)}
+.verdict{padding:10px 14px 14px;font-size:12px;color:var(--muted)}
+.verdict ul{margin:6px 0 0;padding-left:18px}.verdict li{margin:3px 0}
+.ok{color:var(--success)}.no{color:#c43c43}.warn{color:#92651c}
+.frame{display:flex;justify-content:center;padding:14px 10px;background:var(--document);border-bottom:1px solid var(--divider)}
+.sidebar{width:260px;height:460px;background:var(--surface);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;overflow:hidden;padding:12px 0}
+.cap{font:9.5px var(--mono);color:var(--dim);letter-spacing:1px;padding:4px 10px 6px;display:flex;justify-content:space-between}
+.cap .chev{color:var(--dim)}
+.rows{flex:1;overflow:auto;padding:0 8px}
+.row{display:flex;align-items:center;min-height:30px;padding:4px 8px;gap:8px;border-radius:6px;font-size:12px;color:var(--muted)}
+.row:hover{background:rgba(127,127,127,.1)}
+.row .ic{width:18px;flex:none;display:flex;justify-content:center}
+.row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .tm{font:10px var(--mono);color:var(--dim)}
+/* segmented switches: same grammar as existing bucket control */
+.swrow{display:flex;gap:6px;padding:2px 8px 6px}
+.seg{display:flex;gap:2px;background:var(--track);border:1px solid var(--border);border-radius:6px;padding:2px;position:relative}
+.seg .cell{height:20px;border-radius:4px;font:9.5px var(--mono);color:var(--muted);display:flex;align-items:center;justify-content:center;gap:5px;padding:0 9px;min-width:0}
+.seg .cell.active{background:var(--pill);border:1px solid var(--border);color:var(--fg)}
+.seg .cell svg{width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.seg .cell .n{font-size:9px;color:var(--dim)}
+.seg .cell.active .n{color:var(--muted)}
+.seg.grow{flex:1}
+.seg.grow .cell{flex:1;min-width:0}
+.dot{width:8px;height:8px;border-radius:50%;display:block}
+.dot.run{background:var(--accent)}.dot.done{background:var(--success)}
+.hint{font:10px var(--mono);color:var(--dim);text-align:center;padding:8px}
+/* caption-row variant */
+.cap .src{display:flex;gap:2px;background:var(--track);border:1px solid var(--border);border-radius:5px;padding:1px}
+.cap .src button{width:18px;height:16px;border-radius:3px;display:flex;align-items:center;justify-content:center;color:var(--dim)}
+.cap .src button.active{background:var(--pill);color:var(--fg)}
+.cap .src svg{width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.legend{margin-top:20px;padding:12px 16px;background:var(--surface);border:1px solid var(--border);border-radius:10px;font-size:12.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>Recent 源切换 options · 三个 UI 变体</h1>
+<p class="sub">约束：现有「进行中/已关闭」两格切换在窄侧栏（内容约 164px）下 CJK 标签去计数后已达 ~145px，同一行放不下第三样东西。三栏可点击切换、联动下方列表。图标方案：history=时钟箭头，idea=灯泡。</p>
+<div class="cols">
+
+<div class="opt">
+<div class="opt-head"><span class="tag">变体 1</span><h2>同行前置：图标双格 + 现有两格</h2></div>
+<div class="note">源切换只用图标（无文字），与桶切换同行。省一行纵向空间，但窄侧栏下桶切换被迫挤成无计数甚至截断。</div>
+<div class="frame"><aside class="sidebar">
+<div class="cap"><span>最近</span><span class="chev">›</span></div>
+<div class="swrow">
+<div class="seg" id="v1src">
+<button class="cell active" data-s="h" title="会话历史"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5"/><path d="M12 7v5l3 2"/></svg></button>
+<button class="cell" data-s="i" title="想法"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg></button>
+</div>
+<div class="seg grow" id="v1bkt">
+<button class="cell active" data-b="o">进行中</button>
+<button class="cell" data-b="c">已关闭</button>
+</div>
+</div>
+<div class="rows" data-for="v1">
+<div class="row"><span class="ic"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M16 8l-2.5 5.5L8 16l2.5-5.5z"/></svg></span><span class="t">调整工作区切换体验</span><span class="tm">5m</span></div>
+<div class="row"><span class="ic"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9a6700" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span><span class="t">排查终端输入延迟</span><span class="tm">3h</span></div>
+</div>
+<div class="hint">↳ 窄侧栏(164px)下两段共 ~200px，放不下</div>
+</aside></div>
+<div class="verdict">判定：<span class="no">不采用</span>
+<ul><li class="no">与 145px 的既有几何冲突；计数必丢、CJK 下更糟。</li><li class="warn">图标无文字，源语义弱（“这两格在切什么？”）。</li><li class="ok">不新增纵向高度。</li></ul></div>
+</div>
+
+<div class="opt">
+<div class="opt-head"><span class="tag">变体 2</span><h2>独立一行：图标+文字双格源切换</h2><span class="pick">推荐</span></div>
+<div class="note">源切换独占一行，图标+文字（历史 / 想法），与桶切换同构同语法（groove/pill/滑动动画复用）。桶切换完全不动。</div>
+<div class="frame"><aside class="sidebar">
+<div class="cap"><span>最近</span><span class="chev">›</span></div>
+<div class="swrow">
+<div class="seg grow" id="v2src">
+<button class="cell active" data-s="h"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5"/><path d="M12 7v5l3 2"/></svg>历史</button>
+<button class="cell" data-s="i"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg>想法</button>
+</div>
+</div>
+<div class="swrow">
+<div class="seg grow" id="v2bkt">
+<button class="cell active" data-b="o">进行中<span class="n">3</span></button>
+<button class="cell" data-b="c">已关闭<span class="n">2</span></button>
+</div>
+</div>
+<div class="rows" data-for="v2">
+<div class="row"><span class="ic"><span class="dot" style="background:var(--dim)"></span></span><span class="t">支持侧栏想法清单</span><span class="tm">10m</span></div>
+<div class="row"><span class="ic"><span class="dot run"></span></span><span class="t">终端分屏交互打磨</span><span class="tm">1h</span></div>
+<div class="row"><span class="ic"><span class="dot" style="background:#b5822a"></span></span><span class="t">GPU 驱动黑屏排查</span><span class="tm">3d</span></div>
+</div>
+</aside></div>
+<div class="verdict">判定：<span class="ok">采用（推荐）</span>
+<ul><li class="ok">层次分明：先选“看什么源”，再选“哪个生命周期桶”，两次切换语义都不混淆。</li><li class="ok">与既有分段控件同一视觉语法，实现复用 BucketGeometry/pill 动画。</li><li class="ok">带文字，自解释；想法库不存在时整行隐藏，零成本。</li><li class="warn">多占一行 ~26px。</li></ul></div>
+</div>
+
+<div class="opt">
+<div class="opt-head"><span class="tag">变体 3</span><h2>caption 行尾微切换（纯图标）</h2></div>
+<div class="note">源切换缩到「最近」caption 右侧、chevron 左边，两个 18px 图标格。不占内容行，但热区小、可发现性差。</div>
+<div class="frame"><aside class="sidebar">
+<div class="cap"><span>最近</span><span style="display:flex;gap:6px;align-items:center">
+<span class="src"><button class="active" title="会话历史"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5"/><path d="M12 7v5l3 2"/></svg></button><button title="想法"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.4 1 2.5h6c0-1.1.3-1.9 1-2.5A6 6 0 0 0 12 3z"/></svg></button></span>
+<span class="chev">›</span></span></div>
+<div class="swrow"><div class="seg grow" id="v3bkt">
+<button class="cell active" data-b="o">进行中<span class="n">3</span></button>
+<button class="cell" data-b="c">已关闭<span class="n">2</span></button>
+</div></div>
+<div class="rows" data-for="v3">
+<div class="row"><span class="ic"><span class="dot done"></span></span><span class="t">（idea 源示意）未读徽标去重</span><span class="tm">2d</span></div>
+<div class="row"><span class="ic"><span class="dot" style="background:var(--dim)"></span></span><span class="t">（idea 源示意）改用 SQLite 存会话</span><span class="tm">5d</span></div>
+</div>
+</aside></div>
+<div class="verdict">判定：<span class="no">不采用</span>
+<ul><li class="no">18px 热区太挑剔；与折叠 chevron 挤在一起易误触。</li><li class="no">折叠状态下 caption 行是唯一残留，源切换会被一起藏起来或争位。</li><li class="ok">零纵向成本。</li></ul></div>
+</div>
+</div>
+
+<div class="legend">行为规则（三变体通用）：源=历史时一切照旧；源=想法时，桶切换切换想法的 进行中(待实现/运行中/暂停) / 已关闭(已完成/已废弃)，行=8×8 状态点 + 标题 + 相对时间；~/.emma/ideas 不存在或为空时，源切换整行不渲染，Recent 与今天完全一致。</div>
+</div>
+<script>
+'use strict';
+const sess=[['调整工作区切换体验','5m'],['排查终端输入延迟','3h'],['还原左侧 sidebar 布局','2h']];
+const ideas=[['支持侧栏想法清单','10m'],['终端分屏交互打磨','1h'],['GPU 驱动黑屏排查','3d']];
+function paint(box,list){box.innerHTML=list.map(([t,tm])=>`<div class="row"><span class="ic"><span class="dot" style="background:var(--dim)"></span></span><span class="t">${t}</span><span class="tm">${tm}</span></div>`).join('')}
+function wire(seg,onPick){seg.addEventListener('click',e=>{const b=e.target.closest('.cell,button');if(!b)return;seg.querySelectorAll('.cell,button').forEach(x=>x.classList.toggle('active',x===b));onPick&&onPick(b)})}
+function bindPair(srcId,bktId,rowsEl){
+const box=document.querySelector(`[data-for="${rowsEl}"]`);
+const update=s=>paint(box,s==='i'?ideas:sess);
+wire(document.getElementById(srcId),b=>update(b.dataset.s));
+wire(document.getElementById(bktId));
+}
+bindPair('v1src','v1bkt','v1');bindPair('v2src','v2bkt','v2');
+wire(document.getElementById('v3bkt'));
+document.querySelectorAll('.cap .src').forEach(seg=>seg.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;seg.querySelectorAll('button').forEach(x=>x.classList.toggle('active',x===b))}));
+</script>
+</body>
+</html>
