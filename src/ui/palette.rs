@@ -170,6 +170,7 @@ impl CommandKind {
             // even though the panel is now called Source Control.
             ShowRightPanel(RightPanelTab::Scm) => "right-panel-changes",
             ShowRightPanel(RightPanelTab::Files) => "right-panel-files",
+            ShowRightPanel(RightPanelTab::Search) => "right-panel-files",
             ShowRightPanel(RightPanelTab::GitHub) => "right-panel-github",
             ClearTerminal => "clear-scrollback",
             FindInTerminal => "find",
@@ -285,6 +286,7 @@ impl CommandKind {
                 RightPanelTab::Info => "ShowRightPanelInfo",
                 RightPanelTab::Scm => "ShowRightPanelChanges",
                 RightPanelTab::Files => "ShowRightPanelFiles",
+                RightPanelTab::Search => "ShowRightPanelFiles",
                 RightPanelTab::GitHub => "ShowRightPanelGitHub",
             },
             ClearTerminal => "ClearScrollback",

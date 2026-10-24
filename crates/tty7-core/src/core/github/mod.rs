@@ -6,6 +6,7 @@
 //! behind the `github` feature, which only the GUI turns on — the headless
 //! server never talks to GitHub.
 
+pub mod accounts;
 pub mod api;
 #[cfg(feature = "github")]
 pub mod http;
@@ -17,7 +18,8 @@ pub mod token;
 
 pub use api::{ApiError, ListPage, ListQuery, Reply, Transport};
 pub use model::{
-    Comment, Detail, Item, ItemState, Kind, Label, PrFile, PullInfo, PullRefs, StateFilter,
+    Check, CheckState, Checks, Comment, Detail, Item, ItemState, Kind, Label, MergeState, PrFile,
+    PullInfo, PullRefs, Readiness, ReviewState, Reviewer, StateFilter, readiness,
 };
 pub use remote::{GitHubRemote, RepoSlug};
 pub use token::{Token, TokenSource};

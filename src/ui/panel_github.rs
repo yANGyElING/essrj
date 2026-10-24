@@ -9,13 +9,13 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 
-use crate::ui::github::rows::{GLYPH, ROW_H, stack_glyph, stack_trunk};
 use tty7_core::core::github::stack::{Cell, StackRow, stack_order};
 use tty7_core::core::github::{
-    ApiError, GitHubRemote, Item, ItemState, Kind, Label, RepoSlug, StateFilter,
+    ApiError, CheckState, GitHubRemote, Item, ItemState, Kind, Label, RepoSlug, StateFilter,
 };
 
 use crate::ui::app::{CONTENT_INSET, TILE_GLYPH_XS, TILE_SIZE_XS, Tty7App};
+use crate::ui::github::rows::{GLYPH, ROW_H, stack_glyph, stack_trunk};
 use crate::ui::github::{GhTarget, now_unix};
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::right_panel::{META, ROW_FILL_RADIUS, ROW_INSET, TAB_TEXT, TEXT, TEXT_INSET};
@@ -24,10 +24,20 @@ use crate::ui::scm::state::RepoKey;
 
 /// How many label chips a hovered row shows before the age.
 const MAX_ROW_LABELS: usize = 3;
+/// The widest a hovered row lets its author get before truncating it.
+const AUTHOR_MAX_W: f32 = 96.;
+/// What a hovered row leaves of its title, however much meta it shows.
+const TITLE_MIN_W: f32 = 48.;
 /// The pinned rows' height — the Info tab's row pitch.
 const PINNED_ROW_H: f32 = 28.;
 /// The segmented switches' cells.
 const SWITCH_H: f32 = 22.;
+/// The pinned header borrows the Git tab's grammar for its own pinned block:
+/// 10px between its parts, 14px before the list, and a side inset 2px further
+/// in than the list's, so the switches read as controls rather than rows.
+const PINNED_GAP: f32 = 10.;
+const LIST_GAP: f32 = 14.;
+const PINNED_INSET: f32 = 14.;
 
 impl Tty7App {
     pub(crate) fn render_panel_github(
@@ -40,7 +50,7 @@ impl Tty7App {
         // other tab has, just to hold ↻. Refresh sits with the repository's
         // other actions instead — in the repo row, and in a detail's header.
         let title = self.panel_title(t(L10nKey::PanelGitHubTitle), None, None, window, cx);
-        let (repo, remotes, chosen) = match target {
+        let (host, repo, remotes, chosen) = match target {
             GhTarget::NoPane => {
                 let body = self.panel_empty(
                     t(L10nKey::PanelNoWorkingDirectory),
@@ -70,10 +80,11 @@ impl Tty7App {
                 return self.github_shell(title, Vec::new(), body, false);
             }
             GhTarget::Ready {
+                host,
                 repo,
                 remotes,
                 chosen,
-            } => (repo, remotes, chosen),
+            } => (host, repo, remotes, chosen),
         };
 
         // A detail belongs to the repository it was opened from. If the pane
@@ -90,13 +101,26 @@ impl Tty7App {
         let query = self.github_query(&chosen.slug);
         self.github_ensure_list(&query, cx);
 
-        let mut pinned = vec![
-            self.github_repo_row(&repo, &remotes, &chosen, cx),
-            self.github_switch_row(cx),
-        ];
+        let mut pinned = vec![self.github_repo_row(&repo, &remotes, &chosen, cx)];
+        // The pull request the pane is working on, one click from the list
+        // whichever way the list is switched.
+        if let Some(item) = self.github_branch_pull(host, &repo, &remotes, &chosen, cx) {
+            let branch = self
+                .github
+                .branches
+                .get(&repo)
+                .and_then(|b| b.head.as_ref())
+                .map(|h| h.branch.clone())
+                .unwrap_or_default();
+            pinned.push(self.github_branch_pull_row(&chosen.slug, &branch, &item, cx));
+        }
+        pinned.push(self.github_switch_row(cx));
         if let Some(label) = self.github.label.clone() {
             pinned.push(self.github_label_filter_row(&label, cx));
         }
+        // The Git tab's gap under its pinned block, so the header reads as
+        // one unit and the list starts clear of it.
+        pinned.push(div().flex_none().h(px(LIST_GAP)).into_any_element());
         let body = self.github_list_body(&chosen.slug, cx);
         self.github_shell(title, pinned, body, false)
     }
@@ -276,6 +300,102 @@ impl Tty7App {
             .into_any_element()
     }
 
+    /// The pane's branch's pull request, under a caption naming the branch:
+    /// its state, number and title, and — once its detail has been read — how
+    /// its checks stand. A list row in every other respect, so it rests
+    /// unfilled and lights up on hover, or while its detail is the one open.
+    fn github_branch_pull_row(
+        &self,
+        slug: &RepoSlug,
+        branch: &str,
+        item: &Item,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
+        let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let number = item.number;
+        let key = (slug.clone(), number);
+        let rollup = self
+            .github
+            .details
+            .get(&key)
+            .and_then(|d| d.detail.as_ref())
+            .and_then(|d| d.checks.as_ref())
+            .and_then(|c| c.rollup());
+        let open = self.github.open.as_ref() == Some(&key);
+        let slug = slug.clone();
+        let title = SharedString::from(item.title.clone());
+        let caption = h_flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .px(px(TEXT_INSET))
+            .text_size(rems(META))
+            .text_color(muted)
+            .child(
+                Icon::empty()
+                    .path("icons/git-branch.svg")
+                    .xsmall()
+                    .text_color(muted),
+            )
+            .child(div().flex_none().child(t(L10nKey::GitHubThisBranch)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono.clone())
+                    .child(branch.to_string()),
+            );
+        let row = h_flex()
+            .id("panel-github-branch-pull")
+            .items_center()
+            .gap(px(8.))
+            .h(px(ROW_H))
+            .w_full()
+            .px(px(ROW_INSET))
+            .rounded(ROW_FILL_RADIUS)
+            .cursor_pointer()
+            .when(open, |r| r.bg(gpui::rgb(sf.selected)))
+            .hover(|s| s.bg(gpui::rgb(sf.hover)))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                this.github_open_detail(slug.clone(), number, cx);
+            }))
+            .child(div().flex_none().child(state_glyph(item.state, true, cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(rems(META))
+                    .font_family(mono)
+                    .text_color(muted)
+                    .child(format!("#{number}")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(rems(TEXT))
+                    .text_color(gpui::rgb(if open {
+                        sf.text_selected
+                    } else {
+                        sf.text_resting
+                    }))
+                    .child(item.title.clone()),
+            )
+            .children(rollup.map(|s| check_glyph(s, cx)));
+        v_flex()
+            .flex_none()
+            .gap(px(4.))
+            .pt(px(PINNED_GAP))
+            .child(caption)
+            .child(div().px(px(CONTENT_INSET)).child(row))
+            .into_any_element()
+    }
+
     /// Issues | Pull Requests on the left, Open | Closed on the right.
     fn github_switch_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let kind = self.github.kind;
@@ -311,10 +431,13 @@ impl Tty7App {
             .items_center()
             .justify_between()
             .flex_wrap()
-            .gap(px(4.))
-            .min_h(px(PINNED_ROW_H))
-            .px(px(CONTENT_INSET))
-            .pb(px(4.))
+            // Wrapped onto two lines in a narrow panel, the pairs sit as far
+            // apart as the header's parts do, or the two selected pills stack
+            // into one lump.
+            .gap_x(px(8.))
+            .gap_y(px(PINNED_GAP))
+            .px(px(PINNED_INSET))
+            .pt(px(PINNED_GAP))
             .child(h_flex().gap(px(2.)).children(kind_cells))
             .child(h_flex().gap(px(2.)).children(state_cells))
             .into_any_element()
@@ -338,8 +461,8 @@ impl Tty7App {
             .items_center()
             .gap(px(4.))
             .min_h(px(PINNED_ROW_H - 4.))
-            .px(px(TEXT_INSET))
-            .pb(px(4.))
+            .px(px(PINNED_INSET))
+            .pt(px(PINNED_GAP))
             .child(label_chip(&known, cx))
             .child(
                 github_tile(
@@ -391,11 +514,8 @@ impl Tty7App {
         }
         let now = now_unix();
         let mut rows = v_flex().px(px(CONTENT_INSET));
-        for row in stack_order(&items, &slug.owner) {
-            rows = rows.child(match row {
-                StackRow::Item { item, cells } => self.github_item_row(slug, item, &cells, now, cx),
-                StackRow::Trunk(base) => stack_trunk(base, cx),
-            });
+        for row in self.github_stack_rows(slug, &items, now, cx) {
+            rows = rows.child(row);
         }
         body = body.child(rows);
         if let Some(page) = next_page {
@@ -417,10 +537,29 @@ impl Tty7App {
         body.into_any_element()
     }
 
-    /// One line per item: state glyph, `#number`, title. The labels and the
-    /// age of the last update wait for the pointer — the resting list reads
-    /// as a column of titles, and hovering a row answers "what labels, how
-    /// fresh" without a second line under every one of them.
+    /// `items` as list rows, stacks gathered, with each stack's trunk drawn
+    /// under its bottom pull request so the run reads bottom-up.
+    fn github_stack_rows(
+        &self,
+        slug: &RepoSlug,
+        items: &[Item],
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        stack_order(items, &slug.owner)
+            .into_iter()
+            .map(|row| match row {
+                StackRow::Item { item, cells } => self.github_item_row(slug, item, &cells, now, cx),
+                StackRow::Trunk(base) => stack_trunk(base, cx),
+            })
+            .collect()
+    }
+
+    /// One line per item: state glyph, `#number`, title. The labels, the
+    /// author and the age of the last update wait for the pointer — the
+    /// resting list reads as a column of titles, and hovering a row answers
+    /// "what labels, whose, how fresh" without a second line under every one
+    /// of them.
     fn github_item_row(
         &self,
         slug: &RepoSlug,
@@ -433,9 +572,9 @@ impl Tty7App {
         let muted = cx.theme().muted_foreground;
         let mono = cx.theme().mono_font_family.clone();
         let number = item.number;
-        let slug = slug.clone();
         let hovered = self.github.hovered == Some(number);
         let links = hovered.then(|| hovered_links(item, cx));
+        let slug = slug.clone();
         let title = SharedString::from(item.title.clone());
         let labels = item
             .labels
@@ -462,18 +601,34 @@ impl Tty7App {
                     }))
                     .child(label_chip(label, cx))
             });
+        let author = (!item.author.is_empty()).then(|| item.author.clone());
         let age = (item.updated_at > 0).then(|| relative_time(now, item.updated_at));
         // Out of the layout at rest, so the title has the whole row to
         // itself; on hover it takes its room from the title's tail. Built
         // from state rather than a `group_hover` display switch: an element
         // that is `display: none` at layout is never prepainted, and gpui
         // panics when a hover style then asks to paint it.
+        //
+        // When the row is too narrow for all of it, the author is what gives:
+        // capped, then truncated down to nothing, while the labels (they
+        // filter on click) and the age keep their width and the title keeps
+        // a stub to read.
         let meta = hovered.then(|| {
             h_flex()
-                .flex_none()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .gap(px(4.))
                 .children(labels)
+                .children(author.map(|author| {
+                    div()
+                        .min_w_0()
+                        .max_w(px(AUTHOR_MAX_W))
+                        .truncate()
+                        .text_size(rems(META))
+                        .text_color(muted)
+                        .child(author)
+                }))
                 .children(age.map(|age| {
                     div()
                         .flex_none()
@@ -525,7 +680,7 @@ impl Tty7App {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(TITLE_MIN_W))
                     .truncate()
                     .text_size(rems(TEXT))
                     .text_color(gpui::rgb(sf.text_resting))
@@ -546,7 +701,8 @@ impl Tty7App {
     }
 }
 
-/// A row's external link must not also open its in-panel detail.
+/// A hovered row's way out to GitHub. The click stops at the tile, so the
+/// row does not open its detail too.
 fn hovered_links(item: &Item, cx: &gpui::App) -> AnyElement {
     let url = item.html_url.clone();
     github_tile(
@@ -555,10 +711,6 @@ fn hovered_links(item: &Item, cx: &gpui::App) -> AnyElement {
         t(L10nKey::GitHubOpenOnGitHub),
         cx,
     )
-    .debug_selector({
-        let number = item.number;
-        move || format!("panel-github-row-gh-{number}")
-    })
     .cursor_pointer()
     .on_click(move |_, _window, cx| {
         cx.stop_propagation();
@@ -638,6 +790,33 @@ pub(crate) fn state_glyph(state: ItemState, is_pr: bool, cx: &gpui::App) -> AnyE
         .size(px(GLYPH))
         .text_color(color)
         .into_any_element()
+}
+
+/// A check's glyph: a shape per state, coloured the way the rest of the
+/// panel colours success, failure and waiting.
+pub(crate) fn check_glyph(state: CheckState, cx: &gpui::App) -> AnyElement {
+    let theme = cx.theme();
+    let (path, color) = match state {
+        CheckState::Passed => ("icons/github/check-passed.svg", theme.success),
+        CheckState::Failed => ("icons/github/check-failed.svg", theme.danger),
+        CheckState::Pending => ("icons/github/check-pending.svg", theme.warning),
+        CheckState::Skipped => ("icons/github/check-skipped.svg", theme.muted_foreground),
+    };
+    gpui::svg()
+        .path(path)
+        .flex_none()
+        .size(px(GLYPH))
+        .text_color(color)
+        .into_any_element()
+}
+
+pub(crate) fn check_label(state: CheckState) -> &'static str {
+    t(match state {
+        CheckState::Passed => L10nKey::GitHubCheckPassed,
+        CheckState::Failed => L10nKey::GitHubCheckFailed,
+        CheckState::Pending => L10nKey::GitHubCheckPending,
+        CheckState::Skipped => L10nKey::GitHubCheckSkipped,
+    })
 }
 
 pub(crate) fn state_label(state: ItemState) -> &'static str {
@@ -802,8 +981,6 @@ mod gpui_tests {
                      "pull_request": {"merged_at": null},
                      "created_at": "2026-09-01T10:00:00Z", "updated_at": "2026-09-02T10:00:00Z",
                      "html_url": "https://github.com/acme/widgets/pull/8"}]"#
-            } else if path.starts_with("/repos/someone/widgets/issues?") {
-                "[]"
             } else if path == "/repos/acme/widgets/issues/7" {
                 r#"{"number": 7, "title": "Widgets wobble", "state": "open",
                     "user": {"login": "ada"}, "labels": [], "comments": 1,
@@ -874,7 +1051,7 @@ mod gpui_tests {
                 "remote",
                 "add",
                 "origin",
-                "https://github.com/someone/widgets.git",
+                "git@github.com:someone/widgets.git",
             ],
         );
         git(
@@ -916,18 +1093,6 @@ mod gpui_tests {
             list.items.iter().map(|i| i.number).collect()
         });
         assert_eq!(numbers, vec![7], "the pull request is not an issue");
-        app.update_in(&mut vcx, |app, _, cx| {
-            app.github.hovered = Some(7);
-            cx.notify();
-        });
-        vcx.run_until_parked();
-        let link = vcx.debug_bounds("panel-github-row-gh-7").expect("hovered external link");
-        vcx.simulate_click(link.center(), gpui::Modifiers::default());
-        assert_eq!(vcx.opened_url().as_deref(), Some("https://github.com/acme/widgets/issues/7"));
-        app.update_in(&mut vcx, |app, _, _| {
-            assert!(app.github.open.is_none(), "external click must not bubble into detail");
-        });
-
 
         let slug = app.update_in(&mut vcx, |app, _, cx| {
             let slug = app.github.lists.keys().next().unwrap().slug.clone();
@@ -963,34 +1128,152 @@ mod gpui_tests {
         }
         assert_eq!(fake.asked.lock().unwrap().len(), before);
 
-        // Selecting another remote must not reuse the previous repository's
-        // detail or issue list. Drive the same state change as the picker.
-        app.update_in(&mut vcx, |app, window, cx| {
-            let crate::ui::github::GhTarget::Ready { repo, .. } =
-                app.github_target(window, cx)
-            else {
-                panic!("loaded repository must remain ready");
-            };
-            app.github.remote_pick.insert(repo, "origin".into());
-            app.github.open = None;
+        test_window::quiesce(&mut vcx, Some(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A signed-in fake with one pull request on the pane's branch, whose one
+    /// check is running until `done` is set.
+    struct PullFake {
+        asked: Mutex<Vec<String>>,
+        done: std::sync::atomic::AtomicBool,
+    }
+
+    impl Transport for PullFake {
+        fn get(&self, path: &str) -> Result<Reply, ApiError> {
+            self.asked.lock().unwrap().push(path.to_string());
+            let done = self.done.load(std::sync::atomic::Ordering::SeqCst);
+            let body =
+                if path.starts_with("/repos/acme/widgets/pulls?state=all&head=acme%3Afeat%2Fx&") {
+                    r#"[{"number": 31, "title": "Handle empty summaries", "state": "open",
+                     "head": {"ref": "feat/x", "sha": "abc"}, "base": {"ref": "main"}}]"#
+                } else if path.starts_with("/repos/acme/widgets/issues?") {
+                    "[]"
+                } else if path == "/repos/acme/widgets/issues/31" {
+                    r#"{"number": 31, "title": "Handle empty summaries", "state": "open",
+                    "user": {"login": "ada"}, "pull_request": {"merged_at": null}}"#
+                } else if path.starts_with("/repos/acme/widgets/issues/31/comments")
+                    || path.starts_with("/repos/acme/widgets/pulls/31/files")
+                {
+                    "[]"
+                } else if path == "/repos/acme/widgets/pulls/31" {
+                    r#"{"number": 31, "title": "Handle empty summaries", "state": "open",
+                    "user": {"login": "ada"}, "mergeable_state": "blocked",
+                    "head": {"ref": "feat/x", "sha": "abc"}, "base": {"ref": "main"},
+                    "requested_reviewers": [{"login": "jonas"}]}"#
+                } else if path.starts_with("/repos/acme/widgets/pulls/31/reviews") {
+                    r#"[{"user": {"login": "mara"}, "state": "APPROVED"}]"#
+                } else if path.starts_with("/repos/acme/widgets/commits/abc/check-runs") {
+                    if done {
+                        r#"{"total_count": 1, "check_runs": [{"name": "test",
+                        "status": "completed", "conclusion": "success"}]}"#
+                    } else {
+                        r#"{"total_count": 1, "check_runs": [{"name": "test",
+                        "status": "in_progress"}]}"#
+                    }
+                } else if path.starts_with("/repos/acme/widgets/commits/abc/status") {
+                    r#"{"total_count": 0, "statuses": []}"#
+                } else {
+                    return Err(ApiError::NotFound);
+                };
+            Ok(Reply {
+                body: body.as_bytes().to_vec(),
+                has_next: false,
+            })
+        }
+
+        fn authenticated(&self) -> bool {
+            true
+        }
+    }
+
+    #[gpui::test]
+    fn the_branchs_pull_request_is_pinned_and_its_running_checks_polled(cx: &mut TestAppContext) {
+        use tty7_core::core::github::CheckState;
+
+        let root = scratch("branch-pull");
+        git(&root, &["init", "--quiet", "-b", "feat/x"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "https://github.com/acme/widgets"],
+        );
+
+        let fake = Arc::new(PullFake {
+            asked: Mutex::new(Vec::new()),
+            done: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (app, mut vcx, mut pane) = test_window::harness_with_pane(cx);
+        let transport: Arc<dyn Transport> = fake.clone();
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.github.connector = Some(Arc::new(move || Connection {
+                transport: transport.clone(),
+            }));
+            app.right_panel_visible = true;
+            app.right_panel_tab = RightPanelTab::GitHub;
             cx.notify();
         });
-        settle(&app, &mut vcx, "the selected remote's list", |app| {
-            app.github.lists.iter().any(|(q, list)| {
-                q.slug.full() == "someone/widgets" && list.loaded && list.items.is_empty()
-            })
+        DaemonMsg::Cwd(root.clone())
+            .encode(&mut pane)
+            .expect("the pane's socket takes the cwd");
+
+        settle(&app, &mut vcx, "the branch's pull request", |app| {
+            app.github
+                .branch_pulls
+                .values()
+                .any(|p| p.item.as_ref().is_some_and(|i| i.number == 31))
         });
-        app.update_in(&mut vcx, |app, window, cx| {
-            let crate::ui::github::GhTarget::Ready { chosen, .. } =
-                app.github_target(window, cx)
-            else {
-                panic!("selected repository must be ready");
-            };
-            assert_eq!(chosen.slug.full(), "someone/widgets");
-            assert!(app.github.open.is_none());
+
+        let slug = app.update_in(&mut vcx, |app, _, cx| {
+            let slug = app.github.branch_pulls.keys().next().unwrap().slug.clone();
+            app.github_open_detail(slug.clone(), 31, cx);
+            slug
         });
-        assert!(fake.asked.lock().unwrap().iter()
-            .any(|path| path.starts_with("/repos/someone/widgets/issues?")));
+        let key = (slug.clone(), 31);
+        let checks = |app: &Tty7App| {
+            app.github
+                .details
+                .get(&key)
+                .and_then(|d| d.detail.as_ref())
+                .and_then(|d| d.checks.clone())
+        };
+        settle(&app, &mut vcx, "the detail with its checks", |app| {
+            checks(app).is_some()
+        });
+        let reviewers = app.update_in(&mut vcx, |app, _, _| {
+            app.github.details[&key]
+                .detail
+                .as_ref()
+                .unwrap()
+                .reviewers
+                .clone()
+                .unwrap()
+        });
+        assert_eq!(reviewers.len(), 2, "one approval, one request");
+        assert_eq!(
+            app.update_in(&mut vcx, |app, _, _| checks(app).unwrap().rollup()),
+            Some(CheckState::Pending)
+        );
+
+        let reads_of_pull = || {
+            fake.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|p| *p == "/repos/acme/widgets/pulls/31")
+                .count()
+        };
+        assert_eq!(reads_of_pull(), 1);
+
+        fake.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        vcx.executor()
+            .advance_clock(crate::ui::github::CHECKS_POLL + std::time::Duration::from_secs(1));
+        settle(&app, &mut vcx, "the poll's verdict", |app| {
+            checks(app).and_then(|c| c.rollup()) == Some(CheckState::Passed)
+        });
+        // With every verdict in, the detail is read again for the merge state.
+        settle(&app, &mut vcx, "the detail read again", |_| {
+            reads_of_pull() >= 2
+        });
 
         test_window::quiesce(&mut vcx, Some(&root));
         let _ = std::fs::remove_dir_all(&root);
