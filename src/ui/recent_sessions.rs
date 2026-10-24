@@ -505,6 +505,10 @@ fn read_prefix(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
 /// Parses the `2026-09-29T10:21:05.623Z` shape Emma writes into
 /// `updatedAt`. Kept local for the same reason the Pi scanner's
 /// parser was: a relative timestamp does not need a date/time dependency.
+pub(crate) fn iso_unix_seconds_public(value: &str) -> Option<u64> {
+    iso_unix_seconds(value)
+}
+
 fn iso_unix_seconds(value: &str) -> Option<u64> {
     let value = value.strip_suffix('Z')?;
     let (date, time) = value.split_once('T')?;

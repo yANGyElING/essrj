@@ -51,7 +51,7 @@ pub(super) const ROW_H: f32 = 26.;
 /// and the test below pins the two together. They are one column, and a column
 /// drawn from two numbers is a column that will eventually be drawn from two
 /// different numbers.
-const BADGE_W: f32 = 14.;
+const BADGE_W: f32 = 10.;
 
 /// One level of the tree view, the file tree's step: the Files panel and this
 /// one draw the same directories, and the same depth should read the same.
