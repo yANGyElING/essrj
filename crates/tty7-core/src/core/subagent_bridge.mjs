@@ -12,8 +12,18 @@ function subagentClip(value, bytes) {
 
 // Only the plugin's documented registry and the returned record's exported
 // fields are observed. No task/session methods are replaced or controlled.
-export function installSubagentBridge(pi, send) {
-  let root, epoch, seq = 0, timer, dirty = false;
+export function installSubagentBridge(pi, send, opts = {}) {
+  // A quiet-but-alive run produces no dirty state, so nothing else would
+  // advance the snapshot seq and the pane could not tell "quiet" from
+  // "lost". Re-sending running metadata every heartbeat is an idempotent
+  // upsert that keeps the pane's staleness clock honest.
+  const HEARTBEAT_MS = opts.heartbeatMs ?? 10000;
+  // The batch that carried a sealed run's final status may have been lost,
+  // and nothing else will ever repeat it: re-send it a bounded number of
+  // times before going quiet.
+  const RESEND_MS = opts.resendMs ?? 15000;
+  const RESENDS = 2;
+  let root, epoch, seq = 0, timer, dirty = false, lastFlushAt = 0;
   const runs = new Map();
   const removers = [];
   const recordFor = id => {
@@ -241,13 +251,29 @@ export function installSubagentBridge(pi, send) {
     }
     try {
       send(snapshot);
+      lastFlushAt = Date.now();
       for (const state of changed.slice(0, 32)) state.dirty = false;
       if (changed.length > 32) dirty = true;
     } catch { dirty = true; }
   };
+  const heartbeat = () => {
+    if (!root || Date.now() - lastFlushAt < HEARTBEAT_MS) return;
+    let alive = false;
+    for (const state of runs.values()) {
+      if (!state.sealed && state.run.status === 'running') { touch(state); alive = true; }
+    }
+    if (alive) flush();
+  };
   const tick = () => {
     for (const state of runs.values()) {
-      if (state.sealed) continue;
+      if (state.sealed) {
+        if (state.resends > 0 && Date.now() >= (state.resendAt ?? 0)) {
+          state.resendAt = Date.now() + RESEND_MS;
+          state.resends--;
+          touch(state);
+        }
+        continue;
+      }
       const before = JSON.stringify(state.run);
       try { attach(state); }
       catch { state.run.mode = 'unavailable'; touch(state); }
@@ -258,6 +284,7 @@ export function installSubagentBridge(pi, send) {
         if ((complete && age >= 1000) || age >= 30000) {
           if (!complete) state.run.truncated = true;
           unsubscribe(state); state.sealed = true;
+          state.resends = RESENDS; state.resendAt = Date.now() + RESEND_MS;
           // Release runtime references after the final projection; only bounded
           // display state and task metadata outlive the subscription.
           state.session = undefined; state.toolStatus.clear();
@@ -265,6 +292,7 @@ export function installSubagentBridge(pi, send) {
       }
       if (before !== JSON.stringify(state.run)) touch(state);
     }
+    heartbeat();
     trimCache();
     flush();
   };
@@ -317,13 +345,13 @@ export function installSubagentBridge(pi, send) {
       if (root === sessionId) return;
       for (const state of runs.values()) unsubscribe(state);
       runs.clear(); clearInterval(timer);
-      root = sessionId; epoch = subagentUuid(); seq = 0; dirty = true;
+      root = sessionId; epoch = subagentUuid(); seq = 0; dirty = true; lastFlushAt = Date.now();
       timer = setInterval(tick, 150); timer.unref?.(); flush();
     },
     stop() {
       clearInterval(timer); timer = undefined;
       for (const state of runs.values()) unsubscribe(state);
-      runs.clear();
+      runs.clear(); lastFlushAt = 0;
       if (root) { touch(); flush(); }
       root = undefined;
     },

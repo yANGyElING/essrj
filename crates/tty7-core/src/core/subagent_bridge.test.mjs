@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installSubagentBridge } from './subagent_bridge.mjs';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-function harness() {
+function harness(opts = {}) {
   const bus = new EventEmitter(), records = new Map(), snapshots = [];
   globalThis[Symbol.for('pi-subagents:manager')] = { getRecord: id => records.get(id) };
-  const controller = installSubagentBridge({events:{on:(name,fn)=>{bus.on(name,fn);return()=>bus.off(name,fn);}}}, s=>snapshots.push(JSON.parse(JSON.stringify(s))));
+  const controller = installSubagentBridge({events:{on:(name,fn)=>{bus.on(name,fn);return()=>bus.off(name,fn);}}}, s=>snapshots.push(JSON.parse(JSON.stringify(s))), opts);
   controller.start('root');
   return {bus, records, snapshots, controller, latest:()=>snapshots.at(-1)};
 }
@@ -170,5 +170,36 @@ test('bounded snapshots disclose dropped output',async()=>{
   h.records.set('r',{type:'Explore',status:'running',session:child});h.bus.emit('subagents:started',{id:'r'});
   const snapshot=h.latest();assert(Buffer.byteLength(JSON.stringify(snapshot))<=256*1024);
   assert(snapshot.runs[0].truncated);assert(snapshot.runs[0].events.length<=128);
+  h.controller.dispose();
+});
+
+test('quiet running runs heartbeat so the pane can tell quiet from lost',async()=>{
+  const h=harness({heartbeatMs:150,resendMs:150});
+  // No session attached: nothing is dirty after the initial flushes, so only
+  // the heartbeat advances the snapshot seq while the run stays running.
+  h.records.set('r',{type:'Explore',status:'running',rootSessionId:'root',startedAt:1000});
+  h.bus.emit('subagents:started',{id:'r'});
+  const seqAtStart=h.latest().seq;
+  await wait(650);
+  assert(h.latest().seq>seqAtStart,'the heartbeat keeps advancing seq');
+  assert(h.snapshots.at(-1).runs.every(r=>r.status==='running'));
+  h.controller.dispose();
+});
+
+test('sealed runs re-send their final record a bounded number of times',async()=>{
+  const h=harness({heartbeatMs:60000,resendMs:150});
+  const child=session([]);
+  h.records.set('r',{type:'Explore',status:'running',rootSessionId:'root',startedAt:1000,session:child});
+  h.bus.emit('subagents:started',{id:'r'});
+  h.records.get('r').status='completed';h.records.get('r').completedAt=42000;
+  h.bus.emit('subagents:completed',{id:'r',status:'completed'});
+  // Sealing needs the 1s completeness window; the two bounded re-sends then
+  // ride the 150ms resend interval.
+  await wait(2000);
+  const sends=h.snapshots.filter(s=>s.runs.some(r=>r.status==='completed')).length;
+  assert(sends>=3,'the final record is repeated after sealing');
+  await wait(700);
+  const settled=h.snapshots.filter(s=>s.runs.some(r=>r.status==='completed')).length;
+  assert.equal(settled,sends,'re-sends stop at the bounded count');
   h.controller.dispose();
 });

@@ -203,12 +203,17 @@ impl Tty7App {
         )
     }
 
-    fn subagent_clock_needed(&self, cx: &gpui::App) -> bool {
+    pub(crate) fn subagent_clock_needed(&self, cx: &gpui::App) -> bool {
         self.tabs.iter().any(|tab| {
             tab.pane.leaves().iter().any(|leaf| {
-                leaf.terminal()
-                    .and_then(|t| t.read(cx).subagents())
-                    .is_some_and(|s| s.runs.iter().any(|r| r.status.running()))
+                leaf.terminal().is_some_and(|t| {
+                    let view = t.read(cx);
+                    // A stale row is frozen at its cutoff — it must not keep
+                    // the 1s clock (and its own elapsed) alive forever.
+                    view.subagents().is_some_and(|s| {
+                        s.runs.iter().any(|r| r.status.running())
+                    }) && view.subagents_stale_cutoff().is_none()
+                })
             })
         })
     }

@@ -372,7 +372,7 @@ mod tests {
         assert!(store.apply(part(snapshot(3)), Some("host"), 0));
         assert!(!store.apply(part(snapshot(2)), Some("host"), 0));
         store.clear();
-        assert!(!store.apply(part(snapshot(4)), Some("host")));
+        assert!(!store.apply(part(snapshot(4)), Some("host"), 0));
     }
     #[test]
     fn partial_batches_preserve_all_run_identities_and_repair_missing_parts() {

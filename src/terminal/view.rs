@@ -1082,6 +1082,21 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// How long a pane's subagent snapshot may sit unadvanced while still
+/// claiming running runs before display layers render those rows as
+/// interrupted (demo-subagent-stale.html: the R2 staleness window).
+pub const SUBAGENT_STALE_MS: u64 = 30_000;
+
+/// The same window as [`SUBAGENT_STALE_MS`], shortened under `cargo test` —
+/// the value rides the real wall clock, which a test cannot fast-forward.
+pub fn subagent_stale_window_ms() -> u64 {
+    if cfg!(test) {
+        1_000
+    } else {
+        SUBAGENT_STALE_MS
+    }
+}
+
 fn unix_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

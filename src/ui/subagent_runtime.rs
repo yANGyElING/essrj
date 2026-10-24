@@ -28,13 +28,17 @@ pub(crate) struct RunTarget {
     pub run: String,
 }
 
-fn elapsed(run: &Run) -> SharedString {
+/// Display elapsed for a run. `stale_cut` is the display-layer freeze point
+/// for a run the pane has stopped hearing from while its snapshot still
+/// claims it is running; without it a lost completion would count forever.
+fn elapsed_at(run: &Run, stale_cut: Option<u64>) -> SharedString {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
     let seconds = run
         .completed_at
+        .or(stale_cut)
         .unwrap_or(now)
         .saturating_sub(run.started_at)
         / 1000;
@@ -45,12 +49,16 @@ fn elapsed(run: &Run) -> SharedString {
     }
 }
 
-fn feed(run: &Run) -> SubagentFeed {
+fn feed(run: &Run, stale_cut: Option<u64>) -> SubagentFeed {
+    // Stale is display-only: the store still says Running, but the pane has
+    // not heard a snapshot advance for the staleness window, so the row is
+    // settled as interrupted until a late real batch corrects it.
+    let stale = stale_cut.is_some_and(|_| run.status.running());
     SubagentFeed {
         name: run.name.clone().into(),
-        elapsed: elapsed(run),
-        running: run.status.running(),
-        status: Some(run.status),
+        elapsed: elapsed_at(run, stale_cut),
+        running: run.status.running() && !stale,
+        status: Some(if stale { Status::Interrupted } else { run.status }),
         mode: Some(run.mode),
         truncated: run.truncated,
         event_ids: run.events.iter().map(|e| e.id.clone()).collect(),
@@ -90,9 +98,11 @@ impl Tty7App {
                 let Some(terminal) = leaf.terminal() else {
                     continue;
                 };
-                let Some(snapshot) = terminal.read(cx).subagents() else {
+                let terminal_view = terminal.read(cx);
+                let Some(snapshot) = terminal_view.subagents() else {
                     continue;
                 };
+                let stale_cut = terminal_view.subagents_stale_cutoff();
                 if snapshot.runs.is_empty() {
                     continue;
                 }
@@ -114,16 +124,29 @@ impl Tty7App {
                     kids: snapshot
                         .runs
                         .iter()
-                        .map(|run| SubagentRow {
-                            id: format!("{prefix}:{}", run.id).into(),
-                            name: run.name.clone().into(),
-                            title: if run.status.running() {
-                                run.title.clone().into()
-                            } else {
-                                format!("{} · {}", run.title, status_label(run.status)).into()
-                            },
-                            elapsed: elapsed(run),
-                            running: run.status.running(),
+                        .map(|run| {
+                            let stale = run.status.running() && stale_cut.is_some();
+                            SubagentRow {
+                                id: format!("{prefix}:{}", run.id).into(),
+                                name: run.name.clone().into(),
+                                title: if run.status.running() && !stale {
+                                    run.title.clone().into()
+                                } else {
+                                    format!(
+                                        "{} · {}",
+                                        run.title,
+                                        status_label(if stale {
+                                            Status::Interrupted
+                                        } else {
+                                            run.status
+                                        })
+                                    )
+                                    .into()
+                                },
+                                elapsed: elapsed_at(run, stale_cut),
+                                running: run.status.running() && !stale,
+                                interrupted: stale,
+                            }
                         })
                         .collect(),
                 });
@@ -139,9 +162,11 @@ impl Tty7App {
                 let Some(terminal) = leaf.terminal() else {
                     continue;
                 };
-                let Some(snapshot) = terminal.read(cx).subagents() else {
+                let terminal_view = terminal.read(cx);
+                let Some(snapshot) = terminal_view.subagents() else {
                     continue;
                 };
+                let stale_cut = terminal_view.subagents_stale_cutoff();
                 for run in &snapshot.runs {
                     if format!(
                         "{:?}:{}:{}:{}",
@@ -158,7 +183,7 @@ impl Tty7App {
                                 epoch: snapshot.epoch.clone(),
                                 run: run.id.clone(),
                             },
-                            feed(run),
+                            feed(run, stale_cut),
                         ));
                     }
                 }
@@ -188,10 +213,19 @@ impl Tty7App {
                 .leaves()
                 .into_iter()
                 .find(|leaf| leaf.entity_id() == target.pane)
-                .and_then(|leaf| leaf.terminal().and_then(|t| t.read(cx).subagents()))
-                .filter(|s| s.session_id == target.session && s.epoch == target.epoch)
-                .and_then(|s| s.runs.into_iter().find(|r| r.id == target.run))
-                .map(|run| feed(&run));
+                .and_then(|leaf| leaf.terminal())
+                .and_then(|t| {
+                    let view = t.read(cx);
+                    view.subagents()
+                        .map(|s| (s, view.subagents_stale_cutoff()))
+                })
+                .filter(|(s, _)| s.session_id == target.session && s.epoch == target.epoch)
+                .and_then(|(s, stale_cut)| {
+                    s.runs
+                        .into_iter()
+                        .find(|r| r.id == target.run)
+                        .map(|run| feed(&run, stale_cut))
+                });
             updates.push((index, data));
         }
         for (index, data) in updates {
@@ -422,6 +456,74 @@ mod tests {
                 }]
             );
             assert!(app.live_subagent_trees(cx).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn stale_running_rows_render_interrupted_until_a_real_batch_lands(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 1);
+        let leaf = app.update_in(&mut vcx, |app, _, _| {
+            app.tabs[0]
+                .pane
+                .first_leaf()
+                .unwrap()
+                .terminal()
+                .unwrap()
+                .clone()
+        });
+        DaemonMsg::Subagents(Some(snapshot(1, "quiet", Status::Running)))
+            .encode(&mut streams[0])
+            .unwrap();
+        for _ in 0..200 {
+            if vcx.update(|_, cx| leaf.read(cx).subagents().is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.update_in(&mut vcx, |app, _, cx| {
+            let trees = app.live_subagent_trees(cx);
+            assert_eq!(trees.len(), 1);
+            assert!(trees[0].kids[0].running);
+            assert!(!trees[0].kids[0].interrupted);
+            assert!(app.subagent_clock_needed(cx));
+        });
+        // The test staleness window is 1s (the value rides the real clock);
+        // past it the still-running row renders interrupted, frozen, and no
+        // longer holds the 1s sidebar clock open.
+        std::thread::sleep(std::time::Duration::from_millis(1300));
+        app.update_in(&mut vcx, |app, _, cx| {
+            let trees = app.live_subagent_trees(cx);
+            let kid = &trees[0].kids[0];
+            assert!(!kid.running);
+            assert!(kid.interrupted);
+            assert!(kid.title.as_ref().contains(status_label(Status::Interrupted)));
+            assert!(!app.subagent_clock_needed(cx));
+            app.open_live_subagent(&kid.id.clone(), cx);
+            let view = app.tabs[0].subagent_view.as_ref().unwrap();
+            assert!(!view.feed.running);
+            assert_eq!(view.feed.status, Some(Status::Interrupted));
+        });
+        // A late real batch replaces the display-layer verdict, and the
+        // refreshed viewer follows the real status.
+        DaemonMsg::Subagents(Some(snapshot(2, "final", Status::Completed)))
+            .encode(&mut streams[0])
+            .unwrap();
+        for _ in 0..200 {
+            if vcx.update(|_, cx| leaf.read(cx).subagents().is_some_and(|s| s.seq == 2)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.refresh_subagents(cx);
+            let trees = app.live_subagent_trees(cx);
+            let kid = &trees[0].kids[0];
+            assert!(!kid.running);
+            assert!(!kid.interrupted);
+            assert!(kid.title.as_ref().contains(status_label(Status::Completed)));
+            let view = app.tabs[0].subagent_view.as_ref().unwrap();
+            assert_eq!(view.feed.status, Some(Status::Completed));
+            assert_eq!(view.feed.elapsed.as_ref(), "41s");
         });
     }
 }

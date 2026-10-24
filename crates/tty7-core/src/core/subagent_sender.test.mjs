@@ -50,3 +50,19 @@ test('pending distinct identities are not overwritten, same identity updates coa
     assert(attempts.some(s=>s.runs.some(r=>r.id==='b'&&r.events[0]?.text==='latest')));
   }finally{sender.dispose();}
 });
+
+test('dispose drains the in-flight batch instead of killing it and never reschedules',async()=>{
+  const attempts=[];let release;let killed=0;
+  const spawn=()=>{
+    const child=new EventEmitter();child.stdin=new EventEmitter();
+    child.kill=()=>{killed++;};
+    child.stdin.end=value=>{attempts.push(JSON.parse(value));release=()=>child.emit('close',0);};return child;
+  };
+  const sender=createSubagentSender('exe','pi',spawn);
+  sender.send(snapshot(1));
+  sender.dispose();          // the batch is still in flight — it must survive
+  release();                 // the hook child completes after dispose
+  await wait(120);           // a reschedule would have fired by now
+  assert.equal(attempts.length,1);
+  assert.equal(killed,0,'dispose must not kill the draining child');
+});

@@ -48,8 +48,12 @@ pub(crate) struct SubagentRow {
     pub(crate) name: SharedString,
     pub(crate) title: SharedString,
     pub(crate) elapsed: SharedString,
-    /// `true` = filled, breathing disc; `false` = the hollow done ring.
+    /// `true` = filled, breathing disc; `false` = a hollow ring.
     pub(crate) running: bool,
+    /// Display-layer interruption: the store still says running, but the
+    /// pane has not heard a snapshot advance for the staleness window. Same
+    /// hollow ring as done, in the amber interruption ink.
+    pub(crate) interrupted: bool,
 }
 
 impl Tty7App {
@@ -77,6 +81,7 @@ impl Tty7App {
         // lamp's bright blue, the done ring the resting muted tier.
         let treeline = gpui::rgb(sf.base).opacity(0.3);
         let working = gpui::rgb(crate::ui::presets::BADGE_WORKING);
+        let stale_ring: gpui::Hsla = gpui::rgb(crate::ui::presets::BADGE_INTERRUPTED).into();
         let ring: gpui::Hsla = muted.into();
         let phase = self.sidebar_activity_phase.get();
         let stages = cx.global::<crate::ui::presets::ActiveEmmaStages>().0;
@@ -235,10 +240,14 @@ impl Tty7App {
                     let status_tip = format!("{} · {}", kid.name, kid.title);
                     // The 10px state dot: running = filled blue, breathing on
                     // the shared activity phase the tab badges already ride;
-                    // done = the demo's hollow ring (border, transparent core).
+                    // done = the demo's hollow ring (border, transparent
+                    // core); interrupted (stale) = the same ring in the amber
+                    // interruption ink.
                     let dot = div().flex_shrink_0().size(px(DOT)).rounded_full().map(|d| {
                         if kid.running {
                             d.bg(working.opacity(crate::ui::presets::badge_breath_alpha(phase)))
+                        } else if kid.interrupted {
+                            d.border_1().border_color(stale_ring)
                         } else {
                             d.border_1().border_color(ring)
                         }
@@ -480,6 +489,7 @@ mod tests {
                     title: SharedString::from(format!("task {i}")),
                     elapsed: SharedString::from("41s"),
                     running: i % 2 == 0,
+                    interrupted: false,
                 })
                 .collect(),
         }

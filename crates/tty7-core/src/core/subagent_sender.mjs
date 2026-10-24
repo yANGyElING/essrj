@@ -7,7 +7,7 @@ export function createSubagentSender(exe, slug, spawn = subagentSpawn) {
   let current;
   const pending = new Map();
   const pump = () => {
-    if (active || stopped || (!current && !header)) return;
+    if (active || (!current && !header)) return;
     if (!current) {
       const entries = [...pending.entries()].slice(0, 32);
       const snapshot = { ...header, seq: ++seq, runs: [], partial: header.partial };
@@ -67,6 +67,15 @@ export function createSubagentSender(exe, slug, spawn = subagentSpawn) {
       }
       pump();
     },
-    dispose() { stopped = true; pending.clear(); current = undefined; clearTimeout(retry); active?.kill(); },
+    dispose() {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(retry);
+      // Drain instead of kill: the tail batches often carry the session's
+      // final state — completed runs, or the clearing snapshot at shutdown.
+      // Let an in-flight child finish, and flush whatever is still queued
+      // exactly once; done() never reschedules once stopped.
+      if (!active) pump();
+    },
   };
 }
