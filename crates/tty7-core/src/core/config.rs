@@ -1350,6 +1350,12 @@ pub enum RightPanelTab {
     #[serde(rename = "changes", alias = "scm", alias = "git")]
     Scm,
     Files,
+    /// Project-wide content search. Added as a tab of its own, which costs a
+    /// rolled-back build one thing: it does not know `"search"`, falls through
+    /// `de_lenient` to `Info`, and opens there. Nothing else is lost.
+    Search,
+    /// The bound GitHub repository's issues and pull requests. Same rollback
+    /// cost as `Search`.
     #[serde(rename = "github")]
     GitHub,
 }

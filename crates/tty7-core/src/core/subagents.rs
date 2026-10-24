@@ -180,10 +180,15 @@ pub struct Store {
     pub snapshot: Option<Snapshot>,
     pending: Option<(String, u64, Vec<Option<String>>, usize)>,
     retired: Vec<String>,
+    /// Wall-clock ms when the last accepted batch arrived, and per run the
+    /// last batch that named it — the honest "alive until" stamp a
+    /// turn-boundary finalization freezes elapsed at.
+    last_part_at: u64,
+    heard: std::collections::HashMap<String, u64>,
 }
 
 impl Store {
-    pub fn apply(&mut self, part: Part, host: Option<&str>) -> bool {
+    pub fn apply(&mut self, part: Part, host: Option<&str>, now_ms: u64) -> bool {
         if part.total == 0
             || part.total > MAX_PARTS
             || part.index >= part.total
@@ -254,6 +259,9 @@ impl Store {
         {
             let current = self.snapshot.as_mut().unwrap();
             current.seq = next.seq;
+            for run in &next.runs {
+                self.heard.insert(run.id.clone(), now_ms);
+            }
             for run in next.runs {
                 if let Some(previous) = current.runs.iter_mut().find(|r| r.id == run.id) {
                     *previous = run;
@@ -278,16 +286,51 @@ impl Store {
                 }
             }
         } else {
+            self.heard = next
+                .runs
+                .iter()
+                .map(|r| (r.id.clone(), now_ms))
+                .collect();
             self.snapshot = Some(Snapshot {
                 partial: false,
                 ..next
             });
         }
+        self.last_part_at = now_ms;
         true
+    }
+
+    /// A subagent cannot outlive the turn that spawned it. When the pane sees
+    /// the main agent's turn end, every run the snapshot still calls `Running`
+    /// is a completion the push channel lost — settle it as `Interrupted`
+    /// frozen at the last batch that named it. The snapshot's `seq` is left
+    /// alone: the emitter owns that counter, and a late real batch (which
+    /// replaces this verdict) must still land.
+    pub fn finalize_running(&mut self) -> bool {
+        let Some(snapshot) = self.snapshot.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for run in &mut snapshot.runs {
+            if !run.status.running() {
+                continue;
+            }
+            run.status = Status::Interrupted;
+            // `max` keeps the wire invariant `completed_at >= started_at`
+            // when the emitter's clock runs ahead of the pane's.
+            run.completed_at = Some(
+                run.started_at
+                    .max(self.heard.get(&run.id).copied().unwrap_or(self.last_part_at)),
+            );
+            changed = true;
+        }
+        changed
     }
 
     pub fn clear(&mut self) -> bool {
         self.pending = None;
+        self.last_part_at = 0;
+        self.heard.clear();
         if let Some(snapshot) = self.snapshot.take() {
             self.retired.push(snapshot.epoch);
             if self.retired.len() > 32 {
@@ -323,11 +366,11 @@ mod tests {
             total: 1,
             data: serde_json::to_string(&s).unwrap(),
         };
-        assert!(!store.apply(part(snapshot(1)), Some("other")));
-        assert!(store.apply(part(snapshot(1)), Some("host")));
-        assert!(!store.apply(part(snapshot(1)), Some("host")));
-        assert!(store.apply(part(snapshot(3)), Some("host")));
-        assert!(!store.apply(part(snapshot(2)), Some("host")));
+        assert!(!store.apply(part(snapshot(1)), Some("other"), 0));
+        assert!(store.apply(part(snapshot(1)), Some("host"), 0));
+        assert!(!store.apply(part(snapshot(1)), Some("host"), 0));
+        assert!(store.apply(part(snapshot(3)), Some("host"), 0));
+        assert!(!store.apply(part(snapshot(2)), Some("host"), 0));
         store.clear();
         assert!(!store.apply(part(snapshot(4)), Some("host")));
     }
@@ -370,8 +413,8 @@ mod tests {
                 total: 2,
                 data: data[mid..].into(),
             };
-            assert!(!store.apply(a, Some("host")));
-            assert!(store.apply(b, Some("host")));
+            assert!(!store.apply(a, Some("host"), 0));
+            assert!(store.apply(b, Some("host"), 0));
         }
         let s = store.snapshot.as_ref().unwrap();
         assert_eq!(s.runs.len(), 40);
@@ -408,8 +451,61 @@ mod tests {
         let mut store = Store::default();
         for frame in frames.into_iter().rev() {
             assert!(frame.len() < 8192);
-            store.apply(parse_part(&frame[2..]).unwrap(), Some("host"));
+            store.apply(parse_part(&frame[2..]).unwrap(), Some("host"), 0);
         }
         assert_eq!(store.snapshot, Some(s));
+    }
+
+    #[test]
+    fn turn_end_freezes_running_runs_and_late_batches_still_land() {
+        let mut store = Store::default();
+        let run = |status: Status, completed_at: Option<u64>| Run {
+            id: "r".into(),
+            name: "Explore".into(),
+            title: "task".into(),
+            status,
+            started_at: 1_000,
+            completed_at,
+            mode: Mode::Live,
+            truncated: false,
+            events: vec![],
+        };
+        let part = |seq: u64, run: Run| Part {
+            epoch: "epoch".into(),
+            seq,
+            index: 0,
+            total: 1,
+            data: serde_json::to_string(&Snapshot {
+                v: 1,
+                session_id: "host".into(),
+                epoch: "epoch".into(),
+                seq,
+                runs: vec![run],
+                partial: true,
+            })
+            .unwrap(),
+        };
+
+        store.apply(part(1, run(Status::Running, None)), Some("host"), 5_000);
+        assert!(store.finalize_running());
+        let settled = store.snapshot.as_ref().unwrap();
+        assert_eq!(settled.runs[0].status, Status::Interrupted);
+        assert_eq!(settled.runs[0].completed_at, Some(5_000));
+        assert_eq!(
+            settled.seq, 1,
+            "the emitter owns seq; finalization must not block its next batch"
+        );
+        assert!(!store.finalize_running(), "a settled store is idempotent");
+
+        // The completion was only lost, not false: a late real batch still
+        // lands and replaces the interrupted verdict.
+        store.apply(
+            part(2, run(Status::Completed, Some(9_000))),
+            Some("host"),
+            9_500,
+        );
+        let corrected = store.snapshot.as_ref().unwrap();
+        assert_eq!(corrected.runs[0].status, Status::Completed);
+        assert_eq!(corrected.runs[0].completed_at, Some(9_000));
     }
 }

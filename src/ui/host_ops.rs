@@ -4,6 +4,7 @@ use std::hash::Hash;
 
 use gpui::{App, Context, Window};
 use gpui_component::WindowExt as _;
+use gpui_component::notification::Notification;
 
 use crate::ui::i18n::{L10nKey, t_fmt};
 
@@ -285,6 +286,30 @@ impl HostOps {
             cx,
         );
     }
+}
+
+/// A failure worded as one sentence — "Could not open a terminal: <why>" —
+/// as an error toast: what failed as the title, why under it.
+///
+/// The templates end in their `{error}`, after a colon or a dash, and some
+/// of them are also shown whole elsewhere (the home screen keeps the start-up
+/// one on screen), so the split is made here on the formatted text rather
+/// than by giving every language a second, error-less copy of each. When the
+/// reason is not at the end the sentence is left whole.
+pub fn failure(sentence: String, error: &impl std::fmt::Display) -> Notification {
+    let reason = error.to_string();
+    match split_reason(&sentence, &reason) {
+        Some(title) if !title.is_empty() => Notification::error(reason).title(title),
+        _ => Notification::error(sentence),
+    }
+}
+
+fn split_reason<'a>(sentence: &'a str, reason: &str) -> Option<&'a str> {
+    if reason.is_empty() {
+        return None;
+    }
+    let head = sentence.trim_end().strip_suffix(reason.trim_end())?;
+    Some(head.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '：' | '—' | '-')))
 }
 
 /// A sentence for the failures someone can act on, and the raw error for the
