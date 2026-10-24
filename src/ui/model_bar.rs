@@ -1240,12 +1240,24 @@ impl Tty7App {
                                 }),
                                 cx,
                             ),
-                            Err(_) => {
+                            Err(error) => {
                                 let saved = cx.global::<Config>().agent_provider == Some(from)
                                     && cx.global::<Config>().agent_model.as_deref()
                                         == Some(pick.as_str());
+                                // A replaced Pi instance or a barrier swap means the
+                                // config is fine but this session never adopted it;
+                                // "sync failed" would send the user rescrambling
+                                // through provider settings for a non-problem.
+                                let stale_session = error
+                                    .to_string()
+                                    .contains("Pi instance changed")
+                                    || error
+                                        .to_string()
+                                        .contains("Pi selection barrier changed");
                                 window.push_notification(
-                                    t(if saved {
+                                    t(if stale_session {
+                                        L10nKey::ModelRouteStaleSession
+                                    } else if saved {
                                         L10nKey::ProvidersSyncFailed
                                     } else {
                                         L10nKey::ProvidersSaveFailed
