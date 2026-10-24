@@ -35,18 +35,20 @@ use crate::ui::tab_strip::{
 /// rows' own flush packing (ROW_GAP 0) so the boundary reads without
 /// shouting.
 const GROUP_GAP: f32 = 4.;
-/// A read status mark's own box. It matches the 8px trailing slot it centers
-/// in — the same size as the demo's `.dot-iso i` — so a read mark stays a
-/// quiet speck beside the title and the unread disc is the only mark that
-/// ever outgrows the slot.
-const STATUS_SIZE: f32 = 8.;
-/// The unread disc: the demo's `.ndisc`, 12px with no ring around it.
-const UNREAD_SIZE: f32 = 12.;
-/// The glyph inside that disc. One step under `STATUS_SIZE`, and the tick it
-/// draws is smaller still: `status-done`'s path spans 15 of its 24 units, so a
-/// 10px box leaves the tick itself about 1.5px of air inside the 12px disc
-/// instead of touching it the way a 15px glyph in a 16px disc did.
-const UNREAD_GLYPH_SIZE: f32 = 10.;
+/// A read status mark's own box. It centers in the 8px trailing slot; 9px —
+/// one step up from the slot-fitting 8 the marks were born at — keeps the
+/// dot, ring and glyphs legible beside the title without outgrowing the
+/// anchor the way the unread disc does.
+const STATUS_SIZE: f32 = 9.;
+/// The unread disc: the demo's `.ndisc`. 11px, not the 12 it was: the
+/// read/unread ladder is 9 → 11 now, and every status shares it, including
+/// the folded group's count disc.
+const UNREAD_SIZE: f32 = 11.;
+/// The glyph inside that disc, drawn white on the disc's ink. One step under
+/// the disc itself: `status-done`'s path spans 15 of its 24 units, so a 9px
+/// box leaves the tick about 1.5px of air inside the 11px disc instead of
+/// touching its edge the way a same-sized glyph would.
+const UNREAD_GLYPH_SIZE: f32 = 9.;
 
 fn status_color(status: crate::core::cli_agent::AgentStatus, idle: gpui::Hsla) -> gpui::Hsla {
     use crate::core::cli_agent::AgentStatus::*;
@@ -59,6 +61,10 @@ fn status_color(status: crate::core::cli_agent::AgentStatus, idle: gpui::Hsla) -
     }
 }
 
+/// The glyph a status draws inside its unread disc (white on the disc's ink).
+/// Done and Waiting no longer draw one as their read mark — they read as
+/// plain colored dots — so these paths only surface for the unread discs and
+/// for Error/Working's read glyphs.
 fn status_icon(status: crate::core::cli_agent::AgentStatus) -> Option<&'static str> {
     use crate::core::cli_agent::AgentStatus::*;
     match status {
@@ -90,11 +96,11 @@ pub(crate) mod row_metrics {
     pub(crate) const LIST_PAD: f32 = 8.;
     /// Horizontal padding on the row itself.
     pub(crate) const ROW_PAD: f32 = 8.;
-    /// Upstream-style solid brand disc, stepped down off the demo's 24px: the
-    /// avatar is the row's loudest mark and at 24 it outranked the title it
-    /// sits beside. The glyph keeps its share of the disc, so both shrink
-    /// together.
-    pub(super) const BOX: f32 = 20.;
+    /// Upstream-style solid brand disc, stepped down off the demo's 24px twice
+    /// (24 → 20 → 18): the avatar is the row's loudest mark and must sit a
+    /// tier under the title beside it. The glyph keeps its share of the disc,
+    /// so both shrink together.
+    pub(super) const BOX: f32 = 18.;
     pub(super) const GLYPH: f32 = BOX * 0.54;
     /// `gap_2` between the row's children.
     pub(crate) const GAP: f32 = 8.;
@@ -1422,13 +1428,12 @@ impl Tty7App {
         let color = status_color(status, cx.theme().muted_foreground);
         let unread = attention > 0;
         // Keep the existing 8px trailing anchor and close target unchanged.
-        let size = if unread {
-            UNREAD_SIZE
-        } else if status == AgentStatus::Idle {
-            8.
-        } else {
-            STATUS_SIZE
-        };
+        let size = if unread { UNREAD_SIZE } else { STATUS_SIZE };
+        // Done and Waiting read as plain dots — the badge div itself is the
+        // mark, filled with the status's ink. Error and Working keep their
+        // glyphs as the read mark; every status draws its glyph in white on
+        // the larger unread disc.
+        let plain_dot = !unread && matches!(status, AgentStatus::Done | AgentStatus::Waiting);
         let badge = div()
             .when(cfg!(test), |badge| {
                 badge.debug_selector(move || {
@@ -1448,16 +1453,16 @@ impl Tty7App {
             .items_center()
             .justify_center()
             .rounded_full()
-            .when(unread, |badge| badge.bg(color))
-            .when(status == AgentStatus::Idle, |badge| {
+            .when(unread || plain_dot, |badge| badge.bg(color))
+            .when(!unread && status == AgentStatus::Idle, |badge| {
                 badge.border_1().border_color(color)
             });
-        if status_icon(status).is_some() {
+        if plain_dot || status_icon(status).is_none() {
+            badge.into_any_element()
+        } else {
             badge
                 .child(self.sidebar_status_icon(status, unread, index, cx))
                 .into_any_element()
-        } else {
-            badge.into_any_element()
         }
     }
 

@@ -1,6 +1,7 @@
 use gpui::{
     Animation, AnimationExt as _, Bounds, Context, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Pixels, Window, canvas, div, ease_out_quint, prelude::*, px,
+    Pixels, Window, canvas, div, ease_out_quint, linear_color_stop, linear_gradient, prelude::*,
+    px,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -44,6 +45,13 @@ const GRAB_HANDLE_W: f32 = 48.;
 /// (rather than deleting the `gap` calls) because the reorder math
 /// reads the same spacing the layout draws.
 pub(crate) const ROW_GAP: f32 = 0.;
+
+/// The dissolve band where the sidebar's scrolling sections end
+/// (demo-modelbar-fade.html, T1): 28px — about 80% of a row — in which
+/// content sinks into the rail's own surface instead of meeting the model
+/// bar with a hard cut. The band is painted over the sections and under
+/// the bar; it carries no handlers, so rows beneath it stay clickable.
+const BOTTOM_FADE: f32 = 28.;
 
 /// Shared timer for the unchanged strip ramp and the sidebar's two-level
 /// badge clock. Waiting rows are static and never request activity frames.
@@ -757,20 +765,52 @@ impl Tty7App {
                         cx,
                     ))
                     .child(workspace_head)
-                    .child(
-                        {
-                            let col = v_flex().flex_1().min_h_0().w_full().child(tabs_area);
-                            if swap_sections {
-                                col.child(recent_area).child(agents_area).into_any_element()
-                            } else {
-                                col.when(gap_before_agents, |col| col.child(div().flex_1()))
-                                    .child(agents_area)
-                                    .when(gap_before_recent, |col| col.child(div().flex_1()))
-                                    .child(recent_area)
-                                    .into_any_element()
-                            }
-                        },
-                    )
+                    .child({
+                        // The sections column carries its own coordinate
+                        // frame for the dissolve band that ends it
+                        // (BOTTOM_FADE): the band overlays the sections as
+                        // the column's last child, and the model bar — a
+                        // later sibling — still paints above it.
+                        let surface = crate::ui::theme::workspace_surface_color(cx);
+                        let col = v_flex()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(tabs_area);
+                        let col = if swap_sections {
+                            col.child(recent_area).child(agents_area)
+                        } else {
+                            col.when(gap_before_agents, |col| col.child(div().flex_1()))
+                                .child(agents_area)
+                                .when(gap_before_recent, |col| col.child(div().flex_1()))
+                                .child(recent_area)
+                        };
+                        col.child(
+                            div()
+                                .id("sidebar-bottom-fade")
+                                .when(cfg!(test), |fade| {
+                                    fade.debug_selector(move || "sidebar-bottom-fade".to_string())
+                                })
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(BOTTOM_FADE))
+                                // A plain ramp of the rail's own ink:
+                                // `opacity` scales whatever alpha the
+                                // surface carries, so a translucent window
+                                // theme dissolves into its own
+                                // translucency rather than into a solid
+                                // band.
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(surface.opacity(0.), 0.),
+                                    linear_color_stop(surface, 1.),
+                                )),
+                        )
+                        .into_any_element()
+                    })
                     .child(self.model_bar(sidebar_family, sidebar_scale, cx)),
             )
             .children(motion.is_none().then_some(handle));
@@ -1448,8 +1488,8 @@ mod fold_gpui_tests {
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("sidebar-waiting-1").is_some());
         let count = vcx.debug_bounds("sidebar-count-1").expect("unread count");
-        assert_eq!(count.size.width, gpui::px(12.));
-        assert_eq!(count.size.height, gpui::px(12.));
+        assert_eq!(count.size.width, gpui::px(11.));
+        assert_eq!(count.size.height, gpui::px(11.));
         let row = vcx.debug_bounds("sidebar-row-1").expect("waiting tab");
         let tail = vcx.debug_bounds("sidebar-tail-1").expect("waiting tail");
         assert_eq!(tail.size.width, gpui::px(8.));
@@ -1473,8 +1513,10 @@ mod fold_gpui_tests {
         let dot = vcx
             .debug_bounds("sidebar-dot-1")
             .expect("ordinary waiting dot");
-        assert_eq!(dot.size.width, gpui::px(8.));
-        assert_eq!(dot.size.height, gpui::px(8.));
+        // A read mark is a plain dot one step over the 8px anchor it centers
+        // in — the ladder's lower rung against the 11px unread disc.
+        assert_eq!(dot.size.width, gpui::px(9.));
+        assert_eq!(dot.size.height, gpui::px(9.));
         let tail_after_read = vcx.debug_bounds("sidebar-tail-1").expect("read tail");
         assert_eq!(tail_after_read, tail);
         assert_eq!(dot.center(), tail_after_read.center());
@@ -1511,7 +1553,7 @@ mod fold_gpui_tests {
         use crate::core::cli_agent::{AgentSessionState, AgentStatus, CLIAgent};
         use crate::core::config::{Config, TabBarPosition};
         use crate::daemon::protocol::DaemonMsg;
-        use gpui::{Modifiers, point, px};
+        use gpui::{Modifiers, point, px, size};
 
         let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
         let target = app.update_in(&mut vcx, |app, _window, cx| {
@@ -1551,8 +1593,8 @@ mod fold_gpui_tests {
                     .is_some_and(|s| s.status == AgentStatus::Idle)
             },
         );
-        // The idle border must fit inside the same 8px bounds in both
-        // selected and unselected rows; switching rows must not move it.
+        // The idle ring rides the same 8px anchor in both selected and
+        // unselected rows; switching rows must not move it.
         for active in [0, 1, 0] {
             app.update_in(&mut vcx, |app, window, cx| {
                 app.activate(active, window, cx);
@@ -1570,7 +1612,7 @@ mod fold_gpui_tests {
             assert_eq!(close_icon.center(), tail.center());
             assert_eq!(tail.size.width, px(8.));
             assert_eq!(tail.size.height, px(8.));
-            assert_eq!(dot.size, tail.size);
+            assert_eq!(dot.size, size(px(9.), px(9.)));
             assert_eq!(dot.center(), tail.center());
             assert_eq!(
                 tail.center(),
@@ -1966,7 +2008,7 @@ mod fold_gpui_tests {
     }
 
     #[gpui::test]
-    fn folded_group_count_is_12px_at_the_trailing_anchor(cx: &mut TestAppContext) {
+    fn folded_group_count_is_11px_at_the_trailing_anchor(cx: &mut TestAppContext) {
         use crate::core::cli_agent::{AgentSessionState, AgentStatus, CLIAgent};
         use crate::core::config::{Config, TabBarPosition};
         use crate::daemon::protocol::DaemonMsg;
@@ -2029,8 +2071,8 @@ mod fold_gpui_tests {
         let row_count = vcx
             .debug_bounds("sidebar-count-1")
             .expect("expanded row count");
-        assert_eq!(row_count.size.width, px(12.));
-        assert_eq!(row_count.size.height, px(12.));
+        assert_eq!(row_count.size.width, px(11.));
+        assert_eq!(row_count.size.height, px(11.));
         assert!(vcx.debug_bounds("sidebar-group-count-0").is_none());
         let band = vcx.debug_bounds("sidebar-group-0").expect("expanded group");
         vcx.simulate_click(band.center(), Modifiers::none());
@@ -2064,6 +2106,29 @@ mod fold_gpui_tests {
             assert_eq!(app.tabs[1].agent_status(cx), Some(AgentStatus::Waiting));
             assert_eq!(app.active, 0);
         });
+    }
+
+    #[gpui::test]
+    fn bottom_fade_dissolves_into_the_edge_above_the_model_bar(cx: &mut TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        use gpui::px;
+
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |_app, _window, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let fade = vcx
+            .debug_bounds("sidebar-bottom-fade")
+            .expect("dissolve band");
+        let trigger = vcx
+            .debug_bounds("model-bar-trigger")
+            .expect("model bar trigger");
+        assert_eq!(fade.size.height, px(28.));
+        // The band ends exactly where the model bar begins: the bar's own
+        // 4px top padding is all that separates the two.
+        assert_eq!(fade.bottom(), trigger.top() - px(4.));
     }
 
     #[gpui::test]

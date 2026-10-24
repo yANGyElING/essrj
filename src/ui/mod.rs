@@ -14,9 +14,8 @@ pub mod hints;
 pub mod home;
 pub mod github;
 pub mod panel_github;
-#[allow(dead_code)]
 pub mod host_ops;
-#[allow(dead_code)]
+pub mod ideas;
 pub mod host_registry;
 pub mod i18n;
 pub mod keymap;
@@ -34,6 +33,7 @@ pub mod pending_pane;
 pub mod perf;
 pub mod prefill;
 pub mod presets;
+pub mod proc_usage;
 pub mod recent_sessions;
 pub mod remote_connect;
 pub mod remote_workspace;

@@ -677,7 +677,7 @@ pub(crate) fn right_panel_tab_labels_w(window: &Window, cx: &gpui::App) -> f32 {
 
 /// Right panel tab geometry: the gap between two tabs' hover pills, the pill's
 /// own inset around its label, and the gap before the Changes count.
-const TAB_OUTER_PAD: f32 = 2.;
+pub(crate) const TAB_OUTER_PAD: f32 = 2.;
 const TAB_INNER_PAD: f32 = 8.;
 const TAB_COUNT_GAP: f32 = 5.;
 
@@ -1407,124 +1407,56 @@ impl Tty7App {
             .child(self.app_menu_tile(window, cx))
     }
 
-    /// The right panel's word tabs, laid out in `avail` px.
-    ///
-    /// A label is never elided — "C…" is not a tab anyone can read — so when
-    /// the row runs short the Changes count is what gives way: it repeats what
-    /// the panel body says, the label does not. `right_panel::MIN_WIDTH` is
-    /// what guarantees the three bare labels always fit.
-    pub(crate) fn right_panel_tabs(
-        &self,
-        avail: f32,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    /// The right panel's tabs: words, the current one in body ink and medium
+    /// weight on a pill (ink and weight alone read as no selection at all).
+    /// Four names fit the panel's resting width once Search folded into Files.
+    pub(crate) fn right_panel_tabs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let active_tab = self.right_panel_tab;
-        // The count the source control tile carries. It reads the same status
-        // the panel draws, so the badge and the group headers can never
-        // disagree — and it counts entries, not files, because a path that is
-        // both staged and modified is two things to do, which is what the
-        // groups show.
-        let changed = self
-            .scm
-            .active_repo()
-            .and_then(|repo| crate::terminal::git_data::status_of(cx, repo.host, &repo.root))
-            .map(|status| status.entries.len())
-            .filter(|n| *n > 0);
-        let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
-        let size = right_panel_tab_size(window);
-        let font = right_panel_tab_font(cx);
-        let ts = window.text_system();
-        let labels_w = right_panel_tab_labels_w(window, cx);
-        let changed = changed.filter(|n| {
-            let regular = gpui::Font {
-                weight: FontWeight::NORMAL,
-                ..font.clone()
-            };
-            labels_w + TAB_COUNT_GAP + measure_text(ts, &regular, size, &n.to_string()) <= avail
-        });
+        let body_ink = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
         RIGHT_PANEL_TABS
             .into_iter()
             .map(|(tab, label_key)| {
                 let current = active_tab == tab;
-                // Words, not glyphs: three tabs is few enough to name, and a name
-                // is what a new user has to guess at when the tab is an icon. The
-                // current one is told apart by ink and the bar under it, both
-                // neutral — this is secondary navigation, not an action.
                 let ink = match current {
-                    true => cx.theme().foreground,
-                    false => cx.theme().muted_foreground,
-                };
-                let count = match tab {
-                    RightPanelTab::Scm => changed,
-                    _ => None,
+                    true => body_ink,
+                    false => muted,
                 };
                 div()
                     .id(("right-panel-tab", tab as usize))
+                    .role(gpui::Role::Tab)
+                    .aria_label(t(label_key))
+                    .aria_selected(current)
                     // The press must not start a window drag from the title bar
                     // the tabs sit in.
                     .occlude()
                     .flex_shrink_0()
-                    // Full height and `relative` so the bar below can be pinned to
-                    // the row's own bottom edge, where it lands on the hairline
-                    // that closes the row rather than floating under the label.
                     .h_full()
-                    .relative()
                     .flex()
                     .items_center()
                     .px(px(TAB_OUTER_PAD))
                     .cursor_pointer()
                     .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .h(px(crate::ui::app::TILE_SIZE_SM + 2.))
-                            .px(px(TAB_INNER_PAD))
-                            .gap(px(TAB_COUNT_GAP))
-                            .items_center()
-                            .rounded_full()
-                            .hover(|s| s.bg(hover))
-                            .text_size(gpui::rems(crate::ui::right_panel::META))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ink)
-                            .child(div().flex_shrink_0().child(t(label_key)))
-                            .when_some(count, |row, n| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(n.to_string()),
-                                )
-                            }),
-                    )
-                    .child(
                         div()
-                            .absolute()
-                            .bottom(px(-1.))
-                            .left(px(TAB_OUTER_PAD + TAB_INNER_PAD))
-                            .right(px(TAB_OUTER_PAD + TAB_INNER_PAD))
-                            .h(px(2.))
-                            .rounded_full()
-                            .when(current, |bar| bar.bg(cx.theme().foreground)),
+                            .flex_shrink_0()
+                            .px(px(TAB_INNER_PAD))
+                            .py_0p5()
+                            .rounded_md()
+                            .when(current, |s| s.bg(cx.theme().secondary))
+                            .text_size(gpui::rems(crate::ui::right_panel::TAB_TEXT))
+                            .font_weight(match current {
+                                true => FontWeight::MEDIUM,
+                                false => FontWeight::NORMAL,
+                            })
+                            .text_color(ink)
+                            .hover(move |s| s.text_color(body_ink))
+                            .child(t(label_key)),
                     )
-                    // Another tab switches to it; the current one puts the panel
-                    // away, the way an activity bar behaves everywhere else.
-                    // (These only exist while the panel is open, so
-                    // `ToggleRightPanel` and the chrome tile beside them are still
-                    // what brings it back.)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        match this.right_panel_open(cx) && this.right_panel_tab == tab {
-                            true => {
-                                this.toggle_right_panel(cx);
-                                // These tabs live inside the panel, so closing
-                                // from one destroys the element that holds the
-                                // focus and leaves it nowhere — and a keymap whose
-                                // bindings are scoped to a focused thing goes
-                                // quiet with it. Hand the terminal back what it
-                                // lost.
-                                this.focus_active(window, cx);
-                            }
-                            false => this.set_right_panel_tab(tab, cx),
+                    // The current one does nothing: only ⌘J and the title-bar
+                    // panel tile put the panel away.
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.right_panel_tab != tab {
+                            this.set_right_panel_tab(tab, cx);
                         }
                     }))
                     .into_any_element()

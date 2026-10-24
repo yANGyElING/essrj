@@ -8,7 +8,8 @@ use gpui_component::{
 
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
-use crate::ui::recent_sessions::{EmmaStage, MAX_TAGS, RecentBucket, TaskTag, bucket_rows};
+use crate::ui::recent_sessions::{EmmaStage, MAX_TAGS, MAX_VISIBLE_PER_BUCKET, RecentBucket, TaskTag, bucket_rows};
+use crate::ui::ideas::{IdeaEntry, IdeaStatus};
 use crate::ui::sidebar_rules::compact_time_ago;
 use crate::ui::sidebar_tabs::row_metrics;
 
@@ -151,6 +152,54 @@ impl BucketGeometry {
     }
 }
 
+/// Which list the Recent section shows. The two lists share the section's
+/// two buckets: history tabs hold sessions, idea tabs hold ideas, and both
+/// read "open vs. closed" the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecentSource {
+    History,
+    Ideas,
+}
+
+/// Cell and pill geometry for the source switch: a pair of icon cells that
+/// borrow the bucket switch's own syntax — same inset, hairline, height and
+/// pill-as-cell rectangle — so the two controls read as one family. Fixed
+/// 26px cells because icons carry no text to measure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SourceGeometry {
+    pub cell_width: f32,
+}
+
+impl SourceGeometry {
+    /// Same inset / hairline / height as the bucket switch.
+    const INSET: f32 = 2.;
+    const BORDER: f32 = 1.;
+    const CELL_H: f32 = 20.;
+    const CELL_W: f32 = 26.;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            cell_width: Self::CELL_W,
+        }
+    }
+
+    pub(crate) fn track_width(self) -> f32 {
+        Self::INSET * 2. + Self::BORDER * 2. + self.cell_width * 2.
+    }
+
+    pub(crate) fn track_height() -> f32 {
+        Self::CELL_H + Self::INSET * 2. + Self::BORDER * 2.
+    }
+
+    pub(crate) fn cell_left(self, index: usize) -> f32 {
+        Self::INSET + self.cell_width * index as f32
+    }
+
+    pub(crate) fn pill(self, index: usize) -> (f32, f32) {
+        (self.cell_left(index), self.cell_width)
+    }
+}
+
 /// Mixes two inks on the way from one to the other, in RGB so a hue shift can
 /// never swing the long way round. The providers page blends its own animated
 /// inks this way; this is the same arithmetic, kept local because the two live
@@ -165,6 +214,31 @@ fn blend_ink(from: gpui::Hsla, to: gpui::Hsla, delta: f32) -> gpui::Hsla {
         a: from.a + (to.a - from.a) * delta,
     }
     .into()
+}
+
+/// The idea rows one tab shows, plus how many ideas that tab holds. Ideas
+/// reuse the sessions' visibility cap: a longer list scrolls rather than
+/// silently truncating while the badge still counts everything.
+pub(crate) fn idea_rows(ideas: &[IdeaEntry], bucket: RecentBucket) -> (usize, Vec<&IdeaEntry>) {
+    let mut visible: Vec<&IdeaEntry> = ideas
+        .iter()
+        .filter(|idea| idea.status.bucket() == bucket)
+        .collect();
+    let total = visible.len();
+    visible.truncate(MAX_VISIBLE_PER_BUCKET);
+    (total, visible)
+}
+
+/// An idea status's label lives in i18n; the icon is the same bulb for every
+/// status, with the status's name in the tooltip.
+pub(crate) fn idea_status_label(status: IdeaStatus) -> &'static str {
+    t(match status {
+        IdeaStatus::Pending => L10nKey::SidebarIdeaPending,
+        IdeaStatus::Running => L10nKey::SidebarIdeaRunning,
+        IdeaStatus::Paused => L10nKey::SidebarIdeaPaused,
+        IdeaStatus::Implemented => L10nKey::SidebarIdeaImplemented,
+        IdeaStatus::Discarded => L10nKey::SidebarIdeaDiscarded,
+    })
 }
 
 impl Tty7App {
@@ -199,7 +273,42 @@ impl Tty7App {
         let collapsed = self.sidebar_recent_collapsed;
         let (open_count, _) = bucket_rows(&self.recent_sessions, RecentBucket::Open);
         let (closed_count, _) = bucket_rows(&self.recent_sessions, RecentBucket::Closed);
-        let (_, visible) = bucket_rows(&self.recent_sessions, self.recent_bucket);
+        let (idea_open_count, _) = idea_rows(&self.recent_ideas, RecentBucket::Open);
+        let (idea_closed_count, _) = idea_rows(&self.recent_ideas, RecentBucket::Closed);
+        let source = self.recent_source;
+        let (open_count, closed_count, visible_titles) = match source {
+            RecentSource::History => {
+                let (_, visible) = bucket_rows(&self.recent_sessions, self.recent_bucket);
+                (
+                    open_count,
+                    closed_count,
+                    visible
+                        .iter()
+                        .map(|s| {
+                            (
+                                s.title.clone(),
+                                s.updated_at,
+                                stage_icon_path(s.stage),
+                                stage_tooltip(s.stage, s.stashed_from),
+                                s.tags.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+            RecentSource::Ideas => (
+                idea_open_count,
+                idea_closed_count,
+                idea_rows(&self.recent_ideas, self.recent_bucket)
+                    .1
+                    .iter()
+                    .map(|idea| {
+                        let tip = format!("Emma · {}", idea_status_label(idea.status));
+                        (idea.title.clone(), idea.created_at, "icons/bulb.svg", tip, Vec::new())
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        };
         // A type chip is its own ink on a wash of that ink — no outline, so a
         // second line of three reads as labels rather than as boxes.
         let danger = cx.theme().danger;
@@ -231,14 +340,22 @@ impl Tty7App {
                 .text_color(ink)
                 .child(label)
         };
-        let recent_rows: Vec<AnyElement> = if visible.is_empty() {
+        let recent_rows: Vec<AnyElement> = if visible_titles.is_empty() {
             // An empty tab means something different from an empty section: a
             // reader who has just switched to Closed should not be told there
-            // are no Emma sessions at all.
+            // are no Emma sessions at all. The idea list names itself the same
+            // way when the source switch is showing it.
+            let (empty_section, empty_tab) = match source {
+                RecentSource::History => (
+                    L10nKey::SidebarNoRecentSessions,
+                    L10nKey::SidebarNoSessionsInBucket,
+                ),
+                RecentSource::Ideas => (L10nKey::SidebarNoIdeas, L10nKey::SidebarNoIdeasInBucket),
+            };
             let empty = if open_count + closed_count == 0 {
-                L10nKey::SidebarNoRecentSessions
+                empty_section
             } else {
-                L10nKey::SidebarNoSessionsInBucket
+                empty_tab
             };
             vec![
                 div()
@@ -259,44 +376,48 @@ impl Tty7App {
             // tabs are different lists, so a switch replays the staggered
             // entrance instead of reusing the rows the previous tab left behind.
             let bucket_gen = self.recent_bucket_gen;
-            visible
+            let source_gen = self.recent_source_gen;
+            visible_titles
                 .iter()
                 .enumerate()
-                .map(|(index, session)| {
-                    let task_dir = session.task_dir.clone();
+                .map(|(index, (row_title, row_time, row_icon, row_tip, row_tags))| {
+                    let row_tags = row_tags.clone();
+                    let row_key = format!("{index}-{row_title}");
+                    let task_dir = row_key.clone();
                     let selected = self.recent_selected.as_deref() == Some(task_dir.as_str());
                     let row_bg = if selected {
                         cx.theme().list_active
                     } else {
                         cx.theme().transparent
                     };
-                    // Current stages retain their hues; historical Plan / Direct
-                    // keep their glyphs and are explicitly labelled as legacy.
-                    // Released is parsed for lifecycle completeness, but the
-                    // scanner excludes it before rows reach this view.
-                    let icon_path = stage_icon_path(session.stage);
-                    let ink: gpui::Hsla = match session.stage {
-                        EmmaStage::Shape => gpui::rgb(stages.shape).into(),
-                        EmmaStage::Plan => gpui::rgb(stages.plan).into(),
-                        EmmaStage::Build => gpui::rgb(stages.build).into(),
-                        EmmaStage::Hunt => gpui::rgb(stages.hunt).into(),
-                        EmmaStage::Direct => gpui::rgb(stages.direct).into(),
-                        EmmaStage::Stashed | EmmaStage::Released => {
-                            gpui::rgb(stages.stashed).into()
+                    // Ideas carry no stage: the bulb is their glyph, in the
+                    // stage-neutral muted ink a bare glyph cannot outshine.
+                    let ink: gpui::Hsla = match source {
+                        RecentSource::History => {
+                            // Preserve each session's own stage hue by resolving
+                            // it from the icon path this row was given.
+                            match *row_icon {
+                                "icons/compass.svg" => gpui::rgb(stages.shape).into(),
+                                "icons/list-checks.svg" => gpui::rgb(stages.plan).into(),
+                                "icons/package.svg" => gpui::rgb(stages.build).into(),
+                                "icons/search.svg" => gpui::rgb(stages.hunt).into(),
+                                "icons/zap.svg" => gpui::rgb(stages.direct).into(),
+                                "icons/circle-check.svg" => cx.theme().success,
+                                _ => gpui::rgb(stages.stashed).into(),
+                            }
                         }
-                        EmmaStage::Completed => cx.theme().success,
+                        RecentSource::Ideas => muted,
                     };
-                    // The icon is the row's status, not its label: the tooltip
-                    // carries the stage's name (plus where a stashed row was
-                    // shelved from) because a bare glyph cannot say it itself.
-                    let stage_tip = stage_tooltip(session.stage, session.stashed_from);
-                    let mut chips: Vec<AnyElement> = session
-                        .tags
+                    let icon_path = *row_icon;
+                    let stage_tip = row_tip.clone();
+                    // Ideas carry no tag chips; sessions keep theirs, capped
+                    // at MAX_TAGS with any overflow counted into the last chip.
+                    let mut chips: Vec<AnyElement> = row_tags
                         .iter()
                         .take(MAX_TAGS)
                         .map(|tag| chip(tag_ink(*tag), tag.label().to_owned()).into_any_element())
                         .collect();
-                    if let Some(hidden) = session.tags.len().checked_sub(MAX_TAGS)
+                    if let Some(hidden) = row_tags.len().checked_sub(MAX_TAGS)
                         && hidden > 0
                     {
                         chips.push(chip(muted, format!("+{hidden}")).into_any_element());
@@ -385,7 +506,7 @@ impl Tty7App {
                                             FontWeight::MEDIUM
                                         })
                                         .text_color(text)
-                                        .child(session.title.clone()),
+                                        .child(row_title.clone()),
                                 )
                                 .child(
                                     h_flex()
@@ -400,7 +521,7 @@ impl Tty7App {
                                                 .font_family(sidebar_family.clone())
                                                 .text_size(px(0.625 * rem))
                                                 .text_color(dim)
-                                                .child(format!("#{}", session.seq)),
+                                                .child(format!("#{}", index + 1)),
                                         )
                                         .children(chips),
                                 ),
@@ -411,7 +532,7 @@ impl Tty7App {
                                 .text_size(px(0.625 * rem))
                                 .text_color(dim)
                                 .font_family(sidebar_family.clone())
-                                .child(compact_time_ago(now, session.updated_at)),
+                                .child(compact_time_ago(now, *row_time)),
                         )
                         .on_click(cx.listener({
                             let task_dir = task_dir.clone();
@@ -437,7 +558,7 @@ impl Tty7App {
                         // conversation; a newly arrived task mounts separately.
                         .with_animation(
                             SharedString::from(format!(
-                                "sidebar-recent-row-{reveal_gen}-{bucket_gen}-{task_dir}"
+                                "sidebar-recent-row-{reveal_gen}-{bucket_gen}-{source_gen}-{task_dir}"
                             )),
                             Animation::new(std::time::Duration::from_millis(
                                 crate::ui::tab_strip::TRANSITION_MS,
@@ -474,7 +595,13 @@ impl Tty7App {
             // accident. The chevron keeps its own colour, there as here — it is
             // the affordance, not the label.
             .hover(|s| s.bg(hover).text_color(muted))
-            .child(t(L10nKey::SidebarRecentGroup).to_uppercase())
+            .child(
+                t(match source {
+                    RecentSource::History => L10nKey::SidebarRecentGroup,
+                    RecentSource::Ideas => L10nKey::SidebarIdeasGroup,
+                })
+                .to_uppercase(),
+            )
             // The chevron centers in the trailing slot the status dots
             // center in: the caption's padding ends where the rows' own
             // padding does, so the collapse control and the active badge
@@ -517,13 +644,26 @@ impl Tty7App {
             .px(px(row_metrics::LIST_PAD))
             .children(recent_rows);
         // Both tabs' totals are read even when only one is on screen: the
-        // inactive cell still has to say how much is behind it. With no
-        // sessions at all the switch would only be a pair of zeroes — and a
+        // inactive cell still has to say how much is behind it. With no rows
+        // behind either tab the switch would only be a pair of zeroes — and a
         // folded section shows its caption alone, so the switch is not mounted
         // then: the fold keeps 46px, which fits the caption and nothing more,
         // and the groove would otherwise peek out below it.
-        let filter = (!collapsed && open_count + closed_count > 0).then(|| {
-            self.recent_bucket_filter(open_count, closed_count, family.clone(), scale, window, cx)
+        let total_rows = match source {
+            RecentSource::History => open_count + closed_count,
+            RecentSource::Ideas => idea_open_count + idea_closed_count,
+        };
+        let show_source_pair = !collapsed && !self.recent_ideas.is_empty();
+        let filter = (!collapsed && total_rows > 0).then(|| {
+            self.recent_bucket_filter(
+                open_count,
+                closed_count,
+                show_source_pair,
+                family.clone(),
+                scale,
+                window,
+                cx,
+            )
         });
         // The caption remains just above the dock. Giving this section a
         // fixed caption basis and animating only its share of free space lets
@@ -580,7 +720,6 @@ impl Tty7App {
             .into_any_element()
     }
 
-    /// The Recent tabs' switch: two cells sized by their own labels under a
     /// pill cut from the sidebar's own surface. Sizing each cell from measured
     /// text — rather than giving each half the row — is what keeps the control
     /// compact at any sidebar width and in any locale, and it is why the pill
@@ -589,6 +728,7 @@ impl Tty7App {
         &self,
         open: usize,
         closed: usize,
+        show_source_pair: bool,
         family: gpui::SharedString,
         scale: f32,
         window: &mut Window,
@@ -630,12 +770,16 @@ impl Tty7App {
                 &counts[index].to_string(),
             );
         }
+        let source_pair = show_source_pair.then(|| SourceGeometry::new().track_width() + 6.);
         let geometry = BucketGeometry::fitting(
             label_widths,
             count_widths,
             // The switch has to fit inside the sidebar's own content width,
-            // the same width the rows' list measures against.
-            self.sidebar_width.get() - 2. * row_metrics::LIST_PAD,
+            // the same width the rows' list measures against — less the
+            // source pair and its gap when that is mounted in the same row.
+            self.sidebar_width.get()
+                - 2. * row_metrics::LIST_PAD
+                - source_pair.unwrap_or(0.),
         );
         let widths = geometry.cell_widths;
         let cell_h = BucketGeometry::CELL_H.max(label_size * 1.25 + 4.);
@@ -803,9 +947,147 @@ impl Tty7App {
         h_flex()
             .w_full()
             .items_center()
+            .gap(px(6.))
             .px(px(row_metrics::LIST_PAD))
             .pt(px(2.))
             .pb(px(4.))
+            .when(show_source_pair, |row| {
+                row.child(self.recent_source_pair(family, scale, window, cx))
+            })
+            .child(track)
+            .into_any_element()
+    }
+
+    /// The T3 source switch: a pair of 26px icon cells (history clock, idea
+    /// bulb) borrowing the bucket switch's own syntax — same inset, hairline,
+    /// height, pill-as-cell rectangle and 180ms ease — mounted just before the
+    /// bucket track so the two read as one family. Narrow sidebars cannot
+    /// hold both controls with counts; the bucket geometry drops its counts
+    /// first (its own fitting already does so) and the pair keeps its icons,
+    /// which carry no text to measure.
+    fn recent_source_pair(
+        &self,
+        family: gpui::SharedString,
+        scale: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let _ = (family, scale, window);
+        let dark = crate::ui::theme::theme_dark(cx);
+        let track_fill = gpui::rgb(if dark { 0x292d34 } else { 0xedeef0 });
+        let selected_fill = gpui::rgb(if dark { 0x414650 } else { 0xffffff });
+        let text = cx.theme().sidebar_foreground;
+        let muted = cx.theme().muted_foreground;
+        let geometry = SourceGeometry::new();
+        let cell_h = SourceGeometry::CELL_H;
+        let active = usize::from(self.recent_source == RecentSource::Ideas);
+        let from = usize::from(self.recent_source_from == RecentSource::Ideas);
+        let (from_left, from_width) = geometry.pill(from);
+        let (to_left, to_width) = geometry.pill(active);
+        let pill = |left: f32, width: f32| {
+            div()
+                .absolute()
+                .top(px(SourceGeometry::INSET))
+                .left(px(left))
+                .h(px(cell_h))
+                .w(px(width))
+                .rounded(px(4.))
+                .bg(selected_fill)
+        };
+        let pill: AnyElement = if cfg!(test) || !crate::ui::tab_strip::badge_motion_enabled() {
+            pill(to_left, to_width).into_any_element()
+        } else {
+            pill(from_left, from_width)
+                .with_animation(
+                    ("sidebar-recent-source-pill", self.recent_source_gen as usize),
+                    Animation::new(std::time::Duration::from_millis(
+                        crate::ui::tab_strip::TRANSITION_MS,
+                    ))
+                    .with_easing(ease_out_quint()),
+                    move |element, delta| {
+                        element
+                            .left(px(from_left + (to_left - from_left) * delta))
+                            .w(px(from_width + (to_width - from_width) * delta))
+                    },
+                )
+                .into_any_element()
+        };
+        let icons = ["icons/clock.svg", "icons/bulb.svg"];
+        let tips = [
+            t(L10nKey::SidebarRecentGroup),
+            t(L10nKey::SidebarIdeasGroup),
+        ];
+        let mut cells: Vec<AnyElement> = Vec::with_capacity(2);
+        let ink_moves = !cfg!(test) && crate::ui::tab_strip::badge_motion_enabled();
+        let step = Animation::new(std::time::Duration::from_millis(
+            crate::ui::tab_strip::TRANSITION_MS,
+        ))
+        .with_easing(ease_out_quint());
+        for index in 0..2 {
+            let source = if index == 0 {
+                RecentSource::History
+            } else {
+                RecentSource::Ideas
+            };
+            let ink = |active: bool| if active { text } else { muted };
+            let (ink_from, ink_to) = (ink(index == from), ink(index == active));
+            let cell = h_flex()
+                .id(SharedString::from(format!("sidebar-recent-source-{index}")))
+                .absolute()
+                .top(px(SourceGeometry::INSET))
+                .left(px(geometry.cell_left(index)))
+                .h(px(cell_h))
+                .w(px(geometry.cell_width))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(ink_to)
+                .child(
+                    gpui::svg()
+                        .path(icons[index])
+                        .flex_shrink_0()
+                        .size(px(12.))
+                        .text_color(ink_to),
+                )
+                .tooltip({
+                    let tip = SharedString::from(tips[index]);
+                    move |_window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(_window, cx)
+                    }
+                })
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.select_recent_source(source, cx);
+                }));
+            let cell = if ink_moves && ink_from != ink_to {
+                cell.with_animation(
+                    SharedString::from(format!(
+                        "sidebar-recent-source-cell-{index}-{}",
+                        self.recent_source_gen
+                    )),
+                    step.clone(),
+                    move |element, delta| element.text_color(blend_ink(ink_from, ink_to, delta)),
+                )
+                .into_any_element()
+            } else {
+                cell.into_any_element()
+            };
+            cells.push(cell);
+        }
+        let track = div()
+            .relative()
+            .h(px(SourceGeometry::track_height()))
+            .w(px(geometry.track_width()))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .bg(track_fill)
+            .child(pill)
+            .children(cells);
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
             .child(track)
             .into_any_element()
     }
