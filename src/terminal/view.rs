@@ -746,7 +746,15 @@ pub struct TerminalView {
     /// toast, not one per transition.
     last_agent_question: Option<(u64, Option<String>)>,
     last_agent_session: (Option<String>, Option<Vec<String>>),
-    last_subagents: Option<(String, u64)>,
+    /// (epoch, seq, running-run count) of the last seen snapshot — the count
+    /// rides along because the daemon's turn-end finalization mutates statuses
+    /// without bumping the emitter-owned seq.
+    last_subagents: Option<(String, u64, usize)>,
+    /// Unix ms when the pane's subagent snapshot last advanced. A snapshot
+    /// that still claims running runs but has not advanced for
+    /// [`SUBAGENT_STALE_MS`] is rendered as interrupted (display only — a
+    /// late real batch replaces that verdict).
+    subagents_changed_unix: Option<u64>,
     last_agent_live_state: (Option<String>, Option<String>, Option<String>),
     agent_turn_started: Option<std::time::Instant>,
     agent_was_rich: bool,
@@ -1071,6 +1079,13 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
@@ -3882,6 +3897,7 @@ impl TerminalView {
             last_agent_status: None,
             last_agent_session: (None, None),
             last_subagents: None,
+            subagents_changed_unix: None,
             last_agent_live_state: (None, None, None),
             agent_turn_started: None,
             last_agent_question: None,
@@ -4129,6 +4145,22 @@ impl TerminalView {
 
     pub fn subagents(&self) -> Option<crate::core::subagents::Snapshot> {
         self.terminal.subagents()
+    }
+
+    /// The freeze point for running runs this view has stopped hearing from,
+    /// as unix ms. The emitter pushes a metadata heartbeat while its runs are
+    /// genuinely alive, so a snapshot that still claims running runs but has
+    /// not advanced for [`SUBAGENT_STALE_MS`] is a lost channel, not a quiet
+    /// one. Display layers render those rows interrupted, frozen here — the
+    /// store is untouched, so a late real batch still corrects them.
+    pub fn subagents_stale_cutoff(&self) -> Option<u64> {
+        let snapshot = self.terminal.subagents()?;
+        if !snapshot.runs.iter().any(|r| r.status.running()) {
+            return None;
+        }
+        let changed = self.subagents_changed_unix?;
+        let cutoff = changed + subagent_stale_window_ms();
+        (unix_now_ms() >= cutoff).then_some(cutoff)
     }
 
     pub fn agent_session(&self) -> Option<crate::core::cli_agent::AgentSessionState> {
@@ -7300,9 +7332,16 @@ impl TerminalView {
             _ => false,
         };
 
-        let subagents = self.terminal.subagents().map(|s| (s.epoch, s.seq));
+        let subagents = self.terminal.subagents().map(|s| {
+            (
+                s.epoch,
+                s.seq,
+                s.runs.iter().filter(|r| r.status.running()).count(),
+            )
+        });
         if subagents != self.last_subagents {
             self.last_subagents = subagents;
+            self.subagents_changed_unix = subagents.map(|_| unix_now_ms());
             cx.emit(SubagentsChanged);
         }
         let session = self.terminal.agent_session();
