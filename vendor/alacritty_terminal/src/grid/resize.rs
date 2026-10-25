@@ -48,6 +48,15 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
         if self.lines != lines || self.columns != columns {
             self.invalidate_topology();
         }
+        // A full resize reflows everything itself; any half-converged
+        // two-phase state from [`Self::resize_screen`] is obsolete.
+        if self.columns != columns {
+            self.rewrap_columns = None;
+            self.rewrap_progress = 0;
+            self.rewrap_cursor = None;
+            self.rewrap_group_bottom = None;
+            self.rewrap_tail = Vec::new();
+        }
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
 
@@ -65,6 +74,240 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
 
         // Restore template cell.
         self.cursor.template = template;
+    }
+
+    /// Resize the grid, reflowing only the visible screen.
+    ///
+    /// Phase one of a two-phase width change: the screen, its cursor and any
+    /// prompt land at the new width immediately — the viewport is the real
+    /// new layout, not a projected old frame — while history rows keep the
+    /// old width until [`Grid::rewrap_history_step`] converges them in
+    /// bounded steps. Overflow the screen reflow produces is spliced into
+    /// history directly above the screen, so no content is lost and order is
+    /// preserved. The one accepted divergence from a one-shot reflow is the
+    /// wrap boundary of the logical line straddling the history/screen seam:
+    /// the screen's top row is not joined with history cells above it.
+    pub fn resize_screen<D>(&mut self, conpty: bool, lines: usize, columns: usize)
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
+        if self.lines != lines || self.columns != columns {
+            self.invalidate_topology();
+        }
+        // A width change restarts history convergence from the newest group.
+        if self.columns != columns {
+            self.rewrap_columns = Some(columns);
+            self.rewrap_progress = 0;
+            self.rewrap_cursor = None;
+            self.rewrap_group_bottom = None;
+            self.rewrap_tail = Vec::new();
+        }
+
+        // Use empty template cell for resetting cells due to resize.
+        let template = mem::take(&mut self.cursor.template);
+
+        match self.lines.cmp(&lines) {
+            Ordering::Less => self.grow_lines(conpty, lines),
+            Ordering::Greater => self.shrink_lines(conpty, lines),
+            Ordering::Equal => (),
+        }
+
+        if self.columns != columns {
+            // Stash the history and run the proven screen algorithm alone:
+            // over an empty history `grow_columns`/`shrink_columns` reflow
+            // exactly the visible region, cursor tracking included. Storage
+            // vectors are bottom-up (index 0 is the newest row) once
+            // `take_all` has normalized the ring.
+            let saved_display_offset = self.display_offset;
+            let mut rows = self.raw.take_all();
+            let screen: Vec<Row<T>> = rows.drain(..self.lines).collect();
+            self.raw.replace_inner(screen);
+
+            match self.columns.cmp(&columns) {
+                Ordering::Less => self.grow_columns(true, columns),
+                Ordering::Greater => self.shrink_columns(true, columns),
+                Ordering::Equal => (),
+            }
+
+            // The screen region is the newest `lines` rows; anything older
+            // that the reflow produced is screen overflow that belongs in
+            // history, in order, directly above the screen.
+            let mut all = self.raw.take_all();
+            let viewport: Vec<Row<T>> = all.drain(..self.lines).collect();
+            let overflow = all.len();
+
+            // Reassemble bottom-up: viewport, then the overflow just above
+            // it, then the stashed history.
+            let mut assembled = viewport;
+            assembled.extend(all);
+            assembled.extend(rows);
+
+            // Eviction beyond the configured limit drops the oldest rows.
+            let cap = self.max_scroll_limit.saturating_add(self.lines);
+            assembled.truncate(cap);
+
+            self.raw.replace_inner(assembled);
+            // The viewport keeps showing the content it was showing, one
+            // overflow-worth deeper into history.
+            self.display_offset = (saved_display_offset + overflow).min(self.history_size());
+        }
+
+        // Restore template cell.
+        self.cursor.template = template;
+    }
+
+    /// Converge history wrapping to the current width, one bounded batch of
+    /// logical lines at a time, newest first. Returns `true` once nothing is
+    /// pending — including when this width never deferred anything.
+    ///
+    /// Phase two of [`Grid::resize_screen`]. Groups of rows joined by wrap
+    /// flags are re-split at the current width without touching the screen.
+    /// A group already shaped for this width (every row exactly `columns`
+    /// wide) is recognized and skipped without a single write, so repeated
+    /// steps — and steps landing after newer output pushed new, already-wide
+    /// rows into history — stay cheap.
+    pub fn rewrap_history_step(&mut self, budget: usize) -> bool {
+        if self.rewrap_columns.is_none() {
+            return true;
+        }
+        let columns = self.columns;
+        let mut rows = self.raw.take_all();
+        // Storage vectors are bottom-up: [..lines) is the screen, newest
+        // first, and history continues above. `frontier` is the absolute
+        // index of the oldest not-yet-visited history row. Ordinary output
+        // between steps shifts every history row's absolute index (scroll
+        // rotation, rows-only line growth), so the stored index can point
+        // below its referent — that is tolerated, not impossible: a stale
+        // frontier lands inside already-converged or fresh-output territory,
+        // whose rows are all padded to the current width, so the walk
+        // re-processes them as an identity transform (at most K rows of the
+        // budget) and self-corrects at the next real group boundary. No row
+        // is duplicated or dropped; convergence still terminates because the
+        // frontier strictly advances.
+        let mut frontier = self.rewrap_progress.max(self.lines);
+        let mut work = 0usize;
+        let mut rewrote = false;
+        // An oversized group's slice state, resumed across steps. `cursor`
+        // is the inner index of the next slice's oldest row (slices consume
+        // the group from its oldest end, where greedy splitting is final);
+        // `rewrap_tail` holds that slice's not-yet-final trailing cells
+        // between steps.
+        let mut cursor = self.rewrap_cursor;
+        let mut group_bottom = self.rewrap_group_bottom;
+        let mut tail = std::mem::take(&mut self.rewrap_tail);
+
+        while work < budget {
+            // Continue an oversized group's slices. The tail cells lead the
+            // stream (they are the line's earlier part); the slice under the
+            // cursor joins them and yields finalized rows plus a new tail.
+            if let (Some(cur), Some(gbottom)) = (cursor, group_bottom) {
+                let remaining = cur - gbottom + 1;
+                let take = remaining.min(budget - work);
+                let mut cells = std::mem::take(&mut tail);
+                for index in (cur - take + 1..=cur).rev() {
+                    cells.extend_from_slice(&rows[index][..]);
+                }
+                let ends = cur - take + 1 == gbottom;
+                let (finalized, new_tail) = split_cells(cells, columns, ends);
+                let finalized_len = finalized.len();
+                // Compensate the viewport once per slice, when the group as
+                // a whole reaches into its coverage.
+                let delta = finalized_len as isize - take as isize;
+                if delta != 0 && gbottom < self.lines + self.display_offset {
+                    self.display_offset =
+                        (self.display_offset as isize + delta).max(0) as usize;
+                }
+                let splice_at = cur - take + 1;
+                rows.splice(splice_at..=cur, finalized.into_iter().rev());
+                rewrote = true;
+                work += take;
+                if ends {
+                    // The group is whole: the last slice's stream ended the
+                    // logical line, so every row it returned is final.
+                    cursor = None;
+                    frontier = splice_at + finalized_len;
+                    break;
+                }
+                tail = new_tail;
+                cursor = Some(cur - take);
+                continue;
+            }
+            if frontier >= rows.len() {
+                break;
+            }
+            // The group whose bottom row is `frontier`: walk older rows
+            // whose last cell says the logical line continues below them.
+            let bottom = frontier;
+            let mut top = frontier;
+            while top + 1 < rows.len()
+                && rows[top + 1]
+                    .last()
+                    .is_some_and(|cell| cell.flags().contains(Flags::WRAPLINE))
+            {
+                top += 1;
+            }
+            let old_len = top - bottom + 1;
+            let converged = rows[bottom..=top].iter().all(|row| row.len() == columns);
+            let new_len;
+            if converged {
+                new_len = old_len;
+            } else if old_len > budget - work {
+                // One logical line outstrips the step budget: slice it from
+                // its oldest end, where greedy splitting is final. The tail
+                // cells ride the grid fields across steps; the slice cursor
+                // walks down toward `bottom`.
+                cursor = Some(top);
+                group_bottom = Some(bottom);
+                self.rewrap_group_bottom = Some(bottom);
+                continue;
+            } else {
+                // `rewrap_group` speaks display order, top-down; the storage
+                // slice is bottom-up, so feed it reversed.
+                let rewrapped = rewrap_group(rows[bottom..=top].iter().rev(), columns);
+                new_len = rewrapped.len();
+                // Viewport anchoring, matching the one-shot reflow's rule:
+                // a row-count change compensates the display offset only
+                // when it lands inside the viewport's coverage (the newest
+                // `lines + display_offset` rows). A group entirely above
+                // that — older than everything on screen — changes no
+                // distance between the viewport's content and the newest
+                // row; at offset 0 nothing may shift at all, since the
+                // screen is the viewport and phase two never touches it.
+                // Re-read per group: the offset moves within this loop.
+                let viewport_coverage = self.lines + self.display_offset;
+                if bottom < viewport_coverage {
+                    self.display_offset =
+                        (self.display_offset + new_len).saturating_sub(old_len);
+                }
+                rows.splice(bottom..=top, rewrapped.into_iter().rev());
+                rewrote = true;
+            }
+            work += old_len;
+            frontier = bottom + new_len;
+        }
+
+        // Narrowing grows history; keep the configured cap by dropping the
+        // oldest rows.
+        let cap = self.max_scroll_limit.saturating_add(self.lines);
+        rows.truncate(cap);
+
+        self.raw.replace_inner(rows);
+        self.display_offset = self.display_offset.min(self.history_size());
+        self.rewrap_progress = frontier;
+        self.rewrap_cursor = cursor;
+        if cursor.is_none() {
+            self.rewrap_group_bottom = None;
+        }
+        self.rewrap_tail = tail;
+        let done = cursor.is_none() && frontier >= self.raw.len();
+        if done {
+            self.rewrap_columns = None;
+        }
+        if rewrote {
+            self.mark_history_dirty();
+        }
+        done
     }
 
     /// Add lines to the visible area.
@@ -460,4 +703,122 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
         // Clamp the saved cursor to the grid.
         self.saved_cursor.point.column = min(self.saved_cursor.point.column, Column(columns - 1));
     }
+}
+
+/// Join one wrap-flag group's cells (given in display order, top-down) and
+/// greedily re-split them at `columns`, wide-character spacers intact,
+/// marking every row but the last as wrapped. Rows come back full-width
+/// padded, matching the ordinary reflow's output shape.
+fn rewrap_group<'a, T: GridCell + Default + Clone + 'a>(
+    group: impl ExactSizeIterator<Item = &'a Row<T>>,
+    columns: usize,
+) -> Vec<Row<T>> {
+    let mut cells: Vec<T> = Vec::with_capacity(group.len() * columns);
+    for row in group {
+        cells.extend_from_slice(&row[..]);
+    }
+    split_cells(cells, columns, true).0
+}
+
+/// Greedily re-split a logical line's cell stream at `columns`.
+///
+/// Returns the finalized rows and the not-yet-final trailing cells. With
+/// `ends_logical_line` the stream is the whole line: trailing blank cells
+/// are trimmed (the ordinary reflow's shape) and every row is final. With
+/// `!ends_logical_line` the stream continues beyond this slice: trailing
+/// blank rows and a non-full remainder are NOT final (a later slice may
+/// join more content onto them) and come back as `tail` cells instead —
+/// the caller keeps them across slices, and every finalized row is marked
+/// `WRAPLINE` because the line demonstrably continues.
+///
+/// The finalization rule is what makes sliced re-splitting identical to a
+/// one-shot re-split of the whole line: greedy splitting is a prefix
+/// computation, so every full non-blank row this slice produces is exactly
+/// the row a whole-line split would produce at the same stream offset.
+/// Only cells after the last non-blank full row — a remainder plus any
+/// blank-row run, which can only be the line's tail — wait for more input.
+fn split_cells<T: GridCell + Default + Clone>(
+    mut cells: Vec<T>,
+    columns: usize,
+    ends_logical_line: bool,
+) -> (Vec<Row<T>>, Vec<T>) {
+    if ends_logical_line {
+        // The ordinary reflow keeps only occupied cells — a group's trailing
+        // padding must not become extra blank rows here either.
+        let occupied = cells
+            .iter()
+            .rposition(|cell| !cell.is_empty())
+            .map_or(0, |index| index + 1);
+        cells.truncate(occupied);
+    }
+    if cells.is_empty() {
+        return (vec![Row::new(columns)], Vec::new());
+    }
+    let mut rows = Vec::new();
+    // Chunks in stream order, kept alongside the rows so the tail slice can
+    // be handed back as cells without any padding cells leaking in.
+    let mut chunks: Vec<Vec<T>> = Vec::new();
+    let mut start = 0;
+    while start < cells.len() {
+        let remaining = cells.len() - start;
+        let mut take = remaining.min(columns);
+        // Never split a wide character from the spacer cell that completes
+        // it: the character wraps whole, and a spacer pads the row's end.
+        let split_pair =
+            take < remaining && cells[start + take - 1].flags().contains(Flags::WIDE_CHAR);
+        if split_pair {
+            take -= 1;
+        }
+        take = take.max(1);
+        let chunk = cells[start..start + take].to_vec();
+        chunks.push(chunk);
+        start += take;
+    }
+    // Non-final tail: everything from after the last non-blank full chunk.
+    // (With `ends_logical_line` nothing is peeled — see above.)
+    let mut final_chunks = chunks.len();
+    if !ends_logical_line {
+        while final_chunks > 0 {
+            let chunk = &chunks[final_chunks - 1];
+            let blank_run = chunk.iter().all(|cell| cell.is_empty());
+            if chunk.len() == columns && !blank_run {
+                break;
+            }
+            final_chunks -= 1;
+        }
+    }
+    for (index, chunk) in chunks[..final_chunks].iter().enumerate() {
+        let is_last_final = index + 1 == final_chunks;
+        let occ = chunk
+            .iter()
+            .rposition(|cell| !cell.is_empty())
+            .map_or(0, |index| index + 1);
+        // A wide character split away from its trailing spacer: the chunk
+        // ends on the character and the next chunk holds its spacer cell.
+        let split_pair = index + 1 < chunks.len()
+            && chunk
+                .last()
+                .is_some_and(|cell| cell.flags().contains(Flags::WIDE_CHAR));
+        let mut padded = chunk.clone();
+        padded.resize(columns, T::default());
+        if split_pair && padded.len() == chunk.len() + 1 {
+            // The half-width tail of the kept row is an explicit spacer.
+            if let Some(cell) = padded.last_mut() {
+                cell.flags_mut().insert(Flags::LEADING_WIDE_CHAR_SPACER);
+            }
+        }
+        let wrapped = !ends_logical_line || !is_last_final;
+        let mut row = Row::from_vec(padded, occ);
+        if wrapped {
+            if let Some(cell) = row.last_mut() {
+                cell.flags_mut().insert(Flags::WRAPLINE);
+            }
+        }
+        rows.push(row);
+    }
+    let tail: Vec<T> = chunks[final_chunks..].concat();
+    if rows.is_empty() && tail.is_empty() {
+        rows.push(Row::new(columns));
+    }
+    (rows, tail)
 }

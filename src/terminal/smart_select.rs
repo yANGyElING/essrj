@@ -11,6 +11,28 @@ const MAX_WRAP_ROWS: usize = 32;
 
 const MATCH_WINDOW: usize = 2000;
 
+/// A cell read clamped to the row's stored width.
+///
+/// A history row not yet converged to the grid's width (the two-phase
+/// reflow's convergence window) is shorter than `grid.columns()`; past its
+/// end there is no storage — reading it as a default blank keeps the
+/// double-click walks unpanicking and semantically right ("the row's
+/// content ends there") instead of indexing into memory that does not
+/// exist. Low-frequency path: a double-click, not the render loop.
+fn row_cell<T: EventListener>(term: &Term<T>, line: Line, col: Column) -> alacritty_terminal::term::cell::Cell {
+    let row = &term.grid()[line];
+    row[..].get(col.0).cloned().unwrap_or_default()
+}
+
+/// Whether `line` wraps into the next line. The wrap flag lives on the
+/// row's actual last stored cell — which on an unconverged history row is
+/// not `Column(grid.columns() - 1)`.
+fn row_wraps<T: EventListener>(term: &Term<T>, line: Line) -> bool {
+    term.grid()[line]
+        .last()
+        .is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE))
+}
+
 const BRACKET_PAIRS: [(char, char); 15] = [
     ('(', ')'),
     ('[', ']'),
@@ -222,21 +244,20 @@ pub(super) fn hyperlink_run<T: EventListener>(
     term: &Term<T>,
     click: Point,
 ) -> Option<(Point, Point)> {
-    let grid = term.grid();
     let cols = term.columns();
     if click.column.0 >= cols {
         return None;
     }
-    let uri = grid[click.line][click.column]
+    let uri = row_cell(term, click.line, click.column)
         .hyperlink()?
         .uri()
         .to_string();
     let same = |p: Point| {
-        grid[p.line][p.column]
+        row_cell(term, p.line, p.column)
             .hyperlink()
             .is_some_and(|h| h.uri() == uri)
     };
-    let wraps = |line: Line| grid[line][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    let wraps = |line: Line| row_wraps(term, line);
     let top = term.topmost_line();
     let bottom = term.bottommost_line();
 
@@ -288,13 +309,16 @@ pub(super) fn logical_line_at<T: EventListener>(
     let last_col = Column(cols - 1);
     let top = term.topmost_line();
     let bottom = term.bottommost_line();
-    let wraps = |line: Line| grid[line][last_col].flags.contains(Flags::WRAPLINE);
+    let wraps = |line: Line| row_wraps(term, line);
     let is_link_char = |c: char| super::search::is_url_char(c);
     let hard = |line: Line| {
-        bridge_hard_wrap && line < bottom && is_link_char(grid[line][last_col].c) && {
-            let next = grid[Line(line.0 + 1)][Column(0)].c;
-            is_link_char(next) && next != '@'
-        }
+        bridge_hard_wrap
+            && line < bottom
+            && is_link_char(row_cell(term, line, last_col).c)
+            && {
+                let next = row_cell(term, Line(line.0 + 1), Column(0)).c;
+                is_link_char(next) && next != '@'
+            }
     };
     let continues = |line: Line| wraps(line) || hard(line);
 
@@ -317,7 +341,7 @@ pub(super) fn logical_line_at<T: EventListener>(
     let mut line = start_line;
     while line <= end_line {
         for col in 0..cols {
-            let cell = &grid[line][Column(col)];
+            let cell = row_cell(term, line, Column(col));
             let p = Point::new(line, Column(col));
             if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                 if p == click {

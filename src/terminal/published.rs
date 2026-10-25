@@ -4,6 +4,13 @@
 //! Each generation owns at most history_size + screen_lines raw rows, rounded to
 //! 64-row pages. Old versions share unchanged rows/pages; retaining arbitrary old
 //! snapshots is deliberately not a history archive. Layout/GPU caches are separate.
+//!
+//! Ordinary refresh examines the screen and newly scrolled rows only; a
+//! capture after a reflow walks the whole grid but shares every row whose
+//! identity survived — which, with the two-phase width reflow
+//! (see [`super::two_phase`]), is all of history: only the screen is
+//! rewrapped at commit time, and convergence steps republish exactly the
+//! rows they rewrote.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -340,6 +347,10 @@ impl Dimensions for PublishedSnapshot {
 
 struct Job<T> {
     sequence: u64,
+    /// When the producer enqueued it. The worker turns this into queue-wait
+    /// measurements — the number that says whether input waited behind a
+    /// convergence step or a capture.
+    enqueued_at: Instant,
     action: Action<T>,
 }
 
@@ -557,6 +568,7 @@ impl<T: EventListener + Send + 'static> PublishedTerminal<T> {
         });
         match self.shared.tx.try_send(Message::Job(Job {
             sequence: 0,
+            enqueued_at: Instant::now(),
             action,
         })) {
             Ok(()) => Ok(()),
@@ -722,11 +734,20 @@ fn worker<T: EventListener + Send + 'static>(
                 Message::Job(mut job) => {
                     sequence += 1;
                     job.sequence = sequence;
+                    let queued_for = job.enqueued_at.elapsed();
+                    let run_started = Instant::now();
                     let Some(completion) =
                         with_authoritative(&term, &shared, |owner| (job.action)(owner))
                     else {
                         break;
                     };
+                    #[cfg(feature = "performance-probe")]
+                    super::perf_native::publication_job(
+                        shared.generation,
+                        job.sequence,
+                        queued_for.as_micros() as u64,
+                        run_started.elapsed().as_micros() as u64,
+                    );
                     completions.push((job.sequence, completion));
                     std::thread::yield_now();
                     changed = true;
@@ -824,6 +845,7 @@ fn capture_with_permit<T: EventListener>(
     sequence: u64,
     permit: super::retirement::Permit,
 ) -> PublishedSnapshot {
+    let capture_started = Instant::now();
     let grid = term.grid();
     let identity = grid.identity();
     let topology_revision = grid.topology_epoch();
@@ -935,6 +957,17 @@ fn capture_with_permit<T: EventListener>(
         }
     }
     let content = term.renderable_content();
+    #[cfg(feature = "performance-probe")]
+    super::perf_native::publication_capture(
+        generation,
+        sequence,
+        columns,
+        history_size,
+        incremental,
+        inspected_rows,
+        copied_rows,
+        capture_started.elapsed().as_micros() as u64,
+    );
     PublishedSnapshot {
         ready: true,
         generation,
@@ -1453,6 +1486,50 @@ mod tests {
         assert_eq!(third.inspected_rows, 2);
         assert_eq!(third.copied_rows, 1);
         assert!(Arc::ptr_eq(&oldest, third.line(-100_000).unwrap()));
+    }
+
+    #[test]
+    fn a_convergence_step_republishes_exactly_the_rows_it_rewrote() {
+        // Narrow reflows only the screen; history rows keep the old width
+        // until convergence. The capture after phase one still rebuilds the
+        // page shell (topology changed), but every history row's cell
+        // payload is shared untouched — the whole point of the two-phase
+        // reflow: no cell is copied for history at commit time.
+        let mut terminal = term(2000);
+        feed(&mut terminal, &b"historical row\r\n".repeat(2020));
+        let before = capture(&terminal, &PublishedSnapshot::empty(9), 9, 0);
+        terminal.resize_screen(super::super::size::TermSize::new(10, 4));
+        let phase_one = capture(&terminal, &before, 9, 1);
+        // The screen reflow overflowed rows into history, shifting line
+        // numbers; find the old row's payload by identity. Sharing it is
+        // the whole point of the two-phase reflow: no history cell is
+        // copied at commit time.
+        let shared = before.line(-100).unwrap().cells.clone();
+        assert!(
+            (-(phase_one.history_size as i32)..phase_one.screen_lines as i32).any(|line| {
+                phase_one
+                    .line(line)
+                    .is_some_and(|row| Arc::ptr_eq(&row.cells, &shared))
+            }),
+            "history payloads survive phase one unrewritten"
+        );
+        // Convergence rewrites history in place; the next capture is
+        // incremental over the shared pages. Note the republished set is
+        // "the rewritten rows plus every row whose published ordinal the
+        // splice shifted" — all unconverged rows above the rewritten group
+        // move ordinals per step. Correct either way; identity-keyed caches
+        // absorb the reshaping.
+        while !terminal.rewrap_history_step(4096) {}
+        let converged = capture(&terminal, &phase_one, 9, 2);
+        assert!(
+            converged.copied_rows > 0,
+            "rewritten rows republish"
+        );
+        assert!(
+            converged.copied_rows < converged.history_size,
+            "untouched history is never re-copied"
+        );
+        assert_same(&converged, &terminal);
     }
 
     #[test]

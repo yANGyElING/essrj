@@ -1081,6 +1081,16 @@ pub struct RemoteTerminal {
     /// route it is what tells "the echo is still in flight" apart from "the
     /// echo is never coming" — see [`RESIZE_ECHO_GRACE`].
     resize_sent_at: Option<std::time::Instant>,
+    /// When history convergence (the two-phase reflow's second half) may
+    /// start, armed by every width commit. See [`super::two_phase`].
+    history_rewrap_due: Option<std::time::Instant>,
+    /// Bumped with every width commit; a convergence step carries the
+    /// generation it ran for, so a stale "converged" result cannot erase a
+    /// freshly armed deadline for a newer width.
+    history_rewrap_generation: u64,
+    /// The result channel of the in-flight convergence step, if any.
+    history_rewrap_result:
+        Option<smol::channel::Receiver<super::published::JobResult<(u64, bool)>>>,
     link: LinkWriter,
     retired_writer_counts: (u64, u64),
     pub(super) input_budget: super::bounded_work::Budget,
@@ -1641,6 +1651,9 @@ impl RemoteTerminal {
             synced_size: false,
             synced_cell: (0, 0),
             resize_sent_at: None,
+            history_rewrap_due: None,
+            history_rewrap_generation: 0,
+            history_rewrap_result: None,
             link,
             retired_writer_counts: (0, 0),
             input_budget: super::bounded_work::Budget::default(),
@@ -2741,6 +2754,65 @@ impl RemoteTerminal {
             self.advance_legacy_resize();
         }
         self.resize_sent_at = Some(std::time::Instant::now());
+        // The width commit just armed phase one; history convergence waits
+        // out the settle window so a continuous drag never pays for widths
+        // it abandons. The generation bump pairs the deadline with the
+        // width it belongs to.
+        self.history_rewrap_due =
+            Some(std::time::Instant::now() + super::two_phase::HISTORY_REWRAP_SETTLE);
+        self.history_rewrap_generation += 1;
+    }
+
+    /// Whether history convergence is waiting on its settle window or a
+    /// step. The view arms one timer to start it when the pane is quiet;
+    /// stepping then drives itself through publication wakeups.
+    pub fn history_rewrap_pending(&self) -> bool {
+        self.history_rewrap_due.is_some() || self.history_rewrap_result.is_some()
+    }
+
+    /// Advance history convergence by at most one step. Called every frame:
+    /// drains a finished step's result, starts the next once the settle
+    /// window has passed, and lets the step's publication wakeup schedule
+    /// the rest. A refused enqueue just means the next frame retries.
+    pub fn pump_history_rewrap(&mut self) {
+        if let Some(rx) = &self.history_rewrap_result {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.history_rewrap_result = None;
+                    // Only the step that ran for the CURRENT generation may
+                    // clear the settle deadline. A width commit re-arms the
+                    // deadline and bumps the generation; an in-flight step
+                    // from the previous width returning "converged" must
+                    // not erase it, or the new width never converges until
+                    // the next resize. A superseded or unfinished result
+                    // falls through and starts the next step.
+                    if result.value == (self.history_rewrap_generation, true) {
+                        self.history_rewrap_due = None;
+                        return;
+                    }
+                }
+                Err(smol::channel::TryRecvError::Empty) => return,
+                Err(_) => self.history_rewrap_result = None,
+            }
+        }
+        let Some(due) = self.history_rewrap_due else {
+            return;
+        };
+        if std::time::Instant::now() < due {
+            return;
+        }
+        let step = super::two_phase::HISTORY_REWRAP_STEP_ROWS;
+        let generation = self.history_rewrap_generation;
+        match self
+            .published
+            .enqueue_with_result(move |term| {
+                let done = term.rewrap_history_step(step);
+                (generation, done)
+            })
+        {
+            Ok(rx) => self.history_rewrap_result = Some(rx),
+            Err(_) => {}
+        }
     }
 
     fn advance_legacy_resize(&mut self) {

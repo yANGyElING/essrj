@@ -169,6 +169,25 @@ pub struct Grid<T> {
     history_scroll_count: u64,
     #[cfg_attr(feature = "serde", serde(skip))]
     dirty_history_revision: u64,
+    /// Width the two-phase reflow is converging history to, with the number
+    /// of history rows (counted from the newest) already visited. `None`
+    /// means history is at [`Self::columns`] — there is nothing to converge.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    rewrap_columns: Option<usize>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    rewrap_progress: usize,
+    /// One logical line can dwarf any budget (a minified dump wraps into
+    /// tens of thousands of rows), so oversized groups are consumed from
+    /// their oldest end in budget-sized slices: these hold the slice cursor
+    /// (the inner index one past the newest unconsumed row) and the group's
+    /// newest row while a slice span crosses steps. `rewrap_tail` carries
+    /// the not-yet-final trailing cells between slices.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    rewrap_cursor: Option<usize>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    rewrap_group_bottom: Option<usize>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    rewrap_tail: Vec<T>,
 }
 
 impl<T: Clone> Clone for Grid<T> {
@@ -185,6 +204,11 @@ impl<T: Clone> Clone for Grid<T> {
             topology_epoch: self.topology_epoch,
             history_scroll_count: self.history_scroll_count,
             dirty_history_revision: self.dirty_history_revision,
+            rewrap_columns: None,
+            rewrap_progress: 0,
+            rewrap_cursor: None,
+            rewrap_group_bottom: None,
+            rewrap_tail: Vec::new(),
         }
     }
 }
@@ -218,6 +242,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             topology_epoch: 0,
             history_scroll_count: 0,
             dirty_history_revision: 0,
+            rewrap_columns: None,
+            rewrap_progress: 0,
+            rewrap_cursor: None,
+            rewrap_group_bottom: None,
+            rewrap_tail: Vec::new(),
         }
     }
 
@@ -234,7 +263,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             topology_epoch: 0,
             history_scroll_count: 0,
             dirty_history_revision: 0,
+            rewrap_columns: None,
+            rewrap_progress: 0,
+            rewrap_cursor: None,
+            rewrap_group_bottom: None,
+            rewrap_tail: Vec::new(),
         }
+    }
+
+    /// Flag history content as rewritten in place, so publication rescans it
+    /// without disturbing screen anchors.
+    pub fn mark_history_dirty(&mut self) {
+        self.dirty_history_revision += 1;
     }
 
     /// Update the size of the scrollback history.

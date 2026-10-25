@@ -38,12 +38,17 @@ use super::size::TermSize;
 /// Resizes `term` to `size`. `shell_redraws` says the pane is at a shell
 /// prompt that will repaint itself for the new width — the caller's shell
 /// integration state; everything else resizes exactly as `Term::resize` does.
+///
+/// The resize itself is phase one of the two-phase width reflow (see
+/// [`super::two_phase`]): the screen, cursor and prompt land at the new
+/// width immediately, while history rows converge in bounded steps behind
+/// [`crate::terminal::remote::RemoteTerminal::pump_history_rewrap`].
 pub(super) fn resize<T: EventListener>(term: &mut Term<T>, size: TermSize, shell_redraws: bool) {
     // Rows alone reflow nothing, and the alternate screen is a full-screen
     // program's, which repaints the whole of it.
     let reflows = size.cols.max(MIN_COLUMNS) != term.columns();
     if !shell_redraws || !reflows || term.mode().contains(TermMode::ALT_SCREEN) {
-        term.resize(size);
+        term.resize_screen(size);
         return;
     }
 
@@ -64,7 +69,10 @@ pub(super) fn resize<T: EventListener>(term: &mut Term<T>, size: TermSize, shell
     term.grid_mut().cursor.point = Point::new(start, Column(0));
     term.grid_mut().cursor.input_needs_wrap = false;
     term.clear_screen(ClearMode::Below);
-    term.resize(size);
+    // Phase one: screen only. History keeps the old width until the
+    // convergence pump walks it, so a width change costs O(screen), not
+    // O(scrollback), under the terminal lock.
+    term.resize_screen(size);
 
     // Linefeeds rather than a jump: a line that sat low on the screen has to
     // scroll the output above it up, as the shell's own layout would have.
@@ -114,13 +122,15 @@ mod tests {
     }
 
     /// Every non-blank row, scrollback included, trailing blanks trimmed.
+    /// History rows still awaiting convergence keep the old width, so cells
+    /// past a row's end read as blanks rather than indexing into them.
     fn text(term: &Term<VoidListener>) -> Vec<String> {
         let top = -(term.grid().history_size() as i32);
         (top..term.screen_lines() as i32)
             .map(|line| {
                 let row = &term.grid()[Line(line)];
                 (0..term.columns())
-                    .map(|col| row[Column(col)].c)
+                    .map(|col| row[..].get(col).map(|cell| cell.c).unwrap_or(' '))
                     .collect::<String>()
                     .trim_end()
                     .to_string()

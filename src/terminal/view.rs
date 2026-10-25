@@ -25,6 +25,7 @@ use super::highlight::{self, TokenKind};
 use super::hold::{GapHold, Verdict};
 use super::interaction_trace::{InteractionTrace, Metric};
 use super::remote::RemoteTerminal;
+use super::resize_gate::{GridDemand, ResizeGate, RESIZE_COMMIT_QUIET};
 use super::reverse_search::{self, ReverseSearch};
 use super::scrollbar::{GridScroll, TerminalScrollHandle};
 use super::search::{LinkTarget, SearchState};
@@ -617,6 +618,16 @@ pub struct TerminalView {
     pub line_height_mul: f32,
     pub cell_width: Pixels,
     pub(super) line_height: Pixels,
+    /// Trailing-edge coalescing of grid-size demands during width drags —
+    /// see [`super::resize_gate`]. Holding kicks in only above
+    /// `resize_gate_history` rows of scrollback, where a per-width reflow
+    /// stops being single-digit milliseconds.
+    resize_gate: ResizeGate,
+    resize_gate_history: usize,
+    /// Whether a timer is out for starting history convergence — the
+    /// two-phase reflow's second half (see [`super::two_phase`]). Stepping
+    /// then drives itself through publication wakeups.
+    history_rewrap_armed: bool,
     /// Visible cells and facts captured by render from one publication.
     /// Resize paint projects that same publication into the new bounds.
     /// Both are owned per pane and refreshed before laying out overlays.
@@ -721,7 +732,7 @@ pub struct TerminalView {
     /// rescan can tell "the pane went quiet" from "more output landed".
     pub(super) search_scan_epoch: u64,
     pub(super) search_job_epoch: u64,
-    search_geometry_seen: Option<(u64, u64, u64, usize)>,
+    search_geometry_seen: Option<(u64, u64, u64, usize, u64)>,
     pub(super) search_active: Option<super::search::SearchTask>,
     pub(super) search_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub(super) search_worker: std::sync::Arc<std::sync::Mutex<()>>,
@@ -1888,6 +1899,9 @@ impl TerminalView {
         }
         // A resize request can precede its actual Size/Output boundary. A scan
         // of the old publication must not be the quiet pane's last scan.
+        // history_revision rides along so a convergence step completing on a
+        // quiet pane (no output, no geometry change) still re-arms the scan —
+        // otherwise search stays silently stale for the whole window.
         let snapshot = self.terminal.published.snapshot();
         if snapshot.ready {
             let geometry = (
@@ -1895,6 +1909,7 @@ impl TerminalView {
                 snapshot.screen_identity,
                 snapshot.topology_revision,
                 snapshot.columns,
+                snapshot.history_revision,
             );
             let changed = self
                 .search_geometry_seen
@@ -3840,6 +3855,9 @@ impl TerminalView {
             line_height_mul,
             cell_width: px(8.),
             line_height: px(17.),
+            resize_gate: ResizeGate::default(),
+            resize_gate_history: super::resize_gate::RESIZE_GATE_HISTORY_ROWS,
+            history_rewrap_armed: false,
             grid_buf: Vec::new(),
             grid_snap: None,
             frame_alt_screen: false,
@@ -3973,6 +3991,91 @@ impl TerminalView {
         scale: f32,
         cx: &mut Context<Self>,
     ) {
+        // History convergence rides the frame loop: one step per wakeup,
+        // started by a single settle timer for the moment the pane goes
+        // quiet enough that no frames are coming.
+        self.terminal.pump_history_rewrap();
+        if !self.history_rewrap_armed && self.terminal.history_rewrap_pending() {
+            self.history_rewrap_armed = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(
+                        super::two_phase::HISTORY_REWRAP_SETTLE
+                            + std::time::Duration::from_millis(50),
+                    )
+                    .await;
+                let _ = this.update(cx, |view, _cx| {
+                    view.history_rewrap_armed = false;
+                    view.terminal.pump_history_rewrap();
+                });
+            })
+            .detach();
+        }
+        // A width drag storms this method with every intermediate column
+        // count, and each one that reaches the terminal is a full-grid
+        // reflow, a non-incremental republication of every history row, and a
+        // ConPTY/shell repaint whose output re-enters the stream. Commit the
+        // first width change live, hold the rest, and release only the newest
+        // held demand — on quiet (the drag ended or paused) or when the
+        // commit cadence allows another. See [`super::resize_gate`] for the
+        // rules; rows-only changes and small panes pass straight through.
+        let demand = GridDemand {
+            cols,
+            rows,
+            cell_w: cell_width,
+            line_h: line_height,
+            scale,
+        };
+        let now = std::time::Instant::now();
+        if let Some(due) = self.resize_gate.release_due(now) {
+            self.commit_grid_size(due, cx);
+        }
+        let committed_cols = self.terminal.size().cols;
+        let history_rows = self.terminal.published.snapshot().history_size;
+        if self
+            .resize_gate
+            .should_hold(demand, committed_cols, history_rows, self.resize_gate_history, now)
+        {
+            let epoch = self.resize_gate.hold(demand);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RESIZE_COMMIT_QUIET).await;
+                let _ = this.update(cx, |view, cx| view.release_resize_gate(epoch, cx));
+            })
+            .detach();
+            return;
+        }
+        self.commit_grid_size(demand, cx);
+    }
+
+    /// The quiet timer's half of the resize gate: only the timer armed by the
+    /// newest hold may commit. One superseded by a later hold fires to find
+    /// nothing quiet and does nothing.
+    fn release_resize_gate(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        if let Some(demand) = self.resize_gate.release_quiet(epoch) {
+            self.commit_grid_size(demand, cx);
+        }
+    }
+
+    /// Take the held grid size now, whatever the cadence says. Test-only:
+    /// production releases go through the quiet timer or the cadence escape.
+    #[cfg(test)]
+    fn flush_resize_gate_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(demand) = self.resize_gate.release_for_test() {
+            self.commit_grid_size(demand, cx);
+        }
+    }
+
+    /// Hand one grid size to the terminal: cell metrics, the resize itself,
+    /// and the search rescan a column change owes. The live path and every
+    /// gate release land here, so the cadence measures real commits.
+    fn commit_grid_size(&mut self, demand: GridDemand, cx: &mut Context<Self>) {
+        let GridDemand {
+            cols,
+            rows,
+            cell_w: cell_width,
+            line_h: line_height,
+            scale,
+        } = demand;
         // A column change reflows every wrapped line, and a match point is an
         // absolute (line, column) against the width it was scanned at — so
         // the highlights keep washing the *old* positions until something
@@ -4008,6 +4111,17 @@ impl TerminalView {
         );
         if cols_changed && self.search.is_some() {
             self.refresh_matches_after_output(cx);
+        }
+        // Only a column change spends the cadence. Rows-only and no-op calls
+        // reflow nothing, and letting them refresh the clock would let a
+        // drag's between-widths frames defeat the gate entirely. But every
+        // live commit is the newest demand by construction — any older held
+        // width (a drag back to the committed width, say) must not land
+        // after it.
+        if cols_changed {
+            self.resize_gate.committed(std::time::Instant::now());
+        } else {
+            self.resize_gate.superseded();
         }
     }
 
@@ -4806,6 +4920,14 @@ impl TerminalView {
                 // display rate. Drain their bounded FIFO on the publication
                 // event while actual painting remains frame scheduled.
                 self.collect_model_results(cx);
+                // Convergence rides every publication event, displayed or
+                // not: a step's completion wakes the event loop, and this
+                // pump starts the next one. Without it a background tab or
+                // minimized window — which never repaints, so never
+                // prepaints, so never reaches the per-frame pump in
+                // `set_grid_size` — runs exactly one convergence step and
+                // stalls until it is shown again.
+                self.terminal.pump_history_rewrap();
                 // The grid moved under whatever the search bar last measured.
                 self.note_output_under_search(cx);
                 // Only a pane that is on screen repaints on output. The
@@ -7355,8 +7477,8 @@ impl TerminalView {
             )
         });
         if subagents != self.last_subagents {
+            self.subagents_changed_unix = subagents.is_some().then(unix_now_ms);
             self.last_subagents = subagents;
-            self.subagents_changed_unix = subagents.map(|_| unix_now_ms());
             cx.emit(SubagentsChanged);
         }
         let session = self.terminal.agent_session();
@@ -22767,6 +22889,62 @@ mod gpui_tests {
                     assert_eq!(view.search_last_query, "(");
                     assert!(view.search.is_none());
                 });
+            })
+            .unwrap();
+    }
+
+    /// The resize gate: a width drag storms `set_grid_size` with every
+    /// intermediate column count, and on a long pane each one that reaches
+    /// the terminal is a full-history reflow plus a ConPTY repaint. The
+    /// first width commits live, the storm is held, and only the newest
+    /// width ever lands.
+    #[gpui::test]
+    fn a_width_storm_holds_intermediates_and_lands_the_final_size(cx: &mut TestAppContext) {
+        let (window, _daemon) = harness(cx);
+        window
+            .update(cx, |view, _, cx| {
+                // Hold regardless of scrollback: the history threshold is a
+                // performance judgment, not part of what is being proven.
+                // The gate is reset because the harness's own first layout
+                // already committed a window-derived width and would
+                // otherwise hold this test's first demand too.
+                view.resize_gate = ResizeGate::default();
+                view.resize_gate_history = 0;
+
+                // The first width change answers the layout immediately.
+                view.set_grid_size(100, 24, px(8.), px(17.), 1., cx);
+                assert_eq!(view.terminal.size().cols, 100);
+
+                // The storm: three widths inside one cadence window. None
+                // reaches the terminal, and only the newest survives.
+                view.set_grid_size(112, 24, px(8.), px(17.), 1., cx);
+                view.set_grid_size(124, 24, px(8.), px(17.), 1., cx);
+                view.set_grid_size(132, 24, px(8.), px(17.), 1., cx);
+                assert_eq!(
+                    view.terminal.size().cols,
+                    100,
+                    "intermediate widths never reach the terminal"
+                );
+
+                view.flush_resize_gate_for_test(cx);
+                assert_eq!(
+                    view.terminal.size().cols,
+                    132,
+                    "the quiet release lands the newest width, never one the drag passed"
+                );
+
+                // A drag back: 150 is held, then the user returns to the
+                // committed width. The live commit supersedes the hold —
+                // 150 must never land after it.
+                view.set_grid_size(150, 24, px(8.), px(17.), 1., cx);
+                view.set_grid_size(132, 30, px(8.), px(17.), 1., cx);
+                assert_eq!(view.terminal.size().rows, 30, "rows apply live");
+                view.flush_resize_gate_for_test(cx);
+                assert_eq!(
+                    view.terminal.size().cols,
+                    132,
+                    "a superseded hold never lands"
+                );
             })
             .unwrap();
     }
