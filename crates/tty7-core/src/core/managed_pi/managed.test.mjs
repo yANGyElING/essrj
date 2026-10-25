@@ -378,6 +378,85 @@ test("managed flags and unsupported Pi arguments are explicit", () => {
     assert.throws(() => validateManagedArgs({ diagnostics: [], fork: "x", continue: true }), /conflicting-session/);
 });
 
+test("selectFromCommand validates identity and defers to GUI transactions", (t) => {
+    const f = fixture(t);
+    assert.throws(() => f.control.selectFromCommand(`tty7-${UUID}`, "one"), /instance-closed/);
+    f.control.start();
+    assert.throws(() => f.control.selectFromCommand("tty7-managed", "one"), /invalid-provider-uuid/);
+    assert.throws(() => f.control.selectFromCommand(`tty7-${UUID}`, " "), /invalid-model-id/);
+    writeFileSync(join(f.dir, "providers.json"), JSON.stringify({ v: 3, revision: "c2", providers: [] }));
+    assert.throws(() => f.control.selectFromCommand(`tty7-${UUID}`, "one"), /provider-unavailable/);
+    f.save();
+    writeFileSync(join(f.dir, "selection-block-1"), JSON.stringify({ v: 3, paneId: 1, selectionRevision: "gui-click" }));
+    assert.throws(() => f.control.selectFromCommand(`tty7-${UUID}`, "one"), /selection-pending-sync/);
+    rmSync(join(f.dir, "selection-block-1"));
+    writeFileSync(join(f.dir, "providers.block"), "");
+    assert.throws(() => f.control.selectFromCommand(`tty7-${UUID}`, "one"), /provider-configuration-pending-sync/);
+    rmSync(join(f.dir, "providers.block"));
+    f.control.selectFromCommand(`tty7-${UUID}`, "  two  ");
+    const adopted = JSON.parse(readFileSync(join(f.dir, "model-1")));
+    assert.equal(adopted.id, "two");
+    assert.equal(adopted.source, "model-command");
+    assert.equal(adopted.instanceId, "test-instance");
+    assert.equal(adopted.paneId, 1);
+    assert.match(adopted.selectionRevision, /^[0-9a-f-]{36}$/);
+    f.control.close();
+});
+
+test("an in-Pi /model pick adopts a published managed model; foreign picks and busy panes revert", async (t) => {
+    const f = fixture(t);
+    f.provider.name = "Fixture relay";
+    f.provider.models = ["one", "two", "three"];
+    f.save();
+    f.control.start();
+    const registered = [];
+    const virtuals = new Map();
+    const services = { settingsManager: { getCompactionSettings: () => ({ enabled: true }) }, modelRuntime: {
+        registerNativeProvider(provider) { registered.push(provider); },
+        registerVirtualModel(model) { virtuals.set(model.id, model); },
+        getModel(_provider, id) { return virtuals.get(id); }, refresh: async () => {},
+    } };
+    const managed = new ManagedSession({ sdk: {}, ai: {}, adapters: {}, control: f.control, services });
+    managed.prepare();
+    // The published catalog becomes one native provider with every curated model.
+    assert.equal(registered.length, 1);
+    assert.equal(registered[0].name, "Fixture relay");
+    assert.deepEqual(registered[0].getModels().map((model) => model.id).sort(), ["one", "three", "two"]);
+    const session = {
+        agent: { prepareRequest: async () => {} },
+        setModel: async (model) => { session.model = model; },
+        prompt: async () => {}, compact: async () => {}, dispose() {},
+    };
+    managed.attach(session, { watchControl: false });
+    await managed.sync();
+    const firstVirtual = managed.virtualId;
+    assert.equal(virtuals.get(firstVirtual).name, "one");
+    // A /model pick of a published managed model becomes the pane selection.
+    await session.setModel(registered[0].getModels().find((model) => model.id === "two"));
+    const adopted = JSON.parse(readFileSync(join(f.dir, "model-1")));
+    assert.equal(adopted.id, "two");
+    assert.equal(adopted.source, "model-command");
+    assert.equal(session.model.provider, "tty7-managed");
+    assert.equal(session.model.id, managed.virtualId);
+    assert.notEqual(managed.virtualId, firstVirtual);
+    assert.equal(virtuals.get(managed.virtualId).name, "two");
+    const ack = JSON.parse(readFileSync(join(f.dir, "ack-1")));
+    assert.equal(ack.status, "adopted");
+    assert.equal(ack.id, "two");
+    assert.equal(ack.selectionRevision, adopted.selectionRevision);
+    // A foreign provider pick passes through and never rewrites the selection.
+    const foreign = { provider: "anthropic", id: "claude-opus-4" };
+    await session.setModel(foreign);
+    assert.equal(session.model, foreign);
+    assert.equal(JSON.parse(readFileSync(join(f.dir, "model-1"))).id, "two");
+    // A GUI selection transaction in flight wins; the pick is not adopted.
+    writeFileSync(join(f.dir, "selection-block-1"), JSON.stringify({ v: 3, paneId: 1, selectionRevision: "gui-click" }));
+    await session.setModel(registered[0].getModels().find((model) => model.id === "three"));
+    assert.equal(JSON.parse(readFileSync(join(f.dir, "model-1"))).id, "two");
+    rmSync(join(f.dir, "selection-block-1"));
+    f.control.close();
+});
+
 test("a saved httpProxy setting is applied to the environment and Pi's HTTP stack, and no proxy stays untouched", () => {
     const previous = { http: process.env.HTTP_PROXY, https: process.env.HTTPS_PROXY };
     const undici = {

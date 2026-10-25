@@ -4,7 +4,7 @@ use crate::ui::i18n::{L10nKey, t};
 use crate::ui::{
     app::Tty7App,
     recent_sessions::EmmaStage,
-    sidebar_agents::{AgentTree, SubagentRow},
+    sidebar_agents::{AgentTree, SubagentMark, SubagentRow},
     subagent_view::{SubagentEvent, SubagentFeed},
 };
 use gpui::{Context, EntityId, SharedString};
@@ -125,27 +125,33 @@ impl Tty7App {
                         .runs
                         .iter()
                         .map(|run| {
+                            // Stale is display-only: the run may well still
+                            // be alive, so the store keeps Running while the
+                            // mark settles as interrupted until a real batch
+                            // corrects it.
                             let stale = run.status.running() && stale_cut.is_some();
+                            let displayed = if stale {
+                                Status::Interrupted
+                            } else {
+                                run.status
+                            };
+                            let mark = match displayed {
+                                Status::Running => SubagentMark::Running,
+                                Status::Completed => SubagentMark::Done,
+                                Status::Error => SubagentMark::Error,
+                                Status::Cancelled | Status::Steered => SubagentMark::Neutral,
+                                Status::Interrupted => SubagentMark::Interrupted,
+                            };
                             SubagentRow {
                                 id: format!("{prefix}:{}", run.id).into(),
                                 name: run.name.clone().into(),
-                                title: if run.status.running() && !stale {
+                                title: if matches!(mark, SubagentMark::Running) {
                                     run.title.clone().into()
                                 } else {
-                                    format!(
-                                        "{} · {}",
-                                        run.title,
-                                        status_label(if stale {
-                                            Status::Interrupted
-                                        } else {
-                                            run.status
-                                        })
-                                    )
-                                    .into()
+                                    format!("{} · {}", run.title, status_label(displayed)).into()
                                 },
                                 elapsed: elapsed_at(run, stale_cut),
-                                running: run.status.running() && !stale,
-                                interrupted: stale,
+                                mark,
                             }
                         })
                         .collect(),
@@ -213,11 +219,12 @@ impl Tty7App {
                 .leaves()
                 .into_iter()
                 .find(|leaf| leaf.entity_id() == target.pane)
-                .and_then(|leaf| leaf.terminal())
-                .and_then(|t| {
-                    let view = t.read(cx);
-                    view.subagents()
-                        .map(|s| (s, view.subagents_stale_cutoff()))
+                .and_then(|leaf| {
+                    leaf.terminal().and_then(|t| {
+                        let view = t.read(cx);
+                        view.subagents()
+                            .map(|s| (s, view.subagents_stale_cutoff()))
+                    })
                 })
                 .filter(|(s, _)| s.session_id == target.session && s.epoch == target.epoch)
                 .and_then(|(s, stale_cut)| {
@@ -480,11 +487,17 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        // Park so the Wakeup the snapshot rode delivers, then advance the
+        // fake clock past the view's 300ms poll — that poll is what stamps
+        // the staleness clock (subagents_changed_unix).
+        vcx.run_until_parked();
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _, cx| {
             let trees = app.live_subagent_trees(cx);
             assert_eq!(trees.len(), 1);
-            assert!(trees[0].kids[0].running);
-            assert!(!trees[0].kids[0].interrupted);
+            assert!(matches!(trees[0].kids[0].mark, SubagentMark::Running));
             assert!(app.subagent_clock_needed(cx));
         });
         // The test staleness window is 1s (the value rides the real clock);
@@ -494,8 +507,7 @@ mod tests {
         app.update_in(&mut vcx, |app, _, cx| {
             let trees = app.live_subagent_trees(cx);
             let kid = &trees[0].kids[0];
-            assert!(!kid.running);
-            assert!(kid.interrupted);
+            assert!(matches!(kid.mark, SubagentMark::Interrupted));
             assert!(kid.title.as_ref().contains(status_label(Status::Interrupted)));
             assert!(!app.subagent_clock_needed(cx));
             app.open_live_subagent(&kid.id.clone(), cx);
@@ -518,8 +530,7 @@ mod tests {
             app.refresh_subagents(cx);
             let trees = app.live_subagent_trees(cx);
             let kid = &trees[0].kids[0];
-            assert!(!kid.running);
-            assert!(!kid.interrupted);
+            assert!(matches!(kid.mark, SubagentMark::Done));
             assert!(kid.title.as_ref().contains(status_label(Status::Completed)));
             let view = app.tabs[0].subagent_view.as_ref().unwrap();
             assert_eq!(view.feed.status, Some(Status::Completed));

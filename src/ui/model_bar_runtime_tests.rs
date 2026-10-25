@@ -30,6 +30,33 @@ fn acknowledge(directory: &std::path::Path, pane: u64) -> RouteAck {
 }
 
 #[gpui::test]
+fn model_command_selections_adopt_the_saved_default_only_for_known_providers(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
+    app.update(&mut vcx, |app, cx| {
+        let provider = AgentProvider {
+            name: "Relay".into(),
+            base_url: "https://relay.test/v1".into(),
+            api_key: "fictional".into(),
+            context: "200k".into(),
+            models: vec!["one".into(), "two".into()],
+            ..Default::default()
+        };
+        cx.global_mut::<Config>().agent_providers = vec![provider.clone()];
+        // A `/model` pick inside managed Pi becomes the saved default, the
+        // same write a sidebar click makes.
+        app.adopt_command_selection(&provider.id.to_string(), "two", cx);
+        assert_eq!(cx.global::<Config>().agent_provider, Some(provider.id));
+        assert_eq!(cx.global::<Config>().agent_model.as_deref(), Some("two"));
+        // Unknown or malformed providers never poison the default.
+        app.adopt_command_selection(&uuid::Uuid::new_v4().to_string(), "one", cx);
+        app.adopt_command_selection("not-a-uuid", "one", cx);
+        assert_eq!(cx.global::<Config>().agent_model.as_deref(), Some("two"));
+    });
+}
+
+#[gpui::test]
 fn effective_thinking_and_effort_commands_are_pane_scoped(cx: &mut gpui::TestAppContext) {
     let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
     let directory = tempfile::tempdir().unwrap();

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Sidebar stage icons — tiny-friendly glyphs (Lucide)</title>
+<style>
+  :root{
+    --bg:#16191d; --rail:#1b1f24; --hover:#232830; --selected:#2a3038;
+    --fg:#e2e5eb; --muted:#9aa1a8; --dim:#6e757c; --border:#2c323a;
+    --shape:#8a9199; --plan:#9aa1a8; --build:#8a9199; --hunt:#9aa1a8;
+    --direct:#8a9199; --stashed:#8a9199; --success:#6e757c; --brand:#5c636b;
+    --mono:"Cascadia Code","Consolas",monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font:13px/1.4 "Segoe UI",sans-serif;padding:24px}
+  h1{font-size:15px;font-weight:600;margin-bottom:2px}
+  p.note{color:var(--muted);font-size:12.5px;margin-bottom:16px}
+  .grid{display:flex;gap:28px;flex-wrap:wrap}
+  .col h2{font-size:12px;color:var(--dim);font-weight:600;margin:0 0 8px 8px}
+  .col.win{outline:2px solid var(--shape);outline-offset:-2px;border-radius:8px}
+  .rail{width:250px;background:var(--rail);border:1px solid var(--border);border-radius:8px;padding:10px 8px}
+  .caption{font:9.5px var(--mono);color:var(--dim);padding:8px 8px 4px;letter-spacing:.5px}
+  .row{display:flex;align-items:center;min-height:34px;padding:4px 8px;gap:8px;border-radius:6px;width:100%;cursor:default}
+  .row:hover{background:var(--hover)}
+  .row.active{background:var(--selected)}
+  .slot{width:18px;flex:none;display:flex;align-items:center;justify-content:center}
+  .slot svg{display:block}
+  .disc{width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;flex:none}
+  .title{flex:1;font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+  .row.active .title{color:var(--fg)}
+  .tip{font:10px var(--mono);color:var(--dim);flex:none}
+</style>
+</head>
+<body>
+<h1>Stage 圆盘图标候选 — 换成笔画极简的 Lucide 字形</h1>
+<p class="note">盘 16px / 字形 8.6px 不变，只换字形：现在的 compass 指针多边形和 package 立方体线框在小尺寸反白后糊；Lucide 同库里有笔画更少的替代。左：现状字形。右：候选字形（Shape→navigation 纸飞机、Plan→3 横勾线、Build→wrench 扳手、Hunt→search 保留、Direct→zap 保留、完成→裸 check）。</p>
+<div class="grid">
+
+<div class="col">
+<h2>现状字形（compass / list-checks / package / search / zap）</h2>
+<div class="rail">
+  <div class="caption">EMMA</div>
+  <div class="row active"><span class="slot"><span class="disc" style="background:var(--brand)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span></span><span class="title">essrj — main</span></div>
+  <div class="caption">RECENT</div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--shape)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span></span><span class="title">Shape · 方向探索</span><span class="tip">丑</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--plan)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><line x1="13" y1="6" x2="21" y2="6"/><line x1="13" y1="12" x2="21" y2="12"/><line x1="13" y1="18" x2="21" y2="18"/></svg></span></span><span class="title">Plan · 计划</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--build)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span></span><span class="title">Build · 构建</span><span class="tip">丑</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--hunt)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span></span><span class="title">Hunt · 排查</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--direct)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span></span><span class="title">Direct · 直行</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--success)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span></span><span class="title">Completed · 完成</span></div>
+</div>
+</div>
+
+<div class="col win">
+<h2>候选字形（navigation / list / wrench / search / zap / check）</h2>
+<div class="rail">
+  <div class="caption">EMMA</div>
+  <div class="row active"><span class="slot"><span class="disc" style="background:var(--brand)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg></span></span><span class="title">essrj — main</span></div>
+  <div class="caption">RECENT</div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--shape)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg></span></span><span class="title">Shape · 方向探索</span><span class="tip">navigation</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--plan)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span></span><span class="title">Plan · 计划</span><span class="tip">list</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--build)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg></span></span><span class="title">Build · 构建</span><span class="tip">wrench</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--hunt)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span></span><span class="title">Hunt · 排查</span><span class="tip">search</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--direct)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span></span><span class="title">Direct · 直行</span><span class="tip">zap</span></div>
+  <div class="row"><span class="slot"><span class="disc" style="background:var(--success)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span></span><span class="title">Completed · 完成</span><span class="tip">check</span></div>
+</div>
+</div>
+</div>
+</body>
+</html>

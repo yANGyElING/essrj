@@ -272,7 +272,7 @@ impl Tty7App {
                 .text_size(px(0.59375 * rem))
                 .text_color(dim)
                 .font_family(sidebar_family.clone())
-                .child(div().truncate().child("EMMA")),
+                .child(div().truncate().child(t(L10nKey::SidebarSessionsTitle))),
         );
         let rendered = |ix: &usize| !visible_by_section[*ix].is_empty();
         let repo_slots: Vec<usize> = (0..sections.len())

@@ -269,6 +269,11 @@ pub struct RouteTarget {
     pub provider_uuid: String,
     pub id: String,
     pub config_revision: String,
+    /// Provenance of the selection file: `"model-command"` marks a pick made
+    /// with `/model` inside managed Pi rather than a sidebar click, so the GUI
+    /// can adopt it as its saved default. Identity comparisons ignore it.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 impl RouteTarget {
@@ -375,6 +380,7 @@ pub fn read_state_at(pane_id: u64, directory: &Path) -> Result<RouteState> {
         provider_uuid,
         id: text(&selection, "id")?,
         config_revision: text(provider, "revision")?,
+        source: selection["source"].as_str().map(str::to_owned),
     };
     let ack = read_ack_at(pane_id, directory)?;
     // Adoption is configuration confirmation, never proof of a successful request.
@@ -449,6 +455,48 @@ mod tests {
         config.agent_providers[0].enabled = false;
         publish_providers_at(&config, dir).unwrap();
         assert_eq!(read_state_at(1, dir).unwrap(), RouteState::Unavailable);
+    }
+
+    #[test]
+    fn model_command_selections_report_their_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        let provider = AgentProvider {
+            base_url: "https://fixture.test/v1".into(),
+            api_key: "fictional".into(),
+            context: "200k".into(),
+            models: vec!["one".into(), "two".into()],
+            ..Default::default()
+        };
+        let mut config = Config::default();
+        config.agent_providers = vec![provider.clone()];
+        publish_providers_at(&config, dir).unwrap();
+        write_json(
+            dir,
+            "instance-1",
+            &serde_json::json!({"v": 3, "paneId": 1, "instanceId": "process"}),
+        )
+        .unwrap();
+        select_model_at(&provider, "one", 1, dir).unwrap();
+        let RouteState::Waiting(target) = read_state_at(1, dir).unwrap() else {
+            panic!("a GUI selection awaits adoption");
+        };
+        assert_eq!(target.source, None);
+        write_json(
+            dir,
+            "model-1",
+            &serde_json::json!({
+                "v": 3, "paneId": 1, "selectionRevision": "from-pi",
+                "providerUuid": provider.id, "id": "two",
+                "instanceId": "process", "source": "model-command",
+            }),
+        )
+        .unwrap();
+        let RouteState::Waiting(target) = read_state_at(1, dir).unwrap() else {
+            panic!("a command selection awaits adoption");
+        };
+        assert_eq!(target.id, "two");
+        assert_eq!(target.source.as_deref(), Some("model-command"));
     }
 
     #[test]

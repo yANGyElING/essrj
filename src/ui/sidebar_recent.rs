@@ -28,15 +28,15 @@ fn stage_label(stage: EmmaStage) -> &'static str {
 
 pub(crate) fn stage_icon_path(stage: EmmaStage) -> &'static str {
     match stage {
-        EmmaStage::Shape => "icons/compass.svg",
-        EmmaStage::Plan => "icons/list-checks.svg",
-        EmmaStage::Build => "icons/package.svg",
-        EmmaStage::Hunt => "icons/search.svg",
-        EmmaStage::Direct => "icons/zap.svg",
-        EmmaStage::Stashed => "icons/archive.svg",
+        EmmaStage::Shape => "icons/stage-shape.svg",
+        EmmaStage::Plan => "icons/stage-plan.svg",
+        EmmaStage::Build => "icons/stage-build.svg",
+        EmmaStage::Hunt => "icons/stage-hunt.svg",
+        EmmaStage::Direct => "icons/stage-direct.svg",
+        EmmaStage::Stashed => "icons/stage-stash.svg",
         // `released` is historical runtime metadata, not an Emma stage.
         EmmaStage::Released => "icons/terminal.svg",
-        EmmaStage::Completed => "icons/circle-check.svg",
+        EmmaStage::Completed => "icons/stage-done.svg",
     }
 }
 
@@ -397,12 +397,13 @@ impl Tty7App {
                             // Preserve each session's own stage hue by resolving
                             // it from the icon path this row was given.
                             match *row_icon {
-                                "icons/compass.svg" => gpui::rgb(stages.shape).into(),
-                                "icons/list-checks.svg" => gpui::rgb(stages.plan).into(),
-                                "icons/package.svg" => gpui::rgb(stages.build).into(),
-                                "icons/search.svg" => gpui::rgb(stages.hunt).into(),
-                                "icons/zap.svg" => gpui::rgb(stages.direct).into(),
-                                "icons/circle-check.svg" => cx.theme().success,
+                                "icons/stage-shape.svg" => gpui::rgb(stages.shape).into(),
+                                "icons/stage-plan.svg" => gpui::rgb(stages.plan).into(),
+                                "icons/stage-build.svg" => gpui::rgb(stages.build).into(),
+                                "icons/stage-hunt.svg" => gpui::rgb(stages.hunt).into(),
+                                "icons/stage-direct.svg" => gpui::rgb(stages.direct).into(),
+                                "icons/stage-done.svg" => cx.theme().success,
+                                "icons/stage-stash.svg" => gpui::rgb(stages.stashed).into(),
                                 _ => gpui::rgb(stages.stashed).into(),
                             }
                         }
@@ -453,7 +454,11 @@ impl Tty7App {
                                     gpui::svg()
                                         .path(icon_path)
                                         .flex_shrink_0()
-                                        .size(px(14.))
+                                        // 20px ring against the 18px session disc:
+                                        // a hollow outline reads smaller than a
+                                        // solid disc of the same diameter, so
+                                        // the ring gets ~11% optical magnification.
+                                        .size(px(20. * scale.max(1.)))
                                         // The stage's own ink — a hue per
                                         // in-progress stage, the resting
                                         // neutral for stashed, success green
@@ -1131,7 +1136,10 @@ mod tests {
             super::stage_icon_path(EmmaStage::Released),
             "icons/terminal.svg"
         );
-        assert_eq!(tip(EmmaStage::Completed, None), "Emma · 已完成");
+        assert_eq!(
+            super::stage_icon_path(EmmaStage::Completed),
+            "icons/stage-done.svg"
+        );
     }
 
     #[test]
@@ -1153,7 +1161,7 @@ mod tests {
             assert!(super::stage_tooltip(EmmaStage::Completed, None).starts_with("Emma · "));
             assert_eq!(
                 super::stage_icon_path(EmmaStage::Completed),
-                "icons/circle-check.svg"
+                "icons/stage-done.svg"
             );
         }
     }

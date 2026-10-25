@@ -2022,6 +2022,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarIdeasGroup => "想法",
         L10nKey::SidebarRecentFilterOpen => "进行中",
         L10nKey::SidebarRecentFilterClosed => "已关闭",
+        L10nKey::SidebarSessionsTitle => "任务",
         L10nKey::SidebarNoRecentSessions => "暂无 Emma 会话。",
         L10nKey::SidebarNoIdeas => "暂无 Emma 想法。",
         L10nKey::SidebarNoIdeasInBucket => "此分类暂无想法。",

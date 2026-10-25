@@ -17,6 +17,7 @@ use crate::terminal::git_status::GitStatusCache;
 use crate::ui::app::{SidebarGroupCloseConfirm, TITLE_BAR_HEIGHT, Tty7App};
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::right_panel::RESIZE_HANDLE_WIDTH;
+use crate::ui::sidebar_agents::SubagentMark;
 pub(crate) use crate::ui::sidebar_rules::collapse_key;
 use crate::ui::sidebar_rules::{resolved_group, sidebar_sections};
 
@@ -173,7 +174,11 @@ impl Tty7App {
         if self
             .live_subagent_trees(cx)
             .iter()
-            .any(|tree| tree.kids.iter().any(|kid| kid.running))
+            .any(|tree| {
+                tree.kids
+                    .iter()
+                    .any(|kid| matches!(kid.mark, SubagentMark::Running))
+            })
         {
             return true;
         }
@@ -227,7 +232,10 @@ impl Tty7App {
             loop {
                 let interval = this
                     .update(cx, |this, cx| {
-                        if this.activity_phase_needed(cx) {
+                        // The subagent clock is not just a text tick any more:
+                        // a running child row wears the spinning arc, so it
+                        // needs the animation cadence too.
+                        if this.activity_phase_needed(cx) || this.subagent_clock_needed(cx) {
                             ACTIVITY_PHASE_MS
                         } else {
                             1000
@@ -282,8 +290,10 @@ impl Tty7App {
                         // The running arc's spin rides the same tick: unlike the
                         // breaths it only ever advances, so a working tab says
                         // "in motion" with the one shape that cannot say it at rest.
+                        // A running subagent's arc spins on it too — one arc
+                        // language across the whole sidebar.
                         let running_phase = this.sidebar_running_phase.get()
-                            + if animated {
+                            + if needed {
                                 ACTIVITY_PHASE_MS as f32 / RUNNING_SPIN_MS as f32
                             } else {
                                 0.
@@ -1736,7 +1746,7 @@ mod fold_gpui_tests {
                     name: "Explorer".into(),
                     title: "Investigating".into(),
                     elapsed: "1m".into(),
-                    running: true,
+                    mark: crate::ui::sidebar_agents::SubagentMark::Running,
                 }],
             }];
             cx.notify();
@@ -1785,7 +1795,7 @@ mod fold_gpui_tests {
     fn sidebar_sections_keep_scroll_access_across_sizes(cx: &mut TestAppContext) {
         use crate::core::config::{Config, TabBarPosition};
         use crate::ui::recent_sessions::{EmmaStage, RecentSession};
-        use crate::ui::sidebar_agents::{AgentTree, SubagentRow};
+        use crate::ui::sidebar_agents::{AgentTree, SubagentMark, SubagentRow};
         use gpui::{point, px, size};
 
         for tab_count in [2, 24] {
@@ -1809,7 +1819,7 @@ mod fold_gpui_tests {
                                             name: "Explorer".into(),
                                             title: format!("Task {i}").into(),
                                             elapsed: "1m".into(),
-                                            running: false,
+                                            mark: SubagentMark::Done,
                                         })
                                         .collect(),
                                 }]

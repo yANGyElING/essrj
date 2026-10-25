@@ -2253,6 +2253,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarIdeasGroup => "アイデア",
         L10nKey::SidebarRecentFilterOpen => "進行中",
         L10nKey::SidebarRecentFilterClosed => "完了",
+        L10nKey::SidebarSessionsTitle => "セッション",
         L10nKey::SidebarNoRecentSessions => "最近の Emma セッションはありません。",
         L10nKey::SidebarNoIdeas => "Emma のアイデアはまだありません。",
         L10nKey::SidebarNoIdeasInBucket => "この分類にアイデアはありません。",

@@ -1196,6 +1196,7 @@ l10n_keys! {
     SidebarIdeasGroup,
     SidebarRecentFilterOpen,
     SidebarRecentFilterClosed,
+    SidebarSessionsTitle,
     SidebarNoRecentSessions,
     SidebarNoIdeas,
     SidebarNoIdeasInBucket,

@@ -2171,6 +2171,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SidebarIdeasGroup => "Ideas",
         L10nKey::SidebarRecentFilterOpen => "Open",
         L10nKey::SidebarRecentFilterClosed => "Closed",
+        L10nKey::SidebarSessionsTitle => "Sessions",
         L10nKey::SidebarNoRecentSessions => "No Emma sessions yet.",
         L10nKey::SidebarNoIdeas => "No Emma ideas yet.",
         L10nKey::SidebarNoIdeasInBucket => "No ideas in this tab.",

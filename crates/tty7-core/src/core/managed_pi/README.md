@@ -32,7 +32,8 @@ Publish each file atomically (private directory/file permissions, same-filesyste
     api: "openai-completions", // or openai-responses / anthropic-messages
     baseUrl: "http://127.0.0.1:9000/v1",
     apiKey: "fictional-example-only",
-    contextWindow: 200000, maxOutput: 16000, compressionThreshold: "auto"
+    contextWindow: 200000, maxOutput: 16000, compressionThreshold: "auto",
+    name: "Relay", models: ["a", "b"] // optional: display name + the in-Pi /model catalog
 }] }
 
 // DIR/model-7; paneId may be a number or a safe string
@@ -40,9 +41,11 @@ Publish each file atomically (private directory/file permissions, same-filesyste
   providerUuid: "11111111-1111-4111-8111-111111111111", id: "chosen-model" }
 ```
 
+`name` and `models` are optional (older snapshots omit them): together they are the in-Pi `/model` catalog, published from the same curation the GUI sidebar menu draws. Each enabled provider with a `models` list is registered as a native Pi provider so `/model` can list and pick it.
+
 `maxTokens` is also accepted (and takes precedence over `maxOutput`). Numeric fields must be positive safe integer token counts; strings such as `200k` are the parent's parsing responsibility. `compressionThreshold` is exactly `"auto"` or an absolute integer. Extra fields from `pi_model_payload` are tolerated; enabled records must include a nonempty provider revision. Disabled/invalid records may be the minimal `{provider,providerUuid,enabled:false,revision}`. Deleted providers are absent. Missing/malformed selection or shared files, duplicate UUIDs, disabled/deleted providers, illegal capacity and unsupported API refuse requests rather than choosing a system default.
 
-An optional `instanceId` on selection must equal this process's UUID (available in ACK). Omit it for initial process-independent selection. **The presence of `DIR/providers.block` refuses every boundary read and final HTTP send** until the parent finishes its Config/publish transaction and removes the barrier. A failed transaction can retain it to fail closed.
+An optional `instanceId` on selection must equal this process's UUID (available in ACK). Omit it for initial process-independent selection. A selection the process writes itself for an in-session `/model` pick carries `source: "model-command"` and a fresh `selectionRevision`, published under the same lifecycle guard and barriers as a GUI click; a concurrent GUI transaction wins and the pick reverts. **The presence of `DIR/providers.block` refuses every boundary read and final HTTP send** until the parent finishes its Config/publish transaction and removes the barrier. A failed transaction can retain it to fail closed.
 
 The launcher atomically writes `DIR/ack-7`:
 
@@ -57,7 +60,7 @@ ACK contains no credentials, URLs or raw parser/server errors. Adopted means the
 
 ## Request and compaction policy
 
-- Pane selection is authoritative. A public SDK virtual model routes ordinary requests/continuations/retries to the current pane UUID/ID. Selection revisions get separate virtual identities so a summary captured on A remains on A if the pane later chooses B.
+- Pane selection is authoritative. A public SDK virtual model routes ordinary requests/continuations/retries to the current pane UUID/ID. Selection revisions get separate virtual identities so a summary captured on A remains on A if the pane later chooses B. `/model` inside the session lists every published `models` entry: picking one rewrites the pane selection and switches the session to the new virtual identity, exactly like a sidebar click. A pick of a provider this launcher did not publish is not pane-routable and still reverts at the next request boundary.
 - SDK routing runs before the physical-model capacity check. The public `Agent.prepareRequest` and session prompt boundary synchronize selection without a polling interval. `fs.watch` is notification-only and is closed on dispose/replacement; correctness always uses boundary reads.
 - Each UUID has a fixed provider `stream`/`streamSimple` wrapper. Every ordinary request, direct summary attempt and captured physical-model replay rereads **that request's UUID/ID** and its latest shared parameters. It delegates directly to the concrete builtin API adapter (no recursive provider redispatch).
 - Final injected `fetch`, after asynchronous extension payload hooks, rereads configuration and the block barrier again. An intervening version change fails closed with `configuration-changed-before-send`; it does not send stale authentication or silently retry another provider. The next attempt must re-enter the gate. Headers are rewritten using the current key; redirects are rejected to avoid credential forwarding. Managed adapters use SSE and `maxRetries=0`; Pi's outer retries re-enter the gate.
@@ -102,6 +105,7 @@ All test configuration/keys are temporary and fictional. Actual protocol tests u
 - all three wire APIs, real payload output limits and authentication;
 - same-ID shared parameter revisions; disabled/deleted/barrier denial and safe ACK;
 - normal → actual tool execution → continuation switch without polling, another pane retaining its model;
+- in-Pi `/model` adoption of a catalog model: selection rewrite with `source: "model-command"`, ACK, virtual-model switch, foreign picks and busy-pane reversion;
 - actual native threshold summary and extension cancellation; outer summary retry preserving captured A while pane chooses B, latest A key, disabled A preventing retry;
 - physical captured prewarm-style replay gate, explicit output clamp, no A→B misdelivery;
 - in-flight request completion after disable, next request denial;

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Sidebar stage marks — vibrant progress rings v6</title>
+<style>
+  :root{
+    --bg:#0f1115; --rail:#15181d; --hover:#1d2128; --selected:#232936;
+    --fg:#e8ebf0; --muted:#98a0ab; --dim:#5f6672; --border:#242935;
+    --track:#262b33;
+    --shape:#f59e6b; --plan:#7aa2f7; --build:#6fd3a5; --hunt:#e0729a;
+    --direct:#b48ead; --done:#9ece6a; --brand:#7dc5e4;
+    --mono:"Cascadia Code","Consolas",monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font:13px/1.4 "Segoe UI",sans-serif;padding:28px;display:flex;flex-direction:column;gap:20px;max-width:1150px}
+  h1{font-size:15px;font-weight:600}
+  p.note{color:var(--muted);font-size:12.5px;line-height:1.65;max-width:960px}
+  .spec{display:flex;gap:22px;align-items:flex-end;flex-wrap:wrap;background:var(--rail);border:1px solid var(--border);border-radius:10px;padding:18px 20px}
+  .spec .item{display:flex;flex-direction:column;align-items:center;gap:7px}
+  .spec .lbl{font-size:11px;color:var(--muted);text-align:center}
+  .spec .lbl b{color:var(--fg);font-weight:600;display:block;font-size:11.5px}
+  .cols{display:flex;gap:28px;flex-wrap:wrap}
+  .col h2{font-size:12px;color:var(--dim);font-weight:600;margin:0 0 8px 8px;letter-spacing:.3px}
+  .col.win{outline:2px solid #7aa2f7;outline-offset:-2px;border-radius:10px}
+  .rail{width:252px;background:var(--rail);border:1px solid var(--border);border-radius:10px;padding:10px 8px}
+  .caption{font:9.5px var(--mono);color:var(--dim);padding:8px 8px 4px;letter-spacing:.5px}
+  .row{display:flex;align-items:center;min-height:36px;padding:4px 8px;gap:9px;border-radius:7px;width:100%;cursor:default}
+  .row:hover{background:var(--hover)}
+  .row.active{background:var(--selected)}
+  .slot{width:16px;flex:none;display:flex;align-items:center;justify-content:center}
+  .slot svg{display:block}
+  .title{flex:1;font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+  .row.sess .title{color:var(--fg)}
+  .sub{display:flex;gap:4px;align-items:center;margin-top:3px}
+  .sub .n{font:9.5px var(--mono);color:var(--dim)}
+  .chip{font-size:9px;padding:1px 6px;border-radius:5px;font-weight:500}
+  .chip.ui{background:rgba(122,162,247,.13);color:#8fb4ff}
+  .chip.feat{background:rgba(111,211,165,.13);color:#7fddaf}
+  .chip.bug{background:rgba(224,114,154,.13);color:#e88cb0}
+  .time{flex:none;font:10px var(--mono);color:var(--dim)}
+  .two{display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--done);margin-left:auto;flex:none;box-shadow:0 0 6px rgba(158,206,106,.5)}
+  /* subtle glow under the arc while work is live */
+  .glow{filter:drop-shadow(0 0 2.5px rgba(122,162,247,.55))}
+</style>
+</head>
+<body>
+
+<h1>Stage 标记 — 彩色进度环（v6 · 现代风）</h1>
+<p class="note">
+保留 v5 的「进度环」语法（弧长 = 生命周期位置），但放弃灰阶：每个阶段一个<b>低饱和但有明确色相</b>的弧 ——
+Shape 落日橙、Plan 天空蓝、Build 薄荷绿、Hunt 玫红、Direct 紫罗兰、Completed 橄榄绿。底环是深色轨道（不抢戏），
+弧线带一点点同色 glow（只给“进行中”的态），session 行用品牌青蓝 + 芯点。深底 #0f1115 + 悬停 #1d2128，
+整条 rail 更接近 Linear / Arc 的暗色审美。
+</p>
+
+<!-- ===================== spec ===================== -->
+<div class="spec">
+  <div class="item"><svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="var(--shape)" stroke-width="3" stroke-linecap="round"/></svg><span class="lbl"><b>Shape</b>¼ · 橙</span></div>
+  <div class="item"><svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20" fill="none" stroke="var(--plan)" stroke-width="3" stroke-linecap="round"/></svg><span class="lbl"><b>Plan</b>½ · 蓝</span></div>
+  <div class="item"><svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4.6 15.5" fill="none" stroke="var(--build)" stroke-width="3" stroke-linecap="round"/></svg><span class="lbl"><b>Build</b>¾ · 绿</span></div>
+  <div class="item"><svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="var(--hunt)" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="12" r="2.6" fill="var(--hunt)"/></svg><span class="lbl"><b>Hunt</b>¼ + 靶心 · 玫红</span></div>
+  <div class="item"><svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4 12" fill="none" stroke="var(--direct)" stroke-width="3" stroke-linecap="round"/></svg><span class="lbl"><b>Direct</b>满环 · 紫</span></div>
+  <div class="item"><svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="var(--done)"/></svg><span class="lbl"><b>Completed</b>实心 · 橄榄绿</span></div>
+  <div class="item"><svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3" stroke-dasharray="3 3.5"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="var(--dim)" stroke-width="3" stroke-linecap="round"/></svg><span class="lbl"><b>Stashed</b>虚线底环 · 灰</span></div>
+  <div class="item"><svg width="36" height="36" viewBox="0 0 24 24" class="glow"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4 12" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="var(--brand)"/></svg><span class="lbl"><b>Session</b>满环 + 芯 · 青蓝</span></div>
+</div>
+
+<!-- ===================== in context ===================== -->
+<div class="cols">
+<div class="col win">
+<h2>实际行内效果（12px）</h2>
+<div class="rail">
+  <div class="caption">SESSIONS</div>
+  <div class="row sess active"><span class="slot"><svg class="glow" width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4 12" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="var(--brand)"/></svg></span><span class="title">essrj — main</span><span class="dot"></span></div>
+  <div class="row sess"><span class="slot"><svg class="glow" width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4 12" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="var(--brand)"/></svg></span><span class="title">tty7 — sidebar</span></div>
+  <div class="caption">RECENT</div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="var(--shape)" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title">Recent × Ideas 设计</span><span class="sub"><span class="n">#1</span><span class="chip ui">UI</span></span></span><span class="time">2h</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20" fill="none" stroke="var(--plan)" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title">split pane chrome</span><span class="sub"><span class="n">#2</span><span class="chip feat">Feature</span></span></span><span class="time">5h</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4.6 15.5" fill="none" stroke="var(--build)" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title">notif 洪水排查</span><span class="sub"><span class="n">#3</span><span class="chip feat">Feature</span></span></span><span class="time">1d</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="var(--hunt)" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="12" r="2.6" fill="var(--hunt)"/></svg></span><span class="two"><span class="title">驱动 TDR 黑屏</span><span class="sub"><span class="n">#4</span><span class="chip bug">Bug</span></span></span><span class="time">2d</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="var(--done)"/></svg></span><span class="two"><span class="title">sidebar 图标统一</span><span class="sub"><span class="n">#5</span><span class="chip ui">UI</span></span></span><span class="time">3d</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--track)" stroke-width="3" stroke-dasharray="3 3.5"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="var(--dim)" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title">连续多次未达预期</span><span class="sub"><span class="n">#6</span><span class="chip ui">Chore</span></span></span><span class="time">5d</span></div>
+</div>
+</div>
+
+<div class="col">
+<h2>浅色模式同步预览</h2>
+<div class="rail" style="background:#f6f7f9;border-color:#e3e6ea">
+  <style scoped>
+    .rail.lightmode .caption{color:#98a0ab}
+    .rail.lightmode .row:hover{background:#eceef2}
+    .rail.lightmode .row.active{background:#e4e9f4}
+    .rail.lightmode .row .title{color:#5f6672}
+    .rail.lightmode .row.sess .title{color:#1c2230}
+  </style>
+  <div class="caption" style="color:#98a0ab">SESSIONS</div>
+  <div class="row sess active" style="background:#e4e9f4"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#d8dce2" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4 12" fill="none" stroke="#3d9bc9" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="#3d9bc9"/></svg></span><span class="title" style="color:#1c2230">essrj — main</span></div>
+  <div class="caption" style="color:#98a0ab">RECENT</div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#d8dce2" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="#d97b3f" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title" style="color:#5f6672">Recent × Ideas 设计</span><span class="sub"><span class="n" style="color:#98a0ab">#1</span></span></span><span class="time" style="color:#98a0ab">2h</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#d8dce2" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20" fill="none" stroke="#4a7dd6" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title" style="color:#5f6672">split pane chrome</span><span class="sub"><span class="n" style="color:#98a0ab">#2</span></span></span><span class="time" style="color:#98a0ab">5h</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#d8dce2" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4.6 15.5" fill="none" stroke="#3aa06b" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title" style="color:#5f6672">notif 洪水排查</span><span class="sub"><span class="n" style="color:#98a0ab">#3</span></span></span><span class="time" style="color:#98a0ab">1d</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="#6f9e3e"/></svg></span><span class="two"><span class="title" style="color:#5f6672">sidebar 图标统一</span><span class="sub"><span class="n" style="color:#98a0ab">#5</span></span></span><span class="time" style="color:#98a0ab">3d</span></div>
+</div>
+</div>
+</div>
+</body>
+</html>

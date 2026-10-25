@@ -211,27 +211,67 @@ export class ManagedSession {
         }
     }
 
+    // One registered native provider per published UUID. The dispatch and the
+    // auth stub are shared; only the model set is per-entry.
+    providerEntry(id, name) {
+        let entry = this.providers.get(id);
+        if (entry) return entry;
+        entry = { models: new Map() };
+        const auth = {
+            name: "tty7 managed credential",
+            check: async () => ({ source: "tty7" }),
+            resolve: async () => ({ auth: { apiKey: "tty7-resolved-at-send" }, source: "tty7" }),
+        };
+        const provider = {
+            id, name: name || id, auth: { apiKey: auth },
+            getModels: () => [...entry.models.values()],
+            stream: this.dispatch, streamSimple: this.dispatch,
+        };
+        this.providers.set(id, entry);
+        this.services.modelRuntime.registerNativeProvider(provider);
+        return entry;
+    }
+
+    // Every published provider's curated models become real catalog entries, so
+    // Pi's own /model picker offers the same line-up the sidebar menu does.
+    // Only the current selection's model object is dispatch-maintained; the
+    // rest are static definitions the session can switch to (see
+    // `adoptModelCommand`).
+    registerCatalog(snapshot) {
+        for (const record of snapshot.catalog ?? []) {
+            const entry = this.providerEntry(providerId(record.providerUuid), record.name);
+            const models = Array.isArray(record.models) ? record.models : [];
+            for (const model of models) {
+                if (typeof model !== "string" || !model.trim()) continue;
+                const id = model.trim();
+                if (entry.models.has(id)) continue;
+                const thinking = this.control.resolveThinking?.(record.providerUuid, id)
+                    ?? { fields: { reasoning: false }, supported: ["off"], source: "auto-unknown", toggleOnly: false, clamp: () => "off" };
+                entry.models.set(id, physicalModel(record, id, thinking));
+            }
+        }
+    }
+
+    // True when an in-Pi `/model` pick was published as the pane's new
+    // selection file. Only providers registered from the current catalog
+    // qualify: the session's virtual provider, Pi builtins and foreign
+    // extensions are not pane-routable and keep the revert-at-boundary rule.
+    adoptModelCommand(model) {
+        if (this.disposed || this.control.managedSession !== this) return false;
+        if (!model || typeof model.id !== "string" || !this.providers.has(model.provider)) return false;
+        try {
+            this.control.selectFromCommand(model.provider, model.id);
+            return true;
+        } catch {
+            return false; // A GUI transaction in flight wins; the pick reverts at the next boundary.
+        }
+    }
+
     prepare() {
         this.assertActive();
         const snapshot = this.control.read();
-        const id = providerId(snapshot.provider.providerUuid);
-        let entry = this.providers.get(id);
-        if (!entry) {
-            entry = { models: new Map() };
-            const auth = {
-                name: "tty7 managed credential",
-                check: async () => ({ source: "tty7" }),
-                resolve: async () => ({ auth: { apiKey: "tty7-resolved-at-send" }, source: "tty7" }),
-            };
-            const provider = {
-                id, name: id, auth: { apiKey: auth },
-                getModels: () => [...entry.models.values()],
-                stream: this.dispatch, streamSimple: this.dispatch,
-            };
-            this.providers.set(id, entry);
-            entry.models.set(snapshot.selection.id, snapshot.model);
-            this.services.modelRuntime.registerNativeProvider(provider);
-        }
+        this.registerCatalog(snapshot);
+        const entry = this.providerEntry(providerId(snapshot.provider.providerUuid));
         const previous = entry.models.get(snapshot.selection.id);
         if (previous && previous !== snapshot.model) {
             delete previous.compat;
@@ -256,7 +296,7 @@ export class ManagedSession {
             this.virtualDefinitions.set(virtualId, virtualKey);
             const captured = this.virtualTargets.get(virtualId);
             this.services.modelRuntime.registerVirtualModel({
-                provider: this.virtualProvider, id: virtualId, name: `tty7 pane ${this.control.paneId}`,
+                provider: this.virtualProvider, id: virtualId, name: snapshot.model.id,
                 contextWindow: snapshot.model.contextWindow, maxTokens: snapshot.model.maxTokens,
                 thinkingLevels: snapshot.thinking.supported,
                 route: async (request) => {
@@ -339,6 +379,21 @@ export class ManagedSession {
             // Extension cancellation is ownership, not a failed native summary. Never
             // retain raw provider errors (which can contain credentials) in our gate.
         });
+        // `/model` inside Pi: a pick of a published managed model becomes the
+        // pane's authoritative selection — the same transaction a sidebar click
+        // performs — so both UIs agree on one route. The session's virtual
+        // model passes straight through; so does every other provider, which
+        // stays pane-authoritative and reverts at the next request boundary.
+        const setModel = session.setModel?.bind(session);
+        if (setModel) {
+            session.setModel = async (model, options) => {
+                if (model?.provider !== this.virtualProvider && this.adoptModelCommand(model)) {
+                    await this.sync();
+                    return;
+                }
+                return setModel(model, options);
+            };
+        }
         // The selected model stays virtual. Pi's public routing contract resolves it before
         // the physical-model capacity check, including direct summaries and retries.
         const prepareRequest = session.agent.prepareRequest?.bind(session.agent);

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Sidebar stage marks — ring grammar demo v5</title>
+<style>
+  :root{
+    --bg:#16191d; --rail:#1b1f24; --hover:#232830; --selected:#2a3038;
+    --fg:#e2e5eb; --muted:#9aa1a8; --dim:#6e757c; --border:#2c323a;
+    --ink:#c3c9cf; --ink-strong:#e2e5eb; --ink-weak:#8a9199;
+    --success:#9aa1a8; --brand:#c3c9cf;
+    --mono:"Cascadia Code","Consolas",monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font:13px/1.4 "Segoe UI",sans-serif;padding:28px;display:flex;flex-direction:column;gap:20px;max-width:1100px}
+  h1{font-size:15px;font-weight:600}
+  p.note{color:var(--muted);font-size:12.5px;line-height:1.6;max-width:900px}
+  .spec{display:flex;gap:18px;align-items:flex-end;flex-wrap:wrap;background:var(--rail);border:1px solid var(--border);border-radius:8px;padding:16px 18px}
+  .spec .item{display:flex;flex-direction:column;align-items:center;gap:7px}
+  .spec .item .big svg{display:block}
+  .spec .lbl{font-size:11px;color:var(--muted)}
+  .spec .lbl b{color:var(--fg);font-weight:600;display:block;text-align:center}
+  .cols{display:flex;gap:28px;flex-wrap:wrap}
+  .col h2{font-size:12px;color:var(--dim);font-weight:600;margin:0 0 8px 8px;letter-spacing:.3px}
+  .col.win{outline:2px solid #8a9199;outline-offset:-2px;border-radius:8px}
+  .rail{width:250px;background:var(--rail);border:1px solid var(--border);border-radius:8px;padding:10px 8px}
+  .caption{font:9.5px var(--mono);color:var(--dim);padding:8px 8px 4px;letter-spacing:.5px}
+  .row{display:flex;align-items:center;min-height:34px;padding:4px 8px;gap:8px;border-radius:6px;width:100%;cursor:default}
+  .row:hover{background:var(--hover)}
+  .row.active{background:var(--selected)}
+  .slot{width:16px;flex:none;display:flex;align-items:center;justify-content:center}
+  .slot svg{display:block}
+  .title{flex:1;font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+  .row.sess .title{color:var(--fg)}
+  .sub{display:flex;gap:4px;align-items:center;margin-top:3px}
+  .sub .n{font:9.5px var(--mono);color:var(--dim)}
+  .chip{font-size:9px;padding:1px 5px;border-radius:4px;background:#2a3038;color:var(--muted)}
+  .time{flex:none;font:10px var(--mono);color:var(--dim)}
+  .two{display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--ink-weak);margin-left:auto;flex:none}
+</style>
+</head>
+<body>
+
+<h1>Stage 标记重设计 — 「进度环」语法（v5）</h1>
+<p class="note">
+核心思路换掉：不再给每个阶段找一个具象图形（罗盘/扳手/纸飞机——8px 下必然糊）。<b>一个阶段不是一种东西，而是一段进度</b>：
+Emma 的生命周期 Shape → Plan → Build → 完成，天然是一条 0→100% 的轨道。所以图标本身做成<b>同一根环</b>：
+环被填充的弧长就是阶段 —— ¼ 环 = Shape（起步），½ 环 = Plan（设计定了），¾ 环 = Build（在写），实心点 = 完成。
+两个特殊态用同一语法表达：Hunt（排查）= 环 + 靶心（瞄准）；Direct（直行）= 满环。整个家族只有「环、弧、点」三个元素，
+灰阶、单一笔重，12px 下依然锐利。session 行用同一根环（运行中的轨道），视觉与 Recent 完全同构。
+</p>
+
+<!-- ===================== design spec ===================== -->
+<div class="spec">
+  <div class="item"><span class="big">
+    <svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="#c3c9cf" stroke-width="3" stroke-linecap="round"/></svg>
+  </span><span class="lbl"><b>Shape</b>¼ 环 · 起步</span></div>
+  <div class="item"><span class="big">
+    <svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20" fill="none" stroke="#c3c9cf" stroke-width="3" stroke-linecap="round"/></svg>
+  </span><span class="lbl"><b>Plan</b>½ 环 · 已定案</span></div>
+  <div class="item"><span class="big">
+    <svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4.6 15.5" fill="none" stroke="#c3c9cf" stroke-width="3" stroke-linecap="round"/></svg>
+  </span><span class="lbl"><b>Build</b>¾ 环 · 在写</span></div>
+  <div class="item"><span class="big">
+    <svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><circle cx="12" cy="12" r="2.6" fill="#c3c9cf"/></svg>
+  </span><span class="lbl"><b>Hunt</b>环 + 靶心</span></div>
+  <div class="item"><span class="big">
+    <svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#c3c9cf" stroke-width="3"/></svg>
+  </span><span class="lbl"><b>Direct</b>满环 · 直行</span></div>
+  <div class="item"><span class="big">
+    <svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="#c3c9cf"/></svg>
+  </span><span class="lbl"><b>Completed</b>实心点</span></div>
+  <div class="item"><span class="big">
+    <svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3" stroke-dasharray="3 3.5"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="#8a9199" stroke-width="3" stroke-linecap="round"/></svg>
+  </span><span class="lbl"><b>Stashed</b>虚线底环 · 暂存</span></div>
+  <div class="item"><span class="big">
+    <svg width="36" height="36" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4 12" fill="none" stroke="#e2e5eb" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="#e2e5eb"/></svg>
+  </span><span class="lbl"><b>Session 行</b>满进度环 + 芯（运行中）</span></div>
+</div>
+
+<!-- ===================== in-context ===================== -->
+<div class="cols">
+<div class="col win">
+<h2>实际行内效果（12px，灰阶）</h2>
+<div class="rail">
+  <div class="caption">SESSIONS</div>
+  <div class="row sess active"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4 12" fill="none" stroke="#e2e5eb" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="#e2e5eb"/></svg></span><span class="title">essrj — main</span><span class="dot"></span></div>
+  <div class="row sess"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4 12" fill="none" stroke="#e2e5eb" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="#e2e5eb"/></svg></span><span class="title">tty7 — sidebar</span></div>
+  <div class="caption">RECENT</div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="#c3c9cf" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title">Recent × Ideas 设计</span><span class="sub"><span class="n">#1</span><span class="chip">UI</span></span></span><span class="time">2h</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20" fill="none" stroke="#c3c9cf" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title">split pane chrome</span><span class="sub"><span class="n">#2</span><span class="chip">Feature</span></span></span><span class="time">5h</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><path d="M12 4 A8 8 0 0 1 20 12 A8 8 0 0 1 12 20 A8 8 0 0 1 4.6 15.5" fill="none" stroke="#c3c9cf" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title">notif 洪水排查</span><span class="sub"><span class="n">#3</span><span class="chip">Bug</span></span></span><span class="time">1d</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3"/><circle cx="12" cy="12" r="2.6" fill="#c3c9cf"/></svg></span><span class="two"><span class="title">驱动 TDR 黑屏</span><span class="sub"><span class="n">#4</span><span class="chip">Hunt</span></span></span><span class="time">2d</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="#c3c9cf"/></svg></span><span class="two"><span class="title">sidebar 图标统一</span><span class="sub"><span class="n">#5</span><span class="chip">UI</span></span></span><span class="time">3d</span></div>
+  <div class="row"><span class="slot"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#3a4149" stroke-width="3" stroke-dasharray="3 3.5"/><path d="M12 4 A8 8 0 0 1 20 12" fill="none" stroke="#8a9199" stroke-width="3" stroke-linecap="round"/></svg></span><span class="two"><span class="title">连续多次未达预期</span><span class="sub"><span class="n">#6</span><span class="chip">Chore</span></span></span><span class="time">5d</span></div>
+</div>
+</div>
+
+<div class="col">
+<h2>对比：v4 圆盘字形版</h2>
+<div class="rail">
+  <div class="caption">SESSIONS</div>
+  <div class="row sess active"><span class="slot"><span style="width:16px;height:16px;border-radius:50%;background:#5c636b;display:flex;align-items:center;justify-content:center;color:#fff;flex:none"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span></span><span class="title">essrj — main</span><span class="dot"></span></div>
+  <div class="caption">RECENT</div>
+  <div class="row"><span class="slot"><span style="width:16px;height:16px;border-radius:50%;background:#8a9199;display:flex;align-items:center;justify-content:center;color:#fff;flex:none"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg></span></span><span class="two"><span class="title">Recent × Ideas 设计</span><span class="sub"><span class="n">#1</span><span class="chip">UI</span></span></span><span class="time">2h</span></div>
+  <div class="row"><span class="slot"><span style="width:16px;height:16px;border-radius:50%;background:#8a9199;display:flex;align-items:center;justify-content:center;color:#fff;flex:none"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg></span></span><span class="two"><span class="title">split pane chrome</span><span class="sub"><span class="n">#2</span><span class="chip">Feature</span></span></span><span class="time">5h</span></div>
+  <div class="row"><span class="slot"><span style="width:16px;height:16px;border-radius:50%;background:#6e757c;display:flex;align-items:center;justify-content:center;color:#fff;flex:none"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg></span></span><span class="two"><span class="title">sidebar 图标统一</span><span class="sub"><span class="n">#5</span><span class="chip">UI</span></span></span><span class="time">3d</span></div>
+</div>
+</div>
+</div>
+</body>
+</html>

@@ -234,11 +234,24 @@ fn prepare_provider_snapshot(config: &Config, directory: &Path) -> Result<(Value
     let old_records = previous.and_then(|value| value["providers"].as_array());
     let mut providers = Vec::new();
     for provider in &config.agent_providers {
-        let mut record = provider
-            .pi_model_payload("")
-            .map(|raw| serde_json::from_str::<Value>(&raw))
-            .transpose()?
-            .unwrap_or_else(|| json!({"providerUuid": provider.id, "enabled": false}));
+        let mut record = match provider.pi_model_payload("") {
+            Some(raw) => {
+                let mut record: Value = serde_json::from_str(&raw)?;
+                // The in-Pi `/model` catalog: the same curated line-up the
+                // sidebar menu offers, so a pick inside Pi can adopt it as the
+                // pane's selection (see managed_pi/README.md).
+                record["name"] = json!(provider.name.as_str());
+                let models: Vec<String> = provider
+                    .picker_models()
+                    .iter()
+                    .map(|model| model.trim().to_string())
+                    .filter(|model| !model.is_empty())
+                    .collect();
+                record["models"] = json!(models);
+                record
+            }
+            None => json!({"providerUuid": provider.id, "enabled": false}),
+        };
         record["providerUuid"] = json!(provider.id);
         let old = old_records.and_then(|records| {
             records
@@ -823,6 +836,36 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read(dir.join("model-1")).unwrap(), selection);
+    }
+
+    #[test]
+    fn shared_snapshot_publishes_the_model_catalog_pi_model_offers() {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
+        let mut config = fixture();
+        config.agent_providers[0].name = "Relay Fixture".into();
+        config.agent_providers[0].models = vec!["one".into(), " two ".into(), " ".into()];
+        config.agent_providers[0].visible_models = Some(vec!["visible".into()]);
+        let provider_id = config.agent_providers[0].id.to_string();
+        let find = |snapshot: &Value| {
+            snapshot["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|record| record["providerUuid"] == provider_id)
+                .unwrap()
+                .clone()
+        };
+        publish_providers_at(&config, dir).unwrap();
+        // The checked curation drives Pi's /model picker, not the typed list.
+        let checked = find(&snapshot(dir));
+        assert_eq!(checked["name"], "Relay Fixture");
+        assert_eq!(checked["models"], json!(["visible"]));
+        config.agent_providers[0].visible_models = None;
+        publish_providers_at(&config, dir).unwrap();
+        // Without a curation the typed list is published trimmed, blanks dropped.
+        let typed = find(&snapshot(dir));
+        assert_eq!(typed["models"], json!(["one", "two"]));
     }
 
     #[test]

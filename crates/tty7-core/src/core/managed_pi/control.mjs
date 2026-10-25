@@ -60,6 +60,19 @@ function processAlive(pid) {
     }
 }
 
+// Only ENOENT proves a barrier is absent; every other lstat failure (including
+// a directory where a file should be) fails closed.
+function refuseBlocked(path, code, fallback) {
+    try {
+        lstatSync(path);
+        throw new ManagedError(code);
+    } catch (error) {
+        if (error.code !== "ENOENT") {
+            throw error instanceof ManagedError ? error : new ManagedError(fallback);
+        }
+    }
+}
+
 export function capacity(provider) {
     const c = provider.contextWindow;
     const o = provider.maxTokens ?? provider.maxOutput;
@@ -176,25 +189,10 @@ export class Control {
         try {
             this.assertCurrent();
             // Pane-local selection publication may fail while the old complete
-            // model file remains. Only ENOENT proves there is no execution
-            // barrier, including at the final synchronous fetch boundary.
-            try {
-                lstatSync(this.path("selection-block"));
-                throw new ManagedError("selection-pending-sync");
-            } catch (error) {
-                if (error.code !== "ENOENT") {
-                    throw error instanceof ManagedError ? error : new ManagedError("selection-barrier-unavailable");
-                }
-            }
+            // model file remains, so the barrier is checked before every read.
+            refuseBlocked(this.path("selection-block"), "selection-pending-sync", "selection-barrier-unavailable");
             selection = readJson(join(this.controlDir, `model-${this.paneId}`));
-            try {
-                lstatSync(join(this.controlDir, "providers.block"));
-                throw new ManagedError("provider-configuration-pending-sync");
-            } catch (error) {
-                if (error.code !== "ENOENT") {
-                    throw error instanceof ManagedError ? error : new ManagedError("provider-barrier-unavailable");
-                }
-            }
+            refuseBlocked(join(this.controlDir, "providers.block"), "provider-configuration-pending-sync", "provider-barrier-unavailable");
             shared = readJson(join(this.controlDir, "providers.json"));
             requireValue(selection.v === 3 && String(selection.paneId) === String(this.paneId), "invalid-selection");
             requireValue(!selection.instanceId || selection.instanceId === this.instanceId
@@ -224,7 +222,11 @@ export class Control {
             const thinking = this.resolveThinking?.(provider, selection.id) ?? {
                 fields: { reasoning: false }, supported: ["off"], source: "auto-unknown", toggleOnly: false, clamp: () => "off",
             };
-            return { selection, provider, budget, configRevision: provider.revision, thinking, model: physicalModel(provider, selection.id, thinking), isCurrent };
+            // Every enabled provider with the parent's curated model ids: the
+            // same line-up the sidebar menu offers, for Pi's own /model picker.
+            const catalog = shared.providers.filter((p) => p.enabled === true && p.deleted !== true
+                && typeof p.providerUuid === "string" && UUID.test(p.providerUuid));
+            return { selection, provider, budget, configRevision: provider.revision, thinking, model: physicalModel(provider, selection.id, thinking), isCurrent, catalog };
         } catch (error) {
             const safe = error instanceof ManagedError ? error : new ManagedError("invalid-control");
             if (isCurrent && !["instance-closed", "instance-not-current"].includes(safe.code)) {
@@ -232,6 +234,41 @@ export class Control {
             }
             throw safe;
         }
+    }
+
+    // Adopt an in-process `/model` pick as this pane's authoritative selection.
+    // The same lifecycle guard and barriers as a GUI click serialize the two
+    // writers; when a GUI transaction is in flight it wins and the caller is
+    // expected to leave Pi's local model state alone until the next boundary.
+    selectFromCommand(providerId, id) {
+        return this.withLifecycleLock(() => {
+            requireValue(this.started && !this.closed, "instance-closed");
+            this.assertCurrent();
+            requireValue(typeof providerId === "string" && providerId.startsWith("tty7-"), "invalid-dispatch-provider");
+            const providerUuid = providerId.slice(5);
+            requireValue(UUID.test(providerUuid), "invalid-provider-uuid");
+            requireValue(typeof id === "string" && id.trim().length > 0, "invalid-model-id");
+            // A GUI selection or provider publication transaction in flight: its
+            // commit is authoritative and this pick must not interleave.
+            this.refuseSelectionBarriers();
+            const shared = readJson(join(this.controlDir, "providers.json"));
+            requireValue(shared.v === 3 && Array.isArray(shared.providers), "invalid-provider-snapshot");
+            const matches = shared.providers.filter((p) => p.providerUuid === providerUuid);
+            requireValue(matches.length === 1 && matches[0].enabled === true && matches[0].deleted !== true, "provider-unavailable");
+            const numericPane = Number(this.paneId);
+            writePrivateJson(this.path("model"), {
+                v: 3,
+                paneId: Number.isSafeInteger(numericPane) ? numericPane : this.paneId,
+                selectionRevision: randomUUID(),
+                providerUuid, id: id.trim(), instanceId: this.instanceId,
+                source: "model-command",
+            }, "model-command-write-failed");
+        });
+    }
+
+    refuseSelectionBarriers() {
+        refuseBlocked(this.path("selection-block"), "selection-pending-sync", "selection-barrier-unavailable");
+        refuseBlocked(join(this.controlDir, "providers.block"), "provider-configuration-pending-sync", "provider-barrier-unavailable");
     }
 
     ack(snapshot, status = "adopted", error) {

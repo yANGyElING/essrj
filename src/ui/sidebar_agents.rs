@@ -28,6 +28,21 @@ const GUIDE_TOP_OVERHANG: f32 = 9.;
 /// the dot's centre then sits 43px from the row's content edge.
 const KID_INDENT: f32 = 38.;
 const DOT: f32 = 10.;
+/// The verdict dots run one step smaller than the arc/ring so solid shapes
+/// read as marks, not discs (demo-subagent-icons.html 方案 3).
+const VERDICT_DOT: f32 = 9.;
+
+/// A verdict dot: 9px of colour centred in the 10px mark slot.
+fn dot_mark(color: gpui::Rgba) -> gpui::AnyElement {
+    div()
+        .flex_shrink_0()
+        .size(px(DOT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(px(VERDICT_DOT)).rounded_full().bg(color))
+        .into_any_element()
+}
 
 /// One main agent and the subagents it is running — the demo's AGENTS tree.
 /// UI-facing projection: whoever owns subagent lifecycle fills these in and
@@ -42,18 +57,28 @@ pub(crate) struct AgentTree {
     pub(crate) kids: Vec<SubagentRow>,
 }
 
+/// What a child row's 10px mark says about its run (demo-subagent-icons.html
+/// 方案 3): running shares the tab badge's spinning arc, verdicts are solid
+/// dots in the tab read-mark colours, and deliberate non-outcomes stay the
+/// quiet hollow ring of the reference tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubagentMark {
+    Running,
+    Done,
+    Error,
+    /// Ended but outcome unknown — the lost-batch/staleness verdict.
+    Interrupted,
+    /// Cancelled or steered: ended on purpose, neither success nor failure.
+    Neutral,
+}
+
 pub(crate) struct SubagentRow {
     pub(crate) id: SharedString,
     /// Tool/kind label ("Explore", "Bash") — shown as `name · title`.
     pub(crate) name: SharedString,
     pub(crate) title: SharedString,
     pub(crate) elapsed: SharedString,
-    /// `true` = filled, breathing disc; `false` = a hollow ring.
-    pub(crate) running: bool,
-    /// Display-layer interruption: the store still says running, but the
-    /// pane has not heard a snapshot advance for the staleness window. Same
-    /// hollow ring as done, in the amber interruption ink.
-    pub(crate) interrupted: bool,
+    pub(crate) mark: SubagentMark,
 }
 
 impl Tty7App {
@@ -81,9 +106,8 @@ impl Tty7App {
         // lamp's bright blue, the done ring the resting muted tier.
         let treeline = gpui::rgb(sf.base).opacity(0.3);
         let working = gpui::rgb(crate::ui::presets::BADGE_WORKING);
-        let stale_ring: gpui::Hsla = gpui::rgb(crate::ui::presets::BADGE_INTERRUPTED).into();
         let ring: gpui::Hsla = muted.into();
-        let phase = self.sidebar_activity_phase.get();
+        let spin_phase = self.sidebar_running_phase.get();
         let stages = cx.global::<crate::ui::presets::ActiveEmmaStages>().0;
         let sidebar_family = family.to_string();
         let rem = crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT * scale;
@@ -157,7 +181,9 @@ impl Tty7App {
                                 gpui::svg()
                                     .path(stage_icon_path(agent.stage))
                                     .flex_shrink_0()
-                                    .size(px(14.))
+                                    // Same optical 20px as the Recent rows' rings
+                                    // (see sidebar_recent.rs for the rationale).
+                                    .size(px(20.))
                                     .text_color(ink),
                             )
                             .tooltip({
@@ -238,20 +264,43 @@ impl Tty7App {
                     let kid_index = index;
                     index += 1;
                     let status_tip = format!("{} · {}", kid.name, kid.title);
-                    // The 10px state dot: running = filled blue, breathing on
-                    // the shared activity phase the tab badges already ride;
-                    // done = the demo's hollow ring (border, transparent
-                    // core); interrupted (stale) = the same ring in the amber
-                    // interruption ink.
-                    let dot = div().flex_shrink_0().size(px(DOT)).rounded_full().map(|d| {
-                        if kid.running {
-                            d.bg(working.opacity(crate::ui::presets::badge_breath_alpha(phase)))
-                        } else if kid.interrupted {
-                            d.border_1().border_color(stale_ring)
-                        } else {
-                            d.border_1().border_color(ring)
-                        }
-                    });
+                    // The 10px mark, one shape per verdict family: running is
+                    // the tab badge's own spinning arc (same icon, same
+                    // working ink, same 1000ms shared phase); completed /
+                    // failed / interrupted are solid dots in the tab
+                    // read-mark colours; cancelled and steered keep the
+                    // reference tree's quiet hollow ring.
+                    let mark: gpui::AnyElement = match kid.mark {
+                        SubagentMark::Running => gpui::svg()
+                            .path("icons/status-running.svg")
+                            .size(px(DOT))
+                            .text_color(working)
+                            .when(
+                                crate::ui::tab_strip::badge_motion_enabled(),
+                                |arc| {
+                                    arc.with_transformation(gpui::Transformation::rotate(
+                                        radians(std::f32::consts::TAU * spin_phase),
+                                    ))
+                                },
+                            )
+                            .into_any_element(),
+                        SubagentMark::Done => dot_mark(gpui::rgb(
+                            crate::ui::presets::SUBAGENT_MARK_DONE,
+                        )),
+                        SubagentMark::Error => dot_mark(gpui::rgb(
+                            crate::ui::presets::SUBAGENT_MARK_ERROR,
+                        )),
+                        SubagentMark::Interrupted => dot_mark(gpui::rgb(
+                            crate::ui::presets::SUBAGENT_MARK_INTERRUPTED,
+                        )),
+                        SubagentMark::Neutral => div()
+                            .flex_shrink_0()
+                            .size(px(DOT))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(ring)
+                            .into_any_element(),
+                    };
                     // Double-click opens the run viewer for this subagent.
                     // The feed is the reserved projection: identity fields
                     // come from the row, the event stream stays empty until
@@ -260,7 +309,7 @@ impl Tty7App {
                     let view_feed = crate::ui::subagent_view::SubagentFeed {
                         name: kid.name.clone(),
                         elapsed: kid.elapsed.clone(),
-                        running: kid.running,
+                        running: matches!(kid.mark, SubagentMark::Running),
                         events: Vec::new(),
                         ..Default::default()
                     };
@@ -269,8 +318,8 @@ impl Tty7App {
                             // Re-key on displayed status/title changes so an open tooltip
                             // cannot outlive the state it describes.
                             .id(SharedString::from(format!(
-                                "sidebar-subagent-{}-{}-{}",
-                                kid.id, kid.running, kid.title
+                                "sidebar-subagent-{}-{:?}-{}",
+                                kid.id, kid.mark, kid.title
                             )))
                             .w_full()
                             .min_h(px(kid_h))
@@ -294,7 +343,7 @@ impl Tty7App {
                                     }
                                 }
                             }))
-                            .child(dot)
+                            .child(mark)
                             .child(
                                 div()
                                     .min_w_0()
@@ -472,7 +521,7 @@ impl Tty7App {
 mod tests {
     use gpui::{SharedString, TestAppContext};
 
-    use super::{AgentTree, SubagentRow};
+    use super::{AgentTree, SubagentMark, SubagentRow};
     use crate::ui::app::test_window::harness_with_tabs;
     use crate::ui::recent_sessions::EmmaStage;
 
@@ -488,8 +537,12 @@ mod tests {
                     name: SharedString::from("Explore"),
                     title: SharedString::from(format!("task {i}")),
                     elapsed: SharedString::from("41s"),
-                    running: i % 2 == 0,
-                    interrupted: false,
+                    mark: match i % 4 {
+                        0 => SubagentMark::Running,
+                        1 => SubagentMark::Done,
+                        2 => SubagentMark::Interrupted,
+                        _ => SubagentMark::Neutral,
+                    },
                 })
                 .collect(),
         }

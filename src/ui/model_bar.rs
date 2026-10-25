@@ -135,6 +135,7 @@ pub(crate) const EFFORTS: &[Effort] = &[
 pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
     cx.spawn(async move |this, cx| {
         let mut notified = std::collections::HashSet::new();
+        let mut adopted = std::collections::HashSet::new();
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(250))
@@ -196,6 +197,22 @@ pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
                     }
                 }
             }
+            // A `/model` pick inside managed Pi is adopted once per command
+            // revision as the saved default — the same write a sidebar click
+            // makes — so new panes start on what the user last chose.
+            let mut adoptions = Vec::new();
+            for state in states.values() {
+                if let crate::core::provider_runtime::RouteState::Confirmed(target, ack) = state
+                    && ack.status == "adopted"
+                    && target.source.as_deref() == Some("model-command")
+                {
+                    let identity = format!("{}:{}", target.pane_id, target.selection_revision);
+                    if adopted.insert(identity) {
+                        adoptions.push((target.provider_uuid.clone(), target.id.clone()));
+                    }
+                }
+            }
+            adoptions.sort();
             if this
                 .update_in(cx, |this, window, cx| {
                     if this.model_route_epoch != epoch {
@@ -211,6 +228,9 @@ pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
                             ),
                             cx,
                         );
+                    }
+                    for (provider, model) in adoptions {
+                        this.adopt_command_selection(&provider, &model, cx);
                     }
                     if this.model_route_states != states {
                         this.model_route_states = states;
@@ -349,6 +369,35 @@ impl Tty7App {
                 );
                 Err(error)
             }
+        }
+    }
+
+    /// A `/model` pick inside managed Pi is the same deliberate choice as a
+    /// sidebar click: make it the saved default for future sessions. Only a
+    /// provider that still exists is adopted — the pane's live route shows the
+    /// pick either way, and a dangling default would break new panes.
+    fn adopt_command_selection(&mut self, provider_uuid: &str, model: &str, cx: &mut Context<Self>) {
+        let Ok(provider) = uuid::Uuid::parse_str(provider_uuid) else {
+            return;
+        };
+        let existing = cx.global::<Config>();
+        if existing.agent_provider == Some(provider) && existing.agent_model.as_deref() == Some(model)
+        {
+            return;
+        }
+        if !existing
+            .agent_providers
+            .iter()
+            .any(|candidate| candidate.id == provider)
+        {
+            return;
+        }
+        let previous = existing.clone();
+        let config = cx.global_mut::<Config>();
+        config.agent_provider = Some(provider);
+        config.agent_model = Some(model.to_owned());
+        if config.try_save().is_err() {
+            *config = previous;
         }
     }
 

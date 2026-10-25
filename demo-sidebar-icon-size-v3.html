@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Sidebar icon — unified disc demo v3</title>
+<style>
+  :root{
+    --bg:#16191d; --rail:#1b1f24; --hover:#232830; --selected:#2a3038;
+    --fg:#e2e5eb; --muted:#9aa1a8; --dim:#6e757c; --border:#2c323a;
+    --shape:#d29a55; --plan:#7aa2f7; --build:#5db07f; --hunt:#c56a6a;
+    --direct:#b48ead; --stashed:#8a9199; --success:#279563;
+    --brand:#7aa2f7;
+    --mono:"Cascadia Code","Consolas",monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font:13px/1.4 "Segoe UI",sans-serif;padding:24px;display:flex;gap:28px;align-items:flex-start;flex-wrap:wrap}
+  h1{width:100%;font-size:15px;font-weight:600;margin-bottom:2px}
+  p.note{width:100%;color:var(--muted);font-size:12.5px;margin-bottom:14px}
+  .col h2{font-size:12px;color:var(--dim);font-weight:600;margin:0 0 8px 8px;letter-spacing:.3px}
+  .col.win{outline:2px solid var(--shape);outline-offset:-2px;border-radius:8px}
+  .rail{width:250px;background:var(--rail);border:1px solid var(--border);border-radius:8px;padding:10px 8px}
+  .caption{font:9.5px var(--mono);color:var(--dim);padding:8px 8px 4px;letter-spacing:.5px}
+  .row{display:flex;align-items:center;min-height:34px;padding:4px 8px;gap:8px;border-radius:6px;width:100%;background:transparent;border:0;color:var(--fg);cursor:default;text-align:left}
+  .row:hover{background:var(--hover)}
+  .row.active{background:var(--selected)}
+  .slot{width:18px;flex:none;display:flex;align-items:center;justify-content:center}
+  .slot svg{display:block}
+  .title{flex:1;font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row.recent .title{font-size:12px;color:var(--muted)}
+  .row.recent.active .title{color:var(--fg)}
+  .sub{display:flex;gap:4px;align-items:center;margin-top:3px}
+  .sub .n{font:9.5px var(--mono);color:var(--dim)}
+  .chip{font-size:9px;padding:1px 5px;border-radius:4px;background:color-mix(in srgb,var(--brand) 14%,transparent);color:var(--brand)}
+  .chip.b{background:color-mix(in srgb,var(--build) 14%,transparent);color:var(--build)}
+  .time{flex:none;font:10px var(--mono);color:var(--dim)}
+  .two{display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--success);margin-left:auto;flex:none}
+  /* the one disc: same box, same glyph ratio, hue is the only variable */
+  .disc{border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;flex:none}
+</style>
+</head>
+<body>
+<h1>Sidebar 图标统一 — Demo v3：Recent 改用与 session 相同的实心圆盘</h1>
+<p class="note">Recent 行不再用裸线性图标，改用与 session 行<b>完全相同的构件</b>：实心圆盘 + 白色字形（比例一致），只是盘色随 stage 变化（Shape 橙 / Build 绿 / Hunt 红 / 完成 绿）。左列：盘 18px / 字形 9.7px（当前 session 比例）。右列（推荐）：整体缩小一档，盘 16px / 字形 8.6px——你要求的“session 图标稍微再小一点”。</p>
+
+<!-- ============ left: disc 18 / glyph 9.7 ============ -->
+<div class="col">
+<h2>盘 18 / 字形 9.7（session 现比例）</h2>
+<div class="rail">
+  <div class="caption">EMMA</div>
+  <div class="row active">
+    <span class="slot"><span class="disc" style="width:18px;height:18px;background:var(--brand)"><svg width="9.7" height="9.7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span></span>
+    <span class="title">essrj — main</span><span class="dot"></span>
+  </div>
+  <div class="row">
+    <span class="slot"><span class="disc" style="width:18px;height:18px;background:var(--brand)"><svg width="9.7" height="9.7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span></span>
+    <span class="title">tty7 — sidebar</span>
+  </div>
+  <div class="caption">RECENT</div>
+  <div class="row recent">
+    <span class="slot"><span class="disc" style="width:18px;height:18px;background:var(--shape)"><svg width="9.7" height="9.7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span></span>
+    <span class="two"><span class="title">Recent × Ideas 设计</span><span class="sub"><span class="n">#1</span><span class="chip">UI</span></span></span>
+    <span class="time">2h</span>
+  </div>
+  <div class="row recent">
+    <span class="slot"><span class="disc" style="width:18px;height:18px;background:var(--build)"><svg width="9.7" height="9.7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 9.4 7.55 4.24"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/></svg></span></span>
+    <span class="two"><span class="title">split pane chrome</span><span class="sub"><span class="n">#2</span><span class="chip b">Feature</span></span></span>
+    <span class="time">5h</span>
+  </div>
+  <div class="row recent">
+    <span class="slot"><span class="disc" style="width:18px;height:18px;background:var(--hunt)"><svg width="9.7" height="9.7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span></span>
+    <span class="two"><span class="title">notif 洪水排查</span><span class="sub"><span class="n">#3</span><span class="chip">Bug</span></span></span>
+    <span class="time">1d</span>
+  </div>
+</div>
+</div>
+
+<!-- ============ right: disc 16 / glyph 8.6 ============ -->
+<div class="col win">
+<h2>盘 16 / 字形 8.6（整体小一档，推荐）</h2>
+<div class="rail">
+  <div class="caption">EMMA</div>
+  <div class="row active">
+    <span class="slot"><span class="disc" style="width:16px;height:16px;background:var(--brand)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span></span>
+    <span class="title">essrj — main</span><span class="dot"></span>
+  </div>
+  <div class="row">
+    <span class="slot"><span class="disc" style="width:16px;height:16px;background:var(--brand)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span></span>
+    <span class="title">tty7 — sidebar</span>
+  </div>
+  <div class="caption">RECENT</div>
+  <div class="row recent">
+    <span class="slot"><span class="disc" style="width:16px;height:16px;background:var(--shape)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span></span>
+    <span class="two"><span class="title">Recent × Ideas 设计</span><span class="sub"><span class="n">#1</span><span class="chip">UI</span></span></span>
+    <span class="time">2h</span>
+  </div>
+  <div class="row recent">
+    <span class="slot"><span class="disc" style="width:16px;height:16px;background:var(--build)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 9.4 7.55 4.24"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.29 7 12 12 20.71 7"/><line x1="12" y1="22" x2="12" y2="12"/></svg></span></span>
+    <span class="two"><span class="title">split pane chrome</span><span class="sub"><span class="n">#2</span><span class="chip b">Feature</span></span></span>
+    <span class="time">5h</span>
+  </div>
+  <div class="row recent">
+    <span class="slot"><span class="disc" style="width:16px;height:16px;background:var(--hunt)"><svg width="8.6" height="8.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span></span>
+    <span class="two"><span class="title">notif 洪水排查</span><span class="sub"><span class="n">#3</span><span class="chip">Bug</span></span></span>
+    <span class="time">1d</span>
+  </div>
+</div>
+</div>
+</body>
+</html>

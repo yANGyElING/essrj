@@ -180,12 +180,14 @@ pub const BADGE_WORKING_DIM_ALPHA: f32 = 0.55;
 /// of [`BADGE_WORKING`] resolves to.
 pub const BADGE_WORKING_DIM: u32 = 0x4D6181;
 pub const BADGE_DONE: u32 = 0x639D7C;
-/// The interruption ring — a subagent run the pane stopped hearing from
-/// mid-run while its snapshot still claims it is running
-/// (demo-subagent-stale.html). Amber, the same dim tier the status-dot
-/// redesign gave "waiting", so "ended abnormally, outcome unknown" reads as
-/// attention-worthy without claiming the error red.
-pub const BADGE_INTERRUPTED: u32 = 0xBC861D;
+/// The subagent child-row dot palette — the tab read-mark colours
+/// (demo-subagent-icons.html 方案 3), not the badge palette above: a subagent
+/// run ends with a verdict, and the dot states it at the same strengths the
+/// tab rows already read. Green = explicitly completed; red = explicitly
+/// failed; amber = ended but outcome unknown (the lost-batch verdict).
+pub const SUBAGENT_MARK_DONE: u32 = 0x279563;
+pub const SUBAGENT_MARK_ERROR: u32 = 0xCF4D4D;
+pub const SUBAGENT_MARK_INTERRUPTED: u32 = 0xBC861D;
 
 /// A status badge's geometry, measured off the reference render.
 ///

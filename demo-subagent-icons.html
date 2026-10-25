@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AGENTS · 子代理状态标记 — 选型 demo</title>
+    <style>
+      :root {
+        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue",
+          Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+          "Liberation Mono", monospace;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; background: #0d0f12; color: #d7dae0;
+        font-family: var(--sans); padding: 32px 40px 64px;
+      }
+      h1 { font-size: 17px; font-weight: 650; margin: 0 0 4px; color: #f2f4f7; }
+      h2 { font-size: 13px; font-weight: 650; color: #e8eaee; margin: 40px 0 4px; }
+      .sub { font-size: 12px; color: #8b919b; margin: 0 0 24px; line-height: 1.65; max-width: 880px; }
+      .sub b { color: #c6ccd6; }
+      .sub code { font-family: var(--mono); font-size: 11px; background: #1a1d22; padding: 1px 5px; border-radius: 4px; }
+      .stage { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+      .card { display: flex; flex-direction: column; gap: 10px; }
+      .card-head { display: flex; flex-direction: column; gap: 3px; max-width: 252px; }
+      .card-title { font-size: 12.5px; font-weight: 650; color: #e8eaee; }
+      .card-title .tag {
+        font-size: 10px; font-weight: 700; color: #d9a441; border: 1px solid #574421;
+        border-radius: 4px; padding: 1px 5px; margin-left: 6px; letter-spacing: 0.04em;
+      }
+      .card-note { font-size: 11px; line-height: 1.6; color: #7d838d; }
+      .card-note b { color: #aab0ba; font-weight: 600; }
+
+      /* ---------- 运动开关 ---------- */
+      .console {
+        width: 100%; max-width: 920px; display: flex; gap: 8px; align-items: center;
+        background: #13161b; border: 1px solid #23272e; border-radius: 10px;
+        padding: 12px 16px; margin-bottom: 26px;
+      }
+      .btn {
+        appearance: none; border: 1px solid #2c3138; background: #1b1f25;
+        color: #c6ccd6; font-family: var(--sans); font-size: 12px;
+        padding: 6px 12px; border-radius: 7px; cursor: pointer;
+      }
+      .btn:hover { background: #232830; color: #eef1f5; }
+      .console .hint { font-size: 11px; color: #7d838d; }
+      body.paused .spin, body.paused .br { animation-play-state: paused; }
+
+      /* ---------- 树(照搬 demo-agents.html 的语言) ---------- */
+      .tree {
+        width: 220px; flex: 0 0 auto; background: #191b20; border-radius: 10px;
+        padding: 8px 8px 12px; box-shadow: 0 18px 44px rgba(0,0,0,.45);
+        --muted: #9aa3ad; --dim: rgba(154,163,173,.72); --fg: #e2e5eb;
+        --treeline: #5a6169; --ref-disc: #8fc4e4; --ring: #7d8285;
+        --working: #8fb8f8; --ok: #279563; --stale: #bc861d; --err: #c96a5c;
+      }
+      .tree .main {
+        display: flex; align-items: center; gap: 8px; min-height: 32px;
+        padding: 4px 8px; color: var(--fg); font-size: 12px; font-weight: 500;
+      }
+      .tree .main .glyph { flex: 0 0 auto; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; color: #7fd4cf; }
+      .kids { position: relative; display: flex; flex-direction: column; }
+      .kids::before {
+        content: ""; position: absolute; left: 16.5px; top: -9px; bottom: 16px;
+        width: 1px; background: var(--treeline);
+      }
+      .krow {
+        position: relative; display: flex; align-items: center; gap: 10px;
+        min-height: 32px; padding: 4px 8px 4px 38px; font-size: 12px; color: var(--muted);
+      }
+      .krow::before {
+        content: ""; position: absolute; left: 17px; top: 15.5px; width: 15px; height: 1px;
+        background: var(--treeline);
+      }
+      .krow .title { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .krow .title .suffix { color: var(--dim); }
+      .krow .rtime { flex: 0 0 auto; font-family: var(--mono); font-size: 10px; color: var(--dim); }
+      .krow .rtime.stale { color: var(--stale); }
+
+      /* ---------- 标记槽:10px,方案以 class 区分 ---------- */
+      .mark { flex: 0 0 auto; width: 10px; height: 10px; display: flex; align-items: center; justify-content: center; }
+      /* 1 现状:实心呼吸 / 空心环 / 琥珀环 */
+      .m-breath { width: 10px; height: 10px; border-radius: 50%; background: var(--ref-disc); animation: br 1s linear infinite; }
+      .m-ring { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--ring); }
+      .m-ring.stale { border-color: var(--stale); }
+      @keyframes br { 0%,49.99% { opacity: 1; } 50%,100% { opacity: .55; } }
+      /* 2 旋转弧:tab 徽章同款 status-running.svg,1000ms/圈 */
+      .m-arc { width: 10px; height: 10px; }
+      .m-arc svg { width: 10px; height: 10px; color: var(--ref-disc); animation: spin 1s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      /* 3 tab 词汇:done=实心绿点 9px,interrupted=琥珀点,err=红点;running 同弧 */
+      .m-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
+      .m-dot.stale { background: var(--stale); }
+      .m-dot.err { background: var(--err); }
+      /* 4 字形盘:11px 盘 + 白色微字形(unread 盘语言) */
+      .m-disc {
+        position: relative; width: 11px; height: 11px; border-radius: 50%;
+        display: flex; align-items: center; justify-content: center;
+      }
+      .m-disc.ok { background: var(--ok); }
+      .m-disc.stale { background: var(--stale); }
+      .m-disc.err { background: var(--err); }
+      .m-disc svg { width: 8px; height: 8px; color: #fff; }
+      /* 5 类型首字母 mono */
+      .m-mono {
+        width: 10px; font-family: var(--mono); font-size: 9px; font-weight: 700;
+        color: var(--muted); text-align: center;
+      }
+      .m-mono.run { color: var(--ref-disc); }
+
+      /* ---------- 放大矩阵 ---------- */
+      .matrix { border-collapse: collapse; font-size: 11px; color: #9aa3ad; }
+      .matrix th, .matrix td { padding: 7px 16px 7px 0; border-bottom: 1px solid #1e2228; text-align: left; }
+      .matrix th { color: #d7dae0; font-weight: 650; font-size: 10.5px; letter-spacing: .04em; }
+      .matrix .zoom { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; }
+      .zoom > * { transform: scale(3); transform-origin: center; }
+      .matrix .reco { color: #d9a441; }
+
+      /* ---------- 密度压力条 ---------- */
+      .stress {
+        width: 220px; background: #191b20; border-radius: 10px; padding: 6px 8px 10px;
+        max-height: 240px; overflow: hidden; display: flex; flex-direction: column;
+        --ref-disc: #8fc4e4; --ring: #7d8285; --ok: #279563; --stale: #bc861d;
+        --treeline: #5a6169; --muted: #9aa3ad; --dim: rgba(154,163,173,.72);
+      }
+      .stress .srow {
+        position: relative; display: flex; align-items: center; gap: 10px;
+        min-height: 26px; padding: 2px 8px 2px 38px; font-size: 11px; color: var(--muted);
+      }
+      .stress .srow::before {
+        content: ""; position: absolute; left: 17px; top: 12.5px; width: 15px; height: 1px;
+        background: var(--treeline);
+      }
+      .stress .srow .t { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      /* ---------- 论证/常量 ---------- */
+      .rules { width: 100%; max-width: 920px; display: flex; flex-direction: column; gap: 12px; }
+      .rule {
+        background: #13161b; border: 1px solid #23272e; border-radius: 10px;
+        padding: 12px 14px; font-size: 11.5px; line-height: 1.7; color: #8b919b;
+      }
+      .rule b { color: #c6ccd6; font-weight: 650; }
+      .rule.reco { border-color: #574421; background: #171408; }
+      .const-table { font-family: var(--mono); font-size: 11px; color: #9aa3ad; border-collapse: collapse; max-width: 920px; }
+      .const-table th, .const-table td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid #1e2228; vertical-align: top; line-height: 1.6; }
+      .const-table th { color: #d7dae0; font-weight: 650; white-space: nowrap; }
+      .const-table td:first-child { color: #c6ccd6; white-space: nowrap; }
+    </style>
+  </head>
+  <body>
+    <h1>AGENTS · 子代理状态标记 — 选型</h1>
+    <p class="sub">
+      现状:子行用 10px 圆点三态(运行=实心蓝·呼吸 / 完成=空心灰环 / 中断=琥珀环)。
+      但 <b>tab 侧「运行中」的既定语言是旋转弧</b>(<code>status-running.svg</code> · 3/4 开弧 ·
+      <code>RUNNING_SPIN_MS = 1000ms</code> · 与徽章共享 <code>sidebar_running_phase</code>)——
+      同一条 sidebar 里存在两种「在工作中」的运动隐喻。这个 demo 对比五个方向,论证见下方规则卡。
+      <b>树的几何(竖线 x=16.5 · 横档 17→32 · 10px 槽)所有方案一律不动</b>——2026-10-11 定下的示例图 1:1 约束保持。
+    </p>
+
+    <div class="console">
+      <button class="btn" id="motion">暂停 / 恢复运动</button>
+      <span class="hint">冻结一帧对比静止可读性 —— 旋转弧静止时仍是一只「开口的环」,呼吸盘静止时就是一个点。</span>
+    </div>
+
+    <!-- ============ 1:1 树对比 ============ -->
+    <div class="stage" id="trees"></div>
+
+    <!-- ============ 放大矩阵 ============ -->
+    <h2>3× 放大 · 状态 × 方案</h2>
+    <p class="sub" style="margin-bottom:16px">
+      每格是 10px(盘 11px)标记的 3 倍放大。<b>运行中</b>一行看运动隐喻的差异;终态三行看「环族 vs 点族 vs 盘族」的密度代价。
+    </p>
+    <table class="matrix" id="matrix"></table>
+
+    <!-- ============ 密度压力 ============ -->
+    <h2>密度压力 · 一棵 12 行全完成的树(真实场景:长会话的 run 列表)</h2>
+    <p class="sub" style="margin-bottom:16px">
+      AGENTS 分区会保留整个会话的 run(上限 32 条缓存 + 全部身份),所以<b>大多数行是终态</b>——
+      终态标记的安静程度比运行态更重要。盘族(方案 4)在这里最吵,点族(方案 3)次之。
+    </p>
+    <div class="stage" id="stress"></div>
+
+    <!-- ============ 论证 ============ -->
+    <h2>论证</h2>
+    <div class="rules">
+      <div class="rule reco">
+        <b>推荐 · 方案 2「旋转弧」:</b>运行中改用与 tab 徽章<b>同一只</b> <code>status-running.svg</code>
+        (10px、<code>BADGE_WORKING</code> 色、共享 <code>sidebar_running_phase</code> 1000ms/圈);
+       完成保持空心灰环、中断保持琥珀环(刚定下的词汇不变)。收益有三:①「运行中」在整条
+        sidebar 里只有一个隐喻(弧=在干活),呼吸从此专属于等待类状态;② 弧的<b>旋转方向性</b>让
+        「进行中」在眼角余光里可辨,呼吸只有亮度涨落;③ 静止帧也讲得通——开口的环=未闭合的任务,
+        实心盘=无信息。实现代价最小:一行 <code>with_transformation(rotate)</code>,与
+        <code>sidebar_tabs.rs:1499</code> 的 tab 弧完全同构。
+      </div>
+      <div class="rule">
+        <b>为什么不选 3「tab 点族词汇」:</b>绿色实心点确实比空心环更快读出「完成」,但它把
+        「完成的颜色」(绿)引入树里,而参考图的树 vocabulary 是<b>中性环</b>——树要的是安静的家谱,
+        不是状态墙;且 tab 侧的点语义绑定「读/未读」,子行没有未读概念,同形不同义反而混淆。
+      </div>
+      <div class="rule">
+        <b>为什么不选 4「字形盘」:</b>盘+白微字形是 tab 的<b>未读</b>语言(需要你注意),子代理列表是
+        持续监控列表——12 行全完成时它变成一面徽章墙(见压力条)。错误/中断本就带标题后缀与琥珀时间,
+        不需要盘再喊一次。
+      </div>
+      <div class="rule">
+        <b>为什么不选 5「类型首字母」:</b>类型已由行文本 <code>name · title</code> 承载
+        (<code>Explore · sweep sidebar metrics</code>),字形重复信息且引入第二套视觉系统;
+        10px 内字母的辨识度也远低于圆点。
+      </div>
+    </div>
+
+    <!-- ============ gpui 对照 ============ -->
+    <h2>gpui 实现对照(方案 2)</h2>
+    <table class="const-table">
+      <tr><th>项</th><th>值 / 位置</th></tr>
+      <tr><td>标记槽</td><td>DOT 10px 不变;树几何(GUIDE_X 16.5 / 横档 15 / KID_INDENT 38)不变</td></tr>
+      <tr><td class="reco" style="color:#d9a441">运行中(新)</td><td class="reco" style="color:#d9a441"><code>gpui::svg().path("icons/status-running.svg").size(px(10))</code>,<code>text_color(BADGE_WORKING)</code>,<code>with_transformation(rotate(TAU * sidebar_running_phase))</code> —— 与 sidebar_tabs.rs 的 tab 弧同款;呼吸动画从子行移除</td></tr>
+      <tr><td>相位来源</td><td>共享 <code>ensure_sidebar_activity_timer</code> 的 <code>sidebar_running_phase</code>(RUNNING_SPIN_MS = 1000)—— 子行弧与 tab 弧同相位旋转,一整个 sidebar 一个心跳</td></tr>
+      <tr><td>已完成</td><td>空心环 1.5px muted —— 不变</td></tr>
+      <tr><td>连接中断</td><td>空心环 1.5px <code>BADGE_INTERRUPTED #BC861D</code> —— 不变</td></tr>
+      <tr><td>线宽备注</td><td>status-running.svg 的 stroke 2.4/24 在 10px 下 ≈ 1.0px,比环的 1.5px 细一档;若并排显细,可加一份 stroke 3.2 的 <code>status-running-small.svg</code>(同 status-done-small 的先例,≈1.33px)</td></tr>
+      <tr><td>测试</td><td>现有 sidebar_agents 测试不查圆点形状;新增 debug_selector(如 <code>subagent-mark-running</code>)便于断言三态</td></tr>
+    </table>
+
+    <h2>待确认</h2>
+    <p class="sub" style="margin-bottom:0">
+      ① 运行中改<b>旋转弧(方案 2,推荐)</b>,还是保持呼吸盘? ② 弧线宽用原版 1.0px 还是加粗到环的
+      1.33px(3.2 stroke 的 small 版)? 3× 放大矩阵里两档都画了(左:2.4 stroke,右:对照环)。
+    </p>
+
+    <script>
+      const svgArc = (sw = 2.4) =>
+        `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg>`;
+      const svgTick =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 12.5l3.5 3.5l6.5 -8"/></svg>';
+      const svgBang =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M12 7v6"/><path d="M12 17.5v.01"/></svg>';
+      const svgSlash =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M6 18 18 6"/></svg>';
+
+      // 每个方案一个渲染器:state → mark HTML
+      const MARK = {
+        now: {
+          run: () => `<span class="mark"><span class="m-breath"></span></span>`,
+          done: () => `<span class="mark"><span class="m-ring"></span></span>`,
+          stale: () => `<span class="mark"><span class="m-ring stale"></span></span>`,
+          err: () => `<span class="mark"><span class="m-ring"></span></span>`,
+        },
+        arc: {
+          run: (sw = 2.4) => `<span class="mark m-arc">${svgArc(sw)}</span>`,
+          done: () => `<span class="mark"><span class="m-ring"></span></span>`,
+          stale: () => `<span class="mark"><span class="m-ring stale"></span></span>`,
+          err: () => `<span class="mark"><span class="m-ring"></span></span>`,
+        },
+        dot: {
+          run: () => `<span class="mark m-arc">${svgArc()}</span>`,
+          done: () => `<span class="mark"><span class="m-dot"></span></span>`,
+          stale: () => `<span class="mark"><span class="m-dot stale"></span></span>`,
+          err: () => `<span class="mark"><span class="m-dot err"></span></span>`,
+        },
+        disc: {
+          run: () => `<span class="mark"><span class="m-breath"></span></span>`,
+          done: () => `<span class="mark"><span class="m-disc ok">${svgTick}</span></span>`,
+          stale: () => `<span class="mark"><span class="m-disc stale">${svgSlash}</span></span>`,
+          err: () => `<span class="mark"><span class="m-disc err">${svgBang}</span></span>`,
+        },
+        mono: {
+          run: () => `<span class="mark"><span class="m-mono run">E</span></span>`,
+          done: () => `<span class="mark"><span class="m-mono">E</span></span>`,
+          stale: () => `<span class="mark"><span class="m-mono">E</span></span>`,
+          err: () => `<span class="mark"><span class="m-mono">E</span></span>`,
+        },
+      };
+      const SUFFIX = {
+        run: "", done: "已完成", stale: "连接中断", err: "失败",
+      };
+      const ROWS = [
+        { st: "run", name: "Explore", title: "sweep sidebar metrics", time: "1m 12s" },
+        { st: "done", name: "Bash", title: "cargo check --workspace", time: "41s" },
+        { st: "stale", name: "Explore", title: "subagent bridge flush rules", time: "3m 41s", staleTime: true },
+        { st: "err", name: "Edit", title: "write demo-subagent-icons.html", time: "12s" },
+      ];
+      const krow = (r, render) => `
+        <div class="krow">
+          ${render(r.st)}
+          <span class="title">${r.name} · ${r.title}${SUFFIX[r.st] ? ` <span class="suffix">· ${SUFFIX[r.st]}</span>` : ""}</span>
+          <span class="rtime ${r.staleTime ? "stale" : ""}">${r.time}</span>
+        </div>`;
+      const tree = (render) => `
+        <div class="tree">
+          <div class="main">
+            <span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span>
+            <span>Sidebar subagent tree</span><span style="margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--dim)">2m</span>
+          </div>
+          <div class="kids">${ROWS.map((r) => krow(r, render)).join("")}</div>
+        </div>`;
+
+      const CARDS = [
+        { key: "now", title: "1 · 现状", note: "实心蓝呼吸 / 空心环 / 琥珀环。运行态与 tab 的旋转弧是两种隐喻。" },
+        { key: "arc", title: "2 · 旋转弧", reco: true, note: "运行 = tab 同款 status-running 弧(1000ms/圈,共享相位);终态环全部不变。运动语言统一,静止帧也自洽。" },
+        { key: "dot", title: "3 · tab 点族", note: "终态换实心点(绿/琥珀/红),运行同弧。更快读出「完成」,但把状态墙引入树里。" },
+        { key: "disc", title: "4 · 字形盘", note: "盘+白微字形(tick/斜杠/!)。信息量最大,密度代价也最大。" },
+        { key: "mono", title: "5 · 类型首字母", note: "mono 字母替代圆点。类型已由行文本承载,纯冗余。" },
+      ];
+      document.getElementById("trees").innerHTML = CARDS.map((c) => `
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">${c.title}${c.reco ? '<span class="tag">推荐</span>' : ""}</div>
+            <div class="card-note">${c.note}</div>
+          </div>
+          ${tree((st) => MARK[c.key][st]())}
+        </div>`).join("");
+
+      // 3× 放大矩阵
+      const STATES = [["run", "运行中"], ["done", "已完成"], ["stale", "连接中断"], ["err", "失败"]];
+      document.getElementById("matrix").innerHTML =
+        `<tr><th>状态</th>${CARDS.map((c) => `<th>${c.title.split(" · ")[1]}${c.reco ? " ◂" : ""}</th>`).join("")}<th>对照 · 终态环 1.5px</th></tr>` +
+        STATES.map(([st, label]) => {
+          const zoom = (html) => `<div class="zoom">${html.replace(/class="/g, `class="zm `)}</div>`;
+          // 简化:直接用 1× 元素 scale(3)
+          const cell = (render) => `<td><div class="zoom" style="transform:none">${render(st === "run" && st === "run" ? "run" : st)}</div></td>`;
+          return `<tr><td>${label}</td>
+            ${CARDS.map((c) => `<td><div class="zoom">${MARK[c.key][st]()}</div></td>`).join("")}
+            <td><div class="zoom"><span class="m-ring${st === "stale" ? " stale" : ""}"></span></div></td>
+          </tr>`;
+        }).join("") +
+        `<tr><td>弧线宽 2.4 vs 3.2</td>
+          <td><div class="zoom">${MARK.arc.run(2.4)}</div></td>
+          <td colspan="4" style="color:#7d838d">stroke 2.4/24 → 10px 下 ≈1.0px(左);加粗版 3.2 → ≈1.33px(右),与环的 1.5px 接近 →</td>
+          <td><div class="zoom">${MARK.arc.run(3.2)}</div></td>
+        </tr>`;
+
+      // 密度压力:12 行全完成
+      const stress = (render) => {
+        const rows = Array.from({ length: 12 }, (_, i) => `
+          <div class="srow">${render("done")}<span class="t">Explore · retained task #${i + 1}</span>
+          <span class="rtime" style="font-family:var(--mono);font-size:10px;color:var(--dim)">${20 + i}s</span></div>`).join("");
+        return `<div class="stress"><div style="position:relative">${rows}<div style="position:absolute;left:16.5px;top:-4px;bottom:8px;width:1px;background:var(--treeline)"></div></div></div>`;
+      };
+      document.getElementById("stress").innerHTML = [
+        { k: "now", t: "现状(环) —— 安静" },
+        { k: "dot", t: "点族 —— 一列绿点" },
+        { k: "disc", t: "盘族 —— 徽章墙" },
+      ].map((c) => `
+        <div class="card">
+          <div class="card-head"><div class="card-title" style="font-size:11.5px">${c.t}</div></div>
+          ${stress((st) => MARK[c.k][st]())}
+        </div>`).join("");
+
+      document.getElementById("motion").onclick = () => {
+        document.body.classList.toggle("paused");
+      };
+    </script>
+  </body>
+</html>
