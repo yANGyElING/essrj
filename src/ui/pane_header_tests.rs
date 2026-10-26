@@ -115,6 +115,37 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn vertical_split_line_avoids_the_header_and_bottom_inset(cx: &mut TestAppContext) {
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    let (_stream2, id) = app.update_in(&mut vcx, |app, window, cx| {
+        let first = app.tabs[0].pane.first_leaf().unwrap();
+        let id = first.entity_id();
+        let (second, stream) = quiet_test_pane(992, window, cx);
+        app.tabs[0].pane = Pane::split_node(
+            gpui::Axis::Horizontal, 0.5, Pane::leaf(first),
+            Pane::leaf(PaneSlot::Ready(second)),
+        );
+        cx.notify();
+        (stream, id)
+    });
+    vcx.run_until_parked();
+    let line = vcx.debug_bounds("split-divider-vertical-line").unwrap();
+    let header = vcx.debug_bounds(format!("pane-header-{}", id.as_u64()).leak()).unwrap();
+    let pane = vcx.debug_bounds(format!("terminal-pane-{}", id.as_u64()).leak()).unwrap();
+    let surface = vcx.debug_bounds(format!("terminal-surface-{}", id.as_u64()).leak()).unwrap();
+    let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
+    assert_eq!(surface.left() - pane.left(), gpui::px(6.));
+    assert_eq!(pane.right() - surface.right(), gpui::px(6.));
+    assert_eq!(pane.bottom() - surface.bottom(), gpui::px(6.));
+    assert_eq!(surface.top(), header.bottom());
+    assert_eq!(pane.left() - workspace.left(), gpui::px(5.));
+    assert_eq!(pane.top() - workspace.top(), gpui::px(5.));
+    assert_eq!(workspace.bottom() - pane.bottom(), gpui::px(5.));
+    assert_eq!(line.top(), header.bottom(), "visible divider must start below the title");
+    assert_eq!(line.bottom(), surface.bottom(), "visible divider must stop above the bottom inset");
+}
+
+#[gpui::test]
 fn split_header_title_focuses_and_drag_still_picks_up_that_pane(cx: &mut TestAppContext) {
     let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
     let (second, _other_stream) = app.update_in(&mut vcx, |app, window, cx| {

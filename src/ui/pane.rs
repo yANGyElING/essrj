@@ -1255,7 +1255,17 @@ impl Pane<PaneSlot> {
                     .when(!row, |d| d.h(px(DIVIDER_THICKNESS)).w_full())
                     .child(
                         div()
-                            .when(row, |d| d.w(px(1.)).h_full())
+                            .when(cfg!(test) && row, |d| {
+                                d.debug_selector(|| "split-divider-vertical-line".into())
+                            })
+                            // Only the visible rule is inset; the gutter and
+                            // drag target remain full-height.
+                            .when(row, |d| {
+                                d.absolute()
+                                    .top(px(crate::ui::pane_header::HEIGHT))
+                                    .bottom(px(crate::ui::pane_header::CONTENT_INSET))
+                                    .w(px(1.))
+                            })
                             .when(!row, |d| d.h(px(1.)).w_full())
                             .bg(line_color)
                             .group_hover("split-divider", |s| s.bg(active)),
