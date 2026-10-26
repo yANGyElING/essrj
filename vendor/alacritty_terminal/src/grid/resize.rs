@@ -51,11 +51,16 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
         // A full resize reflows everything itself; any half-converged
         // two-phase state from [`Self::resize_screen`] is obsolete.
         if self.columns != columns {
+            // A non-empty tail is real content of a sliced logical line;
+            // splice it back before the reflow, which re-joins it.
+            self.reinsert_rewrap_tail();
             self.rewrap_columns = None;
             self.rewrap_progress = 0;
             self.rewrap_cursor = None;
             self.rewrap_group_bottom = None;
             self.rewrap_tail = Vec::new();
+            self.rewrap_scroll_count = 0;
+            self.rewrap_lines = 0;
         }
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
@@ -97,11 +102,16 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
         }
         // A width change restarts history convergence from the newest group.
         if self.columns != columns {
+            // Same tail rule as the full reflow: content first, then reset.
+            // The spliced row rides the history stash below.
+            self.reinsert_rewrap_tail();
             self.rewrap_columns = Some(columns);
             self.rewrap_progress = 0;
             self.rewrap_cursor = None;
             self.rewrap_group_bottom = None;
             self.rewrap_tail = Vec::new();
+            self.rewrap_scroll_count = 0;
+            self.rewrap_lines = 0;
         }
 
         // Use empty template cell for resetting cells due to resize.
@@ -172,6 +182,16 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
             return true;
         }
         let columns = self.columns;
+        // Envelope of this step's re-splits, for the Term to clear a
+        // selection whose content the step moved.
+        self.rewrap_last_span = None;
+        let rewrote_span = |grid: &mut Self, bottom: usize, new_len: usize| {
+            let span = (bottom, bottom + new_len.saturating_sub(1));
+            grid.rewrap_last_span = Some(match grid.rewrap_last_span {
+                Some((a, b)) => (a.min(span.0), b.max(span.1)),
+                None => span,
+            });
+        };
         let mut rows = self.raw.take_all();
         // Storage vectors are bottom-up: [..lines) is the screen, newest
         // first, and history continues above. `frontier` is the absolute
@@ -188,57 +208,13 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
         let mut frontier = self.rewrap_progress.max(self.lines);
         let mut work = 0usize;
         let mut rewrote = false;
-        // An oversized group's slice state, resumed across steps. `cursor`
-        // is the inner index of the next slice's oldest row (slices consume
-        // the group from its oldest end, where greedy splitting is final);
-        // `rewrap_tail` holds that slice's not-yet-final trailing cells
-        // between steps.
-        let mut cursor = self.rewrap_cursor;
-        let mut group_bottom = self.rewrap_group_bottom;
-        let mut tail = std::mem::take(&mut self.rewrap_tail);
 
         while work < budget {
-            // Continue an oversized group's slices. The tail cells lead the
-            // stream (they are the line's earlier part); the slice under the
-            // cursor joins them and yields finalized rows plus a new tail.
-            if let (Some(cur), Some(gbottom)) = (cursor, group_bottom) {
-                let remaining = cur - gbottom + 1;
-                let take = remaining.min(budget - work);
-                let mut cells = std::mem::take(&mut tail);
-                for index in (cur - take + 1..=cur).rev() {
-                    cells.extend_from_slice(&rows[index][..]);
-                }
-                let ends = cur - take + 1 == gbottom;
-                let (finalized, new_tail) = split_cells(cells, columns, ends);
-                let finalized_len = finalized.len();
-                // Compensate the viewport once per slice, when the group as
-                // a whole reaches into its coverage.
-                let delta = finalized_len as isize - take as isize;
-                if delta != 0 && gbottom < self.lines + self.display_offset {
-                    self.display_offset =
-                        (self.display_offset as isize + delta).max(0) as usize;
-                }
-                let splice_at = cur - take + 1;
-                rows.splice(splice_at..=cur, finalized.into_iter().rev());
-                rewrote = true;
-                work += take;
-                if ends {
-                    // The group is whole: the last slice's stream ended the
-                    // logical line, so every row it returned is final.
-                    cursor = None;
-                    frontier = splice_at + finalized_len;
-                    break;
-                }
-                tail = new_tail;
-                cursor = Some(cur - take);
-                continue;
-            }
             if frontier >= rows.len() {
                 break;
             }
             // The group whose bottom row is `frontier`: walk older rows
             // whose last cell says the logical line continues below them.
-            let bottom = frontier;
             let mut top = frontier;
             while top + 1 < rows.len()
                 && rows[top + 1]
@@ -247,25 +223,55 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
             {
                 top += 1;
             }
+            // Extend the group's bottom over rows that continue the same
+            // logical line below it — rows finalized by an earlier step, or
+            // fresh output that kept the line going after the commit. The
+            // group's bottom row carrying WRAPLINE is what says it continues
+            // downward; joining the continuation re-splits its content
+            // identically, while skipping it would re-split a partial line
+            // as if it ended here, permanently breaking it.
+            let mut bottom = frontier;
+            while bottom > self.lines
+                && rows[bottom]
+                    .last()
+                    .is_some_and(|cell| cell.flags().contains(Flags::WRAPLINE))
+            {
+                bottom -= 1;
+            }
             let old_len = top - bottom + 1;
             let converged = rows[bottom..=top].iter().all(|row| row.len() == columns);
             let new_len;
             if converged {
                 new_len = old_len;
-            } else if old_len > budget - work {
-                // One logical line outstrips the step budget: slice it from
-                // its oldest end, where greedy splitting is final. The tail
-                // cells ride the grid fields across steps; the slice cursor
-                // walks down toward `bottom`.
-                cursor = Some(top);
-                group_bottom = Some(bottom);
-                self.rewrap_group_bottom = Some(bottom);
-                continue;
             } else {
+                // One group, one atomic re-split. A budget-exceeding group
+                // (a minified dump's single logical line) deliberately
+                // overruns the budget here: a sliced, resumable variant of
+                // this loop was attempted and rolled back — its cross-step
+                // cursor state broke under the very interleaved output the
+                // pump serves (steps translate newest-relative indices, but
+                // mixed-width joins along the slice boundary still permuted
+                // cells), and content integrity outranks lock-hold time on
+                // this rare path. Redo it with interleaving tests before
+                // reintroducing slices.
+                //
                 // `rewrap_group` speaks display order, top-down; the storage
                 // slice is bottom-up, so feed it reversed.
                 let rewrapped = rewrap_group(rows[bottom..=top].iter().rev(), columns);
                 new_len = rewrapped.len();
+                // A re-split that changes the row count is a topology change:
+                // rows above the re-spliced group shift, which neither the
+                // scroll count (real output scrolling out at the top) nor a
+                // history revision (row mutation in place) can express. The
+                // publication's incremental capture derives its oldest ordinal
+                // as `screen_start - history_size` under one topology epoch —
+                // a grown history with an unchanged scroll count used to
+                // underflow that subtraction and kill the publication worker
+                // (the white/frozen pane after a narrow drag). A same-length
+                // re-split stays incremental.
+                if new_len != old_len {
+                    self.invalidate_topology();
+                }
                 // Viewport anchoring, matching the one-shot reflow's rule:
                 // a row-count change compensates the display offset only
                 // when it lands inside the viewport's coverage (the newest
@@ -282,6 +288,7 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
                 }
                 rows.splice(bottom..=top, rewrapped.into_iter().rev());
                 rewrote = true;
+                rewrote_span(self, bottom, new_len);
             }
             work += old_len;
             frontier = bottom + new_len;
@@ -295,12 +302,12 @@ impl<T: GridCell + Default + PartialEq + Clone> Grid<T> {
         self.raw.replace_inner(rows);
         self.display_offset = self.display_offset.min(self.history_size());
         self.rewrap_progress = frontier;
-        self.rewrap_cursor = cursor;
-        if cursor.is_none() {
-            self.rewrap_group_bottom = None;
-        }
-        self.rewrap_tail = tail;
-        let done = cursor.is_none() && frontier >= self.raw.len();
+        self.rewrap_cursor = None;
+        self.rewrap_group_bottom = None;
+        self.rewrap_scroll_count = 0;
+        self.rewrap_lines = 0;
+        self.rewrap_tail = Vec::new();
+        let done = frontier >= self.raw.len();
         if done {
             self.rewrap_columns = None;
         }
@@ -731,6 +738,11 @@ fn rewrap_group<'a, T: GridCell + Default + Clone + 'a>(
 /// the caller keeps them across slices, and every finalized row is marked
 /// `WRAPLINE` because the line demonstrably continues.
 ///
+/// The `!ends_logical_line` branch is VESTIGIAL: the only caller passes
+/// `true` since resumable slicing was rolled back (see
+/// `rewrap_history_step`). Kept so the slicing redesign starts from tested
+/// split semantics.
+///
 /// The finalization rule is what makes sliced re-splitting identical to a
 /// one-shot re-split of the whole line: greedy splitting is a prefix
 /// computation, so every full non-blank row this slice produces is exactly
@@ -744,10 +756,13 @@ fn split_cells<T: GridCell + Default + Clone>(
 ) -> (Vec<Row<T>>, Vec<T>) {
     if ends_logical_line {
         // The ordinary reflow keeps only occupied cells — a group's trailing
-        // padding must not become extra blank rows here either.
+        // padding must not become extra blank rows here either. A blank
+        // carrying `extra` (a hyperlink, an underline color, zerowidth
+        // chars) is content: the one-shot reflow keeps in-width extras, so
+        // the trim must too, or a link's trailing blanks lose their target.
         let occupied = cells
             .iter()
-            .rposition(|cell| !cell.is_empty())
+            .rposition(|cell| !cell.is_empty() || cell.has_extras())
             .map_or(0, |index| index + 1);
         cells.truncate(occupied);
     }

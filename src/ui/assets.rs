@@ -43,6 +43,12 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/stage-done.svg" => include_bytes!("../../assets/icons/stage-done.svg"),
         "icons/stage-stash.svg" => include_bytes!("../../assets/icons/stage-stash.svg"),
         "icons/archive.svg" => include_bytes!("../../assets/icons/archive.svg"),
+        "icons/sidebar-group-folder.svg" => {
+            include_bytes!("../../assets/icons/sidebar-group-folder.svg")
+        }
+        "icons/sidebar-group-inbox.svg" => {
+            include_bytes!("../../assets/icons/sidebar-group-inbox.svg")
+        }
         "icons/circle-check.svg" => include_bytes!("../../assets/icons/circle-check.svg"),
         "icons/pencil.svg" => include_bytes!("../../assets/icons/pencil.svg"),
         "icons/settings.svg" => include_bytes!("../../assets/icons/settings.svg"),
@@ -175,6 +181,8 @@ mod tests {
             "icons/search.svg",
             "icons/zap.svg",
             "icons/archive.svg",
+            "icons/sidebar-group-folder.svg",
+            "icons/sidebar-group-inbox.svg",
             "icons/terminal.svg",
             "icons/circle-check.svg",
             "icons/pencil.svg",
@@ -191,6 +199,30 @@ mod tests {
         for (key, _) in tty7_core::core::agent_provider::PROVIDER_ICONS {
             let path = format!("icons/agents/{key}.svg");
             assert!(Assets.load(&path).unwrap().is_some(), "missing {path}");
+        }
+    }
+
+    #[test]
+    fn sidebar_group_svgs_rasterize_at_approved_size() {
+        for name in ["sidebar-group-folder", "sidebar-group-inbox"] {
+            let source = glyph(name);
+            assert_eq!(attr(&source, "stroke-width"), "1.8");
+            assert_eq!(attr(&source, "stroke-linecap"), "round");
+            assert_eq!(attr(&source, "stroke-linejoin"), "round");
+            let tree = resvg::usvg::Tree::from_str(&source, &Default::default()).unwrap();
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(14, 14).unwrap();
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::from_scale(
+                    14. / tree.size().width(),
+                    14. / tree.size().height(),
+                ),
+                &mut pixmap.as_mut(),
+            );
+            assert!(
+                pixmap.pixels().iter().any(|pixel| pixel.alpha() > 0),
+                "blank {name} at 14px"
+            );
         }
     }
 

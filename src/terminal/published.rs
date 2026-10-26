@@ -422,6 +422,15 @@ impl<T: EventListener + Send + 'static> PublishedTerminal<T> {
         self.shared.stream_frozen.load(Ordering::Acquire)
     }
 
+    /// Whether the byte stream is frozen (a replay or a synchronized
+    /// update is in flight). Convergence steps defer while this is set:
+    /// they are invisible behind the frozen publication, and stepping
+    /// against a replaying grid would interleave slices with row
+    /// insertions at replay volume.
+    pub fn stream_frozen(&self) -> bool {
+        self.shared.stream_frozen.load(Ordering::Acquire)
+    }
+
     pub(super) fn set_stream_frozen(&self, frozen: bool) {
         let before = self.shared.stream_frozen.swap(frozen, Ordering::AcqRel);
         if before != frozen {
@@ -1073,6 +1082,95 @@ mod tests {
         }
     }
 
+    /// PROBE: the publication at tiny widths — the drag path. Phase one at
+    /// width `cols`, the capture right after it, and the capture after
+    /// convergence; the frame the renderer would project (first `cols` cells
+    /// of every visible row) must hold content at every width down to the
+    /// 1-column floor. History sits at its cap on purpose — a variant with
+    /// headroom lives in
+    /// [`a_convergence_step_that_grows_history_stays_publishable`], which is
+    /// the one that catches the incremental-capture underflow this probe's
+    /// saturated scrollback silently masks.
+    #[test]
+    fn probe_publication_frames_stay_nonempty_down_to_one_column() {
+        fn visible_frame(
+            snapshot: &PublishedSnapshot,
+            cols: usize,
+            rows: usize,
+        ) -> Vec<Vec<char>> {
+            let mut frame = Vec::new();
+            for row in 0..rows {
+                let mut cells = Vec::new();
+                for col in 0..cols {
+                    let cell = snapshot
+                        .line(row as i32 - snapshot.display_offset as i32)
+                        .and_then(|line| line.cells.get(col));
+                    cells.push(cell.map(|cell| cell.c).unwrap_or(' '));
+                }
+                frame.push(cells);
+            }
+            frame
+        }
+
+        fn assert_nonempty(frame: &[Vec<char>], width: usize, stage: &str) {
+            assert!(
+                frame.iter().any(|row| row.iter().any(|&c| c != ' ')),
+                "width {width} ({stage}): the published frame is blank ({frame:?})"
+            );
+        }
+
+        let mut terminal = term(2000);
+        feed(&mut terminal, &b"historical row\r\n".repeat(2020));
+        let mut publication = capture(&terminal, &PublishedSnapshot::empty(3), 3, 0);
+        for width in (1..=19).rev() {
+            terminal.resize_screen(super::super::size::TermSize::new(width, 4));
+            publication = capture(&terminal, &publication, 3, 1);
+            assert_nonempty(
+                &visible_frame(&publication, width, 4),
+                width,
+                "after phase one",
+            );
+            while !terminal.rewrap_history_step(4096) {}
+            publication = capture(&terminal, &publication, 3, 2);
+            assert_nonempty(
+                &visible_frame(&publication, width, 4),
+                width,
+                "after convergence",
+            );
+        }
+    }
+
+    /// A convergence step that GROWS history (a narrowing re-split divides
+    /// rows) must stay publishable. The incremental capture derives the oldest
+    /// published ordinal as `screen_start - history_size`, an arithmetic that
+    /// assumes history only changes by scroll-append (tracked by the scroll
+    /// count) under one topology epoch. A re-split that changes the row count
+    /// without a topology change made that subtraction underflow and killed
+    /// the publication worker thread — the pane then froze on its last frame
+    /// and never converged. This test keeps history headroom below the cap,
+    /// which is exactly what the cap-saturated probe above cannot see.
+    #[test]
+    fn a_convergence_step_that_grows_history_stays_publishable() {
+        let mut terminal = term(5000);
+        feed(&mut terminal, &b"row of output\r\n".repeat(200));
+        let mut publication = capture(&terminal, &PublishedSnapshot::empty(3), 3, 0);
+        // Phase one at a much narrower width: the screen reflows and overflows
+        // into history, which keeps the old width for now.
+        terminal.resize_screen(super::super::size::TermSize::new(5, 4));
+        publication = capture(&terminal, &publication, 3, 1);
+        // ONE partial convergence step: the newest group re-splits, history
+        // grows, nothing else moved. The next capture used to panic here.
+        terminal.rewrap_history_step(16);
+        publication = capture(&terminal, &publication, 3, 2);
+        assert_same(&publication, &terminal);
+        // And the whole convergence, step by step, every capture in between.
+        while !terminal.rewrap_history_step(4096) {
+            publication = capture(&terminal, &publication, 3, 2);
+        }
+        publication = capture(&terminal, &publication, 3, 2);
+        assert_same(&publication, &terminal);
+    }
+
     #[test]
     fn rv28_many_current_panes_do_not_exhaust_another_panes_update_capacity() {
         let mut publishers = Vec::new();
@@ -1489,7 +1587,7 @@ mod tests {
     }
 
     #[test]
-    fn a_convergence_step_republishes_exactly_the_rows_it_rewrote() {
+    fn a_convergence_step_republishes_its_rewrites_without_deep_copying_history() {
         // Narrow reflows only the screen; history rows keep the old width
         // until convergence. The capture after phase one still rebuilds the
         // page shell (topology changed), but every history row's cell
@@ -1513,23 +1611,36 @@ mod tests {
             }),
             "history payloads survive phase one unrewritten"
         );
-        // Convergence rewrites history in place; the next capture is
-        // incremental over the shared pages. Note the republished set is
-        // "the rewritten rows plus every row whose published ordinal the
-        // splice shifted" — all unconverged rows above the rewritten group
-        // move ordinals per step. Correct either way; identity-keyed caches
-        // absorb the reshaping.
-        while !terminal.rewrap_history_step(4096) {}
+        // Convergence rewrites history in place. A step that CHANGES the row
+        // count moves topology — it must, or the capture's ordinal arithmetic
+        // (`screen_start - history_size`) silently assumes a history that only
+        // grows by scroll-append and underflows, killing the publication
+        // worker (the frozen narrow pane). The record is then re-derived for
+        // every row, but the payload sharing is what carries the cost
+        // contract: untouched rows keep their cell `Arc`, so a step never
+        // deep-copies history it did not rewrite.
+        let partial = terminal.rewrap_history_step(100);
+        assert!(!partial, "a partial step leaves convergence work pending");
         let converged = capture(&terminal, &phase_one, 9, 2);
         assert!(
             converged.copied_rows > 0,
             "rewritten rows republish"
         );
+        // Rows the step never reached — well above its frontier and outside
+        // the cap eviction the growth caused — keep their cell payloads.
+        let untouched = phase_one.line(-1500).unwrap();
         assert!(
-            converged.copied_rows < converged.history_size,
-            "untouched history is never re-copied"
+            (-(converged.history_size as i32)..converged.screen_lines as i32).any(|line| {
+                converged
+                    .line(line)
+                    .is_some_and(|row| Arc::ptr_eq(&row.cells, &untouched.cells))
+            }),
+            "history the step did not rewrite keeps its cell payload"
         );
         assert_same(&converged, &terminal);
+        while !terminal.rewrap_history_step(4096) {}
+        let settled = capture(&terminal, &converged, 9, 3);
+        assert_same(&settled, &terminal);
     }
 
     #[test]

@@ -28,6 +28,10 @@ pub(crate) fn trigger_width(count: usize, scale: f32) -> f32 {
     if count <= 1 {
         return 0.;
     }
+    // The glyph's 12px cell and the 4px gap to the count are a fixed reserve
+    // (the icon below renders `flex_shrink_0`, so it can never be squeezed),
+    // the 10px on top is breathing room; only the digit run widens the budget
+    // past the 32px single-digit floor.
     (12. + 4. + count.to_string().len() as f32 * 6. + 10.).max(32.) * scale
 }
 
@@ -46,8 +50,9 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let trigger_id = SharedString::from(format!("pane-trigger-{tab}"));
         let state = window.use_keyed_state(
-            SharedString::from(format!("pane-trigger-{tab}")),
+            trigger_id.clone(),
             cx,
             |_, cx| Trigger {
                 anchor: Rc::new(Cell::new(None)),
@@ -59,10 +64,13 @@ impl Tty7App {
         let click_anchor = anchor.clone();
         let click_focus = focus.clone();
         h_flex()
-            .id(SharedString::from(format!("pane-trigger-{tab}")))
+            .id(trigger_id.clone())
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-trigger-{tab}").into())
             })
+            // The glyph reads its ink from a colour spelled out on itself (see
+            // below), so a group scopes the trigger's hover to it.
+            .group(trigger_id.clone())
             .track_focus(&focus)
             .tab_index(0)
             .relative()
@@ -91,9 +99,33 @@ impl Tty7App {
             .child(
                 gpui::svg()
                     .path("icons/split-right.svg")
-                    .size(px(12. * scale)),
+                    // The icon's cell is fixed: neither the digit count nor
+                    // the row may shrink it out of view.
+                    .flex_shrink_0()
+                    .size(px(12. * scale))
+                    // A raw svg tints from its *own* text colour — the
+                    // trigger's `text_color` above never reaches it — so
+                    // without this the glyph paints nothing at all and only
+                    // the count shows. `group_hover` mirrors onto it the
+                    // hover swap the count inherits.
+                    .text_color(cx.theme().muted_foreground)
+                    .group_hover(trigger_id.clone(), |s| {
+                        s.text_color(cx.theme().foreground)
+                    })
+                    .when(cfg!(test), |icon| {
+                        icon.debug_selector(move || {
+                            format!("pane-trigger-icon-{tab}").into()
+                        })
+                    }),
             )
-            .child(count.to_string())
+            .child(
+                div().flex_shrink_0().when(cfg!(test), |cell| {
+                    cell.debug_selector(move || {
+                        format!("pane-trigger-count-{tab}").into()
+                    })
+                })
+                .child(count.to_string()),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -726,6 +758,64 @@ mod tests {
     }
 
     #[gpui::test]
+    fn split_trigger_shows_glyph_and_count_together_for_multi_pane_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::ui::pane::Pane;
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |_, _, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+        });
+        // One extra digit vs two: the single- and double-digit shapes of the
+        // trigger, where a starved budget would first eat the glyph.
+        for extra in [1usize, 9] {
+            let (tab, scale) = app.update_in(&mut vcx, |app, _, cx| {
+                let first = app.tabs[0].pane.first_leaf().unwrap();
+                let mut tree = Pane::leaf(first);
+                for n in 0..extra {
+                    tree = Pane::split_node(
+                        gpui::Axis::Horizontal,
+                        0.5,
+                        tree,
+                        Pane::leaf(pending_for_test(cx, format!("test-{n}"), false)),
+                    );
+                }
+                app.tabs[0].pane = tree;
+                cx.notify();
+                let scale = cx.global::<Config>().sidebar_font_size
+                    / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT;
+                (app.tabs[0].tree_id.get(), scale)
+            });
+            vcx.run_until_parked();
+            let trigger = vcx
+                .debug_bounds(format!("pane-trigger-{tab}").leak())
+                .unwrap();
+            let icon = vcx
+                .debug_bounds(format!("pane-trigger-icon-{tab}").leak())
+                .unwrap();
+            let count = vcx
+                .debug_bounds(format!("pane-trigger-count-{tab}").leak())
+                .unwrap();
+            // The glyph keeps its whole fixed cell — never squeezed to make
+            // room for the digits beside it.
+            assert!(
+                icon.size.width >= px(12. * scale) - px(0.5),
+                "extra={extra}: the glyph keeps its fixed cell, got {icon:?}"
+            );
+            assert!(count.size.width > px(0.), "extra={extra}: the count shows");
+            assert!(
+                icon.right() <= count.left(),
+                "extra={extra}: the count rides after the glyph, not over it"
+            );
+            assert!(
+                trigger.left() <= icon.left() && count.right() <= trigger.right(),
+                "extra={extra}: glyph and count both stay inside the trigger"
+            );
+        }
+    }
+
+    #[gpui::test]
     fn long_status_keeps_labels_and_close_buttons_inside_picker(cx: &mut gpui::TestAppContext) {
         use crate::ui::pane::Pane;
         let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
@@ -790,5 +880,8 @@ mod tests {
         assert_eq!(trigger_width(2, 1.), 32.);
         assert!(trigger_width(100, 1.) > trigger_width(2, 1.));
         assert_eq!(trigger_width(2, 1.5), 48.);
+        // The 32px floor always covers the fixed icon cell, the gap to the
+        // count and one digit; extra digits only ever widen the box past it.
+        assert!(trigger_width(2, 1.) >= 12. + 4. + 6.);
     }
 }

@@ -2801,6 +2801,13 @@ impl RemoteTerminal {
         if std::time::Instant::now() < due {
             return;
         }
+        // A frozen stream (replay, synchronized update) defers convergence:
+        // slices would interleave with row insertions at replay volume, and
+        // the steps are invisible behind the frozen publication anyway. The
+        // thaw's refresh wakes this pump again.
+        if self.published.stream_frozen() {
+            return;
+        }
         let step = super::two_phase::HISTORY_REWRAP_STEP_ROWS;
         let generation = self.history_rewrap_generation;
         match self

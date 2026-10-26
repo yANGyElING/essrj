@@ -1112,6 +1112,72 @@ mod tests {
     }
 
     #[test]
+    fn displayed_numbers_are_unique_across_buckets_and_follow_creation_order() {
+        let workspace = emma_workspace();
+        // Creation order interleaves the two tabs, and hides history the way
+        // the lifecycle and migration both do: a released session takes a
+        // number without ever rendering, and a legacy-residue directory holds
+        // its creation slot too.
+        for (stamp, status, command, intent) in [
+            ("20261001090000", "completed", "build", "first"),
+            ("20261001100000", "shape", "shape", "second"),
+            ("20261001110000", "released", "hunt", "fourth"),
+            ("20261001120000", "build", "build", "fifth"),
+            ("20261001130000", "completed", "build", "sixth"),
+            ("20261001140000", "hunt", "hunt", "seventh"),
+        ] {
+            let dir = session_dir(workspace.path(), &format!("{stamp}_seq-{intent}"));
+            write_status(
+                &dir,
+                serde_json::json!({ "status": status, "command": command, "intent": intent }),
+            );
+        }
+        let residue = session_dir(workspace.path(), "20261001103000_seq-residue");
+        write_status(
+            &residue,
+            serde_json::json!({ "status": "build", "command": "build", "intent": "residue" }),
+        );
+        fs::write(
+            residue.join("resume.json"),
+            r#"{"status":"stashed","lastCommand":"build"}"#,
+        )
+        .unwrap();
+
+        let rows = scan_for_workspace(Some(workspace.path()));
+        let (open_total, open_visible) = bucket_rows(&rows, RecentBucket::Open);
+        let (closed_total, closed_visible) = bucket_rows(&rows, RecentBucket::Closed);
+        assert_eq!(open_total, 3);
+        assert_eq!(closed_total, 2);
+        // Each tab reads newest first, and a row's number follows its
+        // creation, not its tab or its visible position: "seventh" leads the
+        // Open tab as #7 while "first" stays #1 at the bottom of the Closed
+        // tab.
+        assert_eq!(open_visible[0].title, "seventh");
+        assert_eq!(open_visible[0].seq, 7);
+        assert_eq!(closed_visible[1].title, "first");
+        assert_eq!(closed_visible[1].seq, 1);
+        assert_eq!(
+            open_visible.iter().map(|row| row.seq).collect::<Vec<_>>(),
+            [7, 5, 2]
+        );
+        assert_eq!(
+            closed_visible.iter().map(|row| row.seq).collect::<Vec<_>>(),
+            [6, 1]
+        );
+        // One numbering space over both tabs: the shown numbers are unique,
+        // and the hidden residue (#3) and released (#4) sessions keep their
+        // slots instead of making the shown history renumber.
+        let mut shown: Vec<u32> = open_visible
+            .iter()
+            .chain(closed_visible.iter())
+            .map(|row| row.seq)
+            .collect();
+        shown.sort_unstable();
+        assert_eq!(shown, [1, 2, 5, 6, 7]);
+        assert_eq!(shown.len(), open_total + closed_total);
+    }
+
+    #[test]
     fn paused_rows_retain_current_and_historical_origins() {
         let workspace = emma_workspace();
         for (command, expected) in [

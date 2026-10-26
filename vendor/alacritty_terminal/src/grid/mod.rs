@@ -29,6 +29,14 @@ pub trait GridCell: Sized {
     /// Check if the cell contains any content.
     fn is_empty(&self) -> bool;
 
+    /// Whether the cell carries content beyond what `is_empty` sees —
+    /// rarely-set extras like hyperlinks, underline colors or zerowidth
+    /// characters on an otherwise blank cell. Trims must treat such cells
+    /// as occupied or they silently drop link/underline targets.
+    fn has_extras(&self) -> bool {
+        false
+    }
+
     /// Perform an opinionated cell reset based on a template cell.
     fn reset(&mut self, template: &Self);
 
@@ -176,18 +184,31 @@ pub struct Grid<T> {
     rewrap_columns: Option<usize>,
     #[cfg_attr(feature = "serde", serde(skip))]
     rewrap_progress: usize,
-    /// One logical line can dwarf any budget (a minified dump wraps into
-    /// tens of thousands of rows), so oversized groups are consumed from
-    /// their oldest end in budget-sized slices: these hold the slice cursor
-    /// (the inner index one past the newest unconsumed row) and the group's
-    /// newest row while a slice span crosses steps. `rewrap_tail` carries
-    /// the not-yet-final trailing cells between slices.
+    /// VESTIGIAL slice-state fields from a resumable oversized-group
+    /// variant that was rolled back (its cross-step cursor state broke
+    /// under interleaved output; see `resize.rs` `rewrap_history_step`).
+    /// The whole-group path never sets `rewrap_cursor`/`rewrap_group_bottom`
+    /// and never leaves a `rewrap_tail`, so `reinsert_rewrap_tail` below is
+    /// a defensive no-op today. They are kept (and reset everywhere) so a
+    /// future slicing redesign starts from reset semantics that are already
+    /// exercised; delete them together with that redesign's decision.
     #[cfg_attr(feature = "serde", serde(skip))]
     rewrap_cursor: Option<usize>,
     #[cfg_attr(feature = "serde", serde(skip))]
     rewrap_group_bottom: Option<usize>,
     #[cfg_attr(feature = "serde", serde(skip))]
     rewrap_tail: Vec<T>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    rewrap_scroll_count: u64,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    rewrap_lines: usize,
+    /// Envelope (inner indices, oldest..=newest) of the row ranges the last
+    /// convergence step actually re-split. `Term` reads it to clear a live
+    /// selection whose content the step moved — row counts change, so
+    /// anchors cannot be rebased, and a highlight covering different text
+    /// is worse than no highlight.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    rewrap_last_span: Option<(usize, usize)>,
 }
 
 impl<T: Clone> Clone for Grid<T> {
@@ -209,6 +230,9 @@ impl<T: Clone> Clone for Grid<T> {
             rewrap_cursor: None,
             rewrap_group_bottom: None,
             rewrap_tail: Vec::new(),
+            rewrap_scroll_count: 0,
+            rewrap_lines: 0,
+            rewrap_last_span: None,
         }
     }
 }
@@ -247,6 +271,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             rewrap_cursor: None,
             rewrap_group_bottom: None,
             rewrap_tail: Vec::new(),
+            rewrap_scroll_count: 0,
+            rewrap_lines: 0,
+            rewrap_last_span: None,
         }
     }
 
@@ -268,6 +295,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             rewrap_cursor: None,
             rewrap_group_bottom: None,
             rewrap_tail: Vec::new(),
+            rewrap_scroll_count: 0,
+            rewrap_lines: 0,
+            rewrap_last_span: None,
         }
     }
 
@@ -277,8 +307,27 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.dirty_history_revision += 1;
     }
 
+    /// Envelope (inner indices, oldest..=newest) of the row ranges the last
+    /// convergence step re-split; `None` when the step rewrote nothing. See
+    /// the field docs for what `Term` does with it.
+    pub fn last_step_span(&self) -> Option<(usize, usize)> {
+        self.rewrap_last_span
+    }
+
     /// Update the size of the scrollback history.
     pub fn update_history(&mut self, history_size: usize) {
+        // A shrink can land inside a sliced group's remaining rows, where
+        // the stored slice indices would dangle; re-materialize any tail
+        // first, then drop the convergence state entirely — the next width
+        // commit restarts it.
+        self.reinsert_rewrap_tail();
+        self.rewrap_cursor = None;
+        self.rewrap_group_bottom = None;
+        self.rewrap_progress = 0;
+        self.rewrap_columns = None;
+        self.rewrap_tail = Vec::new();
+        self.rewrap_scroll_count = 0;
+        self.rewrap_lines = 0;
         let current_history_size = self.history_size();
         if current_history_size > history_size {
             self.invalidate_topology();
@@ -286,6 +335,64 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         self.display_offset = min(self.display_offset, history_size);
         self.max_scroll_limit = history_size;
+    }
+
+    /// Splice a non-empty convergence tail back into history before a state
+    /// reset would discard it. The tail is the not-yet-final remainder of a
+    /// logical line whose earlier rows are already finalized in history; it
+    /// belongs directly above the unconsumed remainder (`rewrap_cursor`) and
+    /// below the finalized rows. While the group still has unconsumed rows
+    /// the spliced row keeps the line's continuation flag. Content is never
+    /// lost to a reset.
+    ///
+    /// VESTIGIAL under the whole-group path (no tail is ever left); kept as
+    /// a defensive no-op alongside the other slice-state fields — see their
+    /// doc above.
+    fn reinsert_rewrap_tail(&mut self) {
+        if self.rewrap_tail.is_empty() {
+            return;
+        }
+        let mut cells = std::mem::take(&mut self.rewrap_tail);
+        let occupied = cells
+            .iter()
+            .rposition(|cell| !cell.is_empty())
+            .map_or(0, |index| index + 1);
+        if occupied == 0 {
+            // A blank tail carries no content; the ordinary reflow's trim
+            // drops it anyway.
+            return;
+        }
+        cells.truncate(occupied);
+        let more = self.rewrap_cursor.is_some();
+        if more {
+            if let Some(cell) = cells.last_mut() {
+                cell.flags_mut().insert(Flags::WRAPLINE);
+            }
+        }
+        let row = Row::from_vec(cells, occupied);
+        // The tail leads the remaining stream: finalized rows above it, the
+        // unconsumed remainder below. `rewrap_cursor` is the remainder's
+        // oldest row, so the tail row takes the slot just above it —
+        // inserting AT the cursor would transpose the tail with the oldest
+        // unconsumed row.
+        let at = self
+            .rewrap_cursor
+            .map_or_else(
+                || self.rewrap_progress.max(self.lines),
+                |cursor| cursor + 1,
+            )
+            .min(self.raw.len());
+        let mut rows = self.raw.take_all();
+        rows.insert(at, row);
+        self.rewrap_progress += 1;
+        if let Some(cur) = self.rewrap_cursor {
+            self.rewrap_cursor = Some(cur + 1);
+        }
+        if let Some(gb) = self.rewrap_group_bottom {
+            self.rewrap_group_bottom = Some(gb + 1);
+        }
+        self.raw.replace_inner(rows);
+        self.mark_history_dirty();
     }
 
     pub fn scroll_display(&mut self, scroll: Scroll) {

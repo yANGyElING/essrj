@@ -6,8 +6,21 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+#[cfg(not(test))]
 pub fn control_dir() -> Result<PathBuf> {
     tty7_core::core::managed_pi::control_dir()
+}
+
+#[cfg(test)]
+pub fn control_dir() -> Result<PathBuf> {
+    // Config isolation does not cover Pi's home-based control files. All GUI
+    // test callers must share a scratch directory instead of the user's Pi state.
+    static DIRECTORY: std::sync::LazyLock<std::io::Result<tempfile::TempDir>> =
+        std::sync::LazyLock::new(tempfile::tempdir);
+    match &*DIRECTORY {
+        Ok(directory) => Ok(directory.path().to_path_buf()),
+        Err(error) => bail!("cannot create test Pi control directory: {error}"),
+    }
 }
 
 /// Publish only after Config has committed successfully. A failed publication
@@ -407,6 +420,23 @@ fn read_value(path: &Path) -> Result<Option<serde_json::Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui_tests_share_a_scratch_control_directory_not_the_user_home() {
+        let directory = control_dir().unwrap();
+        assert!(directory.is_dir());
+        assert_ne!(
+            directory,
+            tty7_core::core::managed_pi::control_dir().unwrap()
+        );
+        assert_eq!(directory, control_dir().unwrap());
+        assert_eq!(
+            directory,
+            std::thread::spawn(|| control_dir().unwrap())
+                .join()
+                .unwrap()
+        );
+    }
 
     #[test]
     fn startup_routes_require_valid_pane_selection_and_do_not_claim_adoption() {

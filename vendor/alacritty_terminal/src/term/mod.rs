@@ -782,7 +782,23 @@ impl<T> Term<T> {
     /// Converge history wrapping to the current width, one bounded batch of
     /// logical lines at a time. Returns `true` once nothing is pending.
     pub fn rewrap_history_step(&mut self, budget: usize) -> bool {
-        self.grid.rewrap_history_step(budget)
+        let done = self.grid.rewrap_history_step(budget);
+        // A re-split moves content under a live selection and changes row
+        // counts, so the anchors cannot be rebased — the same reason a
+        // width commit drops the selection. Any selection reaching into
+        // history sits on coordinates the step may have shifted (a group's
+        // re-split changes the row count between it and the screen), and
+        // the intersection test would itself read drifted coordinates — so
+        // a history-reaching selection is cleared outright, while a purely
+        // on-screen selection (which convergence never touches) survives.
+        if self.grid.last_step_span().is_some() && let Some(selection) = &self.selection {
+            if let Some(range) = selection.to_range(self) {
+                if range.start.line.0 < 0 {
+                    self.selection = None;
+                }
+            }
+        }
+        done
     }
 
     fn resize_inner<S: Dimensions>(&mut self, size: S, screen_only: bool) {

@@ -1719,6 +1719,20 @@ mod tests {
             assert_eq!(cx.global::<Config>().agent_provider, Some(id));
             assert_eq!(cx.global::<Config>().agent_model.as_deref(), Some("second"));
         });
+        let directory = crate::core::provider_runtime::control_dir().unwrap();
+        assert_ne!(
+            directory,
+            tty7_core::core::managed_pi::control_dir().unwrap()
+        );
+        let selection: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.join("model-1")).unwrap()).unwrap();
+        assert_eq!(selection["providerUuid"], id.to_string());
+        assert_eq!(selection["id"], "second");
+        let snapshot: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.join("providers.json")).unwrap())
+                .unwrap();
+        assert_eq!(snapshot["providers"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["providers"][0]["providerUuid"], id.to_string());
     }
 
     #[gpui::test]

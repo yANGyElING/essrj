@@ -22949,6 +22949,234 @@ mod gpui_tests {
             .unwrap();
     }
 
+    /// A pane dragged narrow must keep painting its content at every
+    /// geometry it passes through (the white-pane regression). Mid-drag the
+    /// committed grid is still at the old width while the element projects
+    /// the publication onto the new bounds; at the bottom of the drag the
+    /// geometry is down to a sliver. Neither the projected frame nor the
+    /// landed one may go blank.
+    #[gpui::test]
+    fn a_pane_dragged_narrow_keeps_painting_its_content(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        struct NarrowHost {
+            view: Entity<TerminalView>,
+            width: Rc<Cell<f32>>,
+        }
+        impl Render for NarrowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(self.width.get()))
+                    .h(px(400.))
+                    .relative()
+                    .overflow_hidden()
+                    .child(self.view.clone())
+            }
+        }
+
+        crate::core::config::pin_test_config_dir();
+        cx.executor().allow_parking();
+        let (client, mut daemon) = super::test_stream_pair();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Config::default());
+        });
+        let built: Rc<std::cell::RefCell<Option<Entity<TerminalView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let out = built.clone();
+        let width = Rc::new(Cell::new(800.));
+        let window = cx.add_window({
+            let width = width.clone();
+            move |window, cx| {
+                let terminal =
+                    RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+                let view = cx.new(|cx| TerminalView::with_terminal(terminal, 1, window, cx));
+                *out.borrow_mut() = Some(view.clone());
+                let host = cx.new(|_| NarrowHost {
+                    view,
+                    width: width.clone(),
+                });
+                gpui_component::Root::new(host, window, cx)
+            }
+        });
+        let view = built.borrow_mut().take().unwrap();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+
+        // A pane with real content on its screen: wide rows that wrap at
+        // every test width, so any width can show something.
+        DaemonMsg::Prompt {
+            active: false,
+            at_prompt: false,
+            last_exit: None,
+        }
+        .encode(&mut daemon)
+        .unwrap();
+        let mut output = Vec::new();
+        for i in 0..60 {
+            output.extend_from_slice(format!("row{i:02} {}", "x".repeat(60)).as_bytes());
+            output.extend_from_slice(b"\r\n");
+        }
+        DaemonMsg::Output(output).encode(&mut daemon).unwrap();
+        wait_for_publication(cx, &view, |s| s.ready && s.history_size + s.screen_lines > 30);
+
+        fn frame_is_blank(view: &TerminalView) -> bool {
+            !view.grid_buf.iter().any(|cell| cell.c != ' ')
+        }
+        // The baseline: a wide pane paints its content.
+        vcx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(
+            !view.update(cx, |view, _| frame_is_blank(view)),
+            "the wide pane must paint content before the drag"
+        );
+
+        // The drag: narrow stepwise, checking the painted frame at every
+        // geometry. The committed grid may lag (a held gate or an echo in
+        // flight) — the projection must still show content.
+        let mut landed = Vec::new();
+        for w in [560., 400., 240., 160., 96., 64., 40., 24.] {
+            width.set(w);
+            vcx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            view.update(cx, |view, _| {
+                let (rows, cols) = view
+                    .grid_snap
+                    .as_ref()
+                    .expect("a frame was painted")
+                    .viewport_size;
+                landed.push((w, rows, cols));
+                assert!(
+                    !frame_is_blank(view),
+                    "width {w}px (grid {rows}x{cols}): the dragged pane painted a blank frame"
+                );
+            });
+        }
+        assert!(
+            landed.last().is_some_and(|&(_, _, cols)| cols < 20),
+            "the drag must have reached a genuinely narrow grid: {landed:?}"
+        );
+    }
+
+    /// The white-pane regression at the *committed* width. Mid-drag the gate
+    /// holds the narrow demands; when the drag ends, the quiet timer releases
+    /// the newest one and the terminal reflows for real at that width (phase
+    /// one lands immediately, history converges behind it). The pane must
+    /// still paint content at that committed width — the projection of an
+    /// old wide publication proving nothing once the publication itself is
+    /// narrow.
+    #[gpui::test]
+    fn a_committed_narrow_width_keeps_painting_its_content(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        struct NarrowHost {
+            view: Entity<TerminalView>,
+            width: Rc<Cell<f32>>,
+        }
+        impl Render for NarrowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(self.width.get()))
+                    .h(px(400.))
+                    .relative()
+                    .overflow_hidden()
+                    .child(self.view.clone())
+            }
+        }
+
+        crate::core::config::pin_test_config_dir();
+        cx.executor().allow_parking();
+        let (client, mut daemon) = super::test_stream_pair();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Config::default());
+        });
+        let built: Rc<std::cell::RefCell<Option<Entity<TerminalView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let out = built.clone();
+        let width = Rc::new(Cell::new(800.));
+        let window = cx.add_window({
+            let width = width.clone();
+            move |window, cx| {
+                let terminal =
+                    RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+                let view = cx.new(|cx| TerminalView::with_terminal(terminal, 1, window, cx));
+                *out.borrow_mut() = Some(view.clone());
+                let host = cx.new(|_| NarrowHost {
+                    view,
+                    width: width.clone(),
+                });
+                gpui_component::Root::new(host, window, cx)
+            }
+        });
+        let view = built.borrow_mut().take().unwrap();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+
+        DaemonMsg::Prompt {
+            active: false,
+            at_prompt: false,
+            last_exit: None,
+        }
+        .encode(&mut daemon)
+        .unwrap();
+        let mut output = Vec::new();
+        for i in 0..60 {
+            output.extend_from_slice(format!("row{i:02} {}", "x".repeat(60)).as_bytes());
+            output.extend_from_slice(b"\r\n");
+        }
+        DaemonMsg::Output(output).encode(&mut daemon).unwrap();
+        wait_for_publication(cx, &view, |s| s.ready && s.history_size + s.screen_lines > 30);
+
+        // The drag: several narrow demands inside the gate's cadence, so the
+        // final width is HELD, not committed.
+        for w in [560., 400., 240., 120., 64., 40.] {
+            width.set(w);
+            vcx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        // The drag ended. The gate's quiet window (150ms of held-demand age)
+        // releases the newest demand, the terminal reflows at that width, and
+        // the publication catches up. Advance the fake clock for the quiet
+        // timer and give the settle/pump path real time to run its steps.
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        vcx.update(|window, _| window.refresh());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let committed = loop {
+            cx.run_until_parked();
+            let state = view.update(cx, |view, _| {
+                (view.terminal.size().cols, view.terminal.history_rewrap_pending())
+            });
+            // Wait for BOTH the commit to land and history to converge: the
+            // steady state a released drag must reach.
+            if state.0 < 20 && !state.1 {
+                break state.0;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the narrow drag never committed and converged (cols = {})",
+                state.0
+            );
+            // Nudge the pump: it runs from set_grid_size on real frames and
+            // from the settle timer; a parked test has neither on a schedule.
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            cx.executor().advance_clock(std::time::Duration::from_millis(200));
+            vcx.update(|window, _| window.refresh());
+        };
+        view.update(cx, |view, _| {
+            assert!(
+                view.terminal.published.snapshot().columns == committed,
+                "the publication must be at the committed narrow width"
+            );
+        });
+        vcx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert!(
+                view.grid_buf.iter().any(|cell| cell.c != ' '),
+                "width committed at {committed} cols: the pane painted a blank frame"
+            );
+        });
+    }
+
     /// A match point is an absolute (line, column) against the width it was
     /// scanned at, so a column change reflows the text out from under every
     /// highlight. Output rescans them, but a quiet pane has none coming —

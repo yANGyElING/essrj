@@ -999,6 +999,17 @@ impl Tty7App {
                             this.toggle_sidebar_group(key.clone(), cx);
                         }
                     }))
+                    .child(
+                        gpui::svg()
+                            .path(if group_key.is_some() {
+                                "icons/sidebar-group-folder.svg"
+                            } else {
+                                "icons/sidebar-group-inbox.svg"
+                            })
+                            .flex_shrink_0()
+                            .size(px(14.))
+                            .text_color(dim),
+                    )
                     .child(match group_rename {
                         // The same in-place box the rows and the workspace
                         // picker open: a press inside is typing, not

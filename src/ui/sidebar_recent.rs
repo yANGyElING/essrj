@@ -8,7 +8,7 @@ use gpui_component::{
 
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
-use crate::ui::recent_sessions::{EmmaStage, MAX_TAGS, MAX_VISIBLE_PER_BUCKET, RecentBucket, TaskTag, bucket_rows};
+use crate::ui::recent_sessions::{EmmaStage, MAX_TAGS, MAX_VISIBLE_PER_BUCKET, RecentBucket, RecentSession, TaskTag, bucket_rows};
 use crate::ui::ideas::{IdeaEntry, IdeaStatus};
 use crate::ui::sidebar_rules::compact_time_ago;
 use crate::ui::sidebar_tabs::row_metrics;
@@ -241,6 +241,24 @@ pub(crate) fn idea_status_label(status: IdeaStatus) -> &'static str {
     })
 }
 
+/// The fields one history row's two-line template reads, ending in the number
+/// its second line shows: the session's creation rank across the whole
+/// workspace, not this list's visible position. One numbering space spans
+/// both tabs and survives the visibility cap — a row keeps its number for
+/// life, however many older rows the cap hides.
+pub(crate) fn history_row_fields(
+    session: &RecentSession,
+) -> (String, u64, &'static str, String, Vec<TaskTag>, u32) {
+    (
+        session.title.clone(),
+        session.updated_at,
+        stage_icon_path(session.stage),
+        stage_tooltip(session.stage, session.stashed_from),
+        session.tags.clone(),
+        session.seq,
+    )
+}
+
 impl Tty7App {
     pub(crate) fn toggle_sidebar_recent(&mut self, cx: &mut Context<Self>) {
         self.sidebar_recent_from = self.sidebar_recent_progress.get();
@@ -276,23 +294,15 @@ impl Tty7App {
         let (idea_open_count, _) = idea_rows(&self.recent_ideas, RecentBucket::Open);
         let (idea_closed_count, _) = idea_rows(&self.recent_ideas, RecentBucket::Closed);
         let source = self.recent_source;
-        let (open_count, closed_count, visible_titles) = match source {
+        let (open_count, closed_count, visible_rows) = match source {
             RecentSource::History => {
                 let (_, visible) = bucket_rows(&self.recent_sessions, self.recent_bucket);
                 (
                     open_count,
                     closed_count,
                     visible
-                        .iter()
-                        .map(|s| {
-                            (
-                                s.title.clone(),
-                                s.updated_at,
-                                stage_icon_path(s.stage),
-                                stage_tooltip(s.stage, s.stashed_from),
-                                s.tags.clone(),
-                            )
-                        })
+                        .into_iter()
+                        .map(history_row_fields)
                         .collect::<Vec<_>>(),
                 )
             }
@@ -302,9 +312,20 @@ impl Tty7App {
                 idea_rows(&self.recent_ideas, self.recent_bucket)
                     .1
                     .iter()
-                    .map(|idea| {
+                    .enumerate()
+                    .map(|(index, idea)| {
                         let tip = format!("Emma · {}", idea_status_label(idea.status));
-                        (idea.title.clone(), idea.created_at, "icons/bulb.svg", tip, Vec::new())
+                        // Ideas hold no rank in the session history: their
+                        // number keeps counting the rows a tab shows, as it
+                        // always did.
+                        (
+                            idea.title.clone(),
+                            idea.created_at,
+                            "icons/bulb.svg",
+                            tip,
+                            Vec::new(),
+                            (index + 1) as u32,
+                        )
                     })
                     .collect::<Vec<_>>(),
             ),
@@ -340,7 +361,7 @@ impl Tty7App {
                 .text_color(ink)
                 .child(label)
         };
-        let recent_rows: Vec<AnyElement> = if visible_titles.is_empty() {
+        let recent_rows: Vec<AnyElement> = if visible_rows.is_empty() {
             // An empty tab means something different from an empty section: a
             // reader who has just switched to Closed should not be told there
             // are no Emma sessions at all. The idea list names itself the same
@@ -377,10 +398,10 @@ impl Tty7App {
             // entrance instead of reusing the rows the previous tab left behind.
             let bucket_gen = self.recent_bucket_gen;
             let source_gen = self.recent_source_gen;
-            visible_titles
+            visible_rows
                 .iter()
                 .enumerate()
-                .map(|(index, (row_title, row_time, row_icon, row_tip, row_tags))| {
+                .map(|(index, (row_title, row_time, row_icon, row_tip, row_tags, row_number))| {
                     let row_tags = row_tags.clone();
                     let row_key = format!("{index}-{row_title}");
                     let task_dir = row_key.clone();
@@ -526,7 +547,15 @@ impl Tty7App {
                                                 .font_family(sidebar_family.clone())
                                                 .text_size(px(0.625 * rem))
                                                 .text_color(dim)
-                                                .child(format!("#{}", index + 1)),
+                                                // The number is the session's
+                                                // creation rank across the
+                                                // whole workspace — one
+                                                // numbering space over both
+                                                // tabs, stable however many
+                                                // older rows the cap hides —
+                                                // not this list's visible
+                                                // position.
+                                                .child(format!("#{row_number}")),
                                         )
                                         .children(chips),
                                 ),
@@ -1103,7 +1132,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use crate::ui::app::test_window::harness_with_tabs;
-    use crate::ui::recent_sessions::{EmmaStage, RecentBucket, RecentSession};
+    use crate::ui::recent_sessions::{EmmaStage, RecentBucket, RecentSession, bucket_rows};
 
     fn session(index: usize, stage: EmmaStage) -> RecentSession {
         RecentSession {
@@ -1415,5 +1444,44 @@ mod tests {
             // Re-picking the tab already on screen is not a switch.
             assert_eq!(app.recent_bucket_gen, 2);
         });
+    }
+
+    #[test]
+    fn history_rows_show_their_workspace_seq_not_their_visible_position() {
+        // Stored newest-first, the order the scan leaves, alternating across
+        // the two tabs: seq 6 leads the Open list, seq 1 closes the Closed one.
+        let sessions: Vec<RecentSession> = (1..=6usize)
+            .rev()
+            .map(|seq| {
+                session(
+                    seq - 1,
+                    if seq % 2 == 0 {
+                        EmmaStage::Shape
+                    } else {
+                        EmmaStage::Completed
+                    },
+                )
+            })
+            .collect();
+        let (_, open_visible) = bucket_rows(&sessions, RecentBucket::Open);
+        let (_, closed_visible) = bucket_rows(&sessions, RecentBucket::Closed);
+        assert_eq!(open_visible.len(), 3);
+        assert_eq!(closed_visible.len(), 3);
+        // The number a row's second line renders is the last field the
+        // template reads, and it is the session's own rank: neither tab's
+        // first row is #1, and the two tabs together count 1..=6 exactly
+        // once each.
+        let number = |row: &RecentSession| {
+            let (.., number) = super::history_row_fields(row);
+            number
+        };
+        let open_numbers: Vec<u32> = open_visible.iter().map(|row| number(row)).collect();
+        let closed_numbers: Vec<u32> = closed_visible.iter().map(|row| number(row)).collect();
+        assert_eq!(open_numbers, [6, 4, 2]);
+        assert_eq!(closed_numbers, [5, 3, 1]);
+        let mut all = open_numbers;
+        all.extend(closed_numbers);
+        all.sort_unstable();
+        assert_eq!(all, [1, 2, 3, 4, 5, 6]);
     }
 }
