@@ -11,7 +11,7 @@ use crate::ui::pane::PaneSlot;
 use crate::ui::pane_drag::{self, DragPane};
 
 pub(crate) const HEIGHT: f32 = 28.;
-pub(crate) const CONTENT_INSET: f32 = 4.; // The terminal grid supplies the other 8px.
+pub(crate) const CONTENT_INSET: f32 = 6.; // Additional to the terminal grid's own padding.
 pub(crate) const INSET: f32 = 5.;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]

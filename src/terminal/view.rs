@@ -11099,6 +11099,10 @@ impl Render for TerminalView {
 
         div()
             .id("terminal-surface")
+            .when(cfg!(test), |d| {
+                let id = cx.entity_id();
+                d.debug_selector(move || format!("terminal-surface-{}", id.as_u64()).into())
+            })
             // The surface, not the grid inside it, is what carries the role:
             // a11y focus is only ever reported for a `div` that tracks a focus
             // handle *and* has a node of its own, so a terminal with no role
