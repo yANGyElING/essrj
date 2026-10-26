@@ -1115,6 +1115,8 @@ pub struct Tty7App {
     /// Where the active tab's panes were last drawn, which is the frame of
     /// reference a drag's landing is worked out in.
     pub(crate) pane_area: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pane_edges: Rc<Cell<Option<(f32, f32)>>>,
+    pane_viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) ws_menu_open: bool,
     pub(crate) ws_head_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) ws_menu_scroll: gpui::ScrollHandle,
@@ -1785,6 +1787,8 @@ impl Tty7App {
             sidebar_close_slide: None,
             close_slide_gen: 0,
             pane_area: Rc::new(Cell::new(None)),
+            pane_edges: Rc::new(Cell::new(None)),
+            pane_viewport: Rc::new(Cell::new(None)),
             ws_menu_open: false,
             ws_head_bounds: Rc::new(Cell::new(None)),
             ws_menu_scroll: gpui::ScrollHandle::new(),
@@ -5126,7 +5130,7 @@ impl Tty7App {
         let tab = self.tabs.get(self.active)?;
         let leaves = tab.pane.leaves();
         let slot = leaves.iter().find(|l| l.entity_id() == from)?;
-        let bounds = pane_drag::leaf_bounds(&tab.pane, area);
+        let bounds = pane_drag::leaf_bounds(&tab.pane, area, self.pane_edges.get());
         let zone = pane_drag::zone_at(area, &bounds, window.mouse_position())?;
         // The zone comes back naming its target by position, which only means
         // anything against this frame's leaves. Drawn against the panes here,
@@ -5134,7 +5138,14 @@ impl Tty7App {
         // later is looking for the same ones.
         let here = zone.map(|i| leaves.get(i).cloned())?;
         let pinned = zone.map(|i| leaves.get(i).map(|l| l.entity_id()))?;
-        let rect = pane_drag::landing(&tab.pane, slot, here, area)?;
+        let rect = pane_drag::landing(
+            &tab.pane,
+            slot,
+            here,
+            area,
+            self.pane_viewport.get()?,
+            self.pane_edges.get(),
+        )?;
         pane_drag::set_landing(&self.pane_drag, pinned);
 
         let accent = cx.theme().drag_border;
@@ -5208,13 +5219,20 @@ impl Tty7App {
         }
         let sub = &self.tabs.iter().find(|t| t.tree_id.get() == id)?.pane;
         let leaves = host.pane.leaves();
-        let bounds = pane_drag::leaf_bounds(&host.pane, area);
+        let bounds = pane_drag::leaf_bounds(&host.pane, area, self.pane_edges.get());
         let zone = pane_drag::tab_zone_at(area, &bounds, window.mouse_position())?;
         // Named by pane rather than by position for the drop a frame later,
         // the same way a pane drag's landing is.
         let here = zone.map(|i| leaves.get(i).cloned())?;
         let pinned = zone.map(|i| leaves.get(i).map(|l| l.entity_id()))?;
-        let rect = pane_drag::graft_landing(&host.pane, sub, here, area)?;
+        let rect = pane_drag::graft_landing(
+            &host.pane,
+            sub,
+            here,
+            area,
+            self.pane_viewport.get()?,
+            self.pane_edges.get(),
+        )?;
         Some((pinned, rect))
     }
 
@@ -9792,8 +9810,9 @@ impl Render for Tty7App {
                 } else {
                     Vec::new()
                 };
+                let edges = local_chrome.then_some((leading, trailing));
                 let reservations: std::collections::HashMap<_, _> = render_tree
-                    .pixel_rects(area)
+                    .pixel_rects(area, edges)
                     .into_iter()
                     .map(|(slot, rect)| {
                         (
@@ -9842,8 +9861,10 @@ impl Render for Tty7App {
                 };
                 let content = match maximized {
                     Some(leaf) => crate::ui::pane::Pane::leaf(PaneSlot::Ready(leaf.clone()))
-                        .render(&mut chrome, window, cx),
-                    None => active_tab.pane.render(&mut chrome, window, cx),
+                        .render(&mut chrome, tree_width, edges, window, cx),
+                    None => active_tab
+                        .pane
+                        .render(&mut chrome, tree_width, edges, window, cx),
                 };
                 let content = div()
                     .relative()
@@ -9855,7 +9876,19 @@ impl Render for Tty7App {
                         gpui::canvas(
                             {
                                 let area = self.pane_area.clone();
-                                move |bounds, _, _| area.set(Some(bounds))
+                                let pane_edges = self.pane_edges.clone();
+                                let pane_viewport = self.pane_viewport.clone();
+                                move |bounds: Bounds<Pixels>, _, _| {
+                                    area.set(Some(bounds));
+                                    pane_edges.set(edges);
+                                    pane_viewport.set(Some(Bounds {
+                                        origin: point(
+                                            bounds.origin.x - px(scroll_x),
+                                            bounds.origin.y,
+                                        ),
+                                        size: size(px(available), bounds.size.height),
+                                    }));
+                                }
                             },
                             |_, _, _, _| {},
                         )

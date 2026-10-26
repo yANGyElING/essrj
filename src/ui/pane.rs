@@ -12,6 +12,18 @@ const MIN_RATIO: f32 = 0.1;
 const MAX_RATIO: f32 = 0.9;
 const DIVIDER_THICKNESS: f32 = 5.;
 
+fn constrained_ratio(ratio: f32, room: f32, minimum_a: f32, minimum_b: f32) -> f32 {
+    let ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
+    let minimum = minimum_a + minimum_b;
+    if minimum == 0. {
+        ratio
+    } else if room <= minimum {
+        minimum_a / minimum
+    } else {
+        ratio.clamp(minimum_a / room, 1. - minimum_b / room)
+    }
+}
+
 /// How opaque a dragged (lifted) pane's terminal paints, blended toward the
 /// window background. The terminal reads it through `TerminalView::dim`; kept
 /// here so that field's docs can point at the real numbers instead of
@@ -772,18 +784,14 @@ impl<L: Clone> Pane<L> {
         out
     }
 
-    /// Keep title actions usable without changing the saved split proportions.
+    /// Minimum space for title actions, independent of the requested split ratio.
     pub(crate) fn minimum_width(&self, left: f32, right: f32) -> f32 {
         match self {
             Pane::Empty => 0.,
             Pane::Leaf(_) => 84. + left + right,
-            Pane::Split {
-                axis, a, b, ratio, ..
-            } => {
+            Pane::Split { axis, a, b, .. } => {
                 if *axis == Axis::Horizontal {
-                    let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
-                    (a.minimum_width(left, 0.) / r).max(b.minimum_width(0., right) / (1. - r))
-                        + DIVIDER_THICKNESS
+                    a.minimum_width(left, 0.) + b.minimum_width(0., right) + DIVIDER_THICKNESS
                 } else {
                     a.minimum_width(left, right)
                         .max(b.minimum_width(left, right))
@@ -792,14 +800,29 @@ impl<L: Clone> Pane<L> {
         }
     }
 
-    /// Pixel layout includes the gutter, unlike normalized navigation rectangles.
-    pub(crate) fn pixel_rects(&self, area: Rect) -> Vec<(L, Rect)> {
+    fn split_minimums(&self, edges: Option<(f32, f32)>) -> (f32, f32) {
+        match (self, edges) {
+            (
+                Pane::Split {
+                    axis: Axis::Horizontal,
+                    a,
+                    b,
+                    ..
+                },
+                Some((left, right)),
+            ) => (a.minimum_width(left, 0.), b.minimum_width(0., right)),
+            _ => (0., 0.),
+        }
+    }
+
+    /// Pixel layout includes the gutter and the same constraints used by rendering.
+    pub(crate) fn pixel_rects(&self, area: Rect, edges: Option<(f32, f32)>) -> Vec<(L, Rect)> {
         let mut out = Vec::new();
-        self.collect_pixel_rects(area, &mut out);
+        self.collect_pixel_rects(area, edges, &mut out);
         out
     }
 
-    fn collect_pixel_rects(&self, area: Rect, out: &mut Vec<(L, Rect)>) {
+    fn collect_pixel_rects(&self, area: Rect, edges: Option<(f32, f32)>, out: &mut Vec<(L, Rect)>) {
         match self {
             Pane::Empty => {}
             Pane::Leaf(v) => out.push((v.clone(), area)),
@@ -809,11 +832,14 @@ impl<L: Clone> Pane<L> {
                 let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
                 if *axis == Axis::Horizontal {
                     let room = (area.w - DIVIDER_THICKNESS).max(0.);
+                    let (minimum_a, minimum_b) = self.split_minimums(edges);
+                    let r = constrained_ratio(r, room, minimum_a, minimum_b);
                     a.collect_pixel_rects(
                         Rect {
                             w: room * r,
                             ..area
                         },
+                        edges.map(|(left, _)| (left, 0.)),
                         out,
                     );
                     b.collect_pixel_rects(
@@ -822,6 +848,7 @@ impl<L: Clone> Pane<L> {
                             w: room * (1. - r),
                             ..area
                         },
+                        edges.map(|(_, right)| (0., right)),
                         out,
                     );
                 } else {
@@ -831,6 +858,7 @@ impl<L: Clone> Pane<L> {
                             h: room * r,
                             ..area
                         },
+                        edges,
                         out,
                     );
                     b.collect_pixel_rects(
@@ -839,6 +867,7 @@ impl<L: Clone> Pane<L> {
                             h: room * (1. - r),
                             ..area
                         },
+                        edges,
                         out,
                     );
                 }
@@ -1089,6 +1118,8 @@ impl Pane<PaneSlot> {
     pub(crate) fn render(
         &self,
         chrome: &mut PaneChrome,
+        width: f32,
+        edges: Option<(f32, f32)>,
         window: &mut Window,
         cx: &mut App,
     ) -> gpui::AnyElement {
@@ -1148,7 +1179,9 @@ impl Pane<PaneSlot> {
                 dragging,
             } => {
                 let row = *axis == Axis::Horizontal;
-                let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
+                let (minimum_a, minimum_b) = self.split_minimums(edges);
+                let room = (width - DIVIDER_THICKNESS).max(0.);
+                let r = constrained_ratio(ratio.get(), room, minimum_a, minimum_b);
 
                 let active = cx.theme().drag_border;
 
@@ -1184,8 +1217,15 @@ impl Pane<PaneSlot> {
                                     } else {
                                         ev.position.y - b.origin.y
                                     };
-                                    let new_ratio = offset / span;
-                                    ratio.set(new_ratio.clamp(MIN_RATIO, MAX_RATIO));
+                                    let room = (span.as_f32() - DIVIDER_THICKNESS).max(0.);
+                                    if room == 0. {
+                                        return;
+                                    }
+                                    let new_ratio =
+                                        (offset.as_f32() - DIVIDER_THICKNESS / 2.) / room;
+                                    ratio.set(constrained_ratio(
+                                        new_ratio, room, minimum_a, minimum_b,
+                                    ));
                                     window.refresh();
                                 }
                             });
@@ -1276,7 +1316,17 @@ impl Pane<PaneSlot> {
                             .flex_basis(px(0.))
                             .min_w_0()
                             .min_h_0()
-                            .child(a.render(chrome, window, cx)),
+                            .child(a.render(
+                                chrome,
+                                if row { room * r } else { width },
+                                if row {
+                                    edges.map(|(left, _)| (left, 0.))
+                                } else {
+                                    edges
+                                },
+                                window,
+                                cx,
+                            )),
                     )
                     .child(divider)
                     .child(
@@ -1286,7 +1336,17 @@ impl Pane<PaneSlot> {
                             .flex_basis(px(0.))
                             .min_w_0()
                             .min_h_0()
-                            .child(b.render(chrome, window, cx)),
+                            .child(b.render(
+                                chrome,
+                                if row { room * (1. - r) } else { width },
+                                if row {
+                                    edges.map(|(_, right)| (0., right))
+                                } else {
+                                    edges
+                                },
+                                window,
+                                cx,
+                            )),
                     )
                     .into_any_element()
             }
@@ -1446,7 +1506,7 @@ mod tests {
             w: 405.,
             h: 205.,
         };
-        let rects = pane.pixel_rects(area);
+        let rects = pane.pixel_rects(area, None);
         assert_eq!(
             rects,
             vec![
@@ -1480,7 +1540,7 @@ mod tests {
             ]
         );
         let width = pane.minimum_width(100., 172.);
-        for (leaf, rect) in pane.pixel_rects(Rect { w: width, ..area }) {
+        for (leaf, rect) in pane.pixel_rects(Rect { w: width, ..area }, Some((100., 172.))) {
             let reserve = if leaf == 0 { 100. } else { 172. };
             assert!(rect.w >= 84. + reserve - 0.001);
         }

@@ -114,6 +114,123 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
     );
 }
 
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn narrowing_right_split_keeps_its_body_in_the_workspace(cx: &mut TestAppContext) {
+    cx.update(crate::ui::windows::WindowRegistry::init);
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    let (second, _other_stream) = app.update_in(&mut vcx, |app, window, cx| {
+        let first = app.tabs[0].pane.first_leaf().unwrap();
+        let (other, stream) = quiet_test_pane(912, window, cx);
+        let second = PaneSlot::Ready(other);
+        app.tabs[0].pane = Pane::split_node(
+            gpui::Axis::Horizontal,
+            0.5,
+            Pane::leaf(first.clone()),
+            Pane::leaf(second.clone()),
+        );
+        app.focus_leaf(&first, window, cx);
+        cx.notify();
+        (second.entity_id(), stream)
+    });
+    vcx.run_until_parked();
+    let selector: &'static str = format!("terminal-pane-{}", second.as_u64()).leak();
+    let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
+    let before = vcx.debug_bounds(selector).unwrap();
+    assert!(before.left() < workspace.right());
+    for fraction in [0.9, 0.5, 0.1, 0.5, 0.9] {
+        let before = vcx.debug_bounds(selector).unwrap();
+        let divider = gpui::point(before.left() - gpui::px(2.5), before.center().y);
+        vcx.simulate_mouse_down(divider, gpui::MouseButton::Left, Modifiers::none());
+        let target = gpui::point(
+            workspace.left() + workspace.size.width * fraction,
+            divider.y,
+        );
+        vcx.simulate_mouse_move(target, Some(gpui::MouseButton::Left), Modifiers::none());
+        vcx.run_until_parked();
+        let after = vcx
+            .debug_bounds(selector)
+            .expect("right pane remains rendered");
+        assert!(
+            after.left() < workspace.right(),
+            "right pane moved completely outside the visible workspace: {after:?} vs {workspace:?}"
+        );
+        assert!(after.right() <= workspace.right());
+        assert!(after.size.width >= gpui::px(84.));
+        if fraction == 0.5 {
+            assert!((after.left() - gpui::px(2.5) - target.x).abs() <= gpui::px(1.));
+        }
+        vcx.simulate_mouse_up(target, gpui::MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn constrained_nested_split_matches_visible_bounds_and_chrome(cx: &mut TestAppContext) {
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    let mut streams = Vec::new();
+    let ids = app.update_in(&mut vcx, |app, window, cx| {
+        let first = app.tabs[0].pane.first_leaf().unwrap();
+        let (second, stream) = quiet_test_pane(913, window, cx);
+        streams.push(stream);
+        let (third, stream) = quiet_test_pane(914, window, cx);
+        streams.push(stream);
+        app.tabs[0].pane = Pane::split_node(
+            gpui::Axis::Horizontal,
+            0.9,
+            Pane::leaf(first.clone()),
+            Pane::split_node(
+                gpui::Axis::Vertical,
+                0.5,
+                Pane::leaf(PaneSlot::Ready(second)),
+                Pane::leaf(PaneSlot::Ready(third)),
+            ),
+        );
+        app.focus_leaf(&first, window, cx);
+        cx.notify();
+        app.tabs[0]
+            .pane
+            .leaves()
+            .iter()
+            .map(PaneSlot::entity_id)
+            .collect::<Vec<_>>()
+    });
+    vcx.run_until_parked();
+    let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
+    let predicted = app.update(&mut vcx, |app, _| {
+        crate::ui::pane_drag::leaf_bounds(
+            &app.tabs[0].pane,
+            app.pane_area.get().unwrap(),
+            app.pane_edges.get(),
+        )
+    });
+    for (index, id) in ids.iter().enumerate() {
+        let actual = vcx
+            .debug_bounds(format!("terminal-pane-{}", id.as_u64()).leak())
+            .unwrap();
+        assert!(actual.left() >= workspace.left() && actual.right() <= workspace.right());
+        assert!((actual.left() - predicted[index].left()).abs() <= gpui::px(1.));
+        assert!((actual.size.width - predicted[index].size.width).abs() <= gpui::px(1.));
+    }
+    let right_header = vcx
+        .debug_bounds(format!("pane-header-{}", ids[1].as_u64()).leak())
+        .unwrap();
+    vcx.simulate_mouse_move(right_header.center(), None, Modifiers::none());
+    vcx.run_until_parked();
+    let close = vcx
+        .debug_bounds(format!("pane-close-{}", ids[1].as_u64()).leak())
+        .unwrap();
+    let chrome_left = vcx.update(|window, _| {
+        window.viewport_size().width
+            - gpui::px(crate::ui::tab_strip::trailing_chrome_w(
+                window.is_fullscreen(),
+            ))
+    });
+    assert!(close.right() <= chrome_left);
+    assert!(close.left() >= right_header.left());
+}
+
 #[gpui::test]
 fn split_header_title_focuses_and_drag_still_picks_up_that_pane(cx: &mut TestAppContext) {
     let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);

@@ -168,11 +168,13 @@ pub(crate) fn graft_landing<L: Clone + PartialEq>(
     sub: &Pane<L>,
     zone: DropZone<L>,
     area: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    edges: Option<(f32, f32)>,
 ) -> Option<Bounds<Pixels>> {
     let arrivals = sub.leaves();
     let mut trial = pane.deep_clone();
     graft(&mut trial, sub.deep_clone(), zone).ok()?;
-    let bounds = leaf_bounds(&trial, area);
+    let bounds = leaf_bounds(&trial, trial_area(&trial, area, viewport, edges), edges);
     trial
         .leaves()
         .iter()
@@ -288,13 +290,17 @@ pub(crate) fn landing<L: Clone + PartialEq>(
     from: &L,
     zone: DropZone<L>,
     area: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    edges: Option<(f32, f32)>,
 ) -> Option<Bounds<Pixels>> {
     let mut trial = pane.deep_clone();
     if !apply(&mut trial, from, zone) {
         return None;
     }
     let index = trial.leaves().iter().position(|l| l == from)?;
-    leaf_bounds(&trial, area).into_iter().nth(index)
+    leaf_bounds(&trial, trial_area(&trial, area, viewport, edges), edges)
+        .into_iter()
+        .nth(index)
 }
 
 /// Where the pointer is asking the pane to go, in a tab whose panes tile
@@ -363,19 +369,46 @@ pub(crate) fn zone_at(
     Some(DropZone::Side(index, dir))
 }
 
-/// Pane rectangles in window pixels, from the unit-square rectangles the tree
-/// tiles itself with.
-pub(crate) fn leaf_bounds<L: Clone>(pane: &Pane<L>, area: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
-    pane.leaf_rects()
-        .into_iter()
-        .map(|(_, r)| Bounds {
-            origin: point(
-                area.origin.x + area.size.width * r.x,
-                area.origin.y + area.size.height * r.y,
-            ),
-            size: size(area.size.width * r.w, area.size.height * r.h),
-        })
-        .collect()
+fn trial_area<L: Clone>(
+    pane: &Pane<L>,
+    current: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    edges: Option<(f32, f32)>,
+) -> Bounds<Pixels> {
+    let available = viewport.size.width.as_f32();
+    let width = edges.map_or(available, |(left, right)| {
+        available.max(pane.minimum_width(left, right))
+    });
+    let scroll = (current.origin.x - viewport.origin.x)
+        .as_f32()
+        .clamp((available - width).min(0.), 0.);
+    Bounds {
+        origin: point(viewport.origin.x + px(scroll), viewport.origin.y),
+        size: size(px(width), viewport.size.height),
+    }
+}
+
+/// Use the rendering geometry for both hit testing and trial-drop previews.
+pub(crate) fn leaf_bounds<L: Clone>(
+    pane: &Pane<L>,
+    area: Bounds<Pixels>,
+    edges: Option<(f32, f32)>,
+) -> Vec<Bounds<Pixels>> {
+    pane.pixel_rects(
+        crate::ui::pane::Rect {
+            x: area.origin.x.as_f32(),
+            y: area.origin.y.as_f32(),
+            w: area.size.width.as_f32(),
+            h: area.size.height.as_f32(),
+        },
+        edges,
+    )
+    .into_iter()
+    .map(|(_, r)| Bounds {
+        origin: point(px(r.x), px(r.y)),
+        size: size(px(r.w), px(r.h)),
+    })
+    .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -536,26 +569,26 @@ mod tests {
     #[test]
     fn a_landing_is_where_the_pane_actually_ends_up() {
         let tab = rect(0., 0., 900., 600.);
-        let at = |zone| landing(&columns(), &2, zone, tab);
+        let at = |zone| landing(&columns(), &2, zone, tab, tab, None);
 
         assert_eq!(
             at(DropZone::Side(0, Dir::Right)),
-            Some(rect(300., 0., 300., 600.)),
+            Some(rect(300.83334, 0., 295.83334, 600.)),
             "joining a row of columns is an equal share of it, not half of one"
         );
         assert_eq!(
             at(DropZone::Edge(Dir::Left)),
-            Some(rect(0., 0., 300., 600.)),
+            Some(rect(0., 0., 298.33334, 600.)),
             "a band beside two columns is the third of them"
         );
         assert_eq!(
             at(DropZone::Side(0, Dir::Down)),
-            Some(rect(0., 300., 450., 300.)),
+            Some(rect(0., 302.5, 447.5, 297.5)),
             "across the row there is no run to join, so the pane is halved"
         );
         assert_eq!(
             at(DropZone::Swap(0)),
-            Some(rect(0., 0., 450., 600.)),
+            Some(rect(0., 0., 447.5, 600.)),
             "a swap takes the other pane's place, and its size"
         );
         assert_eq!(
@@ -595,16 +628,16 @@ mod tests {
     fn a_grafted_tab_lands_on_the_patch_its_panes_fill_between_them() {
         let tab = rect(0., 0., 900., 600.);
         let sub = Pane::split_node(gpui::Axis::Vertical, 0.5, Pane::leaf(8), Pane::leaf(9));
-        let at = |zone| graft_landing(&columns(), &sub, zone, tab);
+        let at = |zone| graft_landing(&columns(), &sub, zone, tab, tab, None);
 
         assert_eq!(
             at(DropZone::Side(0, Dir::Right)),
-            Some(rect(337.5, 0., 225., 600.)),
+            Some(rect(337.625, 0., 221.75, 600.)),
             "the tab is one column of the four, with its own two stacked inside"
         );
         assert_eq!(
             at(DropZone::Edge(Dir::Left)),
-            Some(rect(0., 0., 225., 600.)),
+            Some(rect(0., 0., 223.75, 600.)),
             "a band beside three columns is the fourth of them"
         );
         assert_eq!(
@@ -692,6 +725,8 @@ mod tests {
             &2,
             DropZone::Side(0, Dir::Right),
             rect(0., 0., 900., 600.),
+            rect(0., 0., 900., 600.),
+            None,
         );
         assert_eq!(
             live.leaf_rects(),
@@ -701,16 +736,85 @@ mod tests {
     }
 
     #[test]
-    fn leaf_bounds_lay_the_unit_square_over_the_pane_area() {
+    fn constrained_nested_panes_share_hit_testing_and_drop_preview_geometry() {
+        let pane = Pane::split_node(
+            gpui::Axis::Horizontal,
+            0.9,
+            Pane::leaf(0),
+            Pane::split_node(gpui::Axis::Vertical, 0.5, Pane::leaf(1), Pane::leaf(2)),
+        );
+        let area = rect(0., 0., 600., 400.);
+        let edges = Some((0., 172.));
+        let bounds = leaf_bounds(&pane, area, edges);
+        assert_eq!(bounds[1].origin, point(px(344.), px(0.)));
+        assert!((bounds[1].size.width - px(256.)).abs() < px(0.001));
+        assert_eq!(bounds[1].size.height, px(197.5));
+        assert_eq!(
+            zone_at(area, &bounds, bounds[1].center()),
+            Some(DropZone::Swap(1))
+        );
+        assert_eq!(
+            landing(&pane, &0, DropZone::Swap(1), area, area, edges),
+            Some(bounds[1])
+        );
+        let sub = Pane::leaf(3);
+        let zone = DropZone::Side(1, Dir::Right);
+        let preview = graft_landing(&pane, &sub, zone, area, area, edges).unwrap();
+        let mut after = pane.deep_clone();
+        assert!(graft(&mut after, sub, zone).is_ok());
+        let index = after.leaves().iter().position(|leaf| *leaf == 3).unwrap();
+        assert_eq!(preview, leaf_bounds(&after, area, edges)[index]);
+        let Pane::Split { ratio, .. } = pane else {
+            unreachable!()
+        };
+        assert_eq!(
+            ratio.get(),
+            0.9,
+            "layout must not rewrite the saved proportion"
+        );
+    }
+
+    #[test]
+    fn a_trial_that_removes_overflow_recomputes_width_and_scroll() {
+        let pane = Pane::split_node(gpui::Axis::Horizontal, 0.5, Pane::leaf(0), Pane::leaf(1));
+        let viewport = rect(10., 20., 300., 400.);
+        let scrolled = rect(-35., 20., 345., 400.);
+        let edges = Some((0., 172.));
+        assert_eq!(
+            landing(
+                &pane,
+                &0,
+                DropZone::Side(1, Dir::Down),
+                scrolled,
+                viewport,
+                edges
+            ),
+            Some(rect(10., 222.5, 300., 197.5)),
+        );
+        let column = Pane::split_node(gpui::Axis::Vertical, 0.5, Pane::leaf(0), Pane::leaf(1));
+        let preview = graft_landing(
+            &column,
+            &Pane::leaf(2),
+            DropZone::Edge(Dir::Right),
+            viewport,
+            viewport,
+            edges,
+        )
+        .unwrap();
+        assert_eq!(preview.right(), px(355.));
+    }
+
+    #[test]
+    fn leaf_bounds_include_the_rendered_divider_gutters() {
         let pane: Pane<u32> = Pane::split_node(
             gpui::Axis::Horizontal,
             0.25,
             Pane::leaf(0),
             Pane::split_node(gpui::Axis::Vertical, 0.5, Pane::leaf(1), Pane::leaf(2)),
         );
-        let got = leaf_bounds(&pane, rect(10., 20., 1000., 600.));
-        assert_eq!(got[0], rect(10., 20., 250., 600.));
-        assert_eq!(got[1], rect(260., 20., 750., 300.));
-        assert_eq!(got[2], rect(260., 320., 750., 300.));
+        let got = leaf_bounds(&pane, rect(10., 20., 1000., 600.), None);
+        assert_eq!(got[0], rect(10., 20., 248.75, 600.));
+        assert_eq!(got[1], rect(263.75, 20., 746.25, 297.5));
+        assert_eq!(got[2], rect(263.75, 322.5, 746.25, 297.5));
     }
 }
