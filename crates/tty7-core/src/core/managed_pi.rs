@@ -14,6 +14,7 @@ const FILES: &[(&str, &str)] = &[
     ("launcher.mjs", include_str!("managed_pi/launcher.mjs")),
     ("control.mjs", include_str!("managed_pi/control.mjs")),
     ("runtime.mjs", include_str!("managed_pi/runtime.mjs")),
+    ("dispatch.mjs", include_str!("managed_pi/dispatch.mjs")),
     ("sdk.mjs", include_str!("managed_pi/sdk.mjs")),
     ("thinking.mjs", include_str!("managed_pi/thinking.mjs")),
 ];

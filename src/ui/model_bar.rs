@@ -21,6 +21,7 @@ use tty7_core::core::agent_provider::AgentProvider;
 struct ModelSelectionTarget {
     pane_id: u64,
     instance_id: Option<String>,
+    native: Option<tty7_core::core::client_control::ClientState>,
 }
 
 /// One dropdown group, lifted out of the config so the render is not holding a
@@ -247,6 +248,13 @@ pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
 }
 
 impl Tty7App {
+    fn native_client(&self, cx: &gpui::App) -> Option<&tty7_core::core::client_control::ClientState> {
+        match self.model_route_states.get(&self.active_pane_id(cx)?)? {
+            crate::core::provider_runtime::RouteState::Native(client) => Some(client),
+            _ => None,
+        }
+    }
+
     fn managed_model_target(
         &self,
         pane: u64,
@@ -291,6 +299,13 @@ impl Tty7App {
         if !local {
             return Ok(None);
         }
+        if let Some(client) = tty7_core::core::client_control::read_state_at(pane, directory)? {
+            return Ok(Some(ModelSelectionTarget {
+                pane_id: pane,
+                instance_id: Some(client.instance_id.clone()),
+                native: Some(client),
+            }));
+        }
         let instance = crate::core::provider_runtime::read_instance_target_at(pane, directory)?;
         if instance.is_none() && self.active_agent_session(cx).is_some() {
             return Ok(None); // An unmanaged agent is not a shell startup destination.
@@ -298,6 +313,7 @@ impl Tty7App {
         Ok(Some(ModelSelectionTarget {
             pane_id: pane,
             instance_id: instance.map(|target| target.instance_id),
+            native: None,
         }))
     }
 
@@ -311,6 +327,18 @@ impl Tty7App {
         directory: &std::path::Path,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<bool> {
+        if let Some(client) = target.and_then(|target| target.native.as_ref()) {
+            let provider = cx.global::<Config>().agent_providers.iter()
+                .find(|provider| provider.id == from && provider.routable())
+                .ok_or_else(|| anyhow::anyhow!("Provider is no longer available"))?;
+            let provider_id = provider.pi_provider_id();
+            crate::core::provider_runtime::publish_providers_at(cx.global::<Config>(), directory)?;
+            tty7_core::core::client_control::select_model_at(client, &provider_id, pick, directory)?;
+            self.model_route_epoch = self.model_route_epoch.wrapping_add(1);
+            self.model_route_states.insert(client.pane_id,
+                crate::core::provider_runtime::read_state_at(client.pane_id, directory)?);
+            return Ok(true);
+        }
         // Block this pane before any persistent selection/default change. Hold
         // its lifecycle guard until publication so start/close cannot retarget
         // a shell click or let an old click unlock a replacement process.
@@ -443,6 +471,9 @@ impl Tty7App {
     /// route (see `Config::effective_agent_model`): one left half-filled, key
     /// not typed yet, counts as no selection until the key arrives.
     pub(crate) fn current_model(&self, cx: &gpui::App) -> Option<String> {
+        if let Some(client) = self.native_client(cx) {
+            return (!client.actual.id.is_empty()).then(|| client.actual.id.clone());
+        }
         if let Some(pane) = self.active_pane_id(cx) {
             if let Some(target) = self.managed_model_target(pane) {
                 return Some(target.id.clone());
@@ -482,6 +513,10 @@ impl Tty7App {
         rows: &'a [ProviderRow],
         cx: &gpui::App,
     ) -> Option<(&'a ProviderRow, String)> {
+        if let Some(client) = self.native_client(cx) {
+            return rows.iter().find(|row| row.pi_id == client.actual.provider)
+                .map(|row| (row, client.actual.id.clone()));
+        }
         if let Some(pane) = self.active_pane_id(cx)
             && let Some(target) = self.managed_model_target(pane)
         {
@@ -545,6 +580,9 @@ impl Tty7App {
         rows: &'a [ProviderRow],
         cx: &gpui::App,
     ) -> Option<&'a ProviderRow> {
+        if let Some(client) = self.native_client(cx) {
+            return rows.iter().find(|row| row.pi_id == client.actual.provider);
+        }
         if let Some(pane) = self.active_pane_id(cx)
             && let Some(target) = self.managed_model_target(pane)
         {
@@ -716,6 +754,9 @@ impl Tty7App {
 
     /// Managed panes display physical-model confirmation, never virtual-model guesses.
     pub(crate) fn current_effort(&self, cx: &gpui::App) -> &'static Effort {
+        if let Some(client) = self.native_client(cx) {
+            return effort_by_id(&client.actual.thinking).unwrap_or(&EFFORTS[0]);
+        }
         if let Some(thinking) = self.confirmed_thinking(cx) {
             return effort_by_id(&thinking.effective).unwrap_or(&EFFORTS[0]);
         }

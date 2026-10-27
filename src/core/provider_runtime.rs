@@ -306,6 +306,7 @@ impl RouteTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteState {
     Unmanaged,
+    Native(tty7_core::core::client_control::ClientState),
     /// A pane-local launch preference, not adoption by a running process.
     Startup {
         provider_uuid: String,
@@ -321,6 +322,9 @@ pub fn read_state(pane_id: u64) -> Result<RouteState> {
 }
 
 pub fn read_state_at(pane_id: u64, directory: &Path) -> Result<RouteState> {
+    if let Some(client) = tty7_core::core::client_control::read_state_at(pane_id, directory)? {
+        return Ok(RouteState::Native(client));
+    }
     let instance = read_instance_value_at(pane_id, directory)?;
     let instance_id = instance
         .as_ref()

@@ -1,6 +1,7 @@
 pub mod agent_hooks;
 pub mod agent_provider;
 pub mod cli_agent;
+pub mod client_control;
 pub mod clipboard;
 pub mod codename;
 pub mod config;
