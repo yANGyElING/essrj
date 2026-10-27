@@ -5858,9 +5858,9 @@ impl TerminalView {
     /// The keymap context this pane declares each frame.
     ///
     /// `alt_screen` is how a binding steps aside for a full-screen program:
-    /// `AlternatePaste` carries `Terminal && !alt_screen`, so Ctrl+V pastes at
-    /// a prompt, reaches vim as SYN, and can still be handed the whole screen
-    /// by rebinding `PasteText` onto it (#677).
+    /// `AlternatePaste` carries `Terminal && !alt_screen` for users who bind
+    /// a prompt-only paste chord. Default Ctrl+V uses `PasteText` instead,
+    /// which pastes on every screen.
     pub(super) fn key_context(&self) -> gpui::KeyContext {
         let mut context = gpui::KeyContext::new_with_defaults();
         context.add("Terminal");
@@ -24469,9 +24469,8 @@ mod gpui_tests {
         assert_eq!(next_input_until_timeout(&mut daemon), None);
     }
 
-    /// The Ctrl+V half of the same key, through the real keymap: whether it
-    /// pastes is the `AlternatePaste` binding's decision, not this view's, so
-    /// these two drive it the way a user does rather than calling in.
+    /// Default Ctrl+V goes through the real keymap and PasteText on both
+    /// screens, rather than forwarding SYN to a full-screen program.
     #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn ctrl_v_pastes_at_a_prompt(cx: &mut TestAppContext) {
@@ -24498,7 +24497,7 @@ mod gpui_tests {
 
     #[cfg(not(target_os = "macos"))]
     #[gpui::test]
-    fn ctrl_v_reaches_a_full_screen_program_as_syn(cx: &mut TestAppContext) {
+    fn ctrl_v_pastes_in_a_full_screen_program(cx: &mut TestAppContext) {
         crate::core::config::pin_test_config_dir();
         let (window, mut daemon) = harness(cx);
         cx.update(|cx| crate::ui::keymap::init(cx));
@@ -24514,10 +24513,14 @@ mod gpui_tests {
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.simulate_keystrokes("ctrl-v");
 
-        assert_eq!(next_input_until_timeout(&mut daemon), Some(vec![0x16]));
+        assert_eq!(
+            next_input_until_timeout(&mut daemon),
+            Some(b"echo hi".to_vec())
+        );
+        assert_eq!(next_input_until_timeout(&mut daemon), None);
     }
 
-    /// The other half of that rule, which the binding's context cannot state.
+    /// Explicit prompt-only paste still checks the live mode, not just the frame.
     ///
     /// gpui matches a keystroke against the frame it last *painted*, so
     /// `!alt_screen` outlives the switch by a frame: launch a full-screen

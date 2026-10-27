@@ -129,17 +129,8 @@ fn paste_text_default() -> &'static str {
     per_platform("", "ctrl-shift-v")
 }
 
-/// Windows and Linux paste with Ctrl+V everywhere else in the desktop, so the
-/// terminal answers it too — but only off the alternate screen, where the key
-/// is a control code a full-screen program is waiting for (#677). It is a
-/// binding of its own rather than a second keystroke on `PasteText` so that it
-/// can carry that narrower context, and so that a user who wants the Windows
-/// Terminal behaviour back can say so: `"AlternatePaste": ""` hands Ctrl+V to
-/// the shell at the prompt as well, and `"PasteText": "ctrl-v"` pastes with it
-/// on every screen.
-fn alternate_paste_default() -> &'static str {
-    per_platform("", "ctrl-v")
-}
+// Ctrl+V now belongs to PasteText on every terminal screen. Keep the
+// prompt-only AlternatePaste action available for explicit user bindings.
 
 fn extra_defaults() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
@@ -149,6 +140,7 @@ fn extra_defaults() -> Vec<(&'static str, &'static str, &'static str)> {
             INSERT_NEWLINE_ALT_DEFAULT,
         ),
         ("PasteText", paste_text_default(), PASTE_ALT_DEFAULT),
+        ("PasteText", paste_text_default(), "ctrl-v"),
     ]
 }
 
@@ -282,12 +274,12 @@ fn steals_a_control_code(chord: &str) -> bool {
 /// `cx.propagate()` whenever the editor does not have focus, so the keystroke
 /// reaches the terminal as XOFF instead of dying at the window. Ctrl+V is the
 /// paste chord every Windows and Linux desktop trains its users on; tty7
-/// answers it the way Windows Terminal does, and keeps it off the alternate
-/// screen (see `alternate_paste_default`), so it is allowed under any action —
-/// including a `PasteText` a user deliberately moves onto it (#677).
+/// answers it on every terminal screen, so it is allowed under any action.
+/// `AlternatePaste` remains available for users who want Ctrl+V to reach
+/// full-screen programs instead.
 ///
-/// Anything else added here needs a fall-through of its own; a binding that
-/// simply swallows the byte does not belong on this list.
+/// Anything else added here needs an explicit reason to take the byte away
+/// from the terminal, or a fall-through that preserves it.
 fn control_code_binding_allowed(action: &str, chord: &str) -> bool {
     action == "EditorSave" || (cfg!(not(target_os = "macos")) && chord == "ctrl-v")
 }
@@ -467,7 +459,7 @@ pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
         ("InsertNewline", INSERT_NEWLINE_DEFAULT),
         ("CopyText", per_platform("", "ctrl-shift-c")),
         ("PasteText", paste_text_default()),
-        ("AlternatePaste", alternate_paste_default()),
+        ("AlternatePaste", ""),
         ("OpenSettings", "secondary-,"),
         (
             "ShowKeyboardShortcuts",
@@ -1807,7 +1799,7 @@ mod tests {
     }
 
     #[test]
-    fn paste_ships_both_terminal_chords_off_macos_and_retires_together() {
+    fn paste_ships_all_terminal_chords_off_macos_and_retires_together() {
         let effective: Vec<(String, String)> = default_bindings()
             .into_iter()
             .map(|(a, k)| (a.to_string(), k.to_string()))
@@ -1836,46 +1828,46 @@ mod tests {
             Some("ctrl-shift-c")
         );
         assert!(extra_keystrokes(&effective).contains(&("PasteText", "shift-insert")));
-        for key in ["ctrl-shift-v", "shift-insert"] {
-            assert!(
-                dispatched(&effective, key, "Terminal").contains(&PasteText::name_for_type()),
-                "{key} must paste in a terminal"
-            );
+        for key in ["ctrl-v", "ctrl-shift-v", "shift-insert"] {
+            for context in ["Terminal", "Terminal alt_screen"] {
+                assert!(
+                    dispatched(&effective, key, context).contains(&PasteText::name_for_type()),
+                    "{key} must paste in {context}"
+                );
+            }
             assert!(
                 !dispatched(&effective, key, "Workspace").contains(&PasteText::name_for_type()),
                 "{key} is a terminal chord and must not paste outside one"
             );
         }
-        // Plain Ctrl+V is `AlternatePaste`, and only where no full-screen
-        // program is running: on the alternate screen the chord belongs to
-        // that program and reaches it as SYN.
-        assert!(
-            dispatched(&effective, "ctrl-v", "Terminal").contains(&AlternatePaste::name_for_type()),
-            "ctrl-v pastes at a prompt off macOS"
-        );
-        assert!(
-            dispatched(&effective, "ctrl-v", "Terminal alt_screen").is_empty(),
-            "a full-screen program owns ctrl-v"
-        );
-        assert!(
-            dispatched(&effective, "ctrl-shift-v", "Terminal alt_screen")
-                .contains(&PasteText::name_for_type()),
-            "Ctrl+Shift+V is the paste that works on every screen"
-        );
-        // The two ways out, both of which the control-code validator has to
-        // let through: retire the chord, or hand it the whole screen. Both are
-        // one line in a `config.json`, so both are asserted against the whole
-        // default table with that line applied — a bare one-entry table would
-        // pass either assertion without the escape hatch working at all.
+        // A user can still retire Paste entirely, or explicitly bind the
+        // prompt-only action to Ctrl+V to restore the old full-screen rule.
         let with = |action: &str, value: KeybindingOverride| {
             let overrides = std::collections::HashMap::from([(action.to_string(), value)]);
             flatten_chords(&resolve_chords("default", "ctrl-b", &overrides))
         };
-        let retired = with("AlternatePaste", KeybindingOverride::Add(String::new()));
-        assert!(
-            dispatched(&retired, "ctrl-v", "Terminal").is_empty(),
-            "an emptied AlternatePaste gives Ctrl+V back to the shell"
+        let retired = with("PasteText", KeybindingOverride::Add(String::new()));
+        for key in ["ctrl-v", "ctrl-shift-v", "shift-insert"] {
+            for context in ["Terminal", "Terminal alt_screen"] {
+                assert!(dispatched(&retired, key, context).is_empty());
+            }
+        }
+        let prompt_overrides = std::collections::HashMap::from([
+            (
+                "PasteText".to_string(),
+                KeybindingOverride::Exact(vec!["ctrl-alt-v".into(), "shift-insert".into()]),
+            ),
+            (
+                "AlternatePaste".to_string(),
+                KeybindingOverride::Add("ctrl-v".into()),
+            ),
+        ]);
+        let prompt_only = flatten_chords(&resolve_chords("default", "ctrl-b", &prompt_overrides));
+        assert_eq!(
+            dispatched(&prompt_only, "ctrl-v", "Terminal"),
+            vec![AlternatePaste::name_for_type()]
         );
+        assert!(dispatched(&prompt_only, "ctrl-v", "Terminal alt_screen").is_empty());
         let everywhere = with("PasteText", KeybindingOverride::Add("ctrl-v".to_string()));
         for context in ["Terminal", "Terminal alt_screen"] {
             assert!(
@@ -1888,7 +1880,7 @@ mod tests {
             !extra_keystrokes(&rebound)
                 .iter()
                 .any(|(a, _)| *a == "PasteText"),
-            "moving Paste off its default must retire Shift+Insert with it"
+            "moving Paste off its default must retire Ctrl+V and Shift+Insert with it"
         );
     }
 
