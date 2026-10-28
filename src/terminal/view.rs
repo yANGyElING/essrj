@@ -6079,6 +6079,54 @@ impl TerminalView {
         cx.notify();
     }
 
+    #[cfg(target_os = "windows")]
+    fn flash_bell(&mut self, cx: &mut Context<Self>) {
+        // Defer until the window is no longer borrowed by event dispatch.
+        #[cfg(not(test))]
+        {
+            let owner = self.input_window;
+            cx.defer(move |cx| {
+                if let Err(error) = owner.update(cx, |_, window, _| {
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{
+                        FlashWindowEx, GetForegroundWindow, FLASHWINFO, FLASHW_TIMERNOFG,
+                        FLASHW_TRAY,
+                    };
+
+                    let handle = match HasWindowHandle::window_handle(window) {
+                        Ok(handle) => handle,
+                        Err(error) => {
+                            log::warn!("Cannot request terminal bell attention: {error}");
+                            return;
+                        }
+                    };
+                    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                        return;
+                    };
+                    let hwnd = handle.hwnd.get() as _;
+                    if unsafe { GetForegroundWindow() } == hwnd {
+                        return;
+                    }
+                    let info = FLASHWINFO {
+                        cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                        hwnd,
+                        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+                        uCount: u32::MAX,
+                        dwTimeout: 0,
+                    };
+                    // Only the taskbar button flashes, until the window comes
+                    // to the foreground. Never flash the caption or take focus.
+                    unsafe { FlashWindowEx(&info) };
+                }) {
+                    log::warn!("Cannot request terminal bell attention: {error}");
+                }
+            });
+        }
+        #[cfg(test)]
+        let _ = cx;
+    }
+
+    #[cfg(not(target_os = "windows"))]
     fn flash_bell(&mut self, cx: &mut Context<Self>) {
         self.bell_epoch += 1;
         let epoch = self.bell_epoch;
@@ -24468,11 +24516,36 @@ mod gpui_tests {
             .unwrap();
     }
 
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn windows_bells_never_flash_terminal_contents(cx: &mut TestAppContext) {
+        let (window, _daemon) = harness(cx);
+        for mode in [
+            BellMode::None,
+            BellMode::Visual,
+            BellMode::Audible,
+            BellMode::Both,
+        ] {
+            cx.update(|cx| cx.global_mut::<Config>().bell = mode);
+            for _ in 0..3 {
+                window
+                    .update(cx, |view, _, cx| {
+                        view.handle_event(AlacEvent::Bell, cx);
+                        assert!(!view.bell_flash);
+                        assert_eq!(view.bell_epoch, 0);
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+            }
+        }
+    }
+
     /// Holding Backspace on an empty bash prompt (or Tab with nothing to
     /// complete) rings the bell at key-repeat rate. Every flash used to arm its
     /// own clear timer, so the first bell's timer blanked a flash the fifth bell
     /// had just re-lit, and the pane strobed for as long as the key was held
     /// (#874).
+    #[cfg(not(target_os = "windows"))]
     #[gpui::test]
     fn a_bell_rung_at_key_repeat_rate_holds_one_steady_flash(cx: &mut TestAppContext) {
         let (window, _daemon) = harness(cx);

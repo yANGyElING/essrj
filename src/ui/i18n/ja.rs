@@ -660,7 +660,11 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsBell => "ベル通知",
         L10nKey::SettingsTerminalBell => "ターミナルベル",
         L10nKey::SettingsTerminalBellDesc => {
-            "ベル（^G）の通知方法: サイレント、短い点滅、システムサウンド、またはその両方"
+            if cfg!(target_os = "windows") {
+                "ベル（^G）の通知方法: サイレント、タスクバー通知、システムサウンド、またはその両方。端末内の点滅やフォーカスの移動はありません。"
+            } else {
+                "ベル（^G）の通知方法: サイレント、短い点滅、システムサウンド、またはその両方"
+            }
         }
         L10nKey::SettingsLinks => "リンク",
         L10nKey::DetectUrls => "URL を自動検出",
@@ -690,9 +694,21 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "ファイルリンクを {modifier}+クリックしたときに実行するコマンド。{path}、{line}、{column} を使えます — 値のないフラグは除外されます。空欄ならデフォルトアプリ"
         }
         L10nKey::SettingsBellModeOff => "オフ",
-        L10nKey::SettingsBellModeVisual => "視覚的（画面点滅）",
+        L10nKey::SettingsBellModeVisual => {
+            if cfg!(target_os = "windows") {
+                "タスクバー通知"
+            } else {
+                "視覚的（画面点滅）"
+            }
+        }
         L10nKey::SettingsBellModeAudible => "音声（効果音）",
-        L10nKey::SettingsBellModeBoth => "点滅 + 音声",
+        L10nKey::SettingsBellModeBoth => {
+            if cfg!(target_os = "windows") {
+                "タスクバー + 音声"
+            } else {
+                "点滅 + 音声"
+            }
+        }
         L10nKey::SettingsPrompt => "プロンプトとコマンド履歴",
         L10nKey::SettingsPromptIntro => {
             "シェルプロンプトでの tty7 独自のエディターとメニュー。オフにするとその分がシェルに渡されます"

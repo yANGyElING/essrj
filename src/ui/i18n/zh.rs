@@ -551,7 +551,11 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsBell => "铃声",
         L10nKey::SettingsTerminalBell => "终端铃声",
         L10nKey::SettingsTerminalBellDesc => {
-            "铃声（^G）的通知方式：静音、短暂闪烁、系统声音，或两者同时。"
+            if cfg!(target_os = "windows") {
+                "铃声（^G）的通知方式：静音、任务栏提醒、系统声音，或两者同时；不会闪动终端内容或抢焦点。"
+            } else {
+                "铃声（^G）的通知方式：静音、短暂闪烁、系统声音，或两者同时。"
+            }
         }
         L10nKey::SettingsLinks => "链接",
         L10nKey::DetectUrls => "检测 URL",
@@ -577,9 +581,21 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "{modifier}+点击 文件链接时运行的命令。可用 {path}、{line}、{column}——取值缺失的标志会被丢弃。留空则用默认应用。"
         }
         L10nKey::SettingsBellModeOff => "关",
-        L10nKey::SettingsBellModeVisual => "闪烁",
+        L10nKey::SettingsBellModeVisual => {
+            if cfg!(target_os = "windows") {
+                "任务栏提醒"
+            } else {
+                "闪烁"
+            }
+        }
         L10nKey::SettingsBellModeAudible => "声音",
-        L10nKey::SettingsBellModeBoth => "闪烁 + 声音",
+        L10nKey::SettingsBellModeBoth => {
+            if cfg!(target_os = "windows") {
+                "任务栏 + 声音"
+            } else {
+                "闪烁 + 声音"
+            }
+        }
         L10nKey::SettingsPrompt => "提示符与命令历史",
         L10nKey::SettingsPromptIntro => {
             "shell 提示符处的 tty7 自带编辑器与菜单。关闭某项即可把这部分交还给 shell。"

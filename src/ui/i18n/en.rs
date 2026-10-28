@@ -650,7 +650,11 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsBell => "Bell",
         L10nKey::SettingsTerminalBell => "Terminal bell",
         L10nKey::SettingsTerminalBellDesc => {
-            "How a bell (^G) is signalled: silenced, a brief flash, the system sound, or both."
+            if cfg!(target_os = "windows") {
+                "How a bell (^G) is signalled: silenced, taskbar attention, the system sound, or both. Never flashes terminal contents or takes focus."
+            } else {
+                "How a bell (^G) is signalled: silenced, a brief flash, the system sound, or both."
+            }
         }
         L10nKey::SettingsLinks => "Links",
         L10nKey::DetectUrls => "Detect URLs",
@@ -680,7 +684,13 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "Command run when {modifier}-clicking a file link. Use {path}, {line}, {column} — a flag whose value is missing is dropped. Empty uses the default app."
         }
         L10nKey::SettingsBellModeOff => "Off",
-        L10nKey::SettingsBellModeVisual => "Visual",
+        L10nKey::SettingsBellModeVisual => {
+            if cfg!(target_os = "windows") {
+                "Taskbar"
+            } else {
+                "Visual"
+            }
+        }
         L10nKey::SettingsBellModeAudible => "Audible",
         L10nKey::SettingsBellModeBoth => "Both",
         L10nKey::SettingsPrompt => "Prompt & command history",
