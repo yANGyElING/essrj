@@ -1591,12 +1591,7 @@ impl Tty7App {
         has_status: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Body ink, not the muted tier. The ✕ only exists while the pointer is
-        // on it, and it is drawn at 1.5px of stroke in an 8px box — at
-        // `muted_foreground` that hairline disappeared into the row's own hover
-        // fill on a light theme, so the one control the pointer summoned was
-        // the one it could not see. `foreground` clears every theme's floor on
-        // every fill a row can be painted in.
+        // The 8px close mark uses body ink to remain legible on light rows.
         let variant = ButtonCustomVariant::new(cx)
             .color(cx.theme().transparent)
             .foreground(cx.theme().foreground)
@@ -1608,6 +1603,9 @@ impl Tty7App {
             .child(
                 gpui::svg()
                     .path(IconName::Close.path())
+                    // Bare SVGs require their own color; Button's foreground
+                    // does not supply the SVG's paint color.
+                    .text_color(cx.theme().foreground)
                     .size(px(8.))
                     .flex_shrink_0()
                     .when(cfg!(test), |icon| {
