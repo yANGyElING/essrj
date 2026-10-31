@@ -1641,6 +1641,8 @@ mod tests {
                     thinking_level: None,
                     turns: 1,
                     since_ms: None,
+                    status_owner: None,
+                    status_generation: None,
                 },
             }])),
             ControlReply::Ok(ReplyOk::AgentStates(Vec::new())),

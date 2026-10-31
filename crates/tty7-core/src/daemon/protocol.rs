@@ -1866,6 +1866,8 @@ mod tests {
                 thinking_level: None,
                 turns: 4,
                 since_ms: Some(1_760_000_000_000),
+                status_owner: None,
+                status_generation: None,
             })),
             DaemonMsg::AgentStatus(None),
             DaemonMsg::Subagents(None),

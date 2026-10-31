@@ -69,6 +69,91 @@ pub(crate) fn snapshot() -> Vec<Proc> {
     out
 }
 
+/// Reads the kernel's command-line snapshot without opening remote memory.
+pub(crate) fn command_line(pid: u32) -> Option<Vec<String>> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process: *mut std::ffi::c_void,
+            class: u32,
+            buffer: *mut std::ffi::c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        // ProcessCommandLineInformation (60) returns a UNICODE_STRING whose
+        // buffer points inside this allocation. A Windows command line is bounded.
+        let mut buffer = vec![
+            0usize;
+            (65536 + std::mem::size_of::<UnicodeString>())
+                / std::mem::size_of::<usize>()
+        ];
+        let mut returned = 0;
+        let status = NtQueryInformationProcess(
+            process,
+            60,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(buffer.as_slice()) as u32,
+            &mut returned,
+        );
+        CloseHandle(process);
+        if status < 0 || returned < std::mem::size_of::<UnicodeString>() as u32 {
+            return None;
+        }
+        let text = &*buffer.as_ptr().cast::<UnicodeString>();
+        let start = text.buffer as usize;
+        let base = buffer.as_ptr() as usize;
+        let end = base + std::mem::size_of_val(buffer.as_slice());
+        if text.length % 2 != 0
+            || start % 2 != 0
+            || start < base
+            || start.checked_add(text.length as usize)? > end
+        {
+            return None;
+        }
+        let mut line = std::slice::from_raw_parts(text.buffer, text.length as usize / 2).to_vec();
+        line.push(0);
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn CommandLineToArgvW(line: *const u16, count: *mut i32) -> *mut *mut u16;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LocalFree(memory: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        }
+        let mut count = 0;
+        let argv = CommandLineToArgvW(line.as_ptr(), &mut count);
+        if argv.is_null() {
+            return None;
+        }
+        let result = std::slice::from_raw_parts(argv, count as usize)
+            .iter()
+            .map(|&arg| {
+                let mut len = 0;
+                while *arg.add(len) != 0 {
+                    len += 1;
+                }
+                String::from_utf16(std::slice::from_raw_parts(arg, len)).ok()
+            })
+            .collect();
+        LocalFree(argv.cast());
+        result
+    }
+}
+
 pub(crate) fn terminate(pid: u32) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
@@ -438,6 +523,12 @@ mod ctrl_c_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_status_command_line_reads_own_process() {
+        let argv = command_line(std::process::id()).expect("own command line");
+        assert!(argv[0].contains("tty7_core"));
+    }
 
     fn p(pid: u32, parent: u32, name: &str) -> Proc {
         Proc {

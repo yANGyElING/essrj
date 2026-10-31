@@ -25,7 +25,7 @@ use super::highlight::{self, TokenKind};
 use super::hold::{GapHold, Verdict};
 use super::interaction_trace::{InteractionTrace, Metric};
 use super::remote::RemoteTerminal;
-use super::resize_gate::{GridDemand, ResizeGate, RESIZE_COMMIT_QUIET};
+use super::resize_gate::{GridDemand, RESIZE_COMMIT_QUIET, ResizeGate};
 use super::reverse_search::{self, ReverseSearch};
 use super::scrollbar::{GridScroll, TerminalScrollHandle};
 use super::search::{LinkTarget, SearchState};
@@ -228,7 +228,7 @@ impl gpui::Global for AgentReadMarks {}
 
 #[derive(Clone)]
 struct AgentReadMark {
-    session: (Option<String>, Option<Vec<String>>),
+    session: (Option<String>, Option<Vec<String>>, Option<u64>),
     /// The status the pane's last view saw. Kept for every status, not only
     /// `Done`, so that a pane with no mark at all is one this app never watched
     /// an agent in — the only case where a reattach's replayed status may be
@@ -751,12 +751,13 @@ pub struct TerminalView {
     running_title: String,
     running_agent: Option<crate::core::cli_agent::CLIAgent>,
     last_agent_status: Option<crate::core::cli_agent::AgentStatus>,
+    last_agent_turns: u64,
     /// The last question this pane asked the user and told the desktop about,
     /// keyed by turn. A question re-arriving — a pane re-asking, or a status
     /// stutter between `Waiting` and `Working` inside one turn — is one
     /// toast, not one per transition.
     last_agent_question: Option<(u64, Option<String>)>,
-    last_agent_session: (Option<String>, Option<Vec<String>>),
+    last_agent_session: (Option<String>, Option<Vec<String>>, Option<u64>),
     /// (epoch, seq, running-run count) of the last seen snapshot — the count
     /// rides along because the daemon's turn-end finalization mutates statuses
     /// without bumping the emitter-owned seq.
@@ -1101,11 +1102,7 @@ pub const SUBAGENT_STALE_MS: u64 = 30_000;
 /// The same window as [`SUBAGENT_STALE_MS`], shortened under `cargo test` —
 /// the value rides the real wall clock, which a test cannot fast-forward.
 pub fn subagent_stale_window_ms() -> u64 {
-    if cfg!(test) {
-        1_000
-    } else {
-        SUBAGENT_STALE_MS
-    }
+    if cfg!(test) { 1_000 } else { SUBAGENT_STALE_MS }
 }
 
 fn unix_now_ms() -> u64 {
@@ -2460,15 +2457,25 @@ impl TerminalView {
     fn notify_agent_ask(&self, lead: Option<&str>, body: &str, cx: &mut Context<Self>) {
         let title = self.notification_title(lead, cx);
         let context = [
-            self.owner_workspace.and_then(|id| crate::ui::machine_mirror::display_name_for(cx, id)),
+            self.owner_workspace
+                .and_then(|id| crate::ui::machine_mirror::display_name_for(cx, id)),
             stated_title(&self.title).map(str::to_owned),
-        ].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
         #[cfg(test)]
         if let Some(counter) = super::remote::notification_counter_for_test() {
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         super::remote::notify_agent_ask_for_pane(
-            Some(&title), body, cx.entity_id(), lead.unwrap_or("Agent"), &context, self.input_window,
+            Some(&title),
+            body,
+            cx.entity_id(),
+            lead.unwrap_or("Agent"),
+            &context,
+            self.input_window,
         );
     }
 
@@ -3928,7 +3935,8 @@ impl TerminalView {
             running_title: String::new(),
             running_agent: None,
             last_agent_status: None,
-            last_agent_session: (None, None),
+            last_agent_turns: 0,
+            last_agent_session: (None, None, None),
             last_subagents: None,
             subagents_changed_unix: None,
             last_agent_live_state: (None, None, None),
@@ -4032,10 +4040,13 @@ impl TerminalView {
         }
         let committed_cols = self.terminal.size().cols;
         let history_rows = self.terminal.published.snapshot().history_size;
-        if self
-            .resize_gate
-            .should_hold(demand, committed_cols, history_rows, self.resize_gate_history, now)
-        {
+        if self.resize_gate.should_hold(
+            demand,
+            committed_cols,
+            history_rows,
+            self.resize_gate_history,
+            now,
+        ) {
             let epoch = self.resize_gate.hold(demand);
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RESIZE_COMMIT_QUIET).await;
@@ -4272,6 +4283,13 @@ impl TerminalView {
         self.terminal.foreground_agent()
     }
 
+    /// Owner of the displayed status; it may outlive the foreground process.
+    pub fn status_agent(&self) -> Option<crate::core::cli_agent::CLIAgent> {
+        self.agent_session()
+            .and_then(|s| s.status_owner)
+            .or_else(|| self.agent())
+    }
+
     pub fn subagents(&self) -> Option<crate::core::subagents::Snapshot> {
         self.terminal.subagents()
     }
@@ -4305,7 +4323,7 @@ impl TerminalView {
         // saying so is exactly what sends a reader to close the tab. Only a
         // turn still in flight — running, or stopped on a question — is work
         // that closing would cut short.
-        if let Some(agent) = self.agent()
+        if let Some(agent) = self.status_agent()
             && self
                 .agent_session()
                 .is_some_and(|s| matches!(s.status, AgentStatus::Working | AgentStatus::Waiting))
@@ -6089,8 +6107,8 @@ impl TerminalView {
                 if let Err(error) = owner.update(cx, |_, window, _| {
                     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
                     use windows_sys::Win32::UI::WindowsAndMessaging::{
-                        FlashWindowEx, GetForegroundWindow, FLASHWINFO, FLASHW_TIMERNOFG,
-                        FLASHW_TRAY,
+                        FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx,
+                        GetForegroundWindow,
                     };
 
                     let handle = match HasWindowHandle::window_handle(window) {
@@ -7540,8 +7558,10 @@ impl TerminalView {
         let identity = (
             session.as_ref().and_then(|s| s.session_id.clone()),
             session.as_ref().and_then(|s| s.launch_argv.clone()),
+            session.as_ref().and_then(|s| s.status_generation),
         );
-        if identity != self.last_agent_session {
+        let identity_changed = identity != self.last_agent_session;
+        if identity_changed {
             self.last_agent_session = identity;
             // Another session's question is not the one the user was already
             // told about, however alike the two read: agent questions are
@@ -7570,11 +7590,14 @@ impl TerminalView {
         if adopted_baseline {
             // From here on this app is watching the pane, so a later rebuild
             // must find a mark rather than adopt its own replay.
+            self.last_agent_turns = turns;
             self.record_agent_read_mark(turns, cx);
         }
-        if status == self.last_agent_status {
+        let new_result = turns != self.last_agent_turns || identity_changed;
+        if status == self.last_agent_status && (!new_result || adopted_baseline) {
             return false;
         }
+        self.last_agent_turns = turns;
         let prev = std::mem::replace(&mut self.last_agent_status, status);
         let first_sight = !std::mem::replace(&mut self.agent_status_seen, true);
 
@@ -7585,12 +7608,12 @@ impl TerminalView {
         // they left it instead of raising a new one (#870). A turn that
         // finished after the old view went has no such mark, or a lower count.
         if first_sight
-            && status == Some(AgentStatus::Done)
+            && matches!(status, Some(AgentStatus::Done | AgentStatus::Error))
             && let Some(mark) = cx
                 .try_global::<AgentReadMarks>()
                 .and_then(|marks| marks.0.get(&(self.host_id, self.pane_id)))
                 .filter(|mark| {
-                    mark.status == Some(AgentStatus::Done)
+                    mark.status == status
                         && mark.session == self.last_agent_session
                         && mark.turns == turns
                 })
@@ -7606,7 +7629,7 @@ impl TerminalView {
         let ended = |state: Option<AgentStatus>| {
             matches!(state, Some(AgentStatus::Done | AgentStatus::Error))
         };
-        let turn_finished = ended(status) && !ended(prev);
+        let turn_finished = ended(status) && (!ended(prev) || new_result);
         let was_unread = self.agent_result_unread();
 
         match status {
@@ -7630,8 +7653,7 @@ impl TerminalView {
 
         let rich = session.as_ref().is_some_and(|s| s.rich);
         let agent_name = self
-            .terminal
-            .foreground_agent()
+            .status_agent()
             .map(|a| a.display_name())
             .unwrap_or("Agent");
         match status {
@@ -17743,6 +17765,8 @@ mod gpui_tests {
                 thinking_level: None,
                 turns: 0,
                 since_ms: None,
+                status_owner: None,
+                status_generation: None,
             }))
             .encode(daemon)
             .unwrap();
@@ -17803,6 +17827,8 @@ mod gpui_tests {
             thinking_level: None,
             turns: 0,
             since_ms: None,
+            status_owner: None,
+            status_generation: None,
         }))
         .encode(&mut daemon)
         .unwrap();
@@ -17899,6 +17925,8 @@ mod gpui_tests {
             thinking_level: None,
             turns,
             since_ms: None,
+            status_owner: None,
+            status_generation: None,
         };
         DaemonMsg::AgentStatus(Some(state.clone()))
             .encode(daemon)
@@ -17939,6 +17967,8 @@ mod gpui_tests {
             thinking_level: None,
             turns,
             since_ms: None,
+            status_owner: None,
+            status_generation: None,
         };
         DaemonMsg::AgentStatus(Some(state.clone()))
             .encode(daemon)
@@ -18576,6 +18606,59 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    fn same_status_new_turn_after_relink_badges_once(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::AgentStatus;
+        let (window, _root_daemon) = harness(cx);
+        let (pane, mut daemon) = window
+            .update(cx, |_, window, cx| {
+                super::quiet_reattached_test_pane(2, window, cx)
+            })
+            .unwrap();
+        window
+            .update(cx, |view, window, cx| {
+                view.focus_handle.clone().focus(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        report_agent_turn(AgentStatus::Done, 1, &pane, cx, &mut daemon);
+        window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.poll_agent_status(false, window, cx);
+                    pane.agent_result_unread = false;
+                    pane.record_agent_read_mark(1, cx);
+                });
+            })
+            .unwrap();
+        let (client, mut replacement) = super::test_stream_pair();
+        pane.update(cx, |pane, cx| {
+            pane.adopt_relink(
+                client,
+                Vec::new(),
+                &crate::terminal::PaneRoute::Local,
+                TermSize::new(80, 24),
+                8,
+                17,
+                cx,
+            )
+            .unwrap();
+        });
+        drop(daemon);
+        report_agent_turn(AgentStatus::Done, 2, &pane, cx, &mut replacement);
+        window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| {
+                    assert!(pane.poll_agent_status(false, window, cx));
+                    assert!(pane.agent_result_unread());
+                    let generation = pane.agent_attention_generation;
+                    assert!(!pane.poll_agent_status(false, window, cx));
+                    assert_eq!(pane.agent_attention_generation, generation);
+                });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn a_finished_turn_on_the_focused_pane_is_already_read(cx: &mut TestAppContext) {
         use crate::core::cli_agent::AgentStatus;
 
@@ -18632,6 +18715,8 @@ mod gpui_tests {
             thinking_level: None,
             turns: 0,
             since_ms: None,
+            status_owner: None,
+            status_generation: None,
         }))
         .encode(&mut daemon)
         .unwrap();
@@ -23040,8 +23125,7 @@ mod gpui_tests {
         let window = cx.add_window({
             let width = width.clone();
             move |window, cx| {
-                let terminal =
-                    RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+                let terminal = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
                 let view = cx.new(|cx| TerminalView::with_terminal(terminal, 1, window, cx));
                 *out.borrow_mut() = Some(view.clone());
                 let host = cx.new(|_| NarrowHost {
@@ -23069,7 +23153,9 @@ mod gpui_tests {
             output.extend_from_slice(b"\r\n");
         }
         DaemonMsg::Output(output).encode(&mut daemon).unwrap();
-        wait_for_publication(cx, &view, |s| s.ready && s.history_size + s.screen_lines > 30);
+        wait_for_publication(cx, &view, |s| {
+            s.ready && s.history_size + s.screen_lines > 30
+        });
 
         fn frame_is_blank(view: &TerminalView) -> bool {
             !view.grid_buf.iter().any(|cell| cell.c != ' ')
@@ -23149,8 +23235,7 @@ mod gpui_tests {
         let window = cx.add_window({
             let width = width.clone();
             move |window, cx| {
-                let terminal =
-                    RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
+                let terminal = RemoteTerminal::from_stream(client, TermSize::new(80, 24)).unwrap();
                 let view = cx.new(|cx| TerminalView::with_terminal(terminal, 1, window, cx));
                 *out.borrow_mut() = Some(view.clone());
                 let host = cx.new(|_| NarrowHost {
@@ -23176,7 +23261,9 @@ mod gpui_tests {
             output.extend_from_slice(b"\r\n");
         }
         DaemonMsg::Output(output).encode(&mut daemon).unwrap();
-        wait_for_publication(cx, &view, |s| s.ready && s.history_size + s.screen_lines > 30);
+        wait_for_publication(cx, &view, |s| {
+            s.ready && s.history_size + s.screen_lines > 30
+        });
 
         // The drag: several narrow demands inside the gate's cadence, so the
         // final width is HELD, not committed.
@@ -23189,13 +23276,17 @@ mod gpui_tests {
         // releases the newest demand, the terminal reflows at that width, and
         // the publication catches up. Advance the fake clock for the quiet
         // timer and give the settle/pump path real time to run its steps.
-        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
         vcx.update(|window, _| window.refresh());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let committed = loop {
             cx.run_until_parked();
             let state = view.update(cx, |view, _| {
-                (view.terminal.size().cols, view.terminal.history_rewrap_pending())
+                (
+                    view.terminal.size().cols,
+                    view.terminal.history_rewrap_pending(),
+                )
             });
             // Wait for BOTH the commit to land and history to converge: the
             // steady state a released drag must reach.
@@ -23210,7 +23301,8 @@ mod gpui_tests {
             // Nudge the pump: it runs from set_grid_size on real frames and
             // from the settle timer; a parked test has neither on a schedule.
             std::thread::sleep(std::time::Duration::from_millis(25));
-            cx.executor().advance_clock(std::time::Duration::from_millis(200));
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(200));
             vcx.update(|window, _| window.refresh());
         };
         view.update(cx, |view, _| {

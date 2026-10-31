@@ -53,6 +53,26 @@ to pick which one you are looking at, and the table then shows that machine's
 agents — so a dev box gets its hooks installed the same way, from the same
 screen.
 
+## Pi native status
+
+Pi versions that support Program Status Protocol (OSC 7501) report directly to
+tty7. The daemon answers Pi's capability query even without an attached window;
+no forced environment setting is needed. Once Pi sends a native report, that
+runtime's reports drive its status. Installed hooks still supply the session id,
+working directory, and model metadata. Older Pi versions keep using the hooks.
+
+Pi's native `working` covers model calls, retries, and compaction until the run
+settles. `blocked` means Pi is waiting for input; `done` and `error` end the turn;
+`idle` removes the active indicator. Completed status can remain visible after
+Pi exits. Clearing a native report does not let a delayed hook restore an old
+status. A full terminal reset clears the reports; a soft reset or switching
+between primary and alternate screens does not.
+
+Native reports do not include a resumable session id. Resume still needs the
+installed hook metadata. Over SSH, an entirely silent restart without a shell
+boundary or a new report cannot be detected. Multiplexers must forward OSC 7501
+for native reporting to work.
+
 ## The status dot
 
 Every tab chip and sidebar row carries a dot:
@@ -62,14 +82,21 @@ Every tab chip and sidebar row carries a dot:
 | 🔵 **Blue** | Working |
 | 🟠 **Amber** | Needs your input — a permission prompt, a question |
 | 🟢 **Green** | Done with this turn |
+| 🔴 **Red** | The turn ended with an error |
 
 <Frame caption="Working (blue), waiting on you (amber), and done (green), side by side">
   <img src="/images/agent-status.webp" alt="Agent status dots" />
 </Frame>
 
-The same three states are what `tty7 agents` reports as `working` / `waiting` /
-`done`, and what [`tty7 wait`](/agents/orchestration) blocks on. A fourth state,
-`idle`, carries no dot — it is an agent that has not started a turn.
+`tty7 agents` reports these states as `working` / `waiting` / `done` / `error`;
+[`tty7 wait`](/agents/orchestration) waits for the active work to end. `idle`
+carries no dot — the agent has no active work to report.
+
+The working indicator rotates when motion is enabled. Reduced motion leaves it
+static without changing its status. With multiple panes, the tab keeps its
+existing urgency order: waiting, error, working, done, idle. If a higher-urgency
+state occupies the main dot while another pane works, the separate working arc
+can still indicate that work.
 
 ## Notifications
 

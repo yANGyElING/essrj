@@ -18,6 +18,7 @@ pub mod managed_pi;
 pub mod osc;
 pub mod path_spelling;
 pub mod proc;
+pub mod program_status;
 pub mod session;
 pub mod shells;
 #[allow(dead_code)]

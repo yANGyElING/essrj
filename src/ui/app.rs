@@ -765,7 +765,7 @@ impl Tab {
     pub(crate) fn agent_working(&self, cx: &App) -> bool {
         self.pane.terminals().into_iter().any(|leaf| {
             let view = leaf.read(cx);
-            view.agent().is_some()
+            view.status_agent().is_some()
                 && view.agent_session().is_some_and(|session| {
                     session.status == crate::core::cli_agent::AgentStatus::Working
                 })
@@ -780,7 +780,7 @@ impl Tab {
     pub(crate) fn agent_session_started(&self, cx: &App) -> bool {
         self.pane.terminals().into_iter().any(|l| {
             let view = l.read(cx);
-            view.agent().is_some() && view.agent_session().is_some()
+            view.status_agent().is_some() && view.agent_session().is_some()
         })
     }
 
@@ -2443,7 +2443,9 @@ impl Tty7App {
         for tab in &self.tabs {
             for leaf in tab.pane.terminals() {
                 let view = leaf.read(cx);
-                let Some(agent) = view.agent() else { continue };
+                let Some(agent) = view.status_agent() else {
+                    continue;
+                };
                 let session = view.agent_session();
                 let status = session.as_ref().map_or(AgentStatus::Idle, |s| s.status);
                 let since_ms = session.as_ref().and_then(|s| s.since_ms);

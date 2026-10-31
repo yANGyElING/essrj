@@ -1855,6 +1855,7 @@ fn pi_extension_ts(target: &HookTarget, agent: HookAgent) -> Option<String> {
             include_str!("managed_pi/control.mjs"),
             include_str!("managed_pi/thinking.mjs"),
             include_str!("managed_pi/dispatch.mjs"),
+            include_str!("native_pi_modules.mjs"),
             include_str!("native_pi_control.mjs"),
             include_str!("native_pi_provider.mjs"),
             include_str!("native_pi_bridge.mjs"),
@@ -1879,7 +1880,7 @@ fn pi_extension_ts(target: &HookTarget, agent: HookAgent) -> Option<String> {
     let control;
     try {
       const nativeAI = await import("@earendil-works/pi-ai/compat");
-      const { estimateContextTokens } = await import("@earendil-works/pi-ai/utils/estimate");
+      const { estimateContextTokens } = await loadNativePiEstimate(specifier => import(specifier));
       if (!["getApiProvider", "lazyStream", "clampThinkingLevel", "getProviders", "getModels"].every(name => typeof nativeAI[name] === "function")
           || typeof estimateContextTokens !== "function" || typeof pi.setModel !== "function") return;
       control = new NativeControl({ directory: __DIR, paneId: PANE }).start();
@@ -1900,6 +1901,8 @@ import {{ randomUUID }} from "node:crypto";
 import {{ fileURLToPath }} from "node:url";
 import {{ join }} from "node:path";
 import {{ randomUUID as nativeUUID }} from "node:crypto";
+import {{ resolve, dirname }} from "node:path";
+import {{ pathToFileURL }} from "node:url";
 import {{ lstatSync as nativeStat, mkdirSync as nativeMkdir, readFileSync as nativeRead, renameSync as nativeRename, rmSync as nativeRemove, writeFileSync as nativeWrite }} from "node:fs";
 import {{ join as nativeJoin }} from "node:path";
 {native_modules}

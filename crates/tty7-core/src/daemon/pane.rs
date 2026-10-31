@@ -741,6 +741,7 @@ struct PaneState {
     agent: Option<crate::core::cli_agent::CLIAgent>,
     agent_argv: Option<Vec<String>>,
     agent_session: Option<crate::core::cli_agent::AgentSessionState>,
+    program_status: crate::core::program_status::Runtime,
     subagents: crate::core::subagents::Store,
     alive: bool,
     exit_code: Option<i32>,
@@ -863,9 +864,15 @@ enum PaneBackend {
     NativeSsh(NativeSshBackend),
 }
 
+struct AgentProbe {
+    identity_only: bool,
+    process: crate::core::program_status::ProcessIdentity,
+    detected: Option<(crate::core::cli_agent::CLIAgent, Vec<String>)>,
+}
+
 struct ForegroundProbes {
     remote: Box<dyn Fn() -> Option<RemoteContext> + Send>,
-    agent: Box<dyn Fn() -> Option<Option<(crate::core::cli_agent::CLIAgent, Vec<String>)>> + Send>,
+    agent: Box<dyn Fn() -> Option<AgentProbe> + Send>,
     cwd: Box<dyn Fn() -> Option<PathBuf> + Send>,
 }
 
@@ -953,6 +960,9 @@ impl DeathReporter {
             .as_mut()
             .and_then(|probe| probe());
         let mut st = state.lock().unwrap();
+        let before = effective_agent_session(&st);
+        st.program_status.end_command(unix_ms());
+        notify_effective_change(&mut st, before);
         st.alive = false;
         st.exit_code = code;
         let pane = st.id;
@@ -1008,6 +1018,7 @@ const EXIT_DRAIN_WINDOW: Duration = Duration::from_secs(2);
 
 #[cfg(windows)]
 const EXIT_DRAIN_POLL: Duration = Duration::from_millis(10);
+const NATIVE_PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Releases the pseudoconsole, then reports the pane's death — preferring the
 /// reader's EOF-ordered report and falling back to its own after `window`.
@@ -1197,6 +1208,7 @@ pub struct Carried {
     pub agent: Option<crate::core::cli_agent::CLIAgent>,
     pub agent_argv: Option<Vec<String>>,
     pub agent_session: Option<crate::core::cli_agent::AgentSessionState>,
+    pub program_status: crate::core::program_status::Runtime,
 }
 
 /// A pty master this process inherited from its own previous image.
@@ -1624,6 +1636,7 @@ impl DaemonPane {
                 remote: spawn.remote.clone(),
                 agent: None,
                 agent_session: None,
+                program_status: Default::default(),
                 subagents: Default::default(),
                 agent_argv: None,
                 alive: true,
@@ -1680,6 +1693,7 @@ impl DaemonPane {
         });
 
         let death = Arc::new(DeathReporter::new(on_dead));
+        Self::spawn_native_process_monitor(state.clone(), shutting_down.clone());
         death.probe_exit_code({
             let child = child.clone();
             move || {
@@ -1728,7 +1742,7 @@ impl DaemonPane {
             move || foreground_command_running(&fg_master, shell_pid),
             ForegroundProbes {
                 remote: Box::new(move || foreground_remote_context(&remote_master)),
-                agent: Box::new(move || foreground_agent(&agent_master)),
+                agent: Box::new(move || foreground_agent(&agent_master, shell_pid)),
                 cwd: Box::new(move || foreground_cwd(&cwd_master, shell_pid)),
             },
             death,
@@ -1778,6 +1792,7 @@ impl DaemonPane {
             agent: st.agent,
             agent_argv: st.agent_argv.clone(),
             agent_session: st.agent_session.clone(),
+            program_status: st.program_status.clone(),
         })
     }
 
@@ -1854,6 +1869,7 @@ impl DaemonPane {
                 remote: carried.remote,
                 agent: carried.agent,
                 agent_session: carried.agent_session,
+                program_status: carried.program_status,
                 subagents: Default::default(),
                 agent_argv: carried.agent_argv,
                 alive: true,
@@ -1909,6 +1925,7 @@ impl DaemonPane {
             remote: Some(remote),
             agent: None,
             agent_session: None,
+            program_status: Default::default(),
             subagents: Default::default(),
             agent_argv: None,
             alive: true,
@@ -2089,11 +2106,20 @@ impl DaemonPane {
                             // Sniff first (cheap, over the same bytes); collect any
                             // cwd/prompt change to emit while we hold the lock.
                             let mut signals = sniffer.feed(bytes);
+                            for _ in 0..signals.status_queries {
+                                if let Ok(mut output) = writer.lock() {
+                                    let _ = output.write_all(crate::core::program_status::CAPABILITY_REPLY);
+                                    let _ = output.flush();
+                                }
+                            }
 
                             // `any` first: `foreground_running` is a syscall,
                             // and most reads carry no prompt mark at all.
                             if signals.shell.iter().any(|s| s.at_prompt) && foreground_running() {
                                 suppress_relayed_prompt_marks(&mut signals.shell);
+                                for signal in &mut signals.agent_signals {
+                                    if let AgentSignal::Shell(shell, _) = signal { shell.at_prompt = false; }
+                                }
                             }
 
                             // A prompt mark that survived the suppression above
@@ -2111,8 +2137,9 @@ impl DaemonPane {
                             // reads, most visibly) stayed on the far end until
                             // some unrelated output arrived (#817).
                             let back_at_prompt = signals.shell.iter().any(|s| s.at_prompt);
-                            let poll_now =
-                                back_at_prompt || std::time::Instant::now() >= next_remote_check;
+                            let poll_now = back_at_prompt
+                                || signals.agent_signals.iter().any(|s| matches!(s, AgentSignal::Program(_)))
+                                || std::time::Instant::now() >= next_remote_check;
                             if poll_now {
                                 next_remote_check =
                                     std::time::Instant::now() + REMOTE_CONTEXT_POLL_INTERVAL;
@@ -2148,19 +2175,19 @@ impl DaemonPane {
                             let facts_before = may_change_facts.then(|| observed_facts(&st));
                             record_output(&mut st, bytes);
                             fan_out_output(&mut st, bytes, frames, &gate);
-                            apply_signals(&mut st, signals);
                             if let Some(remote) = remote {
                                 apply_remote_context(&mut st, remote);
                             }
+                            if let Some(probe) = agent {
+                                apply_agent_probe(&mut st, probe);
+                            }
+                            apply_signals(&mut st, signals);
                             latch_remote_prompt(&mut st, saw_prompt_mark);
                             // Keep kitty file/shm transfer gated on the pane's
                             // *current* locality: an `ssh` that just took the PTY
                             // must stop us honoring host-local object names. Cheap
                             // and only meaningful when a probe follows.
                             graphics.set_local(st.remote.is_none());
-                            if let Some(agent) = agent {
-                                apply_agent(&mut st, agent);
-                            }
                             apply_probed_cwd(&mut st, probed_cwd);
                             if let Some(tr1) = tr1 {
                                 tr_disp_t += tr1.elapsed();
@@ -2415,6 +2442,57 @@ impl DaemonPane {
                 crate::daemon::winproc::terminate(target);
             }
         }
+    }
+
+    fn spawn_native_process_monitor(state: Arc<Mutex<PaneState>>, shutting_down: Arc<AtomicBool>) {
+        std::thread::Builder::new()
+            .name("tty7-daemon-native-process-monitor".to_string())
+            .spawn(move || {
+                let mut missing_identity = None;
+                let mut missing_polls = 0u8;
+                loop {
+                    if shutting_down.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let identity = match state.lock() {
+                        Ok(st) if st.alive => st
+                            .program_status
+                            .taken
+                            .then(|| st.program_status.process_id.clone())
+                            .flatten(),
+                        Ok(_) => return,
+                        Err(_) => return,
+                    };
+                    if let Some(identity) = identity {
+                        match native_process_liveness(identity.pid, identity.started) {
+                            NativeProcessLiveness::Gone => {
+                                if missing_identity.as_ref() == Some(&identity) {
+                                    missing_polls = missing_polls.saturating_add(1);
+                                } else {
+                                    missing_identity = Some(identity.clone());
+                                    missing_polls = 1;
+                                }
+                                if missing_polls >= 2 {
+                                    if let Ok(mut st) = state.lock() {
+                                        finish_native_process(&mut st, &identity);
+                                    }
+                                    missing_identity = None;
+                                    missing_polls = 0;
+                                }
+                            }
+                            NativeProcessLiveness::Alive | NativeProcessLiveness::Unknown => {
+                                missing_identity = None;
+                                missing_polls = 0;
+                            }
+                        }
+                    } else {
+                        missing_identity = None;
+                        missing_polls = 0;
+                    }
+                    std::thread::sleep(NATIVE_PROCESS_POLL_INTERVAL);
+                }
+            })
+            .expect("spawn daemon native process monitor thread");
     }
 
     #[cfg(windows)]
@@ -2909,8 +2987,8 @@ fn replay_state(st: &PaneState, subscriber: &Sender<DaemonMsg>, foreground_comma
     if st.agent.is_some() {
         let _ = subscriber.send(DaemonMsg::Agent(st.agent));
     }
-    if st.agent_session.is_some() {
-        let _ = subscriber.send(DaemonMsg::AgentStatus(st.agent_session.clone()));
+    if let Some(session) = effective_agent_session(st) {
+        let _ = subscriber.send(DaemonMsg::AgentStatus(Some(session)));
     }
     if st.subagents.snapshot.is_some() {
         let _ = subscriber.send(DaemonMsg::Subagents(st.subagents.snapshot.clone()));
@@ -2997,13 +3075,11 @@ fn observe_subscriber(
 }
 
 fn agent_state_snapshot(st: &PaneState) -> Option<crate::daemon::control::PaneAgentState> {
-    st.agent_session
-        .clone()
-        .map(|state| crate::daemon::control::PaneAgentState {
-            pane_id: st.id,
-            agent: st.agent,
-            state,
-        })
+    effective_agent_session(st).map(|state| crate::daemon::control::PaneAgentState {
+        pane_id: st.id,
+        agent: st.agent,
+        state,
+    })
 }
 
 /// What the daemon has learned about a pane that the machine tree wants to
@@ -3019,16 +3095,20 @@ struct ObservedFacts {
 
 fn observed_facts(st: &PaneState) -> ObservedFacts {
     let cwd = st.cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
-    let agent = st.agent.map(|agent| crate::core::machine::AgentFacts {
-        agent,
-        session_id: st.agent_session.as_ref().and_then(|s| s.session_id.clone()),
-        launch_argv: st
-            .agent_session
-            .as_ref()
-            .and_then(|s| s.launch_argv.clone())
-            .or_else(|| st.agent_argv.clone()),
-        status: st.agent_session.as_ref().map(|s| s.status),
-    });
+    let effective = effective_agent_session(st);
+    let agent = effective
+        .as_ref()
+        .and_then(|session| session.status_owner.or(st.agent))
+        .or(st.agent)
+        .map(|agent| crate::core::machine::AgentFacts {
+            agent,
+            session_id: effective.as_ref().and_then(|s| s.session_id.clone()),
+            launch_argv: effective
+                .as_ref()
+                .and_then(|s| s.launch_argv.clone())
+                .or_else(|| st.agent_argv.clone()),
+            status: effective.as_ref().map(|s| s.status),
+        });
     ObservedFacts {
         cwd,
         osc_title: st.osc_title.clone(),
@@ -3072,28 +3152,47 @@ fn apply_signals(st: &mut PaneState, signals: SniffSignals) {
         // which parsed the same sequence. This is only for the tree.
         st.osc_title = (!title.is_empty()).then_some(title);
     }
-    for shell in signals.shell {
-        #[cfg(windows)]
-        if shell_mark_capture_changed(&st.shell, &shell) {
-            apply_agent(
-                st,
-                agent_from_shell_mark(&shell, crate::core::config::agent_commands_cached()),
-            );
+    let ordered_shell = signals
+        .agent_signals
+        .iter()
+        .any(|s| matches!(s, AgentSignal::Shell(..)));
+    if !ordered_shell {
+        for shell in &signals.shell {
+            apply_shell_signal(st, shell, false);
         }
-        st.shell = shell.clone();
-        notify(
-            st,
-            DaemonMsg::Prompt {
-                active: shell.active,
-                at_prompt: shell.at_prompt,
-                last_exit: shell.last_exit_code,
-            },
-        );
     }
+    let ordered_notification = signals
+        .agent_signals
+        .iter()
+        .any(|s| matches!(s, AgentSignal::Notification(_)));
     let mut hosts = Vec::new();
     for signal in signals.agent_signals {
         match signal {
             AgentSignal::Host(event) => hosts.push(event),
+            AgentSignal::Shell(shell, command_ended) => {
+                apply_agent_signals(st, std::mem::take(&mut hosts), None);
+                apply_shell_signal(st, &shell, command_ended);
+            }
+            AgentSignal::Program(report) => {
+                apply_agent_signals(st, std::mem::take(&mut hosts), None);
+                let before = effective_agent_session(st);
+                let completed =
+                    st.program_status
+                        .apply(report, st.agent_session.as_ref(), unix_ms());
+                if completed && st.subagents.finalize_running() {
+                    notify(st, DaemonMsg::Subagents(st.subagents.snapshot.clone()));
+                }
+                notify_effective_change(st, before);
+            }
+            AgentSignal::Reset => {
+                apply_agent_signals(st, std::mem::take(&mut hosts), None);
+                let before = effective_agent_session(st);
+                st.program_status.reset(unix_ms());
+                notify_effective_change(st, before);
+            }
+            AgentSignal::Notification(body) => {
+                apply_agent_signals(st, std::mem::take(&mut hosts), Some(body));
+            }
             AgentSignal::Subagents(part) => {
                 apply_agent_signals(st, std::mem::take(&mut hosts), None);
                 let host = st
@@ -3106,7 +3205,67 @@ fn apply_signals(st: &mut PaneState, signals: SniffSignals) {
             }
         }
     }
-    apply_agent_signals(st, hosts, signals.notification);
+    apply_agent_signals(
+        st,
+        hosts,
+        if ordered_notification {
+            None
+        } else {
+            signals.notification
+        },
+    );
+}
+
+fn effective_agent_session(st: &PaneState) -> Option<crate::core::cli_agent::AgentSessionState> {
+    st.program_status.effective(st.agent_session.as_ref())
+}
+
+fn notify_effective_change(
+    st: &mut PaneState,
+    before: Option<crate::core::cli_agent::AgentSessionState>,
+) {
+    let after = effective_agent_session(st);
+    if before != after {
+        notify(st, DaemonMsg::AgentStatus(after));
+    }
+}
+
+fn apply_shell_signal(st: &mut PaneState, shell: &ShellState, command_ended: bool) {
+    let before = effective_agent_session(st);
+    // Pi emits A/B/C for its own input area. A verified local process change
+    // or the remote shell's D marker establishes the runtime boundary.
+    let native_input = st.program_status.taken
+        && if st.remote.is_some() {
+            !command_ended && !st.program_status.command_ended
+        } else {
+            !command_ended && st.program_status.process_id.is_some()
+        };
+    let at_prompt = shell.at_prompt || (st.remote.is_some() && shell.mark_at_prompt);
+    let was_at_prompt = st.shell.at_prompt || (st.remote.is_some() && st.shell.mark_at_prompt);
+    if !native_input {
+        if at_prompt {
+            st.program_status.end_command(unix_ms());
+        } else if was_at_prompt && !shell.mark_at_prompt {
+            start_program_command(st);
+        }
+    }
+    #[cfg(windows)]
+    if shell_mark_capture_changed(&st.shell, shell) {
+        apply_agent(
+            st,
+            agent_from_shell_mark(shell, crate::core::config::agent_commands_cached()),
+        );
+    }
+    st.shell = shell.clone();
+    notify(
+        st,
+        DaemonMsg::Prompt {
+            active: shell.active,
+            at_prompt: shell.at_prompt,
+            last_exit: shell.last_exit_code,
+        },
+    );
+    notify_effective_change(st, before);
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -3134,7 +3293,7 @@ fn apply_agent_signals(
     if events.is_empty() && notification.is_none() {
         return;
     }
-    let before = st.agent_session.clone();
+    let before = effective_agent_session(st);
     let now_ms = unix_ms();
 
     for event in &events {
@@ -3150,6 +3309,13 @@ fn apply_agent_signals(
             st.agent = event.agent;
             notify(st, DaemonMsg::Agent(st.agent));
         }
+        if matches!(
+            event.kind,
+            crate::core::cli_agent::AgentEventKind::SessionStart
+                | crate::core::cli_agent::AgentEventKind::PromptSubmit
+        ) {
+            st.program_status.legacy_started();
+        }
         let boundary = event.kind == crate::core::cli_agent::AgentEventKind::SessionEnd
             || (event.session_id.as_ref().is_some_and(|id| {
                 st.subagents
@@ -3164,7 +3330,11 @@ fn apply_agent_signals(
             .agent_session
             .get_or_insert_with(AgentSessionState::default);
         let was = sess.status;
-        sess.apply_event(event);
+        if st.program_status.taken {
+            sess.apply_metadata(event);
+        } else {
+            sess.apply_event(event);
+        }
         sess.note_transition(Some(was), now_ms);
         // A subagent cannot outlive its turn: the stop event is ground truth
         // that every run has ended. One the snapshot still calls Running is a
@@ -3175,7 +3345,8 @@ fn apply_agent_signals(
             event.kind,
             crate::core::cli_agent::AgentEventKind::Stop
                 | crate::core::cli_agent::AgentEventKind::StopFailure
-        ) && st.subagents.finalize_running()
+        ) && !st.program_status.taken
+            && st.subagents.finalize_running()
         {
             notify(st, DaemonMsg::Subagents(st.subagents.snapshot.clone()));
         }
@@ -3183,6 +3354,7 @@ fn apply_agent_signals(
 
     if let Some(body) = notification
         && st.agent.is_some()
+        && !st.program_status.taken
         && !st.agent_session.as_ref().is_some_and(|s| s.rich)
     {
         let sess = st
@@ -3203,9 +3375,7 @@ fn apply_agent_signals(
         sess.note_transition(before.as_ref().map(|b| b.status), now_ms);
     }
 
-    if st.agent_session != before {
-        notify(st, DaemonMsg::AgentStatus(st.agent_session.clone()));
-    }
+    notify_effective_change(st, before);
 }
 
 /// Wall-clock milliseconds, for the [`AgentSessionState::since_ms`] stamp a
@@ -3266,9 +3436,6 @@ fn suppress_relayed_prompt_marks(shell: &mut Vec<ShellState>) {
             && a.at_prompt == b.at_prompt
             && a.last_exit_code == b.last_exit_code
             && a.command == b.command;
-        // `dedup_by` keeps `b`, the earlier of the pair, and drops `a`. Move
-        // the reading over first so the collapse costs a `Prompt` message and
-        // nothing else.
         if same {
             b.mark_at_prompt = a.mark_at_prompt;
         }
@@ -3318,7 +3485,7 @@ fn apply_agent(
     // Claude to omp (or back to the shell) must not keep the previous id.
     if st.agent_session.is_some() {
         st.agent_session = None;
-        notify(st, DaemonMsg::AgentStatus(None));
+        notify(st, DaemonMsg::AgentStatus(effective_agent_session(st)));
         if st.subagents.clear() {
             notify(st, DaemonMsg::Subagents(None));
         }
@@ -3344,7 +3511,7 @@ fn stamp_launch_argv(st: &mut PaneState, argv: Option<Vec<String>>) {
         && sess.launch_argv.as_ref() != Some(&argv)
     {
         sess.launch_argv = Some(argv);
-        notify(st, DaemonMsg::AgentStatus(st.agent_session.clone()));
+        notify(st, DaemonMsg::AgentStatus(effective_agent_session(st)));
     }
 }
 
@@ -3459,29 +3626,270 @@ fn foreground_remote_context(
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NativeProcessLiveness {
+    Alive,
+    Gone,
+    Unknown,
+}
+
+fn finish_native_process(
+    st: &mut PaneState,
+    identity: &crate::core::program_status::ProcessIdentity,
+) {
+    if !st.program_status.taken || st.program_status.process_id.as_ref() != Some(identity) {
+        return;
+    }
+    let before = effective_agent_session(st);
+    st.program_status.end_command(unix_ms());
+    start_program_command(st);
+    notify_effective_change(st, before);
+    let agent = observed_facts(st).agent;
+    let pane = st.id;
+    crate::core::machine::observe_pane(pane, |p| {
+        p.agent = agent;
+        p.live = st.alive;
+    });
+}
+
+#[cfg(windows)]
+fn native_process_liveness(pid: u32, started: Option<u128>) -> NativeProcessLiveness {
+    let processes = crate::daemon::winproc::snapshot();
+    if processes.is_empty() {
+        return NativeProcessLiveness::Unknown;
+    }
+    if !processes.iter().any(|process| process.pid == pid) {
+        return NativeProcessLiveness::Gone;
+    }
+    let Some(expected) = started else {
+        return NativeProcessLiveness::Unknown;
+    };
+    let Some(actual) = crate::daemon::winproc::creation_time(pid)
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|time| time.as_nanos())
+    else {
+        return NativeProcessLiveness::Unknown;
+    };
+    if actual != expected {
+        return NativeProcessLiveness::Gone;
+    }
+    NativeProcessLiveness::Alive
+}
+
+#[cfg(target_os = "linux")]
+fn native_process_liveness(pid: u32, started: Option<u128>) -> NativeProcessLiveness {
+    let Some(expected) = started else {
+        return NativeProcessLiveness::Unknown;
+    };
+    let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return NativeProcessLiveness::Gone;
+        }
+        Err(_) => return NativeProcessLiveness::Unknown,
+    };
+    let Some(actual) = stat
+        .rsplit_once(')')
+        .and_then(|(_, tail)| tail.split_whitespace().nth(19))
+        .and_then(|value| value.parse::<u128>().ok())
+    else {
+        return NativeProcessLiveness::Unknown;
+    };
+    if actual == expected {
+        NativeProcessLiveness::Alive
+    } else {
+        NativeProcessLiveness::Gone
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn native_process_liveness(pid: u32, started: Option<u128>) -> NativeProcessLiveness {
+    let Some(expected) = started else {
+        return NativeProcessLiveness::Unknown;
+    };
+    match process_started(pid as i32) {
+        Some(actual) if actual == expected => NativeProcessLiveness::Alive,
+        Some(_) => NativeProcessLiveness::Gone,
+        None => NativeProcessLiveness::Unknown,
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn native_process_liveness(_pid: u32, _started: Option<u128>) -> NativeProcessLiveness {
+    NativeProcessLiveness::Unknown
+}
+
+fn start_program_command(st: &mut PaneState) {
+    if st.program_status.taken || st.program_status.retained {
+        if let Some(legacy) = st.agent_session.as_mut() {
+            let before = legacy.status;
+            legacy.status = crate::core::cli_agent::AgentStatus::Idle;
+            legacy.message = None;
+            if let Some(native) = &st.program_status.snapshot {
+                legacy.turns = native.turns;
+            }
+            legacy.note_transition(Some(before), unix_ms());
+        }
+    }
+    st.program_status.new_command();
+}
+
+fn apply_agent_probe(st: &mut PaneState, probe: AgentProbe) {
+    if st.remote.is_some() {
+        return;
+    }
+    let before = effective_agent_session(st);
+    if st
+        .program_status
+        .process_id
+        .as_ref()
+        .is_some_and(|old| old != &probe.process)
+    {
+        st.program_status.end_command(unix_ms());
+        start_program_command(st);
+    }
+    st.program_status.process_id = Some(probe.process);
+    if !probe.identity_only {
+        apply_agent(st, probe.detected);
+    }
+    notify_effective_change(st, before);
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn foreground_agent(
     master: &Mutex<Option<Box<dyn MasterPty + Send>>>,
-) -> Option<Option<(crate::core::cli_agent::CLIAgent, Vec<String>)>> {
-    let detect = || {
-        let pid = master
-            .lock()
-            .ok()
-            .and_then(|m| m.as_ref().and_then(|m| m.process_group_leader()))?;
-        let argv = crate::daemon::remote::foreground_argv(pid)?;
-        let agent = crate::core::cli_agent::CLIAgent::detect_from_argv_with(
-            &argv,
-            crate::core::config::agent_commands_cached(),
-        )?;
-        Some((agent, argv))
-    };
-    Some(detect())
+    _shell_pid: Option<u32>,
+) -> Option<AgentProbe> {
+    let pid = master.lock().ok()?.as_ref()?.process_group_leader()?;
+    let argv = crate::daemon::remote::foreground_argv(pid)?;
+    let detected = crate::core::cli_agent::CLIAgent::detect_from_argv_with(
+        &argv,
+        crate::core::config::agent_commands_cached(),
+    )
+    .map(|agent| (agent, argv));
+    let started = process_started(pid)?;
+    Some(AgentProbe {
+        identity_only: false,
+        process: crate::core::program_status::ProcessIdentity {
+            pid: pid as u32,
+            started: Some(started),
+        },
+        detected,
+    })
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "linux")]
+fn process_started(pid: i32) -> Option<u128> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+#[cfg(target_os = "macos")]
+fn process_started(pid: i32) -> Option<u128> {
+    // SAFETY: info is writable and its exact size is passed to proc_pidinfo.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as libc::c_int;
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        )
+    };
+    (got == size)
+        .then_some(u128::from(info.pbi_start_tvsec) * 1_000_000 + u128::from(info.pbi_start_tvusec))
+}
+
+#[cfg(windows)]
 fn foreground_agent(
     _master: &Mutex<Option<Box<dyn MasterPty + Send>>>,
-) -> Option<Option<(crate::core::cli_agent::CLIAgent, Vec<String>)>> {
+    shell_pid: Option<u32>,
+) -> Option<AgentProbe> {
+    let shell = shell_pid?;
+    let processes = crate::daemon::winproc::snapshot();
+    // An unavailable snapshot must not be interpreted as a process exit.
+    if !processes.iter().any(|p| p.pid == shell) {
+        return None;
+    }
+    let mut candidates = crate::daemon::winproc::descendants(&processes, shell);
+    candidates.insert(0, shell);
+    let mut pi = Vec::new();
+    let mut unreadable_candidate = false;
+    for pid in candidates {
+        let Some(process) = processes.iter().find(|p| p.pid == pid) else {
+            continue;
+        };
+        if !matches!(
+            process.name.to_ascii_lowercase().as_str(),
+            "node.exe" | "pi.exe" | "tty7.exe"
+        ) {
+            continue;
+        }
+        // An unreadable candidate is not evidence that Pi exited. Keep
+        // scanning other candidates; the result remains ambiguous if the
+        // readable candidates cannot establish one owner.
+        let Some(command) = crate::daemon::winproc::command_line(pid) else {
+            unreadable_candidate = true;
+            continue;
+        };
+        if windows_pi_command(&command) {
+            pi.push(pid);
+        }
+    }
+    // An unreadable Pi-shaped candidate means ownership is unknown. Falling
+    // back to the shell here would replace a real Pi identity with the wrong
+    // process and make the monitor clear the runtime on the shell boundary.
+    let pid = match pi.as_slice() {
+        [pid] => *pid,
+        [] if !unreadable_candidate => shell,
+        _ => return None,
+    };
+    let started = crate::daemon::winproc::creation_time(pid)?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(AgentProbe {
+        identity_only: true,
+        process: crate::core::program_status::ProcessIdentity {
+            pid,
+            started: Some(started),
+        },
+        detected: None,
+    })
+}
+
+#[cfg(windows)]
+fn windows_pi_command(command: &[String]) -> bool {
+    let argv: Vec<_> = command
+        .iter()
+        .map(|arg| arg.to_ascii_lowercase().replace('\\', "/"))
+        .collect();
+    let Some(exe) = argv.first().and_then(|s| s.rsplit('/').next()) else {
+        return false;
+    };
+    if exe == "pi.exe" || (exe == "tty7.exe" && argv.get(1).is_some_and(|s| s == "pi")) {
+        return true;
+    }
+    exe == "node.exe"
+        && argv.iter().skip(1).any(|arg| {
+            (arg.contains("/pi-coding-agent/") && arg.ends_with("/cli.js"))
+                || arg.ends_with("/managed/launcher.mjs")
+                || arg.ends_with("/pi/dist/cli.js")
+        })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn foreground_agent(
+    _master: &Mutex<Option<Box<dyn MasterPty + Send>>>,
+    _shell_pid: Option<u32>,
+) -> Option<AgentProbe> {
     None
 }
 
@@ -3507,6 +3915,10 @@ struct ShellState {
 enum AgentSignal {
     Host(crate::core::cli_agent::AgentEvent),
     Subagents(crate::core::subagents::Part),
+    Shell(ShellState, bool),
+    Program(crate::core::program_status::Report),
+    Reset,
+    Notification(String),
 }
 
 #[derive(Default)]
@@ -3519,6 +3931,7 @@ struct SniffSignals {
     shell: Vec<ShellState>,
     agent_signals: Vec<AgentSignal>,
     notification: Option<String>,
+    status_queries: usize,
 }
 
 struct OscSniffer {
@@ -3532,7 +3945,7 @@ struct OscSniffer {
 impl OscSniffer {
     fn new() -> Self {
         Self {
-            tok: OscTokenizer::new(&[b"0", b"2", b"7", b"133", b"9", b"777"]),
+            tok: OscTokenizer::new(&[b"0", b"2", b"7", b"9", b"133", b"777", b"7501"]),
             shell: ShellState::default(),
             title_life: crate::core::osc::TitleLifetime::default(),
         }
@@ -3542,7 +3955,23 @@ impl OscSniffer {
         let mut signals = SniffSignals::default();
         let shell = &mut self.shell;
         let title_life = &mut self.title_life;
-        self.tok.feed(bytes, |payload| {
+        self.tok.feed_events(bytes, |_, event| {
+            let (payload, sequence_len) = match event {
+                crate::core::osc::OscEvent::Payload(payload, length) => (payload, length),
+                crate::core::osc::OscEvent::Reset => {
+                    signals.agent_signals.push(AgentSignal::Reset);
+                    return;
+                }
+            };
+            if payload.starts_with(b"7501;") {
+                match crate::core::program_status::parse(payload, sequence_len) {
+                    Some(crate::core::program_status::Event::Query) => signals.status_queries += 1,
+                    Some(crate::core::program_status::Event::Report(report)) => {
+                        signals.agent_signals.push(AgentSignal::Program(report))
+                    }
+                    None => {}
+                }
+            }
             // In stream order, so that a shell which re-titles itself right
             // after the `D` mark gets the last word over the retirement.
             if title_life.saw(payload) == crate::core::osc::TitleEffect::Retire {
@@ -3554,10 +3983,12 @@ impl OscSniffer {
                 signals.title = Some(title);
             } else if let Some(rest) = payload.strip_prefix(b"133;") {
                 if handle_osc133(shell, rest) {
+                    signals.agent_signals.push(AgentSignal::Shell(
+                        shell.clone(),
+                        rest.first() == Some(&b'D'),
+                    ));
                     match signals.shell.last_mut() {
-                        Some(last) if last.at_prompt == shell.at_prompt => {
-                            *last = shell.clone();
-                        }
+                        Some(last) if last.at_prompt == shell.at_prompt => *last = shell.clone(),
                         _ => signals.shell.push(shell.clone()),
                     }
                 }
@@ -3566,7 +3997,8 @@ impl OscSniffer {
             } else if let Some(event) = crate::core::cli_agent::parse_agent_event(payload) {
                 signals.agent_signals.push(AgentSignal::Host(event));
             } else if let Some((_, body)) = crate::core::osc::parse_notification(payload) {
-                signals.notification = Some(body);
+                signals.notification = Some(body.clone());
+                signals.agent_signals.push(AgentSignal::Notification(body));
             }
         });
         signals
@@ -3875,7 +4307,7 @@ mod tests {
 
         let mut detected = None;
         for _ in 0..200 {
-            if let Some(agent) = foreground_agent(&master).flatten() {
+            if let Some(agent) = foreground_agent(&master, None).and_then(|p| p.detected) {
                 detected = Some(agent);
                 break;
             }
@@ -5289,10 +5721,294 @@ mod tests {
             remote: None,
             agent: None,
             agent_session: None,
+            program_status: Default::default(),
             subagents: Default::default(),
             agent_argv: None,
             alive,
             exit_code: None,
+        }
+    }
+
+    #[test]
+    fn program_status_arbitration_keeps_native_authority_and_stream_order() {
+        use crate::core::cli_agent::{AgentStatus, CLIAgent};
+        let mut state = test_state(true);
+        let mut sniffer = OscSniffer::new();
+        let hook = |event: &str| {
+            format!(
+                "\x1b]777;notify;tty7://cli-agent;{{\"agent\":\"pi\",\"event\":\"{event}\",\"session_id\":\"native-session\"}}\x07"
+            )
+        };
+        let stream = format!(
+            "{}\x1b]7501;state=working:app=pi\x07{}",
+            hook("session-start"),
+            hook("stop")
+        );
+        apply_signals(&mut state, sniffer.feed(stream.as_bytes()));
+        let effective = effective_agent_session(&state).unwrap();
+        assert_eq!(effective.status, AgentStatus::Working);
+        assert_eq!(effective.turns, 0);
+        assert_eq!(effective.session_id.as_deref(), Some("native-session"));
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]7501;state=blocked:app=pi\x07"),
+        );
+        apply_signals(&mut state, sniffer.feed(hook("tool-complete").as_bytes()));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Waiting
+        );
+        apply_signals(
+            &mut state,
+            sniffer.feed(
+                b"\x1b]7501;state=done:app=pi\x07\x1b]7501;state=done:app=pi\x07\x1b]133;A\x07",
+            ),
+        );
+        assert_eq!(effective_agent_session(&state).unwrap().turns, 1);
+        apply_agent(&mut state, None);
+        assert_eq!(state.agent, None);
+        let effective = effective_agent_session(&state).unwrap();
+        assert_eq!(effective.status, AgentStatus::Done);
+        assert_eq!(effective.status_owner, Some(CLIAgent::Pi));
+        apply_signals(&mut state, sniffer.feed(b"\x1b]7501;state=clear\x07"));
+        apply_signals(&mut state, sniffer.feed(hook("stop").as_bytes()));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Idle
+        );
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]7501;state=working:app=pi\x07\x1b[!p\x1b[?1049h\x1b[?1049l"),
+        );
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Working
+        );
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]888;ignored\x1bc\x07\x1bPignored\x1bc\x1b\\"),
+        );
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Working
+        );
+        apply_signals(&mut state, sniffer.feed(b"\x1bc"));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Idle
+        );
+    }
+
+    #[test]
+    fn program_status_runtime_boundary_distinguishes_same_agent_restart() {
+        use crate::core::cli_agent::AgentStatus;
+        use crate::core::program_status::ProcessIdentity;
+        let mut state = test_state(true);
+        state.agent_session = Some(crate::core::cli_agent::AgentSessionState {
+            status: AgentStatus::Working,
+            model: Some("retained-model".into()),
+            ..Default::default()
+        });
+        let mut sniffer = OscSniffer::new();
+        let probe = |started| AgentProbe {
+            identity_only: true,
+            process: ProcessIdentity {
+                pid: 10,
+                started: Some(started),
+            },
+            detected: None,
+        };
+        apply_agent_probe(&mut state, probe(1));
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]7501;state=working:app=pi\x07"),
+        );
+        apply_agent_probe(&mut state, probe(1));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Working
+        );
+        apply_signals(&mut state, sniffer.feed(b"\x1b]7501;state=clear\x07"));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Idle
+        );
+        apply_agent_probe(&mut state, probe(2));
+        assert!(!state.program_status.taken);
+        let neutral = effective_agent_session(&state).unwrap();
+        assert_eq!(neutral.status, AgentStatus::Idle);
+        assert_eq!(neutral.model.as_deref(), Some("retained-model"));
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]7501;state=working:app=pi\x07"),
+        );
+        state.remote = Some(RemoteContext {
+            kind: RemoteKind::Ssh,
+            argv: vec!["ssh".into(), "remote".into()],
+            target: "remote".into(),
+        });
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07"),
+        );
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Working
+        );
+        apply_signals(&mut state, sniffer.feed(b"\x1b]133;D;0\x07"));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Idle
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_process_liveness_confirms_missing_pid() {
+        assert_eq!(
+            native_process_liveness(u32::MAX, Some(1)),
+            NativeProcessLiveness::Gone
+        );
+    }
+
+    #[test]
+    fn native_process_exit_clears_activity_without_a_pty_read() {
+        use crate::core::cli_agent::{AgentSessionState, AgentStatus};
+        use crate::core::program_status::ProcessIdentity;
+
+        let mut state = test_state(true);
+        state.agent_session = Some(AgentSessionState {
+            status: AgentStatus::Working,
+            message: Some("old hook state".into()),
+            model: Some("model".into()),
+            ..Default::default()
+        });
+        let identity = ProcessIdentity {
+            pid: 41,
+            started: Some(7),
+        };
+        state.program_status.process_id = Some(identity.clone());
+        state.program_status.apply(
+            crate::core::program_status::Report {
+                state: crate::core::program_status::State::Working,
+                id: String::new(),
+                app: Some("pi".into()),
+                kind: None,
+                progress: None,
+                title: None,
+                msg: None,
+            },
+            state.agent_session.as_ref(),
+            1,
+        );
+        finish_native_process(&mut state, &identity);
+
+        let effective = effective_agent_session(&state).expect("legacy metadata remains");
+        assert_eq!(effective.status, AgentStatus::Idle);
+        assert_eq!(effective.message, None);
+        assert_eq!(effective.model.as_deref(), Some("model"));
+        assert!(!state.program_status.taken);
+        assert_eq!(state.program_status.process_id, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn program_status_process_identity_rejects_background_node() {
+        let argv = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!windows_pi_command(&argv(&[
+            "node.exe",
+            "C:/work/server.js"
+        ])));
+        assert!(windows_pi_command(&argv(&[
+            "node.exe",
+            "C:/Program Files/pi-coding-agent/dist/cli.js"
+        ])));
+        assert!(windows_pi_command(&argv(&[
+            "node.exe",
+            "C:/tty7/managed/launcher.mjs"
+        ])));
+        let mut state = test_state(true);
+        let mut sniffer = OscSniffer::new();
+        apply_agent_probe(
+            &mut state,
+            AgentProbe {
+                identity_only: true,
+                process: crate::core::program_status::ProcessIdentity {
+                    pid: 42,
+                    started: Some(1),
+                },
+                detected: None,
+            },
+        );
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]7501;state=working:app=pi\x07\x1b]133;A\x07"),
+        );
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            crate::core::cli_agent::AgentStatus::Working
+        );
+        // The shell's D is decisive even if an unrelated Node stays alive.
+        apply_signals(&mut state, sniffer.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07"));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            crate::core::cli_agent::AgentStatus::Idle
+        );
+    }
+
+    #[test]
+    fn program_status_query_replies_without_subscriber_and_replay_has_no_side_effects() {
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let stream = b"\x1b]7501;?\x07\x1b[c\x1b]7501;state=working:app=pi\x1b\\\x1b]7501;?\x1b\\";
+        for split in 1..=stream.len() {
+            struct Chunks {
+                bytes: std::io::Cursor<Vec<u8>>,
+                size: usize,
+            }
+            impl Read for Chunks {
+                fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                    let len = out.len().min(self.size);
+                    self.bytes.read(&mut out[..len])
+                }
+            }
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+                Arc::new(Mutex::new(Box::new(Capture(captured.clone()))));
+            let state = Arc::new(Mutex::new(test_state(true)));
+            DaemonPane::spawn_reader(
+                state.clone(),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(OutputGate::new()),
+                Box::new(Chunks {
+                    bytes: std::io::Cursor::new(stream.to_vec()),
+                    size: split,
+                }),
+                writer,
+                || false,
+                ForegroundProbes {
+                    remote: Box::new(|| None),
+                    agent: Box::new(|| None),
+                    cwd: Box::new(|| None),
+                },
+                Arc::new(DeathReporter::new(|| {})),
+            )
+            .join()
+            .unwrap();
+            let expected = crate::core::program_status::CAPABILITY_REPLY.repeat(2);
+            assert_eq!(*captured.lock().unwrap(), expected);
+            let (tx, rx) = mpsc::channel();
+            replay_state(&state.lock().unwrap(), &tx, false);
+            assert!(rx.try_iter().any(|m| matches!(m, DaemonMsg::AgentStatus(Some(s)) if s.status_owner == Some(crate::core::cli_agent::CLIAgent::Pi))));
+            assert_eq!(*captured.lock().unwrap(), expected);
         }
     }
 
@@ -5393,7 +6109,16 @@ mod tests {
                 || false,
                 ForegroundProbes {
                     remote: Box::new(|| None),
-                    agent: Box::new(|| Some(None)),
+                    agent: Box::new(|| {
+                        Some(AgentProbe {
+                            identity_only: false,
+                            process: crate::core::program_status::ProcessIdentity {
+                                pid: 1,
+                                started: None,
+                            },
+                            detected: None,
+                        })
+                    }),
                     cwd: Box::new(|| None),
                 },
                 Arc::new(DeathReporter::new(|| {})),
@@ -5454,7 +6179,16 @@ mod tests {
                 || false,
                 ForegroundProbes {
                     remote: Box::new(|| None),
-                    agent: Box::new(|| Some(None)),
+                    agent: Box::new(|| {
+                        Some(AgentProbe {
+                            identity_only: false,
+                            process: crate::core::program_status::ProcessIdentity {
+                                pid: 1,
+                                started: None,
+                            },
+                            detected: None,
+                        })
+                    }),
                     cwd: Box::new(|| None),
                 },
                 Arc::new(DeathReporter::new(|| {})),
@@ -5640,8 +6374,9 @@ mod tests {
             }],
             partial: false,
         };
-        let osc = crate::core::subagents::encode_snapshot(&serde_json::to_string(&running).unwrap())
-            .unwrap();
+        let osc =
+            crate::core::subagents::encode_snapshot(&serde_json::to_string(&running).unwrap())
+                .unwrap();
         apply_signals(&mut st, sniff.feed(&osc));
         assert_eq!(st.subagents.snapshot.as_ref(), Some(&running));
 
@@ -5652,7 +6387,11 @@ mod tests {
         let snapshot = st.subagents.snapshot.as_ref().unwrap();
         assert_eq!(snapshot.runs[0].status, Status::Interrupted);
         assert_eq!(snapshot.epoch, "test");
-        assert!(snapshot.runs[0].completed_at.is_some_and(|end| end >= 1_000));
+        assert!(
+            snapshot.runs[0]
+                .completed_at
+                .is_some_and(|end| end >= 1_000)
+        );
         assert!(rx.try_iter().any(|msg| matches!(
             msg,
             DaemonMsg::Subagents(Some(s)) if s.runs[0].status == Status::Interrupted
@@ -5745,6 +6484,8 @@ mod tests {
             thinking_level: None,
             turns: 0,
             since_ms: None,
+            status_owner: None,
+            status_generation: None,
         });
         apply_signals(&mut st, sniffer.feed(b"\x1b]9;noise\x07"));
         assert_eq!(

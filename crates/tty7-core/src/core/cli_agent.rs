@@ -800,6 +800,12 @@ pub struct AgentSessionState {
     /// Daemon epoch milliseconds at the last status transition; absent on older peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
+    /// Status ownership is independent of the currently detected foreground process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_owner: Option<CLIAgent>,
+    /// Identifies a native runtime even when it has no hook session id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_generation: Option<u64>,
 }
 
 impl AgentStatus {
@@ -832,6 +838,11 @@ impl AgentSessionState {
     }
 
     pub fn apply_event(&mut self, ev: &AgentEvent) {
+        self.apply_metadata(ev);
+        self.apply_event_status(ev);
+    }
+
+    pub fn apply_metadata(&mut self, ev: &AgentEvent) {
         self.rich = true;
         if let Some(id) = &ev.session_id {
             self.session_id = Some(id.clone());
@@ -854,6 +865,12 @@ impl AgentSessionState {
                 self.thinking_level = Some(level.clone());
             }
         }
+        if ev.kind == AgentEventKind::ToolComplete {
+            self.activity = self.activity.wrapping_add(1);
+        }
+    }
+
+    fn apply_event_status(&mut self, ev: &AgentEvent) {
         match ev.kind {
             AgentEventKind::SessionStart => {
                 self.status = AgentStatus::Idle;
@@ -874,7 +891,6 @@ impl AgentSessionState {
                 }
             }
             AgentEventKind::ToolComplete => {
-                self.activity = self.activity.wrapping_add(1);
                 if self.status == AgentStatus::Waiting {
                     self.status = AgentStatus::Working;
                     self.message = None;

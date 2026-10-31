@@ -4,6 +4,13 @@ pub struct OscTokenizer {
     ids: &'static [&'static [u8]],
     buf: Vec<u8>,
     state: State,
+    sequence_len: usize,
+}
+
+#[derive(Debug)]
+pub enum OscEvent<'a> {
+    Payload(&'a [u8], usize),
+    Reset,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -15,6 +22,8 @@ enum State {
     OscEsc,
     Ignore,
     IgnoreEsc,
+    String,
+    StringEsc,
 }
 
 impl OscTokenizer {
@@ -23,6 +32,7 @@ impl OscTokenizer {
             ids,
             buf: Vec::new(),
             state: State::Ground,
+            sequence_len: 0,
         }
     }
 
@@ -36,6 +46,14 @@ impl OscTokenizer {
     /// left behind. A payload split across two feeds is reported against the
     /// batch its terminator landed in.
     pub fn feed_at(&mut self, bytes: &[u8], mut on_payload: impl FnMut(usize, &[u8])) {
+        self.feed_events(bytes, |at, event| {
+            if let OscEvent::Payload(payload, _) = event {
+                on_payload(at, payload);
+            }
+        });
+    }
+
+    pub fn feed_events(&mut self, bytes: &[u8], mut on_event: impl FnMut(usize, OscEvent<'_>)) {
         let mut i = 0;
         while i < bytes.len() {
             match self.state {
@@ -62,18 +80,28 @@ impl OscTokenizer {
                 _ => {}
             }
             let b = bytes[i];
+            if matches!(self.state, State::Osc | State::OscEsc) {
+                self.sequence_len = self.sequence_len.saturating_add(1);
+            }
             match self.state {
                 State::Ground | State::Ignore => unreachable!(),
                 State::Esc => match b {
                     b']' => {
                         self.buf.clear();
                         self.state = State::Osc;
+                        self.sequence_len = 2;
+                    }
+                    b'P' | b'_' | b'^' | b'X' => self.state = State::String,
+                    b'c' => {
+                        self.state = State::Ground;
+                        self.sequence_len = 0;
+                        on_event(i + 1, OscEvent::Reset);
                     }
                     0x1b => {}
                     _ => self.state = State::Ground,
                 },
                 State::Osc => match b {
-                    0x07 => self.finish(i + 1, &mut on_payload),
+                    0x07 => self.finish(i + 1, &mut on_event),
                     0x1b => self.state = State::OscEsc,
                     _ => {
                         self.buf.push(b);
@@ -84,24 +112,36 @@ impl OscTokenizer {
                     }
                 },
                 State::OscEsc => match b {
-                    b'\\' => self.finish(i + 1, &mut on_payload),
-                    0x1b => {}
                     b']' => {
                         self.buf.clear();
                         self.state = State::Osc;
+                        self.sequence_len = 2;
                     }
+                    b'\\' => self.finish(i + 1, &mut on_event),
+                    0x1b => {}
                     _ => {
                         self.buf.clear();
                         self.state = State::Ground;
                     }
                 },
-                State::IgnoreEsc => match b {
+                State::String => {
+                    if b == 0x1b {
+                        self.state = State::StringEsc;
+                    }
+                }
+                State::StringEsc => match b {
                     b'\\' => self.state = State::Ground,
                     0x1b => {}
+                    _ => self.state = State::String,
+                },
+                State::IgnoreEsc => match b {
                     b']' => {
                         self.buf.clear();
                         self.state = State::Osc;
+                        self.sequence_len = 2;
                     }
+                    b'\\' => self.state = State::Ground,
+                    0x1b => {}
                     _ => self.state = State::Ground,
                 },
             }
@@ -116,9 +156,10 @@ impl OscTokenizer {
         }
     }
 
-    fn finish(&mut self, at: usize, on_payload: &mut impl FnMut(usize, &[u8])) {
-        on_payload(at, &self.buf);
+    fn finish(&mut self, at: usize, on_event: &mut impl FnMut(usize, OscEvent<'_>)) {
+        on_event(at, OscEvent::Payload(&self.buf, self.sequence_len));
         self.buf.clear();
+        self.sequence_len = 0;
         self.state = State::Ground;
     }
 }
@@ -400,6 +441,27 @@ mod tests {
                 &[b"\x1b]52;c;abc", b"defgh\x1b", b"\\\x1b]9;ok\x07"]
             ),
             vec![b"9;ok".to_vec()]
+        );
+    }
+
+    #[test]
+    fn tokenizer_reports_complete_wire_lengths_and_full_reset() {
+        let mut tok = OscTokenizer::new(&[b"7501"]);
+        let mut events = Vec::new();
+        tok.feed_events(
+            b"\x1b]7501;?\x07\x1b]7501;x\x1b\\\x1bc",
+            |_, event| match event {
+                OscEvent::Payload(payload, length) => events.push((payload.to_vec(), length)),
+                OscEvent::Reset => events.push((b"reset".to_vec(), 0)),
+            },
+        );
+        assert_eq!(
+            events,
+            vec![
+                (b"7501;?".to_vec(), 9),
+                (b"7501;x".to_vec(), 10),
+                (b"reset".to_vec(), 0)
+            ]
         );
     }
 
