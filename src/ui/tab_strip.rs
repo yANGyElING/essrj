@@ -3,7 +3,7 @@ use gpui::{
     MouseButton, Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint,
     linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::kbd::Kbd;
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -20,7 +20,9 @@ use crate::core::actions::{
 use crate::core::config::RightPanelTab;
 use crate::core::shells::DetectedShell;
 use crate::daemon::protocol::ShellSpec;
-use crate::ui::app::{SpawnWhere, TILE_GLYPH, TILE_SIZE, Tab, Tty7App, tile_trailing_inset};
+use crate::ui::app::{
+    AppearanceMode, SpawnWhere, TILE_GLYPH, TILE_SIZE, Tab, Tty7App, tile_trailing_inset,
+};
 use crate::ui::hints::tab_badge_label;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::reorder::{self, Reorder, Surface};
@@ -681,7 +683,31 @@ pub(crate) const TAB_OUTER_PAD: f32 = 2.;
 const TAB_INNER_PAD: f32 = 8.;
 const TAB_COUNT_GAP: f32 = 5.;
 
-/// How wide the two chrome tiles at the trailing end of the title bar are, with
+pub(crate) fn titlebar_tile_width() -> f32 {
+    if cfg!(target_os = "windows") {
+        crate::ui::app::WINDOW_CONTROLS_W / 3.
+    } else {
+        TILE_SIZE
+    }
+}
+
+pub(crate) fn titlebar_tile(button: Button, glyph: f32, cx: &App) -> Button {
+    let button = chrome_tile_sized(button, titlebar_tile_width(), glyph, false, cx);
+    if cfg!(target_os = "windows") {
+        button.rounded(ButtonRounded::None)
+    } else {
+        button.rounded_lg()
+    }
+    .when(cfg!(target_os = "windows"), |button| {
+        button.h_full().custom(
+            chrome_tile_variant_for(false, cx)
+                .hover(cx.theme().secondary_hover)
+                .active(cx.theme().secondary_active),
+        )
+    })
+}
+
+/// How wide the three chrome tiles at the trailing end of the title bar are, with
 /// the padding around them.
 pub(crate) fn trailing_chrome_tiles_w() -> f32 {
     let trailing_pad = if cfg!(target_os = "macos") {
@@ -689,7 +715,7 @@ pub(crate) fn trailing_chrome_tiles_w() -> f32 {
     } else {
         4.
     };
-    trailing_pad + crate::ui::app::TILE_SIZE + 2. + crate::ui::app::TILE_SIZE
+    trailing_pad + 3. * titlebar_tile_width() + 2. * 2.
 }
 
 /// The whole trailing cluster: those tiles and the OS window buttons beyond
@@ -708,7 +734,7 @@ pub(crate) fn collapsed_chrome_w() -> f32 {
         + crate::ui::app::WINDOW_MARK_SIZE
         + 4.
         + 4.
-        + 2. * crate::ui::app::TILE_SIZE
+        + 2. * titlebar_tile_width()
 }
 
 pub(crate) fn chrome_tile_sized(
@@ -1328,6 +1354,60 @@ impl Tty7App {
     /// app-global and this corner is the app-global cluster — and because the
     /// rail disappears behind the tab-strip layout while this chrome never
     /// does.
+    pub(crate) fn theme_mode_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mode = AppearanceMode::current(cx);
+        let icon = match mode {
+            AppearanceMode::Light => "icons/sun.svg",
+            AppearanceMode::Dark => "icons/moon.svg",
+            AppearanceMode::System => "icons/sun-moon.svg",
+        };
+        let app = cx.entity().downgrade();
+        div()
+            .id("titlebar-appearance-wrapper")
+            .when(cfg!(test), |d| {
+                d.debug_selector(|| "titlebar-appearance-bounds".into())
+            })
+            .h_full()
+            .occlude()
+            .flex_shrink_0()
+            .aria_label(t(L10nKey::SettingsNavAppearance))
+            .child(
+                titlebar_tile(
+                    Button::new("titlebar-appearance")
+                        .when(cfg!(test), |button| {
+                            button.debug_selector(|| "titlebar-appearance-button".into())
+                        })
+                        .icon(Icon::empty().path(icon)),
+                    13.,
+                    cx,
+                )
+                .tooltip(t(L10nKey::SettingsNavAppearance))
+                .dropdown_menu_with_anchor(
+                    gpui::Anchor::TopRight,
+                    move |menu, _window, _cx| {
+                        let mut menu = menu.min_w(px(190.));
+                        for (label, choice) in [
+                            (L10nKey::AppearanceLight, AppearanceMode::Light),
+                            (L10nKey::AppearanceDark, AppearanceMode::Dark),
+                            (L10nKey::AppearanceSystem, AppearanceMode::System),
+                        ] {
+                            let app = app.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(t(label))
+                                    .checked(mode == choice)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = app.update(cx, |this, cx| {
+                                            this.set_appearance_mode(choice, window, cx)
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    },
+                ),
+            )
+    }
+
     pub(crate) fn app_menu_tile(
         &self,
         window: &Window,
@@ -1339,24 +1419,34 @@ impl Tty7App {
             .and_then(|t| t.pane.focused_or_first(window, cx))
             .map(|leaf| leaf.read(cx).focus_handle.clone())
             .unwrap_or_else(|| self.home_focus.clone());
-        div().occlude().flex_shrink_0().child(
-            chrome_tile(
-                Button::new("titlebar-app-menu").icon(IconName::Ellipsis),
-                false,
-                cx,
+        div()
+            .h_full()
+            .occlude()
+            .flex_shrink_0()
+            .when(cfg!(test), |d| {
+                d.debug_selector(|| "titlebar-menu-bounds".into())
+            })
+            .child(
+                titlebar_tile(
+                    Button::new("titlebar-app-menu")
+                        .when(cfg!(test), |button| {
+                            button.debug_selector(|| "titlebar-menu-button".into())
+                        })
+                        .icon(IconName::Ellipsis),
+                    TILE_GLYPH,
+                    cx,
+                )
+                .tooltip(t(L10nKey::TabTooltipMore))
+                .dropdown_menu_with_anchor(
+                    gpui::Anchor::TopRight,
+                    move |menu, _window, _cx| {
+                        menu.min_w(px(200.))
+                            .action_context(action_ctx.clone())
+                            .menu(t(L10nKey::AppMenuCommandPalette), Box::new(TogglePalette))
+                            .menu(t(L10nKey::AppMenuSettings), Box::new(OpenSettings))
+                    },
+                ),
             )
-            .rounded_lg()
-            .tooltip(t(L10nKey::TabTooltipMore))
-            .dropdown_menu_with_anchor(
-                gpui::Anchor::TopRight,
-                move |menu, _window, _cx| {
-                    menu.min_w(px(200.))
-                        .action_context(action_ctx.clone())
-                        .menu(t(L10nKey::AppMenuCommandPalette), Box::new(TogglePalette))
-                        .menu(t(L10nKey::AppMenuSettings), Box::new(OpenSettings))
-                },
-            ),
-        )
     }
 
     /// Persistent window controls, including when either sidebar is collapsed.
@@ -1367,20 +1457,20 @@ impl Tty7App {
     ) -> impl IntoElement + use<> {
         let panel_open = self.right_panel_open(cx);
         h_flex()
+            .h_full()
             .flex_shrink_0()
             .items_center()
             .gap(px(2.))
             .pr(px(tile_trailing_inset()))
             .when(!cfg!(target_os = "macos"), |this| this.pr_1())
             .child(
-                div().occlude().flex_shrink_0().child(
-                    chrome_tile(
+                div().h_full().occlude().flex_shrink_0().child(
+                    titlebar_tile(
                         Button::new("titlebar-right-panel")
                             .icon(Icon::empty().path("icons/panel-right.svg")),
-                        false,
+                        TILE_GLYPH,
                         cx,
                     )
-                    .rounded_lg()
                     .tooltip_element(chord_tooltip(
                         match panel_open {
                             true => t(L10nKey::TabTooltipHideDetailPanel),
@@ -1404,6 +1494,7 @@ impl Tty7App {
                     })),
                 ),
             )
+            .child(self.theme_mode_tile(cx))
             .child(self.app_menu_tile(window, cx))
     }
 
@@ -1424,6 +1515,9 @@ impl Tty7App {
                 };
                 div()
                     .id(("right-panel-tab", tab as usize))
+                    .when(cfg!(test), |element| {
+                        element.debug_selector(|| format!("right-panel-tab-{}", tab as usize))
+                    })
                     .role(gpui::Role::Tab)
                     .aria_label(t(label_key))
                     .aria_selected(current)
@@ -1693,24 +1787,27 @@ impl Tty7App {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let app = cx.entity().downgrade();
-        chrome_tile(Button::new(id).icon(Icon::new(IconName::Plus)), false, cx)
-            .rounded_lg()
-            // Every other tile in this row names itself on hover — Switch
-            // Workspace, More, Hide Sidebar. The three New Tab buttons that
-            // come through here were the ones left silent. The chord is worth
-            // more here than anywhere else in the row: it is the way back to
-            // opening a tab without reading a menu first.
-            .tooltip_element(chord_tooltip(t(L10nKey::AppMenuNewTab), "NewTab", cx))
-            // Built when the menu opens, not when the strip draws: this
-            // closure runs once per press, and again after each dismissal.
-            .dropdown_menu(move |menu, window, cx| {
-                let Some(this) = app.upgrade() else {
-                    return menu;
-                };
-                this.read(cx)
-                    .new_tab_menu_rows(app.clone(), cx)
-                    .build(menu, window)
-            })
+        titlebar_tile(
+            Button::new(id).icon(Icon::new(IconName::Plus)),
+            TILE_GLYPH,
+            cx,
+        )
+        // Every other tile in this row names itself on hover — Switch
+        // Workspace, More, Hide Sidebar. The three New Tab buttons that
+        // come through here were the ones left silent. The chord is worth
+        // more here than anywhere else in the row: it is the way back to
+        // opening a tab without reading a menu first.
+        .tooltip_element(chord_tooltip(t(L10nKey::AppMenuNewTab), "NewTab", cx))
+        // Built when the menu opens, not when the strip draws: this
+        // closure runs once per press, and again after each dismissal.
+        .dropdown_menu(move |menu, window, cx| {
+            let Some(this) = app.upgrade() else {
+                return menu;
+            };
+            this.read(cx)
+                .new_tab_menu_rows(app.clone(), cx)
+                .build(menu, window)
+        })
     }
 
     /// What the menu offers, read off the app as the menu opens — the builder
@@ -2037,10 +2134,12 @@ impl Tty7App {
         } else {
             document_w
         };
-        let fixed_w = 3. * CHIP_GAP + crate::ui::app::TILE_SIZE + corner_w;
+        let fixed_w = 3. * CHIP_GAP + titlebar_tile_width() + corner_w;
         let chips_avail = (strip_w - px(fixed_w + GRAB_HANDLE_W)).max(px(80.));
         let mut chips = h_flex()
             .items_center()
+            .rounded_full()
+            .bg(cx.theme().foreground.opacity(0.012))
             .gap(px(CHIP_GAP))
             .min_w_0()
             .max_w(chips_avail)
@@ -2151,12 +2250,12 @@ impl Tty7App {
                 .items_center()
                 .justify_between()
                 .gap_1p5()
-                .h(px(30.))
+                .h(px(34.))
                 .min_w(px(CHIP_MIN_W))
                 .flex_shrink(1.)
                 .pl_3()
                 .pr_1p5()
-                .rounded_lg()
+                .rounded(px(17.))
                 .when(is_active, |s| {
                     s.bg(cx.theme().secondary).text_color(cx.theme().foreground)
                 })
@@ -2258,7 +2357,7 @@ impl Tty7App {
                         return chip.child(
                             h_flex()
                                 .absolute()
-                                .top(px(3.))
+                                .top(px(5.))
                                 .right(px(6.))
                                 .bg(backing)
                                 .gap(px(2.))
@@ -2299,7 +2398,7 @@ impl Tty7App {
                     chip.child(
                         h_flex()
                             .absolute()
-                            .top(px(3.))
+                            .top(px(5.))
                             .right(px(6.))
                             .opacity(0.)
                             .group_hover(SharedString::from(format!("tab-chip-{i}")), |s| {
@@ -2354,6 +2453,7 @@ impl Tty7App {
         }
 
         let add_button = div()
+            .h_full()
             .occlude()
             .flex_shrink_0()
             .child(self.new_tab_button("tab-add", cx));
@@ -2367,6 +2467,10 @@ impl Tty7App {
 
         h_flex()
             .id("tab-strip")
+            .when(cfg!(test), |d| {
+                d.debug_selector(|| "titlebar-strip-bounds".into())
+            })
+            .h_full()
             .relative()
             .items_center()
             .gap_1p5()
@@ -2381,6 +2485,7 @@ impl Tty7App {
             .when_some(right_chrome, |this, chrome| match chrome_band_w {
                 Some(w) => this.child(
                     h_flex()
+                        .h_full()
                         .flex_none()
                         .w(px(w))
                         .items_center()
@@ -2396,6 +2501,7 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         h_flex()
+            .h_full()
             .flex_shrink_0()
             .items_center()
             .gap(px(2.))
@@ -2418,17 +2524,17 @@ impl Tty7App {
                 div()
                     .occlude()
                     .flex_shrink_0()
+                    .h_full()
                     .child(self.new_tab_button("titlebar-add-collapsed", cx)),
             )
             .child(
-                div().occlude().flex_shrink_0().child(
-                    chrome_tile(
+                div().h_full().occlude().flex_shrink_0().child(
+                    titlebar_tile(
                         Button::new("titlebar-expand-sidebar")
                             .icon(Icon::empty().path("icons/panel-left.svg")),
-                        false,
+                        TILE_GLYPH,
                         cx,
                     )
-                    .rounded_lg()
                     .tooltip_element(chord_tooltip(
                         t(L10nKey::TabTooltipShowSidebar),
                         "ToggleLeftPanel",

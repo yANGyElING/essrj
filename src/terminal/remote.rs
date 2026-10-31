@@ -2810,13 +2810,10 @@ impl RemoteTerminal {
         }
         let step = super::two_phase::HISTORY_REWRAP_STEP_ROWS;
         let generation = self.history_rewrap_generation;
-        match self
-            .published
-            .enqueue_with_result(move |term| {
-                let done = term.rewrap_history_step(step);
-                (generation, done)
-            })
-        {
+        match self.published.enqueue_with_result(move |term| {
+            let done = term.rewrap_history_step(step);
+            (generation, done)
+        }) {
             Ok(rx) => self.history_rewrap_result = Some(rx),
             Err(_) => {}
         }
@@ -3765,7 +3762,9 @@ fn notification_backend() -> impl FnMut(super::notification::Notification) {
             if let Some(pane) = n.pane
                 && crate::core::aumid::toast_app_id().is_some()
             {
-                if let Some(toast) = show_windows_toast(&n.title, &n.body, notification_identifier(pane)) {
+                if let Some(toast) =
+                    show_windows_toast(&n.title, &n.body, notification_identifier(pane))
+                {
                     if live.len() == 32 {
                         live.pop_front();
                     }
@@ -4190,9 +4189,21 @@ mod notification_tests {
         }
         assert_eq!(notes.len(), 10_000);
         for (title, body) in notes {
-            dispatcher.submit(prepare_notification(source, title.as_deref(), &body, None, Kind::Standard));
+            dispatcher.submit(prepare_notification(
+                source,
+                title.as_deref(),
+                &body,
+                None,
+                Kind::Standard,
+            ));
         }
-        dispatcher.submit(prepare_notification(other, Some("build"), "done", None, Kind::Standard));
+        dispatcher.submit(prepare_notification(
+            other,
+            Some("build"),
+            "done",
+            None,
+            Kind::Standard,
+        ));
         for expected in [source, other] {
             let n = rx.recv_timeout(Duration::from_secs(2)).unwrap();
             assert_eq!(n.source, expected);
@@ -4201,7 +4212,13 @@ mod notification_tests {
             assert_eq!(n.kind, Kind::Standard);
         }
         assert!(rx.try_recv().is_err());
-        let pane = prepare_notification(Source::Pane(123), None, "done\x1b", Some(123), Kind::Standard);
+        let pane = prepare_notification(
+            Source::Pane(123),
+            None,
+            "done\x1b",
+            Some(123),
+            Kind::Standard,
+        );
         assert_eq!(pane.pane, Some(123));
         assert_eq!(pane.title, "tty7");
         assert_eq!(pane.body, "done");
@@ -4215,20 +4232,50 @@ mod notification_tests {
 
         let owner = cx.add_window(|_, _| gpui::EmptyView);
         let (tx, rx) = mpsc::channel();
-        let dispatcher = Dispatcher::start(move || move |n| { tx.send(n).unwrap(); }).unwrap();
-        let ask = prepare_notification(Source::Pane(91), Some("agent · project"), "请确认\x1b权限", Some(91), Kind::AgentAsk {
-            agent: "Cursor".into(), context: "northwind · session".into(), window: owner.into(),
-        });
+        let dispatcher = Dispatcher::start(move || {
+            move |n| {
+                tx.send(n).unwrap();
+            }
+        })
+        .unwrap();
+        let ask = prepare_notification(
+            Source::Pane(91),
+            Some("agent · project"),
+            "请确认\x1b权限",
+            Some(91),
+            Kind::AgentAsk {
+                agent: "Cursor".into(),
+                context: "northwind · session".into(),
+                window: owner.into(),
+            },
+        );
         dispatcher.submit(ask.clone());
         dispatcher.submit(ask);
         // A different kind does not bypass the existing per-pane rate gate.
-        dispatcher.submit(prepare_notification(Source::Pane(91), None, "done", Some(91), Kind::Standard));
-        dispatcher.submit(prepare_notification(Source::Pane(92), None, "done", Some(92), Kind::Standard));
+        dispatcher.submit(prepare_notification(
+            Source::Pane(91),
+            None,
+            "done",
+            Some(91),
+            Kind::Standard,
+        ));
+        dispatcher.submit(prepare_notification(
+            Source::Pane(92),
+            None,
+            "done",
+            Some(92),
+            Kind::Standard,
+        ));
         let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(first.pane, Some(91));
         assert_eq!(first.body, "请确认权限");
-        assert!(matches!(first.kind, Kind::AgentAsk { agent, context, window } if agent == "Cursor" && context == "northwind · session" && window == owner.into()));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().kind, Kind::Standard);
+        assert!(
+            matches!(first.kind, Kind::AgentAsk { agent, context, window } if agent == "Cursor" && context == "northwind · session" && window == owner.into())
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap().kind,
+            Kind::Standard
+        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -9814,6 +9861,7 @@ mod tests {
                 cwd: None,
                 activity: 0,
                 turns: 0,
+                ..Default::default()
             }))
             .encode(daemon)
             .unwrap();
@@ -9875,6 +9923,7 @@ mod tests {
             cwd: None,
             activity: 0,
             turns: 0,
+            ..Default::default()
         }))
         .encode(&mut daemon_side)
         .unwrap();
@@ -9956,6 +10005,7 @@ mod tests {
             cwd: None,
             activity: 0,
             turns: 0,
+            ..Default::default()
         }))
         .encode(&mut daemon_side)
         .unwrap();

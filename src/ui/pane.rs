@@ -1143,9 +1143,10 @@ impl Pane<PaneSlot> {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .when(chrome.dim_inactive && !focused, |d| {
-                        d.bg(crate::ui::pane_surface::inactive_tint(cx))
-                    })
+                    .child(crate::ui::pane_surface::backdrop(
+                        chrome.dim_inactive && !focused,
+                        cx,
+                    ))
                     .when_some(header, |d, header| d.child(header))
                     .child(
                         div()
@@ -1169,6 +1170,7 @@ impl Pane<PaneSlot> {
                                 }
                             }),
                     )
+                    .child(crate::ui::pane_surface::frame(cx))
                     .into_any_element()
             }
             Pane::Split {
@@ -1286,6 +1288,7 @@ impl Pane<PaneSlot> {
                     });
                 let divider = div()
                     .group("split-divider")
+                    .bg(crate::ui::pane_surface::workspace_color(cx))
                     .flex_none()
                     .relative()
                     .flex()

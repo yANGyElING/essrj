@@ -553,6 +553,14 @@ impl Tty7App {
                 .w(px(width))
                 .h_full()
                 .child(backing)
+                .when(self.local_window_chrome(cx), |panel| {
+                    panel.child(
+                        div()
+                            .id("right-panel-local-chrome-spacer")
+                            .flex_none()
+                            .h(px(crate::ui::app::TITLE_BAR_HEIGHT)),
+                    )
+                })
                 .bg(crate::ui::theme::workspace_surface_color(cx))
                 .border_l(crate::ui::theme::hairline(window))
                 .border_color(cx.theme().sidebar_border)

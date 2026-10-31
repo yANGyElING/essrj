@@ -54,7 +54,7 @@ fn status_color(status: crate::core::cli_agent::AgentStatus, idle: gpui::Hsla) -
     use crate::core::cli_agent::AgentStatus::*;
     match status {
         Waiting => gpui::rgb(0xbc861d).into(),
-        Done => gpui::rgb(0x279563).into(),
+        Done => gpui::rgb(0x86efac).into(),
         Error => gpui::rgb(0xcf4d4d).into(),
         Working => gpui::rgb(0x191919).into(),
         Idle => idle,
@@ -1002,7 +1002,11 @@ impl Tty7App {
                     .child(
                         gpui::svg()
                             .path(if group_key.is_some() {
-                                "icons/sidebar-group-folder.svg"
+                                if is_collapsed {
+                                    "icons/sidebar-group-folder.svg"
+                                } else {
+                                    "icons/folder-open.svg"
+                                }
                             } else {
                                 "icons/sidebar-group-inbox.svg"
                             })

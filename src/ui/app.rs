@@ -41,6 +41,26 @@ use crate::ui::scm::ScmIntent;
 use crate::ui::settings::{Recording, SettingsSection, SettingsState, ThemeEditor};
 use crate::ui::theme::{apply_theme, set_menus};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppearanceMode {
+    Light,
+    Dark,
+    System,
+}
+
+impl AppearanceMode {
+    pub(crate) fn current(cx: &App) -> Self {
+        let config = cx.global::<Config>();
+        if config.theme_follow_system {
+            Self::System
+        } else if crate::ui::presets::by_id(cx, &config.theme_preset).dark {
+            Self::Dark
+        } else {
+            Self::Light
+        }
+    }
+}
+
 /// What to start in a pane that is about to be opened.
 pub(crate) enum SpawnAs {
     /// A local shell; `None` is whatever the default one is.
@@ -745,7 +765,7 @@ impl Tab {
             .into_iter()
             .filter_map(|l| {
                 let view = l.read(cx);
-                let agent = view.agent()?;
+                let agent = view.status_agent()?;
                 // A pane whose agent is running but has never reported a
                 // session reads as idle, the same reading the badge has always
                 // given it.
@@ -2006,9 +2026,7 @@ impl Tty7App {
         let workspace = self.recent_workspace_key(cx);
         cx.spawn(async move |this, cx| {
             let ideas = cx
-                .background_spawn(async move {
-                    crate::ui::ideas::scan_ideas(workspace.as_deref())
-                })
+                .background_spawn(async move { crate::ui::ideas::scan_ideas(workspace.as_deref()) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.recent_ideas = ideas;
@@ -2430,10 +2448,13 @@ impl Tty7App {
     }
 
     pub(crate) fn agent_waited_for_tab(tab: &Tab, now_ms: u64, cx: &App) -> Option<String> {
-        tab.pane.terminals().into_iter()
+        tab.pane
+            .terminals()
+            .into_iter()
             .filter_map(|l| l.read(cx).agent_session())
             .filter(|s| s.status == crate::core::cli_agent::AgentStatus::Waiting)
-            .filter_map(|s| s.status_age_secs(now_ms)).max()
+            .filter_map(|s| s.status_age_secs(now_ms))
+            .max()
             .map(crate::ui::home::waiting_for)
     }
     pub(crate) fn agent_rows(&self, cx: &App) -> Vec<crate::ui::tray::AgentRow> {
@@ -2998,6 +3019,34 @@ impl Tty7App {
         };
         if let Some(s) = self.active_settings_mut() {
             s.theme_panel_slot = slot;
+        }
+    }
+
+    pub(crate) fn set_appearance_mode(
+        &mut self,
+        mode: AppearanceMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.theme_draft_dirty() {
+            self.with_settings_edits_resolved(window, cx, move |this, window, cx| {
+                this.set_appearance_mode(mode, window, cx)
+            });
+            return;
+        }
+        // This is a confirmed choice, not a picker preview to roll back later.
+        self.theme_preview_restore = None;
+        match mode {
+            AppearanceMode::Light | AppearanceMode::Dark => {
+                let cfg = cx.global_mut::<Config>();
+                cfg.theme_follow_system = false;
+                cfg.theme_preset = match mode {
+                    AppearanceMode::Light => cfg.theme_preset_light.clone(),
+                    _ => cfg.theme_preset_dark.clone(),
+                };
+                self.after_theme_change(window, cx);
+            }
+            AppearanceMode::System => self.set_theme_follow_system(true, window, cx),
         }
     }
 
@@ -9904,13 +9953,17 @@ impl Render for Tty7App {
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .when(cfg!(test), |d| d.debug_selector(|| "terminal-workspace".into()))
+                    .when(cfg!(test), |d| {
+                        d.debug_selector(|| "terminal-workspace".into())
+                    })
                     .relative()
                     .p(px(crate::ui::pane_header::INSET))
                     .child(
                         // Paint only the frame, not underneath the transparent
                         // terminal: wallpaper/material must stay unobscured.
-                        div().absolute().inset_0()
+                        div()
+                            .absolute()
+                            .inset_0()
                             .border(px(crate::ui::pane_header::INSET))
                             .border_color(crate::ui::pane_surface::workspace_color(cx)),
                     )
@@ -10503,7 +10556,11 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|this, _: &MarkTabUnread, _window, cx| {
                     this.mark_tab_unread(this.active, cx)
                 }))
-                .on_action(cx.listener(|this, _: &FocusNextAgentNeedingAttention, window, cx| { this.focus_next_agent_needing_attention(window, cx); }))
+                .on_action(
+                    cx.listener(|this, _: &FocusNextAgentNeedingAttention, window, cx| {
+                        this.focus_next_agent_needing_attention(window, cx);
+                    }),
+                )
                 .on_action(cx.listener(|this, _: &ForkAgentSession, window, cx| {
                     this.fork_active_pane_session(ForkPlacement::NewTab, window, cx)
                 }))
@@ -10791,9 +10848,7 @@ mod managed_pi_restore_tests {
     use super::{ManagedPiLaunch, managed_pi_session_arguments};
 
     #[gpui::test]
-    fn recent_spawn_context_inherits_active_group_and_history_cwd(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn recent_spawn_context_inherits_active_group_and_history_cwd(cx: &mut gpui::TestAppContext) {
         use super::GroupKey;
         use crate::core::config::{Config, SidebarGrouping};
         use crate::terminal::git_status::{GitStatusCache, RepoSnapshot};
@@ -13224,6 +13279,79 @@ pub(crate) mod test_window {
 }
 
 #[cfg(test)]
+mod appearance_gpui_tests {
+    use super::{AppearanceMode, test_window::harness};
+    use crate::core::config::Config;
+    use crate::ui::theme::{effective_preset_id, system_dark};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_appearance_tile_moves_between_the_three_modes(cx: &mut TestAppContext) {
+        let (app, mut vcx) = harness(cx);
+        app.update_in(&mut vcx, |app, window, cx| {
+            assert_eq!(AppearanceMode::current(cx), AppearanceMode::Light);
+            {
+                let cfg = cx.global_mut::<Config>();
+                cfg.theme_follow_system = true;
+                cfg.theme_preset_light = "one_light".into();
+                cfg.theme_preset_dark = "dracula".into();
+            }
+            assert_eq!(AppearanceMode::current(cx), AppearanceMode::System);
+
+            // A confirmed mode must survive closing the theme preview picker.
+            app.theme_preview_restore = Some("light".into());
+            app.set_appearance_mode(AppearanceMode::Dark, window, cx);
+            app.cancel_preset_preview(window, cx);
+            assert!(app.theme_preview_restore.is_none());
+            assert!(!cx.global::<Config>().theme_follow_system);
+            assert_eq!(cx.global::<Config>().theme_preset, "dracula");
+            assert_eq!(AppearanceMode::current(cx), AppearanceMode::Dark);
+            assert_eq!(effective_preset_id(cx), "dracula");
+
+            app.set_appearance_mode(AppearanceMode::Light, window, cx);
+            assert!(!cx.global::<Config>().theme_follow_system);
+            assert_eq!(cx.global::<Config>().theme_preset, "one_light");
+            assert_eq!(AppearanceMode::current(cx), AppearanceMode::Light);
+            assert_eq!(cx.global::<Config>().theme_preset_light, "one_light");
+            assert_eq!(cx.global::<Config>().theme_preset_dark, "dracula");
+
+            app.set_appearance_mode(AppearanceMode::System, window, cx);
+            assert!(cx.global::<Config>().theme_follow_system);
+            assert_eq!(AppearanceMode::current(cx), AppearanceMode::System);
+            assert_eq!(
+                effective_preset_id(cx),
+                if system_dark(cx) {
+                    "dracula"
+                } else {
+                    "one_light"
+                }
+            );
+
+            // Re-selecting System still remembers the manual preset in its slot.
+            cx.global_mut::<Config>().theme_preset_light = "light".into();
+            app.set_appearance_mode(AppearanceMode::System, window, cx);
+            assert_eq!(cx.global::<Config>().theme_preset_light, "one_light");
+            assert_eq!(cx.global::<Config>().theme_preset_dark, "dracula");
+        });
+    }
+
+    #[gpui::test]
+    fn appearance_uses_preset_polarity_not_slot_or_id(cx: &mut TestAppContext) {
+        let (app, mut vcx) = harness(cx);
+        app.update_in(&mut vcx, |app, window, cx| {
+            cx.global_mut::<Config>().theme_preset_dark = "one_light".into();
+            app.set_appearance_mode(AppearanceMode::Dark, window, cx);
+            assert_eq!(effective_preset_id(cx), "one_light");
+            assert_eq!(AppearanceMode::current(cx), AppearanceMode::Light);
+
+            cx.global_mut::<Config>().theme_preset = "missing-preset".into();
+            assert_eq!(AppearanceMode::current(cx), AppearanceMode::Light);
+            assert_eq!(cx.global::<Config>().theme_preset, "missing-preset");
+        });
+    }
+}
+
+#[cfg(test)]
 mod cursor_blink_gpui_tests {
     use super::test_window::harness;
     use crate::core::config::Config;
@@ -15007,20 +15135,28 @@ mod attention_navigation_gpui_tests {
         index: usize,
         since_ms: u64,
     ) {
-        DaemonMsg::Agent(Some(CLIAgent::Pi)).encode(&mut streams[index]).unwrap();
+        DaemonMsg::Agent(Some(CLIAgent::Pi))
+            .encode(&mut streams[index])
+            .unwrap();
         DaemonMsg::AgentStatus(Some(AgentSessionState {
             status: AgentStatus::Waiting,
             since_ms: Some(since_ms),
             rich: true,
             ..Default::default()
-        })).encode(&mut streams[index]).unwrap();
+        }))
+        .encode(&mut streams[index])
+        .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             vcx.run_until_parked();
             if app.update_in(vcx, |app, _, cx| {
-                app.tabs[index].pane.terminals()[0].read(cx).agent_session()
+                app.tabs[index].pane.terminals()[0]
+                    .read(cx)
+                    .agent_session()
                     .is_some_and(|s| s.since_ms == Some(since_ms))
-            }) { break; }
+            }) {
+                break;
+            }
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -15038,8 +15174,10 @@ mod attention_navigation_gpui_tests {
             vcx.run_until_parked();
             app.update_in(&mut vcx, |app, window, cx| {
                 assert_eq!(app.active, expected);
-                assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(),
-                    app.tabs[expected].pane.first_leaf().unwrap().entity_id());
+                assert_eq!(
+                    app.focused_leaf(window, cx).unwrap().entity_id(),
+                    app.tabs[expected].pane.first_leaf().unwrap().entity_id()
+                );
             });
         }
     }
@@ -15050,8 +15188,11 @@ mod attention_navigation_gpui_tests {
         app.update_in(&mut vcx, |app, window, cx| {
             let leaf = app.tabs[1].pane.first_leaf().unwrap().entity_id();
             app.handle_tray_action(
-                crate::ui::tray::TrayAction::RevealPane { leaf_id: leaf.as_u64() },
-                window, cx,
+                crate::ui::tray::TrayAction::RevealPane {
+                    leaf_id: leaf.as_u64(),
+                },
+                window,
+                cx,
             );
             assert_eq!(app.active, 1);
             assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(), leaf);
@@ -15059,7 +15200,8 @@ mod attention_navigation_gpui_tests {
             // ID must surface the window without focusing another pane.
             app.handle_tray_action(
                 crate::ui::tray::TrayAction::RevealPane { leaf_id: u64::MAX },
-                window, cx,
+                window,
+                cx,
             );
             assert_eq!(app.active, 1);
             assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(), leaf);
@@ -15075,8 +15217,10 @@ mod attention_navigation_gpui_tests {
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, window, cx| {
             assert_eq!(app.active, 0);
-            assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(),
-                app.tabs[0].pane.first_leaf().unwrap().entity_id());
+            assert_eq!(
+                app.focused_leaf(window, cx).unwrap().entity_id(),
+                app.tabs[0].pane.first_leaf().unwrap().entity_id()
+            );
         });
     }
 
@@ -15099,8 +15243,10 @@ mod attention_navigation_gpui_tests {
         second_cx.run_until_parked();
         second.update_in(&mut second_cx, |app, window, cx| {
             assert_eq!(app.active, 1);
-            assert_eq!(app.focused_leaf(window, cx).unwrap().entity_id(),
-                app.tabs[1].pane.first_leaf().unwrap().entity_id());
+            assert_eq!(
+                app.focused_leaf(window, cx).unwrap().entity_id(),
+                app.tabs[1].pane.first_leaf().unwrap().entity_id()
+            );
         });
         first.update_in(&mut first_cx, |app, _, _| assert_eq!(app.active, 0));
     }

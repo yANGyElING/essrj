@@ -3,6 +3,40 @@ use super::{Pane, PaneSlot};
 use crate::terminal::view::quiet_test_pane;
 use gpui::{Modifiers, TestAppContext};
 
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn custom_titlebar_buttons_fill_the_system_control_row(cx: &mut TestAppContext) {
+    use crate::core::config::{Config, TabBarPosition};
+    use crate::ui::app::{TITLE_BAR_HEIGHT, WINDOW_CONTROLS_W};
+
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    for position in [TabBarPosition::Left, TabBarPosition::Top] {
+        app.update(&mut vcx, |_, cx| {
+            cx.global_mut::<Config>().tab_bar_position = position;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let appearance = vcx.debug_bounds("titlebar-appearance-button").unwrap();
+        let appearance_wrapper = vcx.debug_bounds("titlebar-appearance-bounds").unwrap();
+        let menu = vcx.debug_bounds("titlebar-menu-button").unwrap();
+        let menu_wrapper = vcx.debug_bounds("titlebar-menu-bounds").unwrap();
+        assert_eq!(appearance.size.width, gpui::px(WINDOW_CONTROLS_W / 3.));
+        assert_eq!(menu.size.width, appearance.size.width);
+        assert_eq!(menu.size.height, appearance.size.height);
+        assert_eq!(appearance.origin, appearance_wrapper.origin);
+        assert_eq!(appearance.bottom_right(), appearance_wrapper.bottom_right());
+        assert_eq!(menu.origin, menu_wrapper.origin);
+        assert_eq!(menu.bottom_right(), menu_wrapper.bottom_right());
+        let expected_height = if position == TabBarPosition::Left {
+            TITLE_BAR_HEIGHT
+        } else {
+            TITLE_BAR_HEIGHT - 1.
+        };
+        assert_eq!(appearance.size.height, gpui::px(expected_height));
+        assert_eq!(appearance.top(), menu.top());
+    }
+}
+
 #[gpui::test]
 fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAppContext) {
     let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
@@ -239,7 +273,9 @@ fn vertical_split_line_avoids_the_header_and_bottom_inset(cx: &mut TestAppContex
         let id = first.entity_id();
         let (second, stream) = quiet_test_pane(992, window, cx);
         app.tabs[0].pane = Pane::split_node(
-            gpui::Axis::Horizontal, 0.5, Pane::leaf(first),
+            gpui::Axis::Horizontal,
+            0.5,
+            Pane::leaf(first),
             Pane::leaf(PaneSlot::Ready(second)),
         );
         cx.notify();
@@ -247,9 +283,15 @@ fn vertical_split_line_avoids_the_header_and_bottom_inset(cx: &mut TestAppContex
     });
     vcx.run_until_parked();
     let line = vcx.debug_bounds("split-divider-vertical-line").unwrap();
-    let header = vcx.debug_bounds(format!("pane-header-{}", id.as_u64()).leak()).unwrap();
-    let pane = vcx.debug_bounds(format!("terminal-pane-{}", id.as_u64()).leak()).unwrap();
-    let surface = vcx.debug_bounds(format!("terminal-surface-{}", id.as_u64()).leak()).unwrap();
+    let header = vcx
+        .debug_bounds(format!("pane-header-{}", id.as_u64()).leak())
+        .unwrap();
+    let pane = vcx
+        .debug_bounds(format!("terminal-pane-{}", id.as_u64()).leak())
+        .unwrap();
+    let surface = vcx
+        .debug_bounds(format!("terminal-surface-{}", id.as_u64()).leak())
+        .unwrap();
     let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
     assert_eq!(surface.left() - pane.left(), gpui::px(6.));
     assert_eq!(pane.right() - surface.right(), gpui::px(6.));
@@ -258,8 +300,16 @@ fn vertical_split_line_avoids_the_header_and_bottom_inset(cx: &mut TestAppContex
     assert_eq!(pane.left() - workspace.left(), gpui::px(5.));
     assert_eq!(pane.top() - workspace.top(), gpui::px(5.));
     assert_eq!(workspace.bottom() - pane.bottom(), gpui::px(5.));
-    assert_eq!(line.top(), header.bottom(), "visible divider must start below the title");
-    assert_eq!(line.bottom(), surface.bottom(), "visible divider must stop above the bottom inset");
+    assert_eq!(
+        line.top(),
+        header.bottom(),
+        "visible divider must start below the title"
+    );
+    assert_eq!(
+        line.bottom(),
+        surface.bottom(),
+        "visible divider must stop above the bottom inset"
+    );
 }
 
 #[gpui::test]

@@ -1,7 +1,6 @@
 use gpui::{
     Animation, AnimationExt as _, Bounds, Context, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Pixels, Window, canvas, div, ease_out_quint, linear_color_stop, linear_gradient, prelude::*,
-    px,
+    Pixels, Window, canvas, div, ease_out_quint, prelude::*, px,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -46,13 +45,6 @@ const GRAB_HANDLE_W: f32 = 48.;
 /// (rather than deleting the `gap` calls) because the reorder math
 /// reads the same spacing the layout draws.
 pub(crate) const ROW_GAP: f32 = 0.;
-
-/// The dissolve band where the sidebar's scrolling sections end
-/// (demo-modelbar-fade.html, T1): 28px — about 80% of a row — in which
-/// content sinks into the rail's own surface instead of meeting the model
-/// bar with a hard cut. The band is painted over the sections and under
-/// the bar; it carries no handlers, so rows beneath it stay clickable.
-const BOTTOM_FADE: f32 = 28.;
 
 /// Shared timer for the unchanged strip ramp and the sidebar's two-level
 /// badge clock. Waiting rows are static and never request activity frames.
@@ -171,15 +163,11 @@ impl Tty7App {
         }) {
             return true;
         }
-        if self
-            .live_subagent_trees(cx)
-            .iter()
-            .any(|tree| {
-                tree.kids
-                    .iter()
-                    .any(|kid| matches!(kid.mark, SubagentMark::Running))
-            })
-        {
+        if self.live_subagent_trees(cx).iter().any(|tree| {
+            tree.kids
+                .iter()
+                .any(|kid| matches!(kid.mark, SubagentMark::Running))
+        }) {
             return true;
         }
         let sidebar_open = self.sidebar_open(cx);
@@ -215,9 +203,9 @@ impl Tty7App {
                     let view = t.read(cx);
                     // A stale row is frozen at its cutoff — it must not keep
                     // the 1s clock (and its own elapsed) alive forever.
-                    view.subagents().is_some_and(|s| {
-                        s.runs.iter().any(|r| r.status.running())
-                    }) && view.subagents_stale_cutoff().is_none()
+                    view.subagents()
+                        .is_some_and(|s| s.runs.iter().any(|r| r.status.running()))
+                        && view.subagents_stale_cutoff().is_none()
                 })
             })
         })
@@ -602,17 +590,17 @@ impl Tty7App {
                 div()
                     .occlude()
                     .flex_shrink_0()
+                    .h_full()
                     .child(self.new_tab_button("sidebar-add", cx)),
             )
             .child(
-                div().occlude().flex_shrink_0().child(
-                    crate::ui::tab_strip::chrome_tile(
+                div().h_full().occlude().flex_shrink_0().child(
+                    crate::ui::tab_strip::titlebar_tile(
                         Button::new("sidebar-collapse")
                             .icon(Icon::empty().path("icons/panel-left.svg")),
-                        false,
+                        crate::ui::app::TILE_GLYPH,
                         cx,
                     )
-                    .rounded_lg()
                     .tooltip(crate::ui::tab_strip::chord_hint(
                         t(L10nKey::TabTooltipHideSidebar),
                         "ToggleLeftPanel",
@@ -752,9 +740,9 @@ impl Tty7App {
             .relative()
             .flex_shrink_0()
             .h_full()
-            .bg(crate::ui::theme::workspace_surface_color(cx))
+            .bg(crate::ui::pane_surface::workspace_color(cx))
             .border_r_1()
-            .border_color(cx.theme().sidebar_border)
+            .border_color(cx.theme().transparent)
             .child(backing)
             .child(
                 // Real pixels, not `size_full`: the rail's own width is a
@@ -781,12 +769,6 @@ impl Tty7App {
                     ))
                     .child(workspace_head)
                     .child({
-                        // The sections column carries its own coordinate
-                        // frame for the dissolve band that ends it
-                        // (BOTTOM_FADE): the band overlays the sections as
-                        // the column's last child, and the model bar — a
-                        // later sibling — still paints above it.
-                        let surface = crate::ui::theme::workspace_surface_color(cx);
                         let col = v_flex()
                             .relative()
                             .flex_1()
@@ -801,30 +783,7 @@ impl Tty7App {
                                 .when(gap_before_recent, |col| col.child(div().flex_1()))
                                 .child(recent_area)
                         };
-                        col.child(
-                            div()
-                                .id("sidebar-bottom-fade")
-                                .when(cfg!(test), |fade| {
-                                    fade.debug_selector(move || "sidebar-bottom-fade".to_string())
-                                })
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .h(px(BOTTOM_FADE))
-                                // A plain ramp of the rail's own ink:
-                                // `opacity` scales whatever alpha the
-                                // surface carries, so a translucent window
-                                // theme dissolves into its own
-                                // translucency rather than into a solid
-                                // band.
-                                .bg(linear_gradient(
-                                    180.,
-                                    linear_color_stop(surface.opacity(0.), 0.),
-                                    linear_color_stop(surface, 1.),
-                                )),
-                        )
-                        .into_any_element()
+                        col.into_any_element()
                     })
                     .child(self.model_bar(sidebar_family, sidebar_scale, cx)),
             )
@@ -1442,6 +1401,50 @@ mod fold_gpui_tests {
     }
 
     #[gpui::test]
+    fn native_pi_status_survives_foreground_exit(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::{AgentSessionState, AgentStatus, CLIAgent};
+        use crate::daemon::protocol::DaemonMsg;
+
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
+        for status in [
+            AgentStatus::Working,
+            AgentStatus::Waiting,
+            AgentStatus::Done,
+            AgentStatus::Idle,
+        ] {
+            report_close_state(
+                &app,
+                1,
+                DaemonMsg::AgentStatus(Some(AgentSessionState {
+                    status,
+                    status_owner: Some(CLIAgent::Pi),
+                    status_generation: Some(1),
+                    ..Default::default()
+                })),
+                &mut streams[1],
+                &mut vcx,
+                |view| view.agent_session().is_some_and(|s| s.status == status),
+            );
+            app.read_with(&vcx, |app, cx| {
+                let view = app.tabs[1]
+                    .pane
+                    .first_leaf()
+                    .unwrap()
+                    .terminal()
+                    .unwrap()
+                    .read(cx);
+                assert_eq!(view.agent(), None);
+                assert_eq!(app.tabs[1].agent_row(cx), Some((CLIAgent::Pi, status)));
+                assert_eq!(
+                    app.tabs[1].agent_working(cx),
+                    status == AgentStatus::Working
+                );
+                assert!(app.tabs[1].agent_session_started(cx));
+            });
+        }
+    }
+
+    #[gpui::test]
     fn clicking_waiting_tab_reads_attention_without_changing_its_live_state(
         cx: &mut TestAppContext,
     ) {
@@ -1480,6 +1483,8 @@ mod fold_gpui_tests {
                 thinking_level: None,
                 turns: 0,
                 since_ms: None,
+                status_owner: None,
+                status_generation: None,
             })),
             &mut streams[1],
             &mut vcx,
@@ -1600,6 +1605,8 @@ mod fold_gpui_tests {
                 thinking_level: None,
                 turns: 0,
                 since_ms: None,
+                status_owner: None,
+                status_generation: None,
             })),
             &mut streams[1],
             &mut vcx,
@@ -2062,6 +2069,8 @@ mod fold_gpui_tests {
                 thinking_level: None,
                 turns: 0,
                 since_ms: None,
+                status_owner: None,
+                status_generation: None,
             })),
             &mut streams[1],
             &mut vcx,
@@ -2121,29 +2130,6 @@ mod fold_gpui_tests {
             assert_eq!(app.tabs[1].agent_status(cx), Some(AgentStatus::Waiting));
             assert_eq!(app.active, 0);
         });
-    }
-
-    #[gpui::test]
-    fn bottom_fade_dissolves_into_the_edge_above_the_model_bar(cx: &mut TestAppContext) {
-        use crate::core::config::{Config, TabBarPosition};
-        use gpui::px;
-
-        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
-        app.update_in(&mut vcx, |_app, _window, cx| {
-            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
-            cx.notify();
-        });
-        vcx.run_until_parked();
-        let fade = vcx
-            .debug_bounds("sidebar-bottom-fade")
-            .expect("dissolve band");
-        let trigger = vcx
-            .debug_bounds("model-bar-trigger")
-            .expect("model bar trigger");
-        assert_eq!(fade.size.height, px(28.));
-        // The band ends exactly where the model bar begins: the bar's own
-        // 4px top padding is all that separates the two.
-        assert_eq!(fade.bottom(), trigger.top() - px(4.));
     }
 
     #[gpui::test]

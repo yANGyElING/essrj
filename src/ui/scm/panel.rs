@@ -1212,11 +1212,45 @@ impl Tty7App {
                 // answer is what everything else is keyed by, it is the same
                 // for every pane in the tree, and it is a ref lookup rather
                 // than a walk of the working tree.
-                tty7_core::core::git::git(
-                    h,
+                let out = match h.git(
                     &dir,
                     &["rev-parse", "--path-format=absolute", "--show-toplevel"],
-                )
+                ) {
+                    Ok(out) => out,
+                    Err(error) => {
+                        log::warn!(
+                            "[DEBUG-repo-root] host={id:?} cwd={dir:?} error={error}"
+                        );
+                        return None;
+                    }
+                };
+                if !out.success() {
+                    log::warn!(
+                        "[DEBUG-repo-root] host={id:?} cwd={dir:?} status={:?} stderr={:?}",
+                        out.status,
+                        out.stderr_trimmed(),
+                    );
+                    return None;
+                }
+                match String::from_utf8(out.stdout) {
+                    Ok(stdout) => {
+                        log::debug!(
+                            "[DEBUG-repo-root] host={id:?} cwd={dir:?} stdout={stdout:?}"
+                        );
+                        if stdout.lines().next().is_none_or(|line| line.trim().is_empty()) {
+                            log::warn!(
+                                "[DEBUG-repo-root] host={id:?} cwd={dir:?} empty root output"
+                            );
+                        }
+                        Some(stdout)
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "[DEBUG-repo-root] host={id:?} cwd={dir:?} invalid UTF-8: {error}"
+                        );
+                        None
+                    }
+                }
             },
             move |this, out, cx| {
                 this.scm.root_lookups.remove(&key);
