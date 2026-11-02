@@ -229,7 +229,9 @@ impl Tty7App {
                 )
             })
             .when(!current, |d| {
-                d.child(crate::ui::sidebar_tabs::session_icon(
+                // The disc comes from the shared row chrome module the
+                // sidebar's Agents and Recent sections also draw from.
+                d.child(crate::ui::sidebar_rows::session_icon(
                     tab.agent(cx),
                     tab.pane
                         .focused_or_first(window, cx)

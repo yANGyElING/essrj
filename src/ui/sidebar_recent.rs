@@ -10,8 +10,7 @@ use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
 use crate::ui::recent_sessions::{EmmaStage, MAX_TAGS, MAX_VISIBLE_PER_BUCKET, RecentBucket, RecentSession, TaskTag, bucket_rows};
 use crate::ui::ideas::{IdeaEntry, IdeaStatus};
-use crate::ui::sidebar_rules::compact_time_ago;
-use crate::ui::sidebar_tabs::row_metrics;
+use crate::ui::sidebar_rows::{compact_time_ago, row_metrics};
 
 fn stage_label(stage: EmmaStage) -> &'static str {
     t(match stage {
@@ -658,7 +657,10 @@ impl Tty7App {
                                 icon.rotate(radians(std::f32::consts::FRAC_PI_2 * share))
                             },
                         ),
-                ),
+                )
+                .when(cfg!(test), |slot| {
+                    slot.debug_selector(|| "sidebar-recent-caption-tail".to_string())
+                }),
             )
             .on_click(cx.listener(|this, _, _window, cx| {
                 cx.stop_propagation();
@@ -699,7 +701,7 @@ impl Tty7App {
                 cx,
             )
         });
-        // The caption remains just above the dock. Giving this section a
+        // The caption remains just above the rail's bottom edge. Giving this section a
         // fixed caption basis and animating only its share of free space lets
         // the tab list take back the rest without either scroll area remounting.
         let target = if collapsed { 0. } else { 1. };

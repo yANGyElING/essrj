@@ -6,7 +6,7 @@ use tty7_core::core::tab_view::same_title_ignoring_status_mark;
 use tty7_core::daemon::control::{ControlRequest, ReplyOk};
 use tty7_core::host::HostId;
 
-use crate::core::group_key::GroupKey;
+use crate::core::group_key::AutoKey;
 use crate::core::session::WorkspaceId;
 use crate::ui::i18n::{L10nKey, t};
 
@@ -294,6 +294,12 @@ fn apply(machine: &mut Machine, workspace: WorkspaceId, delta: &LayoutDelta) -> 
             }
             return true;
         }
+        LayoutDelta::GroupsChanged { groups } => {
+            if let Some(ws) = machine.workspaces.iter_mut().find(|w| w.id == workspace) {
+                ws.groups = groups.clone();
+            }
+            return true;
+        }
         _ => {}
     }
     let Some(ws) = machine.workspaces.iter_mut().find(|w| w.id == workspace) else {
@@ -302,6 +308,7 @@ fn apply(machine: &mut Machine, workspace: WorkspaceId, delta: &LayoutDelta) -> 
     match delta {
         LayoutDelta::WorkspaceCreated { .. }
         | LayoutDelta::WorkspaceDeleted
+        | LayoutDelta::GroupsChanged { .. }
         | LayoutDelta::PaneFacts { .. } => unreachable!("handled above"),
         LayoutDelta::WorkspaceRenamed { name } => {
             ws.name = name.clone();
@@ -336,11 +343,16 @@ fn apply(machine: &mut Machine, workspace: WorkspaceId, delta: &LayoutDelta) -> 
             t.name = name.clone();
             true
         }
-        LayoutDelta::TabRegrouped { tab, group } => {
+        LayoutDelta::TabRegrouped {
+            tab,
+            group,
+            last_auto,
+        } => {
             let Some(t) = ws.tabs.iter_mut().find(|t| t.id == *tab) else {
                 return false;
             };
-            t.sidebar_group = group.clone();
+            t.group = *group;
+            t.last_auto = last_auto.clone();
             true
         }
         LayoutDelta::TabMoved { tab, to } => {
@@ -411,23 +423,30 @@ pub fn display_name_of(ws: &Workspace, panes: &[PaneRecord]) -> String {
 }
 
 pub fn subject_path_of(ws: &Workspace, panes: &[PaneRecord]) -> Option<String> {
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    // Repo groups only. This answers with a *path*, and its callers treat it
-    // as one — `display_name_of` names the window after its last component.
-    // A custom group is a name the user typed, so putting one here would
-    // title a window `custom:work`, or chop `work/urgent` down to `urgent`.
-    // A workspace grouped entirely by hand falls through to a pane's cwd,
-    // which is a real path and is what the window showed before any of this.
-    for group in ws.tabs.iter().filter_map(|t| {
-        let key = GroupKey::decode(t.sidebar_group.as_deref()?)?;
-        Some(key.repo_root()?.to_string_lossy().into_owned())
-    }) {
-        match counts.iter_mut().find(|(g, _)| *g == group) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((group, 1)),
+    // Paths only. This answers with a *path*, and its callers treat it as one
+    // — `display_name_of` names the window after its last component. A label
+    // group is a name the user typed, so putting one here would chop
+    // `work/urgent` down to `urgent`.
+    //
+    // A pinned folder is the strongest statement of what a workspace is
+    // about, so the most common one wins. Failing that, the repo most of the
+    // auto-grouped tabs were last filed under — a worktree counts toward the
+    // repo it belongs to, since the hint is the repo home — which is what the
+    // title read before groups could be pinned. A tab kept in a pinned group
+    // casts no repo vote: it was put there by hand.
+    let folders = ws.tabs.iter().filter_map(|t| {
+        let group = ws.groups.get(t.group?)?;
+        group.folder.clone()
+    });
+    let repos = ws.tabs.iter().filter_map(|t| {
+        if t.group.is_some_and(|g| ws.groups.contains(g)) {
+            return None;
         }
-    }
-    let dominant = counts.into_iter().max_by_key(|(_, n)| *n).map(|(g, _)| g);
+        match t.last_auto.as_ref()? {
+            AutoKey::Repo(home) => Some(home.to_string_lossy().into_owned()),
+            AutoKey::SshHost(_) => None,
+        }
+    });
     let first_cwd = ws
         .tabs
         .iter()
@@ -438,7 +457,22 @@ pub fn subject_path_of(ws: &Workspace, panes: &[PaneRecord]) -> Option<String> {
                 .find(|p| p.id == id)
                 .and_then(|p| p.cwd.as_deref())
         });
-    dominant.or_else(|| first_cwd.map(str::to_string))
+    most_common(folders)
+        .or_else(|| most_common(repos))
+        .or_else(|| first_cwd.map(str::to_string))
+}
+
+/// The value seen most often, ties going to the one that reached the count
+/// last — the rule `max_by_key` has always settled titles by here.
+fn most_common(values: impl Iterator<Item = String>) -> Option<String> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for value in values {
+        match counts.iter_mut().find(|(v, _)| *v == value) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((value, 1)),
+        }
+    }
+    counts.into_iter().max_by_key(|(_, n)| *n).map(|(v, _)| v)
 }
 
 pub fn display_name_for(cx: &App, client_ws: WorkspaceId) -> Option<String> {
@@ -545,6 +579,7 @@ mod tests {
     use tty7_core::core::machine::{Axis, PaneNode, PaneSeed, Tab, TabId};
 
     use super::*;
+    use tty7_core::core::group_key::PinnedGroup;
 
     fn machine_with(ws: Workspace) -> Machine {
         Machine {
@@ -964,7 +999,8 @@ mod tests {
         let restructured = Tab {
             id: tab_id,
             name: None,
-            sidebar_group: None,
+            group: None,
+            last_auto: None,
             root: PaneNode::Split {
                 axis: Axis::Vertical,
                 ratio: 0.5,
@@ -1217,11 +1253,15 @@ mod tests {
             "a pane's process title must not rename its workspace"
         );
 
-        ws.tabs[0].sidebar_group = Some("/repo/tty7".into());
+        let mut group = PinnedGroup::folder(std::path::Path::new("/repo/tty7"));
+        group.name = None;
+        let id = group.id;
+        ws.groups.pinned.push(group);
+        ws.tabs[0].group = Some(id);
         assert_eq!(
             display_name_of(&ws, &panes),
             "tty7",
-            "the repo group wins over the raw cwd"
+            "a pinned folder wins over the raw cwd"
         );
 
         ws.name = Some("  Release prep  ".into());
@@ -1243,18 +1283,25 @@ mod tests {
         }];
         ws.tabs = vec![leaf_tab(1)];
 
-        ws.tabs[0].sidebar_group = Some("custom:work/urgent".into());
+        let named = PinnedGroup::label("work/urgent");
+        let named_id = named.id;
+        ws.groups.pinned.push(named);
+        ws.tabs[0].group = Some(named_id);
         assert_eq!(
             display_name_of(&ws, &panes),
             "scratch",
             "the cwd answers instead, the way it did before groups existed"
         );
 
-        ws.tabs[0].sidebar_group = Some("/repo/tty7".into());
+        let mut group = PinnedGroup::folder(std::path::Path::new("/repo/tty7"));
+        group.name = None;
+        let id = group.id;
+        ws.groups.pinned.push(group);
+        ws.tabs[0].group = Some(id);
         assert_eq!(
             display_name_of(&ws, &panes),
             "tty7",
-            "and a repo group still outranks the cwd"
+            "and a pinned folder still outranks the cwd"
         );
     }
 }

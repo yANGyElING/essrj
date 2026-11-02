@@ -55,6 +55,16 @@ pub fn path_leaf(path: &str) -> &str {
     }
 }
 
+/// What a group column reads: the name the user gave it, else the folder's
+/// last segment, else a dash.
+pub fn pinned_group_label(group: &tty7_core::core::group_key::PinnedGroup) -> String {
+    group
+        .given_name()
+        .map(str::to_string)
+        .or_else(|| group.folder.as_deref().map(|f| path_leaf(f).to_string()))
+        .unwrap_or_else(|| "-".to_string())
+}
+
 /// Display columns, not bytes: a CJK path is two columns per char and three
 /// bytes, so padding by `len()` would push every later column out of line.
 fn width(s: &str) -> usize {

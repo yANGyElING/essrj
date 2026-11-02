@@ -183,28 +183,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::ModelRouteUnmanaged => {
             "This running client is not managed. Reopen it with a supported managed Pi launcher."
         }
-        L10nKey::ModelRouteWaiting => "Saved; waiting for this session to adopt the route.",
-        L10nKey::ModelRouteAdopted => "Configuration adopted by this session.",
-        L10nKey::ModelRouteSent => "This session sent a request with the selected configuration.",
-        L10nKey::ModelRouteStaleSession => {
-            "The running session was replaced, so the selection was not applied to it. Select the model again in the new session."
-        }
-        L10nKey::ModelRouteUnavailable => {
-            "Route unavailable or synchronization failed. New managed requests are blocked."
-        }
-        L10nKey::ModelDefaultSaved => "Saved as the default for new sessions.",
-        L10nKey::ModelThinkingUnsupported => {
-            "This level is unavailable for the current model, or its capabilities are not yet confirmed."
-        }
-        L10nKey::ModelThinkingToggle => {
-            "This model only supports on/off control. High means enabled, not high intensity."
-        }
-        L10nKey::ModelThinkingSaveFailed => {
-            "Could not apply the thinking preference. Try again in this session."
-        }
-        L10nKey::ModelThinkingAdjusted => {
-            "Pane {pane}: thinking adjusted to {level}, a level this model supports."
-        }
         L10nKey::ModelCliMissing => {
             "The CLI bundled with this application is missing. Reinstall or build the matching CLI."
         }
@@ -213,9 +191,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::ModelCliUnsafeArgument => {
             "Managed Pi could not safely quote this path or argument for the current shell."
-        }
-        L10nKey::ModelThinkingNoControl => {
-            "Off means no thinking control is sent. The server may still use reasoning."
         }
         L10nKey::ProvidersThinkingEdit => "Thinking capability",
         L10nKey::ProvidersThinkingAuto => "Auto",
@@ -304,7 +279,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsCursorBlinkDesc => "Pulse the cursor while the terminal is focused.",
         L10nKey::SettingsCursorMotion => "Cursor movement",
         L10nKey::SettingsCursorMotionDesc => {
-            "Slide the cursor to its new position over 90 ms instead of moving it between frames. Nothing but the drawing changes."
+            "Slide the cursor to its new position over 150 ms instead of moving it between frames. Nothing but the drawing changes."
         }
         L10nKey::SettingsLanguage => "Language",
         L10nKey::SettingsLanguageDesc => "Choose the language used for the tty7 interface.",
@@ -2217,9 +2192,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SidebarOrdinarySession => "Regular session",
         L10nKey::SidebarStageCompleted => "Completed",
         L10nKey::SidebarManageWorkspaces => "Manage workspaces",
-        L10nKey::SidebarManageModels => "Manage models",
-        L10nKey::SidebarAddProvider => "Add a provider",
-        L10nKey::SidebarThinkingStrength => "Thinking strength",
         L10nKey::SidebarProviderNew => "Add custom provider",
         L10nKey::SidebarProviderUrl => "Base URL",
         L10nKey::SidebarProviderKey => "API key",
@@ -2230,6 +2202,16 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SidebarAutoGroup => "Group Automatically",
         L10nKey::SidebarNewGroupName => "New Group",
         L10nKey::SidebarRenameGroup => "Rename Group",
+        L10nKey::SidebarUngroupedGroup => "Ungrouped",
+        L10nKey::SidebarPinGroup => "Pin Group",
+        L10nKey::SidebarUnpinGroup => "Unpin",
+        L10nKey::SidebarGroupNewTab => "New Tab",
+        L10nKey::SidebarSetGroupFolder => "Set Folder…",
+        L10nKey::SidebarUseCurrentTabFolder => "Use Current Tab's Folder",
+        L10nKey::SidebarClearGroupFolder => "Clear Folder",
+        L10nKey::SidebarDeleteGroup => "Delete Group",
+        L10nKey::SidebarDropToPin => "Drop here to pin",
+        L10nKey::SearchTabs => "Search tabs…",
         L10nKey::TabContextCloseTab => "Close Tab",
         L10nKey::TabContextCloseGroup => "Close Group",
         L10nKey::RepoMenuRename => "Rename Repo",

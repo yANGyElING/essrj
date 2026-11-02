@@ -7,8 +7,7 @@
     "npm:@narumitw/pi-btw",
     "npm:pi-compact-tools",
     "npm:pi-mcp-adapter",
-    "npm:@tintinweb/pi-subagents",
-    "..\\.emma"
+    "npm:@tintinweb/pi-subagents"
   ],
   "compaction": {
     "enabled": true,

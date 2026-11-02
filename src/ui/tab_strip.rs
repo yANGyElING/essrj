@@ -34,12 +34,9 @@ pub(crate) const TRANSITION_MS: u64 = 140;
 pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
 const CHIP_GAP: f32 = 6.;
 
-pub(crate) struct CloseSlide {
-    pub(crate) generation: u64,
-    pub(crate) extent: f32,
-    pub(crate) at: usize,
-    pub(crate) group: Option<std::path::PathBuf>,
-}
+/// A sidebar row's trailing status dot, and the slot it centres in.
+pub(crate) const ROW_STATUS_DOT: f32 = 5.;
+pub(crate) const ROW_STATUS_SLOT: f32 = 14.;
 
 #[derive(Clone, Copy)]
 pub(crate) struct PanelMotion {
@@ -383,6 +380,36 @@ fn clusters(text: &str) -> Vec<&str> {
     text.graphemes(true).collect()
 }
 
+/// Elides from the end, keeping the head — the mirror of
+/// [`elide_path_keep_tail`], for the strings whose head is what identifies them
+/// (a title, a branch) rather than a path's last segments.
+pub(crate) fn elide_end_clusters(
+    text_system: &gpui::WindowTextSystem,
+    font: &gpui::Font,
+    size: f32,
+    text: &str,
+    max_width: f32,
+) -> SharedString {
+    if measure_text(text_system, font, size, text) <= max_width {
+        return SharedString::from(text.to_string());
+    }
+    let budget = max_width - measure_text(text_system, font, size, "…");
+    if budget <= 0. {
+        return SharedString::from("…");
+    }
+    let cells = clusters(text);
+    let (mut lo, mut hi) = (0usize, cells.len());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if measure_text(text_system, font, size, &cells[..mid].concat()) <= budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    SharedString::from(format!("{}…", cells[..lo].concat()))
+}
+
 /// The head this token would rather keep: six clusters, extended to just past
 /// the next break so the cut lands on a boundary (`window-…` rather than
 /// `window…`). When no break is within reach the plain six is kept — running
@@ -710,11 +737,9 @@ pub(crate) fn titlebar_tile(button: Button, glyph: f32, cx: &App) -> Button {
 /// How wide the three chrome tiles at the trailing end of the title bar are, with
 /// the padding around them.
 pub(crate) fn trailing_chrome_tiles_w() -> f32 {
-    let trailing_pad = if cfg!(target_os = "macos") {
-        tile_trailing_inset()
-    } else {
-        4.
-    };
+    // Keep the reservation identical to the actual titlebar row inset.
+    // The previous Windows-only 4px value left the buttons one pixel off.
+    let trailing_pad = tile_trailing_inset();
     trailing_pad + 3. * titlebar_tile_width() + 2. * 2.
 }
 
@@ -1363,6 +1388,7 @@ impl Tty7App {
         };
         let app = cx.entity().downgrade();
         div()
+            .flex()
             .id("titlebar-appearance-wrapper")
             .when(cfg!(test), |d| {
                 d.debug_selector(|| "titlebar-appearance-bounds".into())
@@ -1420,6 +1446,7 @@ impl Tty7App {
             .map(|leaf| leaf.read(cx).focus_handle.clone())
             .unwrap_or_else(|| self.home_focus.clone());
         div()
+            .flex()
             .h_full()
             .occlude()
             .flex_shrink_0()
@@ -1462,7 +1489,6 @@ impl Tty7App {
             .items_center()
             .gap(px(2.))
             .pr(px(tile_trailing_inset()))
-            .when(!cfg!(target_os = "macos"), |this| this.pr_1())
             .child(
                 div().h_full().occlude().flex_shrink_0().child(
                     titlebar_tile(
@@ -1618,6 +1644,39 @@ impl Tty7App {
         size: f32,
         cx: &App,
     ) -> gpui::AnyElement {
+        self.avatar_inner(id, agent, status, unread, ssh, size, true, cx)
+    }
+
+    /// The avatar without the agent's status badge, for a row that says the
+    /// status at its trailing end instead (see [`row_status_dot`]). The
+    /// tooltip still names the state; the SSH dot on a shell stays, since it
+    /// describes the connection rather than an agent's run.
+    ///
+    /// [`row_status_dot`]: Self::row_status_dot
+    pub(crate) fn tab_avatar_plain(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        agent: Option<crate::core::cli_agent::CLIAgent>,
+        status: Option<crate::core::cli_agent::AgentStatus>,
+        ssh: Option<u32>,
+        size: f32,
+        cx: &App,
+    ) -> gpui::AnyElement {
+        self.avatar_inner(id, agent, status, 0, ssh, size, false, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn avatar_inner(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        agent: Option<crate::core::cli_agent::CLIAgent>,
+        status: Option<crate::core::cli_agent::AgentStatus>,
+        unread: usize,
+        ssh: Option<u32>,
+        size: f32,
+        badge: bool,
+        cx: &App,
+    ) -> gpui::AnyElement {
         // The wrapper positions; the disc below carries the radius.
         // `status_dot` hangs itself off the edge with negative offsets — that
         // overhang is what makes it a badge on the avatar rather than a notch
@@ -1639,18 +1698,22 @@ impl Tty7App {
                 // Every live state gets a badge, from the shared palette: a tab
                 // and a sidebar row read the same status, so they must not
                 // disagree about what colour it is.
-                let dot = status.map(|status| {
-                    Self::status_dot(
-                        crate::ui::presets::badge_fill(
-                            status,
-                            self.sidebar_activity_phase.get(),
-                            cx.theme().muted_foreground,
-                            *cx.global::<crate::ui::presets::ActiveFills>(),
-                        ),
-                        unread,
-                        size,
-                    )
-                });
+                let dot = badge
+                    .then(|| {
+                        status.map(|status| {
+                            Self::status_dot(
+                                crate::ui::presets::badge_fill(
+                                    status,
+                                    self.sidebar_activity_phase.get(),
+                                    cx.theme().muted_foreground,
+                                    *cx.global::<crate::ui::presets::ActiveFills>(),
+                                ),
+                                unread,
+                                size,
+                            )
+                        })
+                    })
+                    .flatten();
                 // Which agent this is, and what it wants, were carried entirely
                 // by a brand hue and a nine-pixel dot. Say it in words too.
                 let tip = match agent_status_label(status) {
@@ -1704,6 +1767,88 @@ impl Tty7App {
                 })
                 .into_any_element(),
         }
+    }
+
+    /// A row's trailing status mark: a 5px dot in the state's colour, hollow
+    /// while the agent waits on the user, blinking while it works — or the
+    /// unread count in a small pill once there is something to read. `None`
+    /// for a row with nothing to report.
+    pub(crate) fn row_status_dot(
+        &self,
+        status: Option<crate::core::cli_agent::AgentStatus>,
+        unread: usize,
+        surface: gpui::Hsla,
+        cx: &App,
+    ) -> Option<gpui::AnyElement> {
+        let status = status?;
+        let hollow = status == crate::core::cli_agent::AgentStatus::Waiting;
+        let ink = crate::ui::presets::badge_fill(
+            status,
+            self.sidebar_activity_phase.get(),
+            cx.theme().muted_foreground,
+            *cx.global::<crate::ui::presets::ActiveFills>(),
+        );
+        let fill = ink;
+        let slot = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w(px(ROW_STATUS_SLOT));
+        Some(
+            match unread > 0 {
+                true => slot.child(
+                    div()
+                        .h(px(14.))
+                        .min_w(px(14.))
+                        .px(px(3.))
+                        .rounded_full()
+                        .bg(fill)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(gpui::white())
+                        .child(unread.min(9).to_string()),
+                ),
+                false => slot.child(
+                    div()
+                        .size(px(ROW_STATUS_DOT))
+                        .rounded_full()
+                        .when(!hollow, |d| d.bg(fill))
+                        .when(hollow, |d| d.border_1().border_color(fill)),
+                ),
+            }
+            .into_any_element(),
+        )
+    }
+
+    /// The full title behind a shortened one, for the row to name on hover.
+    ///
+    /// The same ladder as [`tab_label`](Self::tab_label), left whole: a path is
+    /// only abbreviated under the home and stripped of its `user@host:`, never
+    /// cut down to its last segments. `None` when there is nothing to say and
+    /// the caller should fall back to its own placeholder.
+    pub(crate) fn full_tab_label(
+        &self,
+        tab: &Tab,
+        window: Option<&Window>,
+        cx: &App,
+    ) -> Option<String> {
+        use crate::ui::machine_mirror::TabLabel;
+
+        let (view, home) = tab.label_view(window, cx);
+        let raw = match view.label() {
+            TabLabel::Osc(title) | TabLabel::Cwd(title) => {
+                abbreviate_home(strip_host_prefix(title.trim()), home.as_deref()).into_owned()
+            }
+            TabLabel::Agent(agent) => agent.display_name().to_string(),
+            TabLabel::Named(name) => name.to_string(),
+            TabLabel::Process(title) => title.to_string(),
+            TabLabel::Unknown => String::new(),
+        };
+        (!raw.trim().is_empty()).then_some(raw)
     }
 
     /// The mark a tab wears while one of its panes is zoomed over the others

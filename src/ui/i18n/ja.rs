@@ -190,26 +190,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::ModelRouteUnmanaged => {
             "実行中のクライアントは管理されていません。対応する管理 Pi ランチャーで開き直してください。"
         }
-        L10nKey::ModelRouteWaiting => "保存済み。このセッションのルート適用を待っています。",
-        L10nKey::ModelRouteAdopted => "このセッションに設定を適用しました。",
-        L10nKey::ModelRouteSent => "このセッションは選択した設定でリクエストを送信しました。",
-        L10nKey::ModelRouteStaleSession => "実行中のセッションが置き換えられたため、選択は適用されませんでした。新しいセッションで再度モデルを選択してください。",
-        L10nKey::ModelRouteUnavailable => {
-            "ルートが利用できないか同期に失敗しました。新しい管理リクエストは停止されます。"
-        }
-        L10nKey::ModelDefaultSaved => "新規セッションの既定として保存しました。",
-        L10nKey::ModelThinkingUnsupported => {
-            "現在のモデルではこのレベルが未対応、または機能が未確認です。"
-        }
-        L10nKey::ModelThinkingToggle => {
-            "このモデルはオン／オフのみ対応しています。High は有効化を意味します。"
-        }
-        L10nKey::ModelThinkingSaveFailed => {
-            "思考設定を適用できませんでした。このセッションで再試行してください。"
-        }
-        L10nKey::ModelThinkingAdjusted => {
-            "ペイン {pane}：対応する思考レベル {level} に調整しました。"
-        }
         L10nKey::ModelCliMissing => {
             "このアプリに付属する CLI がありません。同じビルドの CLI をインストールしてください。"
         }
@@ -217,9 +197,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "このシェルでは管理対象 Pi を安全に起動できません。対応するローカルシェルをご利用ください。"
         }
         L10nKey::ModelCliUnsafeArgument => "このシェル用にパスまたは引数を安全に引用できません。",
-        L10nKey::ModelThinkingNoControl => {
-            "Off は思考制御を送信しない意味です。サーバー側の思考停止は保証しません。"
-        }
         L10nKey::ProvidersThinkingEdit => "思考機能",
         L10nKey::ProvidersThinkingAuto => "自動",
         L10nKey::ProvidersThinkingDisabled => "制御を無効化",
@@ -308,7 +285,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsCursorMotion => "カーソルの移動",
         L10nKey::SettingsCursorMotionDesc => {
-            "カーソルが新しい位置へフレームをまたいで跳ぶ代わりに、90 ミリ秒かけてスライドする。描画だけの違いで、ターミナル自体の動作は変わらない。"
+            "カーソルが新しい位置へフレームをまたいで跳ぶ代わりに、150 ミリ秒かけてスライドする。描画だけの違いで、ターミナル自体の動作は変わらない。"
         }
         L10nKey::SettingsLanguage => "言語",
         L10nKey::SettingsLanguageDesc => "tty7 の表示言語を選択します",
@@ -2305,9 +2282,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarOrdinarySession => "通常のセッション",
         L10nKey::SidebarStageCompleted => "完了",
         L10nKey::SidebarManageWorkspaces => "ワークスペースを管理",
-        L10nKey::SidebarManageModels => "モデルを管理",
-        L10nKey::SidebarAddProvider => "プロバイダーを追加",
-        L10nKey::SidebarThinkingStrength => "思考の強さ",
         L10nKey::SidebarProviderNew => "カスタムプロバイダーを追加",
         L10nKey::SidebarProviderUrl => "ベース URL",
         L10nKey::SidebarProviderKey => "API キー",
@@ -2318,6 +2292,16 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarAutoGroup => "自動グループ化に戻す",
         L10nKey::SidebarNewGroupName => "新規グループ",
         L10nKey::SidebarRenameGroup => "グループ名を変更",
+        L10nKey::SidebarUngroupedGroup => "未分類",
+        L10nKey::SidebarPinGroup => "グループを固定",
+        L10nKey::SidebarUnpinGroup => "固定を解除",
+        L10nKey::SidebarGroupNewTab => "新規タブ",
+        L10nKey::SidebarSetGroupFolder => "フォルダを設定…",
+        L10nKey::SidebarUseCurrentTabFolder => "現在のタブのフォルダを使用",
+        L10nKey::SidebarClearGroupFolder => "フォルダを解除",
+        L10nKey::SidebarDeleteGroup => "グループを削除",
+        L10nKey::SidebarDropToPin => "ここにドロップして固定",
+        L10nKey::SearchTabs => "タブを検索…",
         L10nKey::TabContextCloseTab => "タブを閉じる",
         L10nKey::TabContextCloseGroup => "グループを閉じる",
         L10nKey::RepoMenuRename => "リポジトリの名前を変更",

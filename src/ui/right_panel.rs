@@ -553,12 +553,26 @@ impl Tty7App {
                 .w(px(width))
                 .h_full()
                 .child(backing)
+                // The app-level theme/menu/native controls are rendered once
+                // by the window root. Keep only the titlebar-height spacer in
+                // the docked panel so its content starts below that row; putting
+                // window_chrome here gave the panel a second coordinate system.
                 .when(self.local_window_chrome(cx), |panel| {
                     panel.child(
-                        div()
-                            .id("right-panel-local-chrome-spacer")
-                            .flex_none()
-                            .h(px(crate::ui::app::TITLE_BAR_HEIGHT)),
+                        crate::ui::app::window_move_gesture(
+                            div()
+                                .id("right-panel-local-chrome")
+                                .w_full()
+                                .flex_none()
+                                .title_strip_row(
+                                    px(TITLE_BAR_BORDER),
+                                    cx.theme().transparent,
+                                ),
+                            "right-panel-local-chrome",
+                            window,
+                            cx,
+                        )
+                        .on_double_click(|_, window, _| window.titlebar_double_click()),
                     )
                 })
                 .bg(crate::ui::theme::workspace_surface_color(cx))

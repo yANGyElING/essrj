@@ -29,7 +29,13 @@ use std::time::Duration;
 
 /// How long a slide takes. Long enough to read as motion, short enough that a
 /// keypress still feels answered on the frame it lands.
-pub(super) const DURATION: Duration = Duration::from_millis(90);
+pub(super) const DURATION: Duration = Duration::from_millis(150);
+
+/// How long a retreat must be held before it is believed — long enough for a
+/// prompt repaint to finish, short enough that a held arrow key is not visibly
+/// ignored. Independent of how long a slide takes: waiting out a redraw has
+/// nothing to do with how far the caret then travels.
+const RETREAT_HOLD: Duration = Duration::from_millis(90);
 
 /// A slide farther than this is not motion to follow, it is a new position:
 /// a jump above eight cells is snapped so the caret is never seen crossing
@@ -219,7 +225,7 @@ impl CursorMotion {
                 }
                 hold.frames += 1;
                 let confirmed = hold.frames >= RETREAT_CONFIRM_FRAMES
-                    && now.saturating_sub(hold.since) >= DURATION
+                    && now.saturating_sub(hold.since) >= RETREAT_HOLD
                     && now >= self.forward_until;
                 if !confirmed {
                     return self.visual;
@@ -305,7 +311,7 @@ impl CursorMotion {
             self.visual = slide.target;
             return;
         }
-        let eased = ease_out_cubic(progress);
+        let eased = ease_standard(progress);
         self.visual = Position::new(
             slide.from.col + (slide.target.col - slide.from.col) * eased,
             slide.from.row + (slide.target.row - slide.from.row) * eased,
@@ -314,11 +320,11 @@ impl CursorMotion {
     }
 }
 
-/// Flutter's `Curves.easeOutCubic`: the cubic Bézier (0.215, 0.61, 0.355, 1)
-/// solved for x. The `1 - (1 - t)³` polynomial of the same name is close but
-/// not equal — a sixth of the way in it is 1.5% behind, which is the part of
-/// the slide the eye actually follows.
-fn ease_out_cubic(t: f64) -> f64 {
+/// The "standard" easing of Material and CSS transitions: the cubic Bézier
+/// (0.4, 0, 0.2, 1) solved for x. It leaves the cell slowly, covers most of
+/// the distance in the middle, and settles at the end, so the caret is seen to
+/// travel instead of appearing two cells over.
+fn ease_standard(t: f64) -> f64 {
     if t <= 0.0 {
         return 0.0;
     }
@@ -331,9 +337,9 @@ fn ease_out_cubic(t: f64) -> f64 {
     let (mut low, mut high) = (0.0_f64, 1.0_f64);
     loop {
         let s = 0.5 * (low + high);
-        let x = bezier(0.215, 0.355, s);
+        let x = bezier(0.4, 0.2, s);
         if (x - t).abs() < 0.001 {
-            return bezier(0.61, 1.0, s);
+            return bezier(0.0, 1.0, s);
         }
         if x < t {
             low = s;
@@ -369,20 +375,22 @@ mod tests {
     }
 
     #[test]
-    fn the_curve_is_flutters_ease_out_cubic_not_the_polynomial() {
-        assert_eq!(ease_out_cubic(0.0), 0.0);
-        assert_eq!(ease_out_cubic(1.0), 1.0);
-        assert_eq!(ease_out_cubic(-1.0), 0.0);
-        assert_eq!(ease_out_cubic(2.0), 1.0);
-        // Flutter's own reference samples, half way and a sixth of the way in.
-        assert!((ease_out_cubic(0.5) - 0.875_116_348).abs() < 1e-9);
-        assert!((ease_out_cubic(1.0 / 6.0) - 0.436_340_294).abs() < 1e-9);
-        // The polynomial this curve is named after would say 0.421 296 296.
-        assert!((ease_out_cubic(1.0 / 6.0) - (1.0 - (5.0_f64 / 6.0).powi(3))).abs() > 1e-2);
-        assert!(ease_out_cubic(0.999) < 1.0);
+    fn the_curve_is_the_standard_easing_not_the_polynomial() {
+        assert_eq!(ease_standard(0.0), 0.0);
+        assert_eq!(ease_standard(1.0), 1.0);
+        assert_eq!(ease_standard(-1.0), 0.0);
+        assert_eq!(ease_standard(2.0), 1.0);
+        // Solved to the tolerance below, half way and a sixth of the way in.
+        assert!((ease_standard(0.5) - 0.775_580_481).abs() < 1e-9);
+        assert!((ease_standard(1.0 / 6.0) - 0.085_259_438).abs() < 1e-9);
+        // A symmetric ease-in-out is still under 4% at this point: the caret
+        // would sit on its cell for two frames and then dart. The polynomial
+        // of a similarly named curve says 0.421 296 296.
+        assert!((ease_standard(1.0 / 6.0) - (1.0 - (5.0_f64 / 6.0).powi(3))).abs() > 1e-1);
+        assert!(ease_standard(0.999) < 1.0);
         let mut previous = 0.0;
-        for step in 0..=90 {
-            let value = ease_out_cubic(step as f64 / 90.0);
+        for step in 0..=150 {
+            let value = ease_standard(step as f64 / 150.0);
             assert!(value >= previous, "the curve never moves back");
             previous = value;
         }
@@ -393,13 +401,13 @@ mod tests {
         let mut motion = CursorMotion::default();
         step(&mut motion, 0.0, 0);
         step(&mut motion, 4.0, 0);
-        let halfway = step(&mut motion, 4.0, 45);
+        let halfway = step(&mut motion, 4.0, 75);
         assert!(
             halfway.col > 3.0 && halfway.col < 4.0,
             "in flight at {halfway:?}"
         );
         assert!(motion.active());
-        assert_eq!(step(&mut motion, 4.0, 90), column(4.0));
+        assert_eq!(step(&mut motion, 4.0, 150), column(4.0));
         assert!(!motion.active());
     }
 
@@ -408,14 +416,14 @@ mod tests {
         let mut motion = CursorMotion::default();
         step(&mut motion, 0.0, 0);
         step(&mut motion, 4.0, 0);
-        let halfway = step(&mut motion, 4.0, 45);
+        let halfway = step(&mut motion, 4.0, 75);
         // The same or a later target on the same clock reading leaves the
         // caret where it is; there is no new information.
-        assert_eq!(step(&mut motion, 6.0, 45), halfway);
+        assert_eq!(step(&mut motion, 6.0, 75), halfway);
         assert_eq!(step(&mut motion, 6.0, 20), halfway);
         // And a target further on keeps it moving forward from there.
-        assert!(step(&mut motion, 6.0, 60).col > halfway.col);
-        assert_eq!(step(&mut motion, 6.0, 135), column(6.0));
+        assert!(step(&mut motion, 6.0, 90).col > halfway.col);
+        assert_eq!(step(&mut motion, 6.0, 225), column(6.0));
     }
 
     #[test]
@@ -424,13 +432,13 @@ mod tests {
         step(&mut motion, 0.0, 0);
         assert_eq!(step(&mut motion, 8.0, 0), column(0.0));
         assert!(motion.active());
-        step(&mut motion, 8.0, 90);
-        assert_eq!(step(&mut motion, 16.01, 90), column(16.01));
+        step(&mut motion, 8.0, 150);
+        assert_eq!(step(&mut motion, 16.01, 150), column(16.01));
         assert!(!motion.active());
         // A jump counts rows too: one row down on an eighty-column grid is
         // more than eight cells away.
         assert_eq!(
-            motion.update(Position::new(22.01, 6.0), at(90), true, true, 80),
+            motion.update(Position::new(22.01, 6.0), at(150), true, true, 80),
             Position::new(22.01, 6.0)
         );
         assert!(!motion.active());
@@ -470,10 +478,10 @@ mod tests {
             column(4.0)
         );
         assert!(motion.active());
-        let halfway = motion.update(column(2.0), at(47), true, true, 80);
+        let halfway = motion.update(column(2.0), at(75), true, true, 80);
         assert!(halfway.col > 2.0 && halfway.col < 4.0, "{halfway:?}");
         assert_eq!(
-            motion.update(column(2.0), at(92), true, true, 80),
+            motion.update(column(2.0), at(152), true, true, 80),
             column(2.0)
         );
         assert!(!motion.active());
@@ -543,7 +551,7 @@ mod tests {
         );
         assert!(motion.active(), "the caret slides the one cell");
         assert_eq!(
-            motion.update(column(7.0), at(92), true, true, 80),
+            motion.update(column(7.0), at(152), true, true, 80),
             column(7.0)
         );
         // A second retreat has no permit behind it and waits like any other.
@@ -596,7 +604,7 @@ mod tests {
             column(8.0)
         );
         assert_eq!(
-            motion.update(column(6.0), at(391), true, false, 80),
+            motion.update(column(6.0), at(451), true, false, 80),
             column(6.0)
         );
     }

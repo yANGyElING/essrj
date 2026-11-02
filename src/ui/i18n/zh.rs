@@ -162,17 +162,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::ProvidersDiscardBody => "放弃未保存的供应商草稿？不会自动保存。",
         L10nKey::ProvidersRemoveModel => "移除模型",
         L10nKey::ModelRouteUnmanaged => "当前客户端未受管，请使用支持的受管 Pi 入口重新打开。",
-        L10nKey::ModelRouteWaiting => "已保存，等待当前会话采纳路由。",
-        L10nKey::ModelRouteAdopted => "当前会话已采纳配置。",
-        L10nKey::ModelRouteSent => "当前会话已使用所选配置发送请求。",
-        L10nKey::ModelRouteStaleSession => "运行中的会话已被替换，选择未应用到它。请在新会话中重新选择模型。",
-        L10nKey::ModelRouteUnavailable => "路由不可用或同步失败，已阻止新的受管模型请求。",
-        L10nKey::ModelDefaultSaved => "已保存为新会话默认模型。",
-        L10nKey::ModelThinkingUnsupported => "当前模型不支持此档位，或尚未确认其能力。",
-        L10nKey::ModelThinkingToggle => "此模型只支持思考开关。High 表示启用，不代表高强度。",
-        L10nKey::ModelThinkingSaveFailed => "无法应用思考偏好，请在当前会话中重试。",
-        L10nKey::ModelThinkingAdjusted => "终端 {pane}：已将思考档位调整为此模型支持的 {level}。",
-        L10nKey::ModelThinkingNoControl => "Off 表示不发送思考控制，不能保证服务器关闭思考。",
         L10nKey::ModelCliMissing => "当前应用缺少配套 CLI，请重新安装或构建同目录 CLI。",
         L10nKey::ModelCliUnsupportedShell => {
             "无法在此终端安全启动受管 Pi，请使用支持的本地 shell。"
@@ -250,7 +239,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsCursorBlinkDesc => "终端获得焦点时让光标闪烁。",
         L10nKey::SettingsCursorMotion => "光标移动",
         L10nKey::SettingsCursorMotionDesc => {
-            "让光标用 90 毫秒滑到新位置，而不是在帧之间直接跳过去。只影响绘制，不改变终端本身。"
+            "让光标用 150 毫秒滑到新位置，而不是在帧之间直接跳过去。只影响绘制，不改变终端本身。"
         }
         L10nKey::SettingsLanguage => "语言",
         L10nKey::SettingsLanguageDesc => "选择 tty7 界面使用的语言。",
@@ -2074,9 +2063,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarOrdinarySession => "普通会话",
         L10nKey::SidebarStageCompleted => "已完成",
         L10nKey::SidebarManageWorkspaces => "管理空间",
-        L10nKey::SidebarManageModels => "管理模型",
-        L10nKey::SidebarAddProvider => "添加供应商",
-        L10nKey::SidebarThinkingStrength => "思考强度",
         L10nKey::SidebarProviderNew => "添加自定义供应商",
         L10nKey::SidebarProviderUrl => "接口地址",
         L10nKey::SidebarProviderKey => "API 密钥",
@@ -2087,6 +2073,16 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarAutoGroup => "恢复自动分组",
         L10nKey::SidebarNewGroupName => "新建分组",
         L10nKey::SidebarRenameGroup => "重命名分组",
+        L10nKey::SidebarUngroupedGroup => "未分组",
+        L10nKey::SidebarPinGroup => "固定分组",
+        L10nKey::SidebarUnpinGroup => "取消固定",
+        L10nKey::SidebarGroupNewTab => "新建标签页",
+        L10nKey::SidebarSetGroupFolder => "设置文件夹…",
+        L10nKey::SidebarUseCurrentTabFolder => "使用当前标签页的文件夹",
+        L10nKey::SidebarClearGroupFolder => "清除文件夹",
+        L10nKey::SidebarDeleteGroup => "删除分组",
+        L10nKey::SidebarDropToPin => "拖到此处固定",
+        L10nKey::SearchTabs => "搜索标签页…",
         L10nKey::TabContextCloseTab => "关闭标签页",
         L10nKey::TabContextCloseGroup => "关闭分组",
         L10nKey::RepoMenuRename => "重命名 repo",

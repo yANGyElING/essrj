@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::core::cli_agent::CLIAgent;
+use crate::core::group_key::{AutoKey, GroupId, WorkspaceGroups};
 use crate::core::session::WorkspaceId;
 use crate::daemon::protocol::{NativeSshSpec, ShellSpec};
 
@@ -134,6 +135,11 @@ pub struct Workspace {
     /// one read back at boot would name a holder that no longer exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<Attachment>,
+    /// The workspace's pinned sidebar groups and which groups are folded.
+    /// Kept here, beside the tabs that point into it, so every window onto
+    /// the workspace draws the same groups in the same order.
+    #[serde(default, skip_serializing_if = "WorkspaceGroups::is_empty")]
+    pub groups: WorkspaceGroups,
 }
 
 impl Default for Workspace {
@@ -145,6 +151,7 @@ impl Default for Workspace {
             tabs: Vec::new(),
             active_tab: None,
             attachment: None,
+            groups: WorkspaceGroups::default(),
         }
     }
 }
@@ -155,8 +162,20 @@ pub struct Tab {
     pub id: TabId,
     #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
-    pub sidebar_group: Option<String>,
+    /// The pinned group this tab was put in, or `None` for one the sidebar
+    /// files by itself. Only pinned groups are stored: an auto group is
+    /// worked out from the tab's cwd every time it is drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupId>,
+    /// The auto group this tab last resolved to — a hint, not a membership.
+    ///
+    /// Auto groups are worked out from a repo probe, and at launch no probe
+    /// has answered yet: without this every restored tab sat in Ungrouped
+    /// until its own came back, then jumped. The GUI draws the tab here until
+    /// the live answer lands, and the live answer always wins and rewrites
+    /// it. It never outranks `group`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_auto: Option<AutoKey>,
     pub root: PaneNode,
 }
 
@@ -165,7 +184,8 @@ impl Tab {
         Tab {
             id: TabId::new(),
             name: None,
-            sidebar_group: None,
+            group: None,
+            last_auto: None,
             root: PaneNode::Leaf { pane },
         }
     }
@@ -428,7 +448,12 @@ pub enum LayoutDelta {
     },
     TabRegrouped {
         tab: TabId,
-        group: Option<String>,
+        group: Option<GroupId>,
+        #[serde(default)]
+        last_auto: Option<AutoKey>,
+    },
+    GroupsChanged {
+        groups: WorkspaceGroups,
     },
     TabRestructured {
         tab: Tab,
@@ -751,16 +776,65 @@ impl MachineStore {
         &self,
         workspace: WorkspaceId,
         tab: TabId,
-        group: Option<String>,
+        group: Option<GroupId>,
+        last_auto: Option<AutoKey>,
         origin: Option<SubscriberId>,
     ) -> io::Result<()> {
         self.mutate(origin, |m| {
             let t = find_tab(m, workspace, tab)?;
-            t.sidebar_group = group.clone();
+            t.group = group;
+            t.last_auto = last_auto.clone();
             Ok((
                 (),
-                vec![(workspace, LayoutDelta::TabRegrouped { tab, group })],
+                vec![(
+                    workspace,
+                    LayoutDelta::TabRegrouped {
+                        tab,
+                        group,
+                        last_auto,
+                    },
+                )],
             ))
+        })
+    }
+
+    /// Replaces the workspace's sidebar groups whole.
+    ///
+    /// Whole rather than one verb per edit: the set is small, edited by hand,
+    /// and every edit to it — a pin, a rename, a drag that reorders — is
+    /// "this is the list now". Last writer wins, which for two windows racing
+    /// to fold the same header is the answer either of them would have given.
+    ///
+    /// A tab still pointing at a group this drops is handed back to auto
+    /// grouping here, in the same mutation, so the tree never holds a tab
+    /// filed under a group nobody can see. Each such tab is announced like any
+    /// other regroup; the client that sent the new set is left out of those
+    /// deltas as usual and has already cleared the tabs itself.
+    pub fn workspace_set_groups(
+        &self,
+        workspace: WorkspaceId,
+        groups: WorkspaceGroups,
+        origin: Option<SubscriberId>,
+    ) -> io::Result<()> {
+        self.mutate(origin, |m| {
+            let ws = find_workspace(m, workspace)?;
+            let mut deltas = Vec::new();
+            for t in &mut ws.tabs {
+                if t.group.is_some_and(|g| !groups.contains(g)) {
+                    t.group = None;
+                    deltas.push((
+                        workspace,
+                        LayoutDelta::TabRegrouped {
+                            tab: t.id,
+                            group: None,
+                            last_auto: t.last_auto.clone(),
+                        },
+                    ));
+                }
+            }
+            ws.groups = groups.clone();
+            deltas.push((workspace, LayoutDelta::GroupsChanged { groups }));
+            Ok(((), deltas))
         })
     }
 
@@ -2056,18 +2130,26 @@ mod tests {
         store
             .tab_rename(ws, first.id, Some("build".into()), None)
             .unwrap();
+        let group = crate::core::group_key::PinnedGroup::label("tty7");
         store
-            .tab_set_group(ws, first.id, Some("/repo/tty7".into()), None)
+            .workspace_set_groups(
+                ws,
+                crate::core::group_key::WorkspaceGroups {
+                    pinned: vec![group.clone()],
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        store
+            .tab_set_group(ws, first.id, Some(group.id), None, None)
             .unwrap();
         store.tab_move(ws, first.id, 1, None).unwrap();
 
         let workspace = store.workspace(ws).unwrap();
         assert_eq!(workspace.tabs[0].id, second.id);
         assert_eq!(workspace.tabs[1].name.as_deref(), Some("build"));
-        assert_eq!(
-            workspace.tabs[1].sidebar_group.as_deref(),
-            Some("/repo/tty7")
-        );
+        assert_eq!(workspace.tabs[1].group, Some(group.id));
     }
 
     #[test]

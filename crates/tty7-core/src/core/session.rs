@@ -51,7 +51,10 @@ pub struct SessionTab {
     pub name: Option<String>,
     pub pane: SessionPane,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sidebar_group: Option<crate::core::group_key::GroupKey>,
+    pub group: Option<crate::core::group_key::GroupId>,
+    /// The auto group the tab last resolved to, drawn until a probe answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_auto: Option<crate::core::group_key::AutoKey>,
     #[serde(skip)]
     pub tree_id: Option<crate::core::machine::TabId>,
 }

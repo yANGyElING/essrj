@@ -93,7 +93,7 @@ impl CursorAnimation {
     /// is on screen, the viewport being at the bottom, the prompt editor, and
     /// an IME preedit. A frame with it off only ever snaps. The clock reading
     /// is a parameter rather than a call to [`Instant::now`], which is what
-    /// lets a slide be driven a frame at a time without waiting 90 ms.
+    /// lets a slide be driven a frame at a time without waiting 150 ms.
     fn frame(
         &mut self,
         cursor: Option<(usize, usize)>,
@@ -146,7 +146,102 @@ impl CursorAnimation {
     }
 }
 
+/// The prompt editor's caret: the same trajectory, on a surface the grid does
+/// not lay out. Its cells are the bar's own wrapped rows, so all it needs from
+/// the view is the cell the caret belongs on and how big a cell is.
+pub(in crate::terminal) struct InputCaret {
+    /// Zero-relative, monotonic, and owned by the view — the same clock the
+    /// grid's caret runs on, kept apart so a pane can have both.
+    clock: Instant,
+    motion: CursorMotion,
+    /// Columns, cell width and row height: any change means the cells moved
+    /// under the caret and the slide no longer describes what is on screen.
+    geometry: Option<(usize, f32, f32)>,
+    frame_pending: bool,
+}
+
+impl Default for InputCaret {
+    fn default() -> Self {
+        Self {
+            clock: Instant::now(),
+            motion: CursorMotion::default(),
+            geometry: None,
+            frame_pending: false,
+        }
+    }
+}
+
+impl InputCaret {
+    /// Drop the trajectory: the next frame snaps.
+    pub(in crate::terminal) fn reset(&mut self) {
+        self.motion.reset();
+        self.geometry = None;
+    }
+
+    /// Resolve one frame, returning where the caret sits between cells when it
+    /// is in flight.
+    ///
+    /// The editor's caret has no program behind it to authorize a retreat — a
+    /// backspace here really does move the caret left — so the guard is off and
+    /// every move slides.
+    fn frame(
+        &mut self,
+        cell: (usize, usize),
+        geometry: (usize, f32, f32),
+        enabled: bool,
+        now: Duration,
+    ) -> Option<Position> {
+        if self.geometry != Some(geometry) {
+            self.motion.reset();
+            self.geometry = Some(geometry);
+        }
+        let (row, col) = cell;
+        let position = self.motion.update(
+            Position::new(col as f64, row as f64),
+            now,
+            enabled,
+            false,
+            geometry.0,
+        );
+        let on_cell = position.col == col as f64 && position.row == row as f64;
+        (enabled && !on_cell).then_some(position)
+    }
+}
+
 impl TerminalView {
+    /// Where to draw the prompt editor's caret, in the bar's own rows: the cell
+    /// the bar laid it on, and where between cells it has got to.
+    ///
+    /// `enabled` is everything the caller knows about this frame — focus, a
+    /// selection, an IME preedit; the setting is added here. The frame demand
+    /// mirrors [`Self::visual_cursor`]: a slide asks for the frames it still
+    /// needs and nothing once it settles.
+    pub(in crate::terminal) fn input_caret_position(
+        &mut self,
+        cell: (usize, usize),
+        geometry: (usize, f32, f32),
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(f64, f64)> {
+        let now = self.input_caret.clock.elapsed();
+        let enabled = enabled
+            && cx
+                .try_global::<Config>()
+                .is_some_and(|config| config.cursor_motion == MotionSetting::Smooth);
+        let sliding = self.input_caret.frame(cell, geometry, enabled, now);
+        if enabled && self.input_caret.motion.active() && !self.input_caret.frame_pending {
+            self.input_caret.frame_pending = true;
+            cx.on_next_frame(window, |view, _, cx| {
+                view.input_caret.frame_pending = false;
+                if view.input_caret.motion.active() {
+                    cx.notify();
+                }
+            });
+        }
+        sliding.map(|position| (position.col, position.row))
+    }
+
     /// Where to draw the caret for `cursor`, given the layout this frame is
     /// painted with.
     ///
@@ -237,8 +332,8 @@ mod tests {
         assert_eq!(start.paint, CursorPaint::Moving(Position::new(0.0, 0.0)));
         assert!(start.more_frames);
 
-        // Half of the 90 ms in, it is between the two cells.
-        let halfway = animation.frame(caret(4, 0), layout, true, at(45));
+        // Half of the 150 ms in, it is between the two cells.
+        let halfway = animation.frame(caret(4, 0), layout, true, at(75));
         match halfway.paint {
             CursorPaint::Moving(position) => {
                 assert!(position.col > 3.0 && position.col < 4.0, "{position:?}");
@@ -248,7 +343,7 @@ mod tests {
         assert!(halfway.more_frames);
 
         // And it arrives on the cell with nothing left to do.
-        let landed = animation.frame(caret(4, 0), layout, true, at(90));
+        let landed = animation.frame(caret(4, 0), layout, true, at(150));
         assert_eq!(landed.paint, CursorPaint::Settled);
         assert!(!landed.more_frames);
     }
@@ -297,7 +392,7 @@ mod tests {
         let hidden = animation.frame(None, layout, true, at(20));
         assert_eq!(hidden.paint, CursorPaint::Settled);
         assert!(!hidden.more_frames, "nothing is drawn while it is hidden");
-        match animation.frame(caret(4, 0), layout, true, at(45)).paint {
+        match animation.frame(caret(4, 0), layout, true, at(75)).paint {
             CursorPaint::Moving(position) => {
                 assert!(
                     position.col > 2.0,
@@ -318,5 +413,69 @@ mod tests {
             CursorPaint::Settled,
             "a long hide must not leave a slide behind it"
         );
+    }
+
+    /// The prompt editor's caret runs on the same curve, in the bar's own rows.
+    fn bar() -> (usize, f32, f32) {
+        (80, 9., 18.)
+    }
+
+    #[test]
+    fn the_prompt_caret_slides_between_the_cells_of_its_own_rows() {
+        let mut caret = InputCaret::default();
+        // The first frame places it: there is nothing to slide from.
+        assert_eq!(caret.frame((1, 0), bar(), true, at(0)), None);
+
+        // Four cells along, the bar keeps drawing it where it was until the
+        // slide is over — in row 1, which is where the bar put it.
+        let start = caret.frame((1, 4), bar(), true, at(0)).expect("in flight");
+        assert_eq!((start.col, start.row), (0.0, 1.0));
+        let halfway = caret.frame((1, 4), bar(), true, at(75)).expect("in flight");
+        assert!(halfway.col > 3.0 && halfway.col < 4.0, "{halfway:?}");
+        assert_eq!(halfway.row, 1.0);
+
+        // Arrived, and the cell draws its own caret again.
+        assert_eq!(caret.frame((1, 4), bar(), true, at(150)), None);
+    }
+
+    #[test]
+    fn a_backspace_slides_back_without_waiting_to_be_authorized() {
+        let mut caret = InputCaret::default();
+        caret.frame((1, 0), bar(), true, at(0));
+        caret.frame((1, 8), bar(), true, at(0));
+        assert_eq!(caret.frame((1, 8), bar(), true, at(150)), None);
+
+        // On the grid a retreat is held until it repeats or an editing key
+        // authorizes it. Here the user pressed the key: it slides at once.
+        let back = caret.frame((1, 7), bar(), true, at(150)).expect("in flight");
+        assert_eq!((back.col, back.row), (8.0, 1.0));
+        let halfway = caret.frame((1, 7), bar(), true, at(225)).expect("in flight");
+        assert!(halfway.col > 7.0 && halfway.col < 8.0, "{halfway:?}");
+        assert_eq!(caret.frame((1, 7), bar(), true, at(300)), None);
+    }
+
+    #[test]
+    fn a_resized_bar_takes_the_caret_at_its_word() {
+        let mut caret = InputCaret::default();
+        caret.frame((1, 0), bar(), true, at(0));
+        caret.frame((1, 4), bar(), true, at(0));
+        // New cell metrics move the cells under the caret, so the slide no
+        // longer describes what is on screen.
+        assert_eq!(caret.frame((1, 4), (81, 9., 18.), true, at(10)), None);
+        // The next move slides from where it snapped to.
+        let next = caret
+            .frame((1, 8), (81, 9., 18.), true, at(10))
+            .expect("in flight");
+        assert_eq!((next.col, next.row), (4.0, 1.0));
+    }
+
+    #[test]
+    fn with_the_setting_off_the_prompt_caret_snaps() {
+        let mut caret = InputCaret::default();
+        caret.frame((1, 0), bar(), true, at(0));
+        assert_eq!(caret.frame((1, 4), bar(), false, at(0)), None);
+        // And turning it back on starts from the cell it is really on.
+        let on = caret.frame((1, 8), bar(), true, at(0)).expect("in flight");
+        assert_eq!((on.col, on.row), (4.0, 1.0));
     }
 }

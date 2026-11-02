@@ -27,13 +27,33 @@ fn custom_titlebar_buttons_fill_the_system_control_row(cx: &mut TestAppContext) 
         assert_eq!(appearance.bottom_right(), appearance_wrapper.bottom_right());
         assert_eq!(menu.origin, menu_wrapper.origin);
         assert_eq!(menu.bottom_right(), menu_wrapper.bottom_right());
-        let expected_height = if position == TabBarPosition::Left {
-            TITLE_BAR_HEIGHT
-        } else {
-            TITLE_BAR_HEIGHT - 1.
-        };
+        let expected_height = TITLE_BAR_HEIGHT - crate::ui::app::TITLE_BAR_BORDER;
         assert_eq!(appearance.size.height, gpui::px(expected_height));
         assert_eq!(appearance.top(), menu.top());
+        if position == TabBarPosition::Left {
+            let restore = app.read_with(&vcx, |app, _| app.right_panel_visible);
+            for visible in [false, true] {
+                app.update(&mut vcx, |app, cx| {
+                    app.right_panel_visible = visible;
+                    cx.notify();
+                });
+                vcx.run_until_parked();
+                let appearance = vcx.debug_bounds("titlebar-appearance-button").unwrap();
+                let collapse = vcx.debug_bounds("sidebar-collapse-button").unwrap();
+                let row = vcx.debug_bounds("sidebar-titlebar-row").unwrap();
+                assert_eq!(collapse.top(), appearance.top());
+                assert_eq!(collapse.size.height, appearance.size.height);
+                assert_eq!(row.size.height, gpui::px(TITLE_BAR_HEIGHT));
+                assert_eq!(appearance.top(), row.top());
+            }
+            // Leave the panel state as we found it so the Top pass below is not
+            // silently pinned to "open".
+            app.update(&mut vcx, |app, cx| {
+                app.right_panel_visible = restore;
+                cx.notify();
+            });
+            vcx.run_until_parked();
+        }
     }
 }
 

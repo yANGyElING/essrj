@@ -723,6 +723,8 @@ pub struct TerminalView {
     /// Where the caret is drawn between two cursor positions. See
     /// [`cursor`]: presentation only, and empty unless the setting is on.
     cursor_animation: cursor::CursorAnimation,
+    /// The same, for the prompt editor's caret. See [`cursor::InputCaret`].
+    input_caret: cursor::InputCaret,
     pub(super) search_focused: bool,
     pub(super) search_case_sensitive: bool,
     pub(super) search_regex: bool,
@@ -3913,6 +3915,7 @@ impl TerminalView {
             search: None,
             cursor_visible: true,
             cursor_animation: cursor::CursorAnimation::default(),
+            input_caret: cursor::InputCaret::default(),
             dim: 1.,
             search_focused: false,
             search_case_sensitive: false,
@@ -10470,13 +10473,19 @@ impl TerminalView {
         );
     }
 
-    fn render_input_bar(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_input_bar(
+        &mut self,
+        focused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (crow, ccol) = self.frame_cursor.unwrap_or((0, 0));
         let cx_left = px(GRID_PAD_X) + self.cell_width * (ccol as f32);
         let shift = self.input_scroll_rows();
         let cy_top = px(GRID_PAD_Y) + self.line_height * (crow as f32 - shift as f32);
 
         if let Some(rs) = &self.reverse_search {
+            self.input_caret.reset();
             let label = format!("(reverse-i-search)`{}': ", rs.query());
             let matched = one_line(rs.selected_line(&self.history).unwrap_or_default());
             return div()
@@ -10542,6 +10551,37 @@ impl TerminalView {
         // a translucent tint over it — the way every other terminal draws one,
         // and the only way the caret keeps the contrast the theme gave it.
         let caret_ink = crate::ui::presets::caret_ink(caret_col, theme.background, fg);
+
+        // Where the caret belongs, in the bar's own rows, and where between
+        // them it has slid to. The bar lays its cells out itself, so the cell
+        // comes from the same wrapping the rows below are built with.
+        let cols = self.frame_grid.1.max(1);
+        let (start_row, start_col) = input_start(ccol, cols);
+        let (positions, end_row, end_col) =
+            input_char_positions(&chars, (start_row, start_col), cols);
+        let caret_cell = positions.get(cursor).map_or_else(
+            || {
+                if end_col >= cols {
+                    (end_row + 1, 0)
+                } else {
+                    (end_row, end_col)
+                }
+            },
+            |&(row, col, _)| (row, col),
+        );
+        let sliding = self.input_caret_position(
+            caret_cell,
+            (cols, cell_w.as_f32(), lh.as_f32()),
+            focused && selection.is_none() && !has_marked,
+            window,
+            cx,
+        );
+        // A blink mid-slide hides the caret, not the slide: the trajectory
+        // keeps running underneath and is simply not drawn.
+        let sliding = sliding.filter(|_| cursor_on);
+        // While the caret is between cells, the cell it left must not draw one
+        // of its own — there would be two.
+        let caret_in_cell = sliding.is_none();
         let caret_bar = move || {
             let base = div().absolute().left_0();
             match cursor_paint.expect("caret is only rendered when it has a paint style") {
@@ -10597,8 +10637,6 @@ impl TerminalView {
         // The prompt's row, then the input's. Starting below the prompt leaves
         // that row empty — the prompt shows through it — and the input begins
         // at column 0 of the next.
-        let cols = self.frame_grid.1.max(1);
-        let (start_row, start_col) = input_start(ccol, cols);
         let mut lines: Vec<Vec<gpui::AnyElement>> = (0..start_row).map(|_| Vec::new()).collect();
         lines.push(vec![blank(cell_w * (start_col as f32)).into_any_element()]);
 
@@ -10623,7 +10661,7 @@ impl TerminalView {
             }
             let i = c.start;
             if chars[i] == '\n' {
-                if selection.is_none() && !has_marked && cursor_on && cursor == i {
+                if selection.is_none() && !has_marked && cursor_on && caret_in_cell && cursor == i {
                     lines.last_mut().unwrap().push(
                         blank(cell_w)
                             .relative()
@@ -10646,6 +10684,7 @@ impl TerminalView {
             let caret = selection.is_none()
                 && !has_marked
                 && cursor_on
+                && caret_in_cell
                 && (c.start..c.end).contains(&cursor);
             lines
                 .last_mut()
@@ -10669,7 +10708,7 @@ impl TerminalView {
                 }
             } else if ghost.is_none() {
                 let mut tail = blank(cell_w).relative();
-                if selection.is_none() && cursor_on {
+                if selection.is_none() && cursor_on && caret_in_cell {
                     tail = tail.child(caret_bar());
                 }
                 last.push(tail.into_any_element());
@@ -10680,10 +10719,44 @@ impl TerminalView {
             let last = lines.last_mut().unwrap();
             let flat: Vec<char> = rem.chars().map(one_line_char).collect();
             for (gi, gc) in input_cells(&flat).into_iter().enumerate() {
-                let caret = gi == 0 && cursor == len && cursor_on;
+                let caret = gi == 0 && cursor == len && cursor_on && caret_in_cell;
                 last.push(cell(muted, gc.text, gc.width, false, caret, false));
             }
         }
+
+        // The caret in flight is drawn over the rows instead of in a cell: the
+        // cell it left and the cell it is heading for both keep what they had,
+        // and only this layer moves. A block keeps the glyph it covers — the
+        // way the grid's moving caret does — so it never punches a hole in the
+        // line while it passes over one.
+        let sliding_caret = sliding.map(|(col, row)| {
+            let cell = ((row + 0.5).floor() as usize, (col + 0.5).floor() as usize);
+            let glyph = input_cells(&chars)
+                .into_iter()
+                .find(|c| {
+                    matches!(positions.get(c.start), Some(&(r, cc, _)) if (r, cc) == cell)
+                        && chars[c.start] != '\n'
+                })
+                .map(|c| (c.text, c.width));
+            let width = cell_w * (glyph.as_ref().map_or(1, |&(_, w)| w) as f32);
+            let mut d = div()
+                .absolute()
+                .left(px(cell_w.as_f32() * col as f32))
+                .top(px(lh.as_f32() * row as f32))
+                .w(width)
+                .h(lh)
+                .relative();
+            match cursor_paint {
+                Some(InputCaretPaint::Block) => {
+                    d = d.bg(caret_col).flex().items_center().text_color(caret_ink);
+                    if let Some((text, _)) = glyph {
+                        d = d.child(text);
+                    }
+                }
+                _ => d = d.child(caret_bar()),
+            }
+            d.into_any_element()
+        });
 
         let rows = lines.into_iter().map(move |cells| {
             div()
@@ -10708,6 +10781,7 @@ impl TerminalView {
             .line_height(lh)
             .text_color(fg)
             .children(rows)
+            .children(sliding_caret)
     }
 
     fn render_completion_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -11153,9 +11227,18 @@ impl Render for TerminalView {
             .map(|s| self.render_search_bar(s, window, cx));
 
         let focused = self.focus_handle.is_focused(window);
-        let input_bar = self
-            .frame_input_active()
-            .then(|| self.render_input_bar(focused, cx));
+        let input_bar = if self.frame_input_active() {
+            Some(
+                self.render_input_bar(focused, window, cx)
+                    .into_any_element(),
+            )
+        } else {
+            // The bar is gone: so is the caret it was sliding. Left behind, the
+            // trajectory would drag the next prompt's caret in from wherever
+            // the last one was.
+            self.input_caret.reset();
+            None
+        };
         let completion_menu = self
             .frame_input_active()
             .then(|| self.render_completion_menu(cx))

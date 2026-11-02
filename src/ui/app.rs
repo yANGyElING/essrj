@@ -19,7 +19,7 @@ use crate::core::config::{
     MouseZoomModifier, NewTabPosition, RightClickBehavior, RightPanelTab, ShellConfig,
     TabBarPosition, WindowBackdrop,
 };
-use crate::core::group_key::GroupKey;
+use crate::core::group_key::{AutoKey, GroupId, GroupKey};
 use crate::core::session::{
     Session, SessionAxis, SessionPane, SessionTab, WorkspaceId, WorkspaceStore,
 };
@@ -409,6 +409,43 @@ fn strip_band(viewport: Size<Pixels>, pad: Edges<Pixels>) -> Bounds<Pixels> {
 
 pub(crate) const WINDOW_MARK_SIZE: f32 = 20.;
 
+/// A transparent sheet that answers one question: is the pointer inside the
+/// box it covers. Lay it over a region as that region's *last* child and read
+/// the flag to reveal chrome only while the pointer is there.
+pub(crate) fn hover_sheet(id: &'static str, flag: &Rc<Cell<bool>>) -> gpui::Stateful<gpui::Div> {
+    use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
+    let flag = flag.clone();
+    gpui::div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .on_hover(move |over, window, _cx| {
+            if flag.get() != *over {
+                flag.set(*over);
+                window.refresh();
+            }
+        })
+}
+
+/// Whether a group of title-bar tiles paints this frame: always, unless
+/// `auto_hide_titlebar_buttons` is on, and then only while the pointer is over
+/// the bar the group sits in.
+pub(crate) fn titlebar_chrome_shown(auto_hide: bool, pointer_over_bar: bool) -> bool {
+    !auto_hide || pointer_over_bar
+}
+
+/// Take the paint off a chrome tile that [`titlebar_chrome_shown`] says is
+/// resting, and nothing else.
+///
+/// Opacity, not `invisible()`: a hidden element's whole paint pass is skipped,
+/// and that is where its click handler and tooltip are registered.
+pub(crate) fn resting_chrome<E: gpui::Styled>(tile: E, shown: bool) -> E {
+    match shown {
+        true => tile,
+        false => tile.opacity(0.),
+    }
+}
+
 pub(crate) fn title_bar_drag(
     row: gpui::Stateful<gpui::Div>,
     key: &'static str,
@@ -496,7 +533,19 @@ pub struct Tab {
     pub(crate) zoomed: Option<Entity<TerminalView>>,
     pub(crate) diff_overlay: Option<crate::ui::diff_overlay::DiffOverlayState>,
     pub(crate) code: Option<Box<crate::ui::code_editor::TabCode>>,
-    pub(crate) sidebar_group: std::cell::RefCell<Option<crate::core::group_key::GroupKey>>,
+    /// The pinned sidebar group this tab was put in, by id, or `None` to
+    /// leave it to auto grouping. A `Cell` because the sidebar files a tab
+    /// that walks into a pinned folder while it is working out where to draw
+    /// it, which it does from `&self`.
+    pub(crate) group: std::cell::Cell<Option<crate::core::group_key::GroupId>>,
+    /// The auto group this tab last resolved to. Stored nowhere — an auto
+    /// group is derived — but remembered here so a tab whose repo probe is
+    /// still in flight stays where it was instead of bouncing through
+    /// Ungrouped for the frames the probe takes.
+    pub(crate) auto_group: std::cell::RefCell<Option<crate::core::group_key::AutoKey>>,
+    /// Which pinned folder this tab was last seen inside, so it joins one only
+    /// on the way *in* — see [`crate::core::group_key::EntryWatch`].
+    pub(crate) folder_watch: std::cell::Cell<crate::core::group_key::EntryWatch>,
     pub(crate) overlay_top: OverlayTop,
     /// Whether this tab's document fills the workspace or docks beside the
     /// terminal, once the tab has been told. `None` follows `document_layout`
@@ -554,7 +603,9 @@ impl Tab {
             code: None,
             overlay_top: OverlayTop::default(),
             document_layout: None,
-            sidebar_group: std::cell::RefCell::new(None),
+            group: std::cell::Cell::new(None),
+            auto_group: std::cell::RefCell::new(None),
+            folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::fresh()),
             tree_id: std::cell::Cell::new(tty7_core::core::machine::TabId::new()),
             last_used: std::cell::Cell::new(0),
             focus_origin: Default::default(),
@@ -572,11 +623,13 @@ impl Tab {
             code: None,
             overlay_top: OverlayTop::default(),
             document_layout: None,
-            sidebar_group: std::cell::RefCell::new(
-                tree.sidebar_group
-                    .as_deref()
-                    .and_then(crate::core::group_key::GroupKey::decode),
-            ),
+            group: std::cell::Cell::new(tree.group),
+            auto_group: std::cell::RefCell::new(tree.last_auto.clone()),
+            // Only ever built for a tab that was just created elsewhere — by
+            // `tty7 tab new`, or another window — so it is as new as one
+            // opened here: opened inside a pinned folder, it joins it. Every
+            // window that hears of it reaches the same answer.
+            folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::fresh()),
             tree_id: std::cell::Cell::new(tree.id),
             last_used: std::cell::Cell::new(0),
             focus_origin: Default::default(),
@@ -918,6 +971,14 @@ pub(crate) struct WorkspaceRename {
     _subs: Vec<Subscription>,
 }
 
+pub(crate) struct GroupRename {
+    /// The pinned group being renamed. By id, so a rename that lands after
+    /// another window reordered or renamed the groups still names this one.
+    pub(crate) group: crate::core::group_key::GroupId,
+    pub(crate) input: Entity<InputState>,
+    pub(crate) _subs: Vec<Subscription>,
+}
+
 pub(crate) struct LoopbackForwardPanelState {
     pub(crate) form_pane_id: Option<u64>,
     pub(crate) managed: Vec<crate::daemon::protocol::ManagedForward>,
@@ -1020,8 +1081,6 @@ pub struct Tty7App {
     pub(crate) sidebar_agents_from: f32,
     pub(crate) sidebar_agents_progress: Rc<Cell<f32>>,
     pub(crate) sidebar_agents_scroll: gpui::ScrollHandle,
-    pub(crate) sidebar_groups_gen: std::collections::HashMap<Option<std::path::PathBuf>, u64>,
-    pub(crate) sidebar_group_fold: Option<crate::ui::tab_sidebar::SidebarGroupFold>,
     pub(crate) renaming: Option<Renaming>,
     pub(crate) worktree_prompt: Option<crate::ui::worktree_prompt::WorktreePrompt>,
     pub(crate) maximized: Option<Entity<TerminalView>>,
@@ -1130,8 +1189,16 @@ pub struct Tty7App {
     /// the sidebar — and takes no part in the reading.
     pub(crate) strip_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     pub(crate) sidebar_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    pub(crate) sidebar_close_slide: Option<crate::ui::tab_strip::CloseSlide>,
-    pub(crate) close_slide_gen: u64,
+    /// Where each pinned group's block was drawn last frame, so a tab held
+    /// over one can be told which group it is over.
+    pub(crate) sidebar_group_slots:
+        Rc<RefCell<Vec<(crate::core::group_key::GroupId, Bounds<Pixels>)>>>,
+    /// Where the divider between the pinned groups and the rest was drawn
+    /// last frame.
+    pub(crate) sidebar_divider: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// This workspace's pinned groups and folds, as the machine tree holds
+    /// them.
+    pub(crate) sidebar_groups: crate::core::group_key::WorkspaceGroups,
     /// Where the active tab's panes were last drawn, which is the frame of
     /// reference a drag's landing is worked out in.
     pub(crate) pane_area: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -1140,24 +1207,19 @@ pub struct Tty7App {
     pub(crate) ws_menu_open: bool,
     pub(crate) ws_head_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) ws_menu_scroll: gpui::ScrollHandle,
-    pub(crate) model_menu_open: bool,
-    pub(crate) model_route_states:
-        std::collections::HashMap<u64, crate::core::provider_runtime::RouteState>,
-    pub(crate) model_route_epoch: u64,
     pending_pane_commands: std::collections::HashMap<gpui::EntityId, ManagedPiLaunch>,
-    pub(crate) think_menu_open: bool,
     pub(crate) menu_anim_gen: u64,
-    pub(crate) model_menu_gen: u64,
-    pub(crate) think_menu_gen: u64,
     pub(crate) ws_menu_gen: u64,
-    pub(crate) menu_fades: Vec<crate::ui::model_bar::MenuFade>,
-    pub(crate) model_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub(crate) think_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub(crate) model_menu_scroll: gpui::ScrollHandle,
-    pub(crate) model_open_providers: RefCell<std::collections::HashSet<uuid::Uuid>>,
-    pub(crate) model_open_gens: RefCell<std::collections::HashMap<uuid::Uuid, u64>>,
+    pub(crate) menu_fades: Vec<crate::ui::sidebar_workspace_menu::MenuFade>,
     pub(crate) sidebar_motion: Option<crate::ui::tab_strip::PanelMotion>,
     pub(crate) panel_anim_gen: u64,
+    /// The tab the sidebar should bring into view on the next frame.
+    pub(crate) sidebar_reveal: Rc<Cell<Option<tty7_core::core::machine::TabId>>>,
+    /// Whether the pointer is over the sidebar's title-bar chrome, when
+    /// `auto_hide_titlebar_buttons` asks the tiles to wait for it.
+    pub(crate) sidebar_chrome_hover: Rc<Cell<bool>>,
+    pub(crate) sidebar_search: Entity<InputState>,
+    _sidebar_search_sub: Subscription,
     pub(crate) file_search: Entity<InputState>,
     _file_search_sub: Subscription,
     settings: Option<SettingsState>,
@@ -1170,9 +1232,7 @@ pub struct Tty7App {
     pub(crate) sidebar_close_confirm: Option<SidebarCloseConfirm>,
     pub(crate) top_tab_close_confirm: Option<tty7_core::core::machine::TabId>,
     close_prompt_open: bool,
-    pub(crate) sidebar_group_rename: Option<SidebarGroupRename>,
-    pub(crate) sidebar_group_close_confirm: Option<SidebarGroupCloseConfirm>,
-    pub(crate) sidebar_group_close_pending: Option<Vec<tty7_core::core::machine::TabId>>,
+    pub(crate) group_rename: Option<GroupRename>,
     window_bounds: Bounds<Pixels>,
     pub(crate) workspace: WorkspaceId,
     pub(crate) workspace_rename: Option<WorkspaceRename>,
@@ -1677,6 +1737,15 @@ impl Tty7App {
                 (tabs, active)
             }
         };
+        let sidebar_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(crate::ui::i18n::L10nKey::SearchTabs))
+        });
+        let sidebar_search_sub =
+            cx.subscribe_in(&sidebar_search, window, |_this, _i, ev, _w, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
         let file_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t(crate::ui::i18n::L10nKey::SearchFiles))
         });
@@ -1732,8 +1801,6 @@ impl Tty7App {
             sidebar_agents_from: 1.,
             sidebar_agents_progress: Rc::new(Cell::new(1.)),
             sidebar_agents_scroll: gpui::ScrollHandle::new(),
-            sidebar_groups_gen: std::collections::HashMap::new(),
-            sidebar_group_fold: None,
             renaming: None,
             worktree_prompt: None,
             maximized: None,
@@ -1804,31 +1871,25 @@ impl Tty7App {
             pane_detach: Cell::new(None),
             strip_slots: Rc::new(RefCell::new(Vec::new())),
             sidebar_slots: Rc::new(RefCell::new(Vec::new())),
-            sidebar_close_slide: None,
-            close_slide_gen: 0,
+            sidebar_group_slots: Rc::new(RefCell::new(Vec::new())),
+            sidebar_divider: Rc::new(Cell::new(None)),
+            sidebar_groups: Default::default(),
             pane_area: Rc::new(Cell::new(None)),
             pane_edges: Rc::new(Cell::new(None)),
             pane_viewport: Rc::new(Cell::new(None)),
             ws_menu_open: false,
             ws_head_bounds: Rc::new(Cell::new(None)),
             ws_menu_scroll: gpui::ScrollHandle::new(),
-            model_menu_open: false,
-            model_route_states: Default::default(),
-            model_route_epoch: 0,
             pending_pane_commands: Default::default(),
-            think_menu_open: false,
             menu_anim_gen: 0,
-            model_menu_gen: 0,
-            think_menu_gen: 0,
             ws_menu_gen: 0,
             menu_fades: Vec::new(),
-            model_trigger_bounds: Rc::new(Cell::new(None)),
-            think_trigger_bounds: Rc::new(Cell::new(None)),
-            model_menu_scroll: gpui::ScrollHandle::new(),
-            model_open_providers: RefCell::new(std::collections::HashSet::new()),
-            model_open_gens: RefCell::new(std::collections::HashMap::new()),
             sidebar_motion: None,
             panel_anim_gen: 0,
+            sidebar_reveal: Rc::new(Cell::new(None)),
+            sidebar_chrome_hover: Rc::new(Cell::new(false)),
+            sidebar_search,
+            _sidebar_search_sub: sidebar_search_sub,
             file_search,
             _file_search_sub: file_search_sub,
             settings: None,
@@ -1837,9 +1898,7 @@ impl Tty7App {
             sidebar_close_confirm: None,
             top_tab_close_confirm: None,
             close_prompt_open: false,
-            sidebar_group_rename: None,
-            sidebar_group_close_confirm: None,
-            sidebar_group_close_pending: None,
+            group_rename: None,
             window_bounds: window_bounds_to_remember(window),
             workspace,
             workspace_rename: None,
@@ -1859,9 +1918,6 @@ impl Tty7App {
             crate::ui::tray::init(cx);
         }
         app.refresh_shells(cx);
-        if !cfg!(test) {
-            crate::ui::model_bar::watch_model_routes(cx);
-        }
         cx.on_app_quit(|app, cx| {
             app.save_session(cx);
             crate::core::window_state::WindowState::from_bounds(app.window_bounds).save();
@@ -2073,10 +2129,13 @@ impl Tty7App {
 
     // Resolve both before changing `active`: the history is scoped to this
     // cwd, and seeding only the group would be undone by the new shell's cwd.
-    fn recent_spawn_context(&self, cx: &App) -> Option<(std::path::PathBuf, Option<GroupKey>)> {
+    fn recent_spawn_context(
+        &self,
+        cx: &App,
+    ) -> Option<(std::path::PathBuf, Option<GroupId>, Option<AutoKey>)> {
         let cwd = self.recent_workspace_key(cx)?;
-        let group = self.sidebar_group_keys(cx).get(self.active)?.clone();
-        Some((cwd, group.map(GroupKey::Repo)))
+        let tab = self.tabs.get(self.active)?;
+        Some((cwd, tab.group.get(), tab.auto_group.borrow().clone()))
     }
 
     pub(crate) fn open_recent_session(
@@ -2105,7 +2164,7 @@ impl Tty7App {
         let Some(launch) = ManagedPiLaunch::bundled(args, window, cx) else {
             return;
         };
-        let Some((cwd, group)) = self.recent_spawn_context(cx) else {
+        let Some((cwd, group, auto)) = self.recent_spawn_context(cx) else {
             window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
             return;
         };
@@ -2136,7 +2195,8 @@ impl Tty7App {
         self.maximized = None;
         let insert_at = self.new_tab_insert_at(cx);
         let new_tab = Tab::new(Pane::leaf(pane));
-        *new_tab.sidebar_group.borrow_mut() = group;
+        new_tab.group.set(group);
+        *new_tab.auto_group.borrow_mut() = auto;
         self.tabs.insert(insert_at, new_tab);
         self.active = insert_at;
         let slot = self.tabs[insert_at]
@@ -2425,7 +2485,11 @@ impl Tty7App {
                 code: None,
                 overlay_top: OverlayTop::default(),
                 document_layout: None,
-                sidebar_group: std::cell::RefCell::new(st.sidebar_group),
+                group: std::cell::Cell::new(st.group),
+                auto_group: std::cell::RefCell::new(st.last_auto),
+                // Reopened here, so it is this window's new tab: walking into
+                // a pinned folder files it there like any other.
+                folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::fresh()),
                 subagent_view: None,
                 tree_id: std::cell::Cell::new(tty7_core::core::machine::TabId::new()),
                 last_used: std::cell::Cell::new(0),
@@ -4094,19 +4158,14 @@ impl Tty7App {
         self.update_config(cx, |cfg| cfg.tab_bar_position = pos);
         if was_open && !self.left_panel_open(cx) {
             self.sidebar_close_confirm = None;
-            self.sidebar_group_close_confirm = None;
         }
         if was_open != self.left_panel_open(cx) {
             self.start_sidebar_motion(!self.left_panel_open(cx), cx);
         }
     }
 
-    pub(crate) fn set_sidebar_grouping(
-        &mut self,
-        grouping: crate::core::config::SidebarGrouping,
-        cx: &mut Context<Self>,
-    ) {
-        self.update_config(cx, |cfg| cfg.sidebar_grouping = grouping);
+    pub(crate) fn set_sidebar_auto_grouping(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(cx, |cfg| cfg.sidebar_auto_grouping = on);
     }
 
     pub(crate) fn set_sidebar_diff_preview(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -4134,7 +4193,6 @@ impl Tty7App {
         });
         if was_open && !self.left_panel_open(cx) {
             self.sidebar_close_confirm = None;
-            self.sidebar_group_close_confirm = None;
         }
         if was_open != self.left_panel_open(cx) {
             self.start_sidebar_motion(!self.left_panel_open(cx), cx);
@@ -4694,9 +4752,7 @@ impl Tty7App {
         self.maximized = None;
         let insert_at = self.new_tab_insert_at(cx);
         let new_tab = Tab::new(Pane::leaf(tab));
-        if let Some(group) = group {
-            *new_tab.sidebar_group.borrow_mut() = group;
-        }
+        group.seat(&new_tab);
         self.tabs.insert(insert_at, new_tab);
         self.active = insert_at;
         self.focus_active(window, cx);
@@ -5511,9 +5567,7 @@ impl Tty7App {
             .and_then(|view| view.read(cx).spawnable_cwd());
         let group = self.spawn_group(cwd.as_deref(), cx);
         let fresh = Tab::new(crate::ui::pane::Pane::leaf(slot));
-        if let Some(group) = group {
-            *fresh.sidebar_group.borrow_mut() = group;
-        }
+        group.seat(&fresh);
         let at = at.min(self.tabs.len());
         self.tabs.insert(at, fresh);
         self.maximized = None;
@@ -5664,30 +5718,10 @@ impl Tty7App {
             outgoing.zoomed = self.maximized.take();
         }
         self.active = index;
-        let keys = self.sidebar_group_keys(cx);
-        if let Some(key) = keys.get(index).cloned()
-            && cx
-                .global::<Config>()
-                .sidebar_collapsed_groups
-                .contains(&crate::ui::tab_sidebar::collapse_key(&key))
-        {
-            let id = crate::ui::tab_sidebar::collapse_key(&key);
-            self.update_config(cx, |config| {
-                if let Some(at) = config
-                    .sidebar_collapsed_groups
-                    .iter()
-                    .position(|collapsed| *collapsed == id)
-                {
-                    config.sidebar_collapsed_groups.remove(at);
-                }
-            });
-            let generation = *self
-                .sidebar_groups_gen
-                .entry(key.clone())
-                .and_modify(|value| *value += 1)
-                .or_insert(1);
-            self.start_sidebar_group_fold(key, false, generation, cx);
-        }
+        // The sidebar scrolls the row it just activated into view; the flag is
+        // cleared by the frame that drew it.
+        self.sidebar_reveal
+            .set(Some(self.tabs[index].tree_id.get()));
         self.maximized = self.tabs[index].zoomed.take().filter(|leaf| {
             self.tabs[index]
                 .pane
@@ -5803,7 +5837,6 @@ impl Tty7App {
             .as_ref()
             .map(close_hint)
             .unwrap_or_else(|| t(L10nKey::TabContextCloseTab).to_string());
-        self.sidebar_group_close_confirm = None;
         self.sidebar_close_confirm = Some(SidebarCloseConfirm {
             tab: tab.tree_id.get(),
             leaf: None,
@@ -5846,9 +5879,6 @@ impl Tty7App {
                 return;
             }
             self.close_tab_inner(index, true, window, cx);
-            if self.sidebar_group_close_pending.is_some() {
-                self.continue_sidebar_group_close(window, cx);
-            }
         }
     }
 
@@ -5899,7 +5929,6 @@ impl Tty7App {
             .is_some_and(|confirm| confirm.tab == id)
         {
             self.sidebar_close_confirm = None;
-            self.sidebar_group_close_pending = None;
             cx.notify();
         }
     }
@@ -5935,44 +5964,7 @@ impl Tty7App {
         for leaf in self.tabs[index].pane.terminals() {
             kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
         }
-        let close_slide = {
-            let keys = self.sidebar_group_keys(cx);
-            let group = keys.get(index).cloned().flatten();
-            let at = keys.iter().take(index).filter(|key| **key == group).count();
-            let row_h = self
-                .sidebar_slots
-                .borrow()
-                .get(index)
-                .map(|bounds| f32::from(bounds.size.height))
-                .unwrap_or(0.);
-            (group, at, row_h)
-        };
         self.tabs.remove(index);
-        self.close_slide_gen += 1;
-        let slide_generation = self.close_slide_gen;
-        let (group, at, row_h) = close_slide;
-        self.sidebar_close_slide = (row_h > 0.).then(|| crate::ui::tab_strip::CloseSlide {
-            generation: slide_generation,
-            extent: row_h + crate::ui::tab_sidebar::ROW_GAP,
-            at,
-            group,
-        });
-        if self.sidebar_close_slide.is_some() {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(
-                        crate::ui::tab_strip::TRANSITION_MS,
-                    ))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.close_slide_gen == slide_generation {
-                        this.sidebar_close_slide = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
         if self
             .sidebar_close_confirm
             .as_ref()
@@ -5989,20 +5981,12 @@ impl Tty7App {
         {
             self.renaming = None;
         }
-        let keys = self.sidebar_group_keys(cx);
         if self
-            .sidebar_group_close_confirm
+            .group_rename
             .as_ref()
-            .is_some_and(|confirm| !keys.iter().any(|key| *key == confirm.key))
+            .is_some_and(|rename| self.sidebar_groups.get(rename.group).is_none())
         {
-            self.sidebar_group_close_confirm = None;
-        }
-        if self.sidebar_group_rename.as_ref().is_some_and(|rename| {
-            !keys
-                .iter()
-                .any(|key| key.as_deref() == Some(rename.key.as_path()))
-        }) {
-            self.sidebar_group_rename = None;
+            self.group_rename = None;
         }
         if self.tabs.is_empty() {
             self.active = 0;
@@ -6140,61 +6124,6 @@ impl Tty7App {
                 continue;
             }
             self.close_tab_inner(i, true, window, cx);
-        }
-    }
-
-    /// Group approval covers every member, including warn-SSH tabs. Without
-    /// approval, stable tab identities carry the individual confirmation queue.
-    pub(crate) fn close_sidebar_group_tabs(
-        &mut self,
-        group_tabs: Vec<usize>,
-        confirmed: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let pending: Vec<_> = group_tabs
-            .into_iter()
-            .filter_map(|index| self.tabs.get(index).map(|tab| tab.tree_id.get()))
-            .collect();
-        if confirmed {
-            self.sidebar_group_close_pending = None;
-            for id in pending.into_iter().rev() {
-                if let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == id) {
-                    self.close_tab_inner(index, true, window, cx);
-                }
-            }
-            return;
-        }
-        self.sidebar_group_close_pending = Some(pending);
-        self.continue_sidebar_group_close(window, cx);
-    }
-
-    fn continue_sidebar_group_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut pending) = self.sidebar_group_close_pending.take() else {
-            return;
-        };
-        pending.retain(|id| self.tabs.iter().any(|tab| tab.tree_id.get() == *id));
-        let protected = pending.iter().find_map(|id| {
-            let index = self.tabs.iter().position(|tab| tab.tree_id.get() == *id)?;
-            self.tab_close_reason(index, cx)
-                .map(|reason| (index, reason))
-        });
-        if let Some((index, reason)) = protected {
-            self.sidebar_group_close_pending = Some(pending);
-            let id = self.tabs[index].tree_id.get();
-            self.sidebar_close_confirm = Some(SidebarCloseConfirm {
-                tab: id,
-                leaf: None,
-                reason: Some(reason.clone()),
-                hint: close_hint(&reason),
-            });
-            cx.notify();
-            return;
-        }
-        for id in pending.into_iter().rev() {
-            if let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == id) {
-                self.close_tab_inner(index, true, window, cx);
-            }
         }
     }
 
@@ -6351,9 +6280,7 @@ impl Tty7App {
                 self.maximized = None;
                 let insert_at = self.new_tab_insert_at(cx);
                 let tab = Tab::new(Pane::leaf(new));
-                if let Some(group) = group {
-                    *tab.sidebar_group.borrow_mut() = group;
-                }
+                group.seat(&tab);
                 self.tabs.insert(insert_at, tab);
                 self.active = insert_at;
                 self.focus_active(window, cx);
@@ -6624,59 +6551,6 @@ impl Tty7App {
         crate::ui::tree_sync::rename_workspace(cx, id, (!value.is_empty()).then_some(value));
         crate::ui::windows::refresh_menu(cx);
         self.sync_window_title(window, cx);
-        self.focus_active(window, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn start_repo_rename(
-        &mut self,
-        key: std::path::PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key_text = key.display().to_string();
-        let current = cx
-            .global::<Config>()
-            .repo_labels
-            .get(&key_text)
-            .cloned()
-            .unwrap_or_else(|| {
-                key.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| key_text.clone())
-            });
-        let input = Self::rename_box(current, window, cx);
-        let subs = vec![cx.subscribe_in(
-            &input,
-            window,
-            |this, _input, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    this.commit_repo_rename(window, cx)
-                }
-                _ => {}
-            },
-        )];
-        self.sidebar_group_rename = Some(SidebarGroupRename {
-            key,
-            input,
-            _subs: subs,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn commit_repo_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rename) = self.sidebar_group_rename.take() else {
-            return;
-        };
-        let value = rename.input.read(cx).value().trim().to_string();
-        let key = rename.key.display().to_string();
-        self.update_config(cx, |config| {
-            if value.is_empty() {
-                config.repo_labels.remove(&key);
-            } else {
-                config.repo_labels.insert(key.clone(), value.clone());
-            }
-        });
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -7121,7 +6995,7 @@ impl Tty7App {
                 self.set_tab_bar_position(defaults.tab_bar_position, cx)
             }
             L10nKey::SettingsSidebarGrouping => {
-                self.set_sidebar_grouping(defaults.sidebar_grouping, cx)
+                self.set_sidebar_auto_grouping(defaults.sidebar_auto_grouping, cx)
             }
             L10nKey::SettingsDiffPreviewFromCounts => {
                 self.set_sidebar_diff_preview(defaults.sidebar_diff_preview, cx)
@@ -8630,7 +8504,6 @@ impl Tty7App {
     ) {
         if !self.sidebar_open(cx) {
             self.sidebar_close_confirm = None;
-            self.sidebar_group_close_confirm = None;
             if self.close_prompt_open {
                 return;
             }
@@ -8681,7 +8554,6 @@ impl Tty7App {
             .detach();
             return;
         }
-        self.sidebar_group_close_confirm = None;
         let (tab, leaf) = match target {
             CloseTarget::Tab(id) => (id, None),
             CloseTarget::Pane { tab, leaf } => (tab, Some(leaf)),
@@ -9650,6 +9522,9 @@ impl Render for Tty7App {
         // terminal grid, sized in absolute px from `font_size`, does not move.
         window.set_rem_size(px(cx.global::<Config>().ui_font_size));
         self.claim_pending_tab(window, cx);
+        // Before anything asks where a tab is drawn: a tab that walked into a
+        // pinned folder since the last frame is filed there on this one.
+        self.settle_sidebar_groups(cx);
         self.touch_active_tab();
         self.declare_displayed_panes(cx);
         self.scm_sync_watchers(window, cx);
@@ -9706,23 +9581,21 @@ impl Render for Tty7App {
         let detach_caret = self.detach_caret(window, cx);
         let local_chrome = self.local_window_chrome(cx);
         let strip = self.tab_strip(!vertical, window, cx);
+        // Keep app chrome fixed when the docked panel opens or closes.
         let local_window_controls = local_chrome.then(|| {
             let chrome = self.window_chrome(window, cx);
             let width = crate::ui::tab_strip::trailing_chrome_w(window.is_fullscreen());
             let controls = if window_controls_drawn(window.is_fullscreen()) {
                 TitleBar::new()
-                    .h(px(TITLE_BAR_HEIGHT))
                     .pl_0()
-                    .border_0()
+                    .title_strip_row(px(TITLE_BAR_BORDER), cx.theme().transparent)
                     .bg(cx.theme().transparent)
-                    .border_color(cx.theme().transparent)
                     .child(chrome)
                     .into_any_element()
             } else {
                 div()
-                    .h(px(TITLE_BAR_HEIGHT))
                     .flex()
-                    .items_center()
+                    .title_strip_row(px(TITLE_BAR_BORDER), cx.theme().transparent)
                     .child(chrome)
                     .into_any_element()
             };
@@ -9747,10 +9620,9 @@ impl Render for Tty7App {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .h(px(TITLE_BAR_HEIGHT))
                     .w(px(crate::ui::tab_strip::collapsed_chrome_w()))
                     .flex()
-                    .items_center()
+                    .title_strip_row(px(TITLE_BAR_BORDER), cx.theme().transparent)
                     .pl(px(tile_trailing_inset()))
                     .child(controls),
                 "local-leading-chrome",
@@ -10628,8 +10500,6 @@ impl Render for Tty7App {
                 .children(self.render_switcher(window, cx))
                 .children(self.render_ws_menu(window, cx))
                 .children(self.render_pane_picker(window, cx))
-                .children(self.render_model_menu(window, cx))
-                .children(self.render_think_menu(window, cx))
                 .when_some(self.palette.clone(), |this, palette| this.child(palette))
                 .children(gpui_component::Root::render_notification_layer(window, cx));
 
@@ -10676,7 +10546,8 @@ fn tab_to_session(tab: &Tab, cx: &App) -> SessionTab {
     SessionTab {
         name: tab.name.clone(),
         pane: pane_to_session(&tab.pane, cx),
-        sidebar_group: tab.sidebar_group.borrow().clone(),
+        group: tab.group.get(),
+        last_auto: tab.auto_group.borrow().clone(),
         tree_id: None,
     }
 }
@@ -10849,17 +10720,13 @@ mod managed_pi_restore_tests {
 
     #[gpui::test]
     fn recent_spawn_context_inherits_active_group_and_history_cwd(cx: &mut gpui::TestAppContext) {
-        use super::GroupKey;
-        use crate::core::config::{Config, SidebarGrouping};
+        use crate::core::group_key::GroupId;
         use crate::terminal::git_status::{GitStatusCache, RepoSnapshot};
         use crate::ui::host_ops::HostId;
         let (app, mut vcx, _streams) = super::test_window::harness_with_tabs(cx, 2);
         let first = tempfile::TempDir::new().unwrap();
         let second = tempfile::TempDir::new().unwrap();
         app.update_in(&mut vcx, |app, _, cx| {
-            cx.update_global::<Config, _>(|config, _| {
-                config.sidebar_grouping = SidebarGrouping::Repo;
-            });
             for (index, root) in [first.path(), second.path()].into_iter().enumerate() {
                 app.tabs[index].pane.terminals()[0].update(cx, |view, _| {
                     view.set_git_status_cwd_for_test(Some(root.to_path_buf()));
@@ -10877,34 +10744,24 @@ mod managed_pi_restore_tests {
                     );
                 });
             }
+            let pinned = GroupId::new();
+            app.tabs[0].group.set(Some(pinned));
             for (index, root) in [first.path(), second.path()].into_iter().enumerate() {
                 app.active = index;
-                let (cwd, group) = app.recent_spawn_context(cx).unwrap();
+                let (cwd, group, auto) = app.recent_spawn_context(cx).unwrap();
                 assert_eq!(cwd, root);
                 assert_eq!(Some(cwd.clone()), app.recent_workspace_key(cx));
-                assert!(matches!(group, Some(GroupKey::Repo(ref path)) if path == root));
+                // The new shell is filed where the tab it came from is.
+                assert_eq!(group, (index == 0).then_some(pinned));
+                assert!(auto.is_none());
             }
-            // Simulate the new shell reporting the inherited cwd. It stays in
-            // the source group even though the target used to be in another.
-            app.active = 0;
-            let (cwd, group) = app.recent_spawn_context(cx).unwrap();
-            *app.tabs[1].sidebar_group.borrow_mut() = group;
-            app.tabs[1].pane.terminals()[0].update(cx, |view, _| {
-                view.set_git_status_cwd_for_test(Some(cwd));
-            });
-            assert_eq!(
-                app.sidebar_group_keys(cx),
-                vec![Some(first.path().to_path_buf()); 2]
-            );
         });
     }
 
     #[gpui::test]
-    fn recent_spawn_context_handles_scratch_directory_and_disabled_groups(
+    fn recent_spawn_context_handles_scratch_directory_and_ungrouped_tabs(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::GroupKey;
-        use crate::core::config::{Config, SidebarGrouping};
         use crate::terminal::git_status::GitStatusCache;
         use crate::ui::host_ops::HostId;
         let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
@@ -10916,24 +10773,11 @@ mod managed_pi_restore_tests {
             cx.update_global::<GitStatusCache, _>(|cache, _| {
                 cache.finish_probe(HostId::LOCAL, folder.path(), None);
             });
-            for grouping in [
-                SidebarGrouping::Repo,
-                SidebarGrouping::RepoOrDirectory,
-                SidebarGrouping::None,
-            ] {
-                cx.update_global::<Config, _>(|config, _| {
-                    config.sidebar_grouping = grouping;
-                });
-                let (cwd, group) = app.recent_spawn_context(cx).unwrap();
-                assert_eq!(cwd, folder.path());
-                if grouping == SidebarGrouping::RepoOrDirectory {
-                    assert!(
-                        matches!(group, Some(GroupKey::Repo(ref path)) if path == folder.path())
-                    );
-                } else {
-                    assert!(group.is_none());
-                }
-            }
+            let (cwd, group, auto) = app.recent_spawn_context(cx).unwrap();
+            assert_eq!(cwd, folder.path());
+            // A tab in no group hands its child none either.
+            assert!(group.is_none());
+            assert!(auto.is_none());
             // No active tab is not a reason to fall back to some other group.
             app.active = app.tabs.len();
             assert!(app.recent_spawn_context(cx).is_none());
@@ -11288,7 +11132,11 @@ fn tabs_from_session(
             code: None,
             overlay_top: OverlayTop::default(),
             document_layout: None,
-            sidebar_group: std::cell::RefCell::new(st.sidebar_group.clone()),
+            group: std::cell::Cell::new(st.group),
+            // The hint the tree kept: the tab is drawn in its auto group from
+            // the first frame, not parked in Ungrouped until its probe lands.
+            auto_group: std::cell::RefCell::new(st.last_auto.clone()),
+            folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::baseline()),
             subagent_view: None,
             tree_id: std::cell::Cell::new(
                 st.tree_id
@@ -13451,7 +13299,8 @@ mod ssh_rebuild_gpui_tests {
             let tab = TreeTab {
                 id: app.tabs[0].tree_id.get(),
                 name: None,
-                sidebar_group: None,
+                group: None,
+                last_auto: None,
                 root: PaneNode::Leaf { pane: 1 },
             };
             app.apply_layout_delta(
@@ -13509,7 +13358,8 @@ mod ssh_rebuild_gpui_tests {
                 .map(|(tab, pane)| TreeTab {
                     id: tab.tree_id.get(),
                     name: None,
-                    sidebar_group: None,
+                    group: None,
+                    last_auto: None,
                     root: PaneNode::Leaf { pane },
                 })
                 .collect();

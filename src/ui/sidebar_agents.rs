@@ -10,7 +10,7 @@ use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
 use crate::ui::recent_sessions::EmmaStage;
 use crate::ui::sidebar_recent::{stage_icon_path, stage_tooltip};
-use crate::ui::sidebar_tabs::row_metrics;
+use crate::ui::sidebar_rows::row_metrics;
 
 /// The main-agent row's metrics: same skeleton as a Recent row (min-height
 /// 32, 4px vertical padding, 8px side padding, 8px gap).
@@ -439,7 +439,10 @@ impl Tty7App {
                                 icon.rotate(radians(std::f32::consts::FRAC_PI_2 * share))
                             },
                         ),
-                ),
+                )
+                .when(cfg!(test), |slot| {
+                    slot.debug_selector(|| "sidebar-agents-caption-tail".to_string())
+                }),
             )
             .on_click(cx.listener(|this, _, _window, cx| {
                 cx.stop_propagation();

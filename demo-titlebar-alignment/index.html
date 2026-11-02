@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tty7 · Windows 顶部控件与内嵌 Panel Demo</title>
+<style>
+:root{font-family:Inter,"Segoe UI",system-ui,sans-serif;color:#e8edf5;background:#0d1118;line-height:1.45}
+*{box-sizing:border-box}body{margin:0;padding:28px;background:radial-gradient(circle at 82% 0,#1a2740 0,#0d1118 42%);min-height:100vh}
+main{max-width:1320px;margin:auto}.eyebrow{color:#8fb7ff;letter-spacing:.12em;text-transform:uppercase;font-size:12px;font-weight:700}
+h1{font-size:30px;line-height:1.12;margin:8px 0}.lead{color:#aeb8c8;max-width:980px;margin:0 0 18px}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:16px 0 20px}.toolbar button{border:1px solid #35445d;background:#172132;color:#dce8ff;border-radius:8px;padding:8px 13px;cursor:pointer}.toolbar button.active{background:#2b61bb;border-color:#79a9ff}.legend{display:flex;gap:16px;color:#aeb8c8;font-size:12px;margin-left:auto}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}.bad{background:#fb7185}.good{background:#62d9ad}.blue{background:#79a9ff}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.card{background:#121a27;border:1px solid #2b394e;border-radius:14px;overflow:hidden;box-shadow:0 18px 45px #0005}.card h2{font-size:18px;margin:0;padding:15px 18px;border-bottom:1px solid #2b394e}.card h2 small{font-size:12px;font-weight:500;color:#9daabd;margin-left:8px}.note{padding:10px 18px;color:#aeb8c8;font-size:13px;min-height:62px}.note strong{color:#f2f6ff}.note code,.explain code{color:#c9dcff;background:#1b2b44;border-radius:4px;padding:1px 4px}
+.stage{margin:0 14px 16px;border:1px solid #35445d;border-radius:10px;background:#0c1119;overflow:hidden;position:relative}.stage-label{padding:8px 12px;color:#8f9db2;font-size:11px;border-bottom:1px solid #253147;display:flex;justify-content:space-between}.window{height:310px;position:relative;background:#111a26}.sidebar{position:absolute;left:0;top:0;bottom:0;width:190px;background:#182131;border-right:1px solid #344258}.work{position:absolute;left:190px;right:0;top:0;bottom:0;background:#0f1723}.title{height:40px;position:relative;border-bottom:1px solid #35445d}.sidebar .title{border-bottom-color:#35445d}.controls{height:40px;display:flex;align-items:center;justify-content:flex-end;gap:2px;padding-right:5px}.tile{height:34px;width:34px;display:grid;place-items:center;color:#d8e4f8;font-size:15px;background:#26344a;border-radius:5px}.tile.new{font-size:18px}.native{height:40px;width:102px;display:flex;justify-content:space-around;align-items:center;color:#9ba9bb;font-size:12px;background:#172130;border-left:1px solid #35445d}.native span:last-child{color:#ff9ba6}.workspace-lines{padding:27px;color:#52627a;font-size:12px}.workspace-lines div{height:8px;background:#28364b;border-radius:4px;margin:9px 0;width:65%}.workspace-lines div:nth-child(2){width:42%}.workspace-lines div:nth-child(3){width:54%}
+.marker{position:absolute;z-index:4;pointer-events:none;border:2px dashed #fb7185;border-radius:5px}.marker b{position:absolute;top:-23px;left:-2px;white-space:nowrap;color:#ff9baa;font-size:11px;font-weight:600}.marker.good{border-color:#62d9ad}.marker.good b{color:#62d9ad}.marker.blue{border-color:#79a9ff}.marker.blue b{color:#9ec0ff}.arrow{position:absolute;z-index:5;color:#fb7185;font-size:11px;font-weight:700;white-space:nowrap}.arrow:after{content:"";display:block;height:1px;background:currentColor;width:78px;transform:rotate(-18deg);transform-origin:left}
+/* The broken version mixes the app title row with the panel's content coordinates. */
+.bad-view .work>.title>.controls .tile{transform:translateY(3px)}.bad-view .sidebar .controls{padding-right:17px}.bad-view .sidebar .marker{top:4px;right:25px;width:68px;height:32px}.bad-view .sidebar .marker b{left:auto;right:0}.bad-view .work>.title>.controls{padding-right:0}.bad-view .bad-arrow{top:54px;left:135px}.bad-view .bad-arrow:after{transform:rotate(18deg);width:58px}.bad-view.open .panel{display:block}.bad-view.open .work>.title>.controls{right:270px;position:absolute}.bad-view.open .panel .app-chrome{display:flex}.bad-view.open .panel .card-shell{margin-top:0}.bad-view.open .panel .card-close{top:2px}
+/* Target: one shared app titlebar, then a separate inset terminal card inside the panel. */
+.good-view .sidebar .marker{right:5px;top:4px;width:108px;height:32px}.good-view .sidebar .marker b{left:0}.good-view .work>.title>.controls{padding-right:5px}.good-view.open .work>.title>.controls{display:none}.good-view.open .panel{display:block}.good-view.open .panel .app-chrome{display:none}.good-view.open .card-shell{margin:5px}.good-view.open .card-close{top:5px}.good-view.open .panel-body{padding-top:8px}.good-view .good-arrow{top:54px;right:18px;color:#62d9ad}.good-view .good-arrow:after{transform:rotate(18deg);width:72px}
+.panel{display:none;position:absolute;right:0;top:40px;bottom:0;width:270px;background:#172131;border-left:1px solid #3d4d66;z-index:2}.panel-body{padding:40px 18px;color:#8392a7;font-size:12px}.panel .app-chrome{height:40px;align-items:center;justify-content:flex-end;gap:2px;padding-right:5px;background:#121b29;border-bottom:1px solid #35445d}.panel .app-chrome .tile{width:34px;height:34px}.card-shell{position:relative;margin:5px;background:#111a27;border:1px solid #41536d;border-radius:7px;min-height:145px}.card-header{height:28px;display:flex;align-items:center;padding:0 7px 0 12px;gap:8px;border-bottom:1px solid #35445d;color:#aab8ca;font-size:11px}.card-header .pill{color:#7fafff}.card-close{position:absolute;right:4px;top:4px;width:24px;height:24px;border:0;border-radius:4px;background:#293a53;color:#dbe7f7;font-size:14px;display:grid;place-items:center}.card-content{padding:18px;color:#708198;font-size:11px}.card-content .line{height:7px;background:#29394f;border-radius:4px;margin:8px 0;width:80%}.card-content .line:nth-child(2){width:55%}.card-content .line:nth-child(3){width:68%}.panel-label{position:absolute;left:12px;top:13px;color:#738299;font-size:10px}.bad-view .panel-label{display:block}.good-view .panel-label{display:none}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:0 14px 14px}.metric{background:#101824;border:1px solid #2d3b51;border-radius:8px;padding:9px 10px}.metric b{display:block;color:#f1f6ff;font-size:15px}.metric span{color:#8f9db2;font-size:11px}.explain{margin-top:16px;padding:15px 18px;background:#111b29;border:1px solid #2b394e;border-radius:12px;color:#b7c2d1;font-size:13px}.source{color:#7f91ac;font-size:11px;margin-top:9px}.flow{display:flex;gap:10px;flex-wrap:wrap;margin:14px 14px 16px}.flow-item{flex:1;min-width:170px;background:#101824;border:1px solid #2d3b51;border-radius:8px;padding:10px 12px;color:#aeb8c8;font-size:12px}.flow-item b{display:block;color:#eaf2ff;margin-bottom:3px}.flow-item.good-line{border-color:#3d866f}.flow-item.bad-line{border-color:#874355}
+@media(max-width:850px){.grid{grid-template-columns:1fr}.legend{margin-left:0}.metrics{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">tty7 / Windows titlebar + embedded terminal card</div>
+  <h1>我对按钮归属和对齐方式的理解</h1>
+  <p class="lead">这页把两层按钮分开：theme、菜单和 Windows 系统按钮属于应用标题栏；terminal panel/card 的关闭按钮属于内嵌 pane header。面板打开时，应用标题栏仍与左侧 sidebar 共用 40px 基准线，card 则从 panel 内部向下留出 5px 顶部空白。</p>
+  <div class="toolbar"><button class="state active" data-state="closed">面板关闭</button><button class="state" data-state="open">面板打开</button><div class="legend"><span><i class="dot bad"></i>现状/混用参考系</span><span><i class="dot good"></i>目标布局</span><span><i class="dot blue"></i>应用级控件</span></div></div>
+  <div class="grid">
+    <section class="card bad-view closed">
+      <h2>现状 <small>问题示意</small></h2>
+      <div class="note closed-note"><strong>面板关闭：</strong>sidebar controls 与右侧 app chrome 不在同一组明确的父布局中，视觉上出现垂直/水平偏移。</div><div class="note open-note" hidden><strong>面板打开：</strong>整个 <code>window_chrome()</code> 被当成 panel 顶部操作区；它既不是 terminal card close，也没有 card 的顶部留白。</div>
+      <div class="stage"><div class="stage-label"><span>不同父行 + panel 顶部混用</span><span>titlebar = 40px</span></div><div class="window">
+        <div class="sidebar"><div class="title"><div class="controls"><div class="tile new">＋</div><div class="tile">⌄</div></div><div class="marker"><b>sidebar controls 偏移</b></div></div></div>
+        <div class="work"><div class="title"><div class="controls"><div class="tile">◐</div><div class="tile">⋯</div><div class="native"><span>—</span><span>□</span><span>×</span></div></div></div><div class="workspace-lines"><div></div><div></div><div></div></div></div>
+        <div class="panel"><div class="app-chrome"><span class="panel-label">panel 顶部误放 app chrome</span><div class="tile">◐</div><div class="tile">⋯</div></div><div class="card-shell"><div class="card-header">terminal pane</div><button class="card-close">×</button><div class="card-content">card 顶部没有明确的 5px 留白<div class="line"></div><div class="line"></div></div></div></div>
+        <span class="arrow bad-arrow">参考系混用</span>
+      </div></div>
+      <div class="metrics"><div class="metric"><b>40px</b><span>应用标题栏</span></div><div class="metric"><b>34px</b><span>app tile</span></div><div class="metric"><b>0px</b><span>panel 顶部留白</span></div><div class="metric"><b>混用</b><span>app chrome / pane close</span></div></div>
+    </section>
+    <section class="card good-view closed">
+      <h2>目标 <small>我将按此修改</small></h2>
+      <div class="note closed-note"><strong>面板关闭：</strong>sidebar 的 +/折叠与 theme/menu/native controls 都落在同一条 40px 应用标题栏，统一 34px tile 和 5px trailing inset。</div><div class="note open-note" hidden><strong>面板打开：</strong>应用标题栏不再重复搬进 panel；panel 内只显示 terminal card，card 从顶部 <code>5px</code> 开始，关闭按钮属于 pane header。</div>
+      <div class="stage"><div class="stage-label"><span>共享 app titlebar + 独立 embedded card</span><span>card top inset = 5px</span></div><div class="window">
+        <div class="sidebar"><div class="title"><div class="controls"><div class="tile new">＋</div><div class="tile">⌄</div></div><div class="marker good"><b>同一 40px 基准线</b></div></div></div>
+        <div class="work"><div class="title"><div class="controls"><div class="tile">◐</div><div class="tile">⋯</div><div class="native"><span>—</span><span>□</span><span>×</span></div></div></div><div class="workspace-lines"><div></div><div></div><div></div></div></div>
+        <div class="panel"><div class="card-shell"><div class="card-header"><span class="pill">pane header</span><span>terminal</span></div><button class="card-close">×</button><div class="card-content"><span>内嵌 panel/card 内容</span><div class="line"></div><div class="line"></div><div class="line"></div></div></div></div>
+        <span class="arrow good-arrow">app chrome 对齐，card 独立留白</span>
+      </div></div>
+      <div class="metrics"><div class="metric"><b>40px</b><span>共享 app titlebar</span></div><div class="metric"><b>34px</b><span>统一 tile</span></div><div class="metric"><b>5px</b><span>panel/card 顶部留白</span></div><div class="metric"><b>28px</b><span>pane header</span></div></div>
+    </section>
+  </div>
+  <div class="flow"><div class="flow-item good-line"><b>应用级控件</b>sidebar +/折叠、theme、菜单、Windows native controls → 同一条真实标题栏坐标系。</div><div class="flow-item good-line"><b>内嵌 pane 控件</b>terminal card 的 close/zoom → 继续使用现有 <code>render_pane_header</code>，不新增 right-panel close。</div><div class="flow-item bad-line"><b>需要移除的混用</b>不把整个 <code>window_chrome()</code> 当成 terminal card 的关闭操作，也不让 panel row 贴住 viewport 顶端。</div></div>
+  <div class="explain"><strong>对应源码约束：</strong><code>src/ui/app.rs</code> 的应用级 titlebar；<code>src/ui/pane_header.rs</code> 的 <code>HEIGHT = 28px</code>、<code>INSET = 5px</code> 和已有 pane close；<code>src/ui/right_panel.rs</code> 只负责把 embedded card 放入 panel 内容区。此页是基于源码的几何示意，不是 Windows runtime screenshot；数字用于说明坐标关系，图标和终端内容是占位。</div>
+</main>
+<script>
+const states=[...document.querySelectorAll('.state')];
+for(const button of states){button.addEventListener('click',()=>{const state=button.dataset.state;states.forEach(b=>b.classList.toggle('active',b===button));for(const card of document.querySelectorAll('.card')){card.classList.toggle('open',state==='open');card.classList.toggle('closed',state==='closed');card.querySelector('.closed-note').hidden=state==='open';card.querySelector('.open-note').hidden=state==='closed';}})}
+</script>
+</body>
+</html>

@@ -1,6 +1,8 @@
 # 模型切换(Model Switching)— 双向同步设计规格
 
-> 源码即真理:
+> **状态**:侧栏底部的模型切换器与思考档位 UI 已移除(`src/ui/model_bar.rs`、`src/ui/model_bar_runtime_tests.rs`、`src/ui/sidebar_brand.rs` 已删除)。Part I 仅作为历史设计记录;现行对外控制面是 config(`agent_model`/`agent_provider`/`agent_effort`/`agent_providers`)经 `src/core/provider_runtime.rs` 与 `crates/tty7-core/src/core/managed_pi.rs` 下发给 Pi,供应商设置页仍保留。受管 Pi 内 `/model` 的选择不再写回 config,即不再影响新 pane 的默认模型(B2/B7 验收标准随之作废)。
+
+> 源码即真理(下列 Part I 路径中已删除的部分仅作历史参考):
 > UI 规格 `src/ui/model_bar.rs`(本文件 Part I)、宿主 `src/ui/tab_sidebar.rs`(BOTTOM_FADE/排版语境)、动效常量 `src/ui/tab_strip.rs`(TRANSITION_MS/trailing_slot)、品牌标 `src/ui/sidebar_brand.rs`、主题梯度 `src/ui/presets.rs`
 > GUI 侧 `src/ui/model_bar.rs`、`src/ui/model_bar_runtime_tests.rs`、`src/core/provider_runtime.rs`
 > 发布与启动 `crates/tty7-core/src/core/managed_pi.rs`、`crates/tty7-core/src/core/agent_provider.rs`(`pi_model_payload`/`picker_models`)

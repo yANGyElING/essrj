@@ -283,8 +283,9 @@ pub struct RouteTarget {
     pub id: String,
     pub config_revision: String,
     /// Provenance of the selection file: `"model-command"` marks a pick made
-    /// with `/model` inside managed Pi rather than a sidebar click, so the GUI
-    /// can adopt it as its saved default. Identity comparisons ignore it.
+    /// with `/model` inside managed Pi rather than a GUI pick. The GUI no longer
+    /// adopts it — the model is configured outside the app — but the field stays
+    /// part of the on-disk format. Identity comparisons ignore it.
     #[serde(default)]
     pub source: Option<String>,
 }
