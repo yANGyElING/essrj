@@ -1691,6 +1691,7 @@ impl Tty7App {
             }
             apply_theme(Some(window), cx);
             let _ = this.update(cx, |this, cx| {
+                this.report_color_scheme_all(cx);
                 this.rebuild_theme_editor(window, cx);
                 this.sync_window_opacity_slider(window, cx);
                 cx.notify();
@@ -3136,6 +3137,7 @@ impl Tty7App {
         set_menus(cx);
         if persist {
             self.persist_settings_config(cx);
+            self.report_color_scheme_all(cx);
         }
         self.rebuild_theme_editor(window, cx);
         self.sync_window_opacity_slider(window, cx);
@@ -4577,6 +4579,15 @@ impl Tty7App {
     fn refresh_git_status_all(&mut self, cx: &mut Context<Self>) {
         for leaf in self.tabs.iter().flat_map(|tab| tab.pane.terminals()) {
             leaf.update(cx, |view, cx| view.refresh_git_status_now(cx));
+        }
+    }
+
+    /// Pushes the committed light/dark answer to the panes whose program asked
+    /// for it. A preview is deliberately not pushed: it repaints the picker,
+    /// not the theme the user chose.
+    fn report_color_scheme_all(&mut self, cx: &mut Context<Self>) {
+        for leaf in self.tabs.iter().flat_map(|tab| tab.pane.terminals()) {
+            leaf.update(cx, |view, cx| view.report_color_scheme(cx));
         }
     }
 

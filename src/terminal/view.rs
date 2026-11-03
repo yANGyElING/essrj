@@ -1413,6 +1413,21 @@ impl TerminalView {
         })
     }
 
+    /// Tells the pane's program which way the theme went, for one that asked.
+    ///
+    /// `2031` is the DEC mode an agent sets when it wants light/dark pushes
+    /// instead of being restarted: Pi and Claude Code both re-pick their theme
+    /// from the `997` report and then re-query the palette. An unsolicited
+    /// report into a cooked shell would be echoed onto the prompt line, so a
+    /// pane that did not ask is left alone.
+    pub(crate) fn report_color_scheme(&self, cx: &App) {
+        let mode = self.terminal.term.try_lock_unfair().map(|term| *term.mode());
+        let dark = crate::ui::presets::surface_is_dark(cx.theme().background);
+        if let Some(bytes) = mode.and_then(|mode| color_scheme_report(mode, dark)) {
+            self.terminal.write(bytes);
+        }
+    }
+
     fn with_live_mode(&mut self, cx: &mut Context<Self>, action: DeferredInput) -> bool {
         self.sync_model_generation();
         let bytes = match &action {
@@ -11877,6 +11892,15 @@ fn focus_report_bytes(mode: TermMode, focused: bool) -> Option<&'static [u8]> {
     Some(if focused { b"\x1b[I" } else { b"\x1b[O" })
 }
 
+/// What a program that asked for `2031` gets when the theme goes dark or
+/// light. `1` is dark and `2` is light, as the DEC mode defines them.
+fn color_scheme_report(mode: TermMode, dark: bool) -> Option<&'static [u8]> {
+    if !mode.contains(TermMode::COLOR_SCHEME_REPORTS) {
+        return None;
+    }
+    Some(if dark { b"\x1b[?997;1n" } else { b"\x1b[?997;2n" })
+}
+
 fn completion_row_icon(
     raw: Option<&str>,
     kind: CandidateKind,
@@ -12363,9 +12387,9 @@ mod tests {
         wsl_share_path,
     };
     use super::{
-        before_input, description_budget, drag_scroll_step, elide, encode_mouse,
-        expand_file_command_template, fallback_chain, fig_icon_emoji, fig_icon_glyph,
-        focus_report_bytes, highlight_runs, input_cells, input_char_positions,
+        before_input, color_scheme_report, description_budget, drag_scroll_step, elide,
+        encode_mouse, expand_file_command_template, fallback_chain, fig_icon_emoji,
+        fig_icon_glyph, focus_report_bytes, highlight_runs, input_cells, input_char_positions,
         input_overflow_shift, input_overlay_rows, input_start, menu_layout, paste_bytes,
         select_end_copy, should_show_context_menu, smooth_scroll_step, submit_bytes,
         trim_trailing_spaces, wheel_route, wrapped_click_index,
@@ -13459,6 +13483,21 @@ mod tests {
         assert_eq!(focus_report_bytes(mode, true), Some(b"\x1b[I".as_slice()));
         assert_eq!(focus_report_bytes(mode, false), Some(b"\x1b[O".as_slice()));
         assert_eq!(focus_report_bytes(TermMode::MOUSE_MOTION, true), None);
+    }
+
+    /// The DEC mode asks for dark/light pushes only for a program that turned
+    /// them on; a shell prompt that did not would echo the bytes instead.
+    #[test]
+    fn the_color_scheme_report_is_dark_first_and_opt_in_only() {
+        assert_eq!(color_scheme_report(TermMode::empty(), true), None);
+        assert_eq!(color_scheme_report(TermMode::empty(), false), None);
+        let mode = TermMode::COLOR_SCHEME_REPORTS;
+        assert_eq!(color_scheme_report(mode, true), Some(b"\x1b[?997;1n".as_slice()));
+        assert_eq!(color_scheme_report(mode, false), Some(b"\x1b[?997;2n".as_slice()));
+        assert_eq!(
+            color_scheme_report(TermMode::FOCUS_IN_OUT, false),
+            None
+        );
     }
 
     #[test]
@@ -22572,6 +22611,39 @@ mod gpui_tests {
             })
             .unwrap();
         assert_eq!(next_input(&mut daemon), b"ping".to_vec());
+    }
+
+    /// The theme push is for the program that asked for it: a pane running a
+    /// plain shell writes nothing, and one that turned `2031` on gets the
+    /// report the moment the theme is committed.
+    #[gpui::test]
+    fn a_committed_theme_reaches_the_program_that_asked(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+        let (window, mut daemon) = harness(cx);
+        window
+            .update(cx, |view, _, cx| view.report_color_scheme(cx))
+            .unwrap();
+        assert_eq!(
+            next_input_until_timeout(&mut daemon),
+            None,
+            "a shell that never asked must not have the report written into its input"
+        );
+
+        window
+            .update(cx, |view, _, cx| {
+                let mut parser: Processor<StdSyncHandler> = Processor::new();
+                parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?2031h");
+                view.report_color_scheme(cx);
+            })
+            .unwrap();
+        assert!(
+            matches!(
+                next_input(&mut daemon).as_slice(),
+                b"\x1b[?997;1n" | b"\x1b[?997;2n"
+            ),
+            "the report carries the light/dark answer and nothing else"
+        );
     }
 
     fn bind_to_a_disconnected_remote_workspace(

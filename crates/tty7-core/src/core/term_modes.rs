@@ -39,9 +39,11 @@
 /// decides whether those arrows are `ESC O A` or `ESC [ A`. `1004` is focus
 /// reporting, which the client stops sending without it, and `2004` bracketed
 /// paste — without it a paste into a restored TUI arrives as plain keystrokes,
-/// which is how a paste turns into commands.
+/// which is how a paste turns into commands. `2031` is what a full-screen agent
+/// asks for when it wants to hear about light/dark switches; a re-attach that
+/// drops it leaves the agent painting the wrong theme until it is restarted.
 const TRACKED: &[u16] = &[
-    1, 47, 1047, 1049, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 2004,
+    1, 47, 1047, 1049, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 2004, 2031,
 ];
 
 /// The alternate screen the client's emulator swaps on. It ignores `47` and
@@ -439,6 +441,22 @@ mod tests {
             modes.restore_bytes().unwrap(),
             b"\x1b[?1049h\x1b[?1002h\x1b[?1006h".to_vec()
         );
+    }
+
+    /// An agent that asked for light/dark pushes has to hear about them again
+    /// after a re-attach, or it keeps painting the theme it started under.
+    #[test]
+    fn the_color_scheme_reporting_mode_survives_a_re_attach() {
+        let mut modes = TerminalModes::new();
+        modes.feed(b"\x1b[?2031h\x1b[?1049h");
+        assert!(modes.is_on(2031));
+        assert_eq!(
+            modes.restore_bytes().unwrap(),
+            b"\x1b[?2031h\x1b[?1049h".to_vec()
+        );
+
+        modes.feed(b"\x1b[?2031l");
+        assert!(!modes.is_on(2031));
     }
 
     #[test]
