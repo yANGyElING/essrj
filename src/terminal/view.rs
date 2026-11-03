@@ -22630,19 +22630,23 @@ mod gpui_tests {
             "a shell that never asked must not have the report written into its input"
         );
 
-        window
+        let expected = window
             .update(cx, |view, _, cx| {
                 let mut parser: Processor<StdSyncHandler> = Processor::new();
                 parser.advance(&mut *view.terminal.term.lock(), b"\x1b[?2031h");
+                let dark = crate::ui::presets::surface_is_dark(cx.theme().background);
                 view.report_color_scheme(cx);
+                if dark {
+                    b"\x1b[?997;1n".as_slice()
+                } else {
+                    b"\x1b[?997;2n".as_slice()
+                }
             })
             .unwrap();
-        assert!(
-            matches!(
-                next_input(&mut daemon).as_slice(),
-                b"\x1b[?997;1n" | b"\x1b[?997;2n"
-            ),
-            "the report carries the light/dark answer and nothing else"
+        assert_eq!(
+            next_input(&mut daemon).as_slice(),
+            expected,
+            "the report must match the current terminal appearance"
         );
     }
 

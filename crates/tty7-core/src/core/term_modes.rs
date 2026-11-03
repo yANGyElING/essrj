@@ -20,11 +20,12 @@
 //! The kitty keyboard flags are tracked alongside, and restored differently:
 //! see [`TerminalModes::replay_prelude`].
 //!
-//! Only modes that change how input is routed or which buffer is on screen are
-//! tracked. Cursor visibility (`?25`) and autowrap (`?7`) are deliberately left
-//! out: any frame of a running TUI paints them back within milliseconds, while
-//! restoring them from a stale fold could leave a shell with an invisible
-//! cursor, which is a worse failure than the one being fixed.
+//! Only modes that change how input is routed, which buffer is on screen, or
+//! whether a program receives terminal theme notifications are tracked. Cursor
+//! visibility (`?25`) and autowrap (`?7`) are deliberately left out: any frame
+//! of a running TUI paints them back within milliseconds, while restoring them
+//! from a stale fold could leave a shell with an invisible cursor, which is a
+//! worse failure than the one being fixed.
 
 /// The modes worth restoring.
 ///
