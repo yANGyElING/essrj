@@ -2023,7 +2023,11 @@ impl Tty7App {
                                 .child(recent_area)
                         };
                         col.into_any_element()
-                    }),
+                    })
+                    // The rail's last row: the model trigger and the thinking
+                    // pill. Outside the scrolling column, so no amount of list
+                    // content can push it off the bottom.
+                    .child(self.model_bar(sidebar_family.clone(), sidebar_scale, cx)),
             )
             .child(handle)
             .when(auto_hide_chrome, |rail| {

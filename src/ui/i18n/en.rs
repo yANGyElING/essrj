@@ -183,6 +183,25 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::ModelRouteUnmanaged => {
             "This running client is not managed. Reopen it with a supported managed Pi launcher."
         }
+        L10nKey::ModelRouteStaleSession => {
+            "The running session was replaced, so the selection was not applied to it. Select the model again in the new session."
+        }
+        L10nKey::ModelDefaultSaved => "Saved as the default for new sessions.",
+        L10nKey::ModelThinkingUnsupported => {
+            "This level is unavailable for the current model, or its capabilities are not yet confirmed."
+        }
+        L10nKey::ModelThinkingToggle => {
+            "This model only supports on/off control. High means enabled, not high intensity."
+        }
+        L10nKey::ModelThinkingSaveFailed => {
+            "Could not apply the thinking preference. Try again in this session."
+        }
+        L10nKey::ModelThinkingAdjusted => {
+            "Pane {pane}: thinking adjusted to {level}, a level this model supports."
+        }
+        L10nKey::ModelThinkingNoControl => {
+            "Off means no thinking control is sent. The server may still use reasoning."
+        }
         L10nKey::ModelCliMissing => {
             "The CLI bundled with this application is missing. Reinstall or build the matching CLI."
         }
@@ -2192,6 +2211,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SidebarOrdinarySession => "Regular session",
         L10nKey::SidebarStageCompleted => "Completed",
         L10nKey::SidebarManageWorkspaces => "Manage workspaces",
+        L10nKey::SidebarManageModels => "Manage models",
+        L10nKey::SidebarAddProvider => "Add a provider",
+        L10nKey::SidebarThinkingStrength => "Thinking strength",
         L10nKey::SidebarProviderNew => "Add custom provider",
         L10nKey::SidebarProviderUrl => "Base URL",
         L10nKey::SidebarProviderKey => "API key",

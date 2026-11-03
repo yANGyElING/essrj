@@ -190,6 +190,23 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::ModelRouteUnmanaged => {
             "実行中のクライアントは管理されていません。対応する管理 Pi ランチャーで開き直してください。"
         }
+        L10nKey::ModelRouteStaleSession => "実行中のセッションが置き換えられたため、選択は適用されませんでした。新しいセッションで再度モデルを選択してください。",
+        L10nKey::ModelDefaultSaved => "新規セッションの既定として保存しました。",
+        L10nKey::ModelThinkingUnsupported => {
+            "現在のモデルではこのレベルが未対応、または機能が未確認です。"
+        }
+        L10nKey::ModelThinkingToggle => {
+            "このモデルはオン／オフのみ対応しています。High は有効化を意味します。"
+        }
+        L10nKey::ModelThinkingSaveFailed => {
+            "思考設定を適用できませんでした。このセッションで再試行してください。"
+        }
+        L10nKey::ModelThinkingAdjusted => {
+            "ペイン {pane}：対応する思考レベル {level} に調整しました。"
+        }
+        L10nKey::ModelThinkingNoControl => {
+            "Off は思考制御を送信しない意味です。サーバー側の思考停止は保証しません。"
+        }
         L10nKey::ModelCliMissing => {
             "このアプリに付属する CLI がありません。同じビルドの CLI をインストールしてください。"
         }
@@ -2282,6 +2299,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarOrdinarySession => "通常のセッション",
         L10nKey::SidebarStageCompleted => "完了",
         L10nKey::SidebarManageWorkspaces => "ワークスペースを管理",
+        L10nKey::SidebarManageModels => "モデルを管理",
+        L10nKey::SidebarAddProvider => "プロバイダーを追加",
+        L10nKey::SidebarThinkingStrength => "思考の強さ",
         L10nKey::SidebarProviderNew => "カスタムプロバイダーを追加",
         L10nKey::SidebarProviderUrl => "ベース URL",
         L10nKey::SidebarProviderKey => "API キー",

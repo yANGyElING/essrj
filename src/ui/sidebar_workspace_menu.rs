@@ -335,7 +335,7 @@ impl Tty7App {
 
     /// Keep a just-closed menu's card on screen for its exit fade, and
     /// arm the timer that finally drops it.
-    fn start_menu_fade(&mut self, overlay: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn start_menu_fade(&mut self, overlay: &'static str, cx: &mut Context<Self>) {
         let generation = self.menu_enter_gen();
         self.menu_fades.retain(|fade| fade.overlay != overlay);
         self.menu_fades.push(MenuFade {
@@ -366,11 +366,12 @@ impl Tty7App {
     }
 
     /// Whether an overlay's exit fade is still on screen and should be
-    /// drawn: only while the dropdown is closed. A fading ghost stacked
+    /// drawn: only while every dropdown is closed. A fading ghost stacked
     /// over a freshly opened card, with rows that still take clicks, would
     /// intercept the input meant for it.
     pub(crate) fn fading_visible(&self, overlay: &str) -> bool {
-        self.menu_fade_gen(overlay).is_some() && !self.ws_menu_open
+        self.menu_fade_gen(overlay).is_some()
+            && !(self.ws_menu_open || self.model_menu_open || self.think_menu_open)
     }
 }
 

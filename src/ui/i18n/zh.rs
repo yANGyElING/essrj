@@ -162,6 +162,15 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::ProvidersDiscardBody => "放弃未保存的供应商草稿？不会自动保存。",
         L10nKey::ProvidersRemoveModel => "移除模型",
         L10nKey::ModelRouteUnmanaged => "当前客户端未受管，请使用支持的受管 Pi 入口重新打开。",
+        L10nKey::ModelRouteStaleSession => {
+            "运行中的会话已被替换，选择未应用到它。请在新会话中重新选择模型。"
+        }
+        L10nKey::ModelDefaultSaved => "已保存为新会话默认模型。",
+        L10nKey::ModelThinkingUnsupported => "当前模型不支持此档位，或尚未确认其能力。",
+        L10nKey::ModelThinkingToggle => "此模型只支持思考开关。High 表示启用，不代表高强度。",
+        L10nKey::ModelThinkingSaveFailed => "无法应用思考偏好，请在当前会话中重试。",
+        L10nKey::ModelThinkingAdjusted => "终端 {pane}：已将思考档位调整为此模型支持的 {level}。",
+        L10nKey::ModelThinkingNoControl => "Off 表示不发送思考控制，不能保证服务器关闭思考。",
         L10nKey::ModelCliMissing => "当前应用缺少配套 CLI，请重新安装或构建同目录 CLI。",
         L10nKey::ModelCliUnsupportedShell => {
             "无法在此终端安全启动受管 Pi，请使用支持的本地 shell。"
@@ -2063,6 +2072,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarOrdinarySession => "普通会话",
         L10nKey::SidebarStageCompleted => "已完成",
         L10nKey::SidebarManageWorkspaces => "管理空间",
+        L10nKey::SidebarManageModels => "管理模型",
+        L10nKey::SidebarAddProvider => "添加供应商",
+        L10nKey::SidebarThinkingStrength => "思考强度",
         L10nKey::SidebarProviderNew => "添加自定义供应商",
         L10nKey::SidebarProviderUrl => "接口地址",
         L10nKey::SidebarProviderKey => "API 密钥",

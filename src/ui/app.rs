@@ -1207,10 +1207,22 @@ pub struct Tty7App {
     pub(crate) ws_menu_open: bool,
     pub(crate) ws_head_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) ws_menu_scroll: gpui::ScrollHandle,
+    pub(crate) model_menu_open: bool,
+    pub(crate) model_route_states:
+        std::collections::HashMap<u64, crate::core::provider_runtime::RouteState>,
+    pub(crate) model_route_epoch: u64,
     pending_pane_commands: std::collections::HashMap<gpui::EntityId, ManagedPiLaunch>,
+    pub(crate) think_menu_open: bool,
     pub(crate) menu_anim_gen: u64,
+    pub(crate) model_menu_gen: u64,
+    pub(crate) think_menu_gen: u64,
     pub(crate) ws_menu_gen: u64,
     pub(crate) menu_fades: Vec<crate::ui::sidebar_workspace_menu::MenuFade>,
+    pub(crate) model_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) think_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) model_menu_scroll: gpui::ScrollHandle,
+    pub(crate) model_open_providers: RefCell<std::collections::HashSet<uuid::Uuid>>,
+    pub(crate) model_open_gens: RefCell<std::collections::HashMap<uuid::Uuid, u64>>,
     pub(crate) sidebar_motion: Option<crate::ui::tab_strip::PanelMotion>,
     pub(crate) panel_anim_gen: u64,
     /// The tab the sidebar should bring into view on the next frame.
@@ -1881,10 +1893,21 @@ impl Tty7App {
             ws_menu_open: false,
             ws_head_bounds: Rc::new(Cell::new(None)),
             ws_menu_scroll: gpui::ScrollHandle::new(),
+            model_menu_open: false,
+            model_route_states: Default::default(),
+            model_route_epoch: 0,
             pending_pane_commands: Default::default(),
+            think_menu_open: false,
             menu_anim_gen: 0,
+            model_menu_gen: 0,
+            think_menu_gen: 0,
             ws_menu_gen: 0,
             menu_fades: Vec::new(),
+            model_trigger_bounds: Rc::new(Cell::new(None)),
+            think_trigger_bounds: Rc::new(Cell::new(None)),
+            model_menu_scroll: gpui::ScrollHandle::new(),
+            model_open_providers: RefCell::new(std::collections::HashSet::new()),
+            model_open_gens: RefCell::new(std::collections::HashMap::new()),
             sidebar_motion: None,
             panel_anim_gen: 0,
             sidebar_reveal: Rc::new(Cell::new(None)),
@@ -1919,6 +1942,9 @@ impl Tty7App {
             crate::ui::tray::init(cx);
         }
         app.refresh_shells(cx);
+        if !cfg!(test) {
+            crate::ui::model_bar::watch_model_routes(cx);
+        }
         cx.on_app_quit(|app, cx| {
             app.save_session(cx);
             crate::core::window_state::WindowState::from_bounds(app.window_bounds).save();
@@ -10511,6 +10537,8 @@ impl Render for Tty7App {
                 .children(self.render_switcher(window, cx))
                 .children(self.render_ws_menu(window, cx))
                 .children(self.render_pane_picker(window, cx))
+                .children(self.render_model_menu(window, cx))
+                .children(self.render_think_menu(window, cx))
                 .when_some(self.palette.clone(), |this, palette| this.child(palette))
                 .children(gpui_component::Root::render_notification_layer(window, cx));
 
