@@ -1,6 +1,6 @@
 # tty7 managed Pi
 
-This is a tty7-owned SDK launcher for **`@earendil-works/pi-coding-agent` 1.2.0 or newer** on Node >=22.19. It uses the exported `InteractiveMode`, not an alternate client. It does not modify the installed Pi package or the system `pi` command.
+This is a tty7-owned SDK launcher for the **currently installed `@earendil-works/pi-coding-agent`** on Node >=22.19. It uses the exported `InteractiveMode`, not an alternate client. It does not modify the installed Pi package or the system `pi` command.
 
 ## Rust integration
 
@@ -68,7 +68,7 @@ ACK contains no credentials, URLs or raw parser/server errors. Adopted means the
 - Native target `T = C - O - 16384` for auto, or the configured positive absolute `T <= C - O - 16384`. Native reserve is `C - T`. Native `enabled` and `keepRecentTokens` remain inherited. A session-local public `SettingsManager.getCompactionSettings` policy resolves this on each read; `applyOverrides` alone is insufficient because save/reload/trust rebuilds settings synchronously. No prototype/global package methods or private `_checkCompaction` methods are modified. When a route becomes blocked, post-response native checks skip new compaction so an already-sent response can settle; every new actual model send still refuses.
 - `session_before_compact` remains untouched. Magic Context or another extension may cancel or replace native summaries; tty7 does not claim to set its threshold or disable it.
 
-The SDK adapter uses only the coding-agent public entry and public pi-ai API/util modules. There are **no coding-agent private main/trust/theme/http/file-processor imports**. Public method composition and Pi virtual-routing semantics are version-sensitive, so the launcher accepts a **supported version range** (1.2.0 and newer) and then verifies the public surface it depends on at load time: a missing or renamed entry point fails closed with `unsupported-sdk-capabilities` instead of a version-shaped message. The user upgrades Pi on their own schedule, and the launcher keeps working as long as the public entry points it composes still exist.
+The SDK adapter uses only the coding-agent public entry and public pi-ai API/util modules. There are **no coding-agent private main/trust/theme/http/file-processor imports**. Public method composition and Pi virtual-routing semantics are version-sensitive, so the launcher uses the **currently installed package** and verifies the public surface it depends on at load time: a missing or renamed entry point fails closed with `unsupported-sdk-capabilities`. The user upgrades Pi on their own schedule, and the launcher keeps working as long as the public entry points it composes still exist.
 
 ## Settings, resources and trust
 

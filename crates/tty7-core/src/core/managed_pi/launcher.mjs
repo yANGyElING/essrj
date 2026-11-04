@@ -144,7 +144,7 @@ export async function launch(argv = process.argv.slice(2)) {
     const parsed = sdk.parseArgs(options.args);
     if (parsed.version) { console.log(`tty7 managed Pi / ${sdk.VERSION}`); return; }
     if (parsed.help) {
-        console.log(`tty7 managed Pi: pane-local model and shared provider policy; Pi ${loaded.version} (1.2.0 or newer).`);
+        console.log(`tty7 managed Pi: pane-local model and shared provider policy; installed Pi ${loaded.version}.`);
         console.log("Model/API-key/mode/export/list-models overrides are rejected. See managed_pi/README.md.");
         return;
     }

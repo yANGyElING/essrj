@@ -673,20 +673,14 @@ for (const root of [...new Set(candidates)]) {
     catch { continue; }
     if (!['@earendil-works/pi-coding-agent', '@mariozechner/pi-coding-agent'].includes(metadata.name)) continue;
     if (metadata.name !== '@earendil-works/pi-coding-agent') continue;
-    const version = /^(\d+)\.(\d+)\.(\d+)/.exec(String(metadata.version || ''));
-    const major = version ? Number(version[1]) : 0;
-    const minor = version ? Number(version[2]) : 0;
-    const supported = version && (major >= 2 || (major === 1 && minor >= 2));
-    if (!supported) {
-        console.error('unsupported Pi SDK: tty7 pi requires @earendil-works/pi-coding-agent 1.2.0 or newer');
-        process.exit(1);
-    }
+    // Use the installed Pi package. Compatibility is verified by the managed
+    // launcher after loading its public exports, not by a stale version floor.
     if (!fs.existsSync(path.join(root, 'dist/index.js'))) {
         console.error('incomplete Pi SDK installation'); process.exit(1);
     }
     process.stdout.write(root); process.exit(0);
 }
-console.error('Pi SDK not found; install @earendil-works/pi-coding-agent@1.2.0 or newer, or set TTY7_PI_SDK to its package directory');
+console.error('Pi SDK not found; install @earendil-works/pi-coding-agent, or set TTY7_PI_SDK to its package directory');
 process.exit(1);
 "#;
 
@@ -1453,9 +1447,9 @@ mod tests {
                 .output()
                 .expect("Node.js is required for managed Pi SDK tests")
         };
-        // The pin is a supported range: the user upgrades Pi on their own
-        // schedule, so every release at or above the minimum must be found.
-        for version in ["1.2.0", "1.3.0", "1.4.0", "2.0.0", "3.1.4"] {
+        // Discovery follows the installed version. Capability validation is
+        // performed later by the managed launcher after loading the SDK.
+        for version in ["0.9.0", "1.0.4", "1.1.0", "1.2.0", "1.5.0", "2.0.0", "3.1.4", "2026.11.4"] {
             std::fs::write(
                 &package,
                 format!(r#"{{"name":"@earendil-works/pi-coding-agent","version":"{version}"}}"#),
@@ -1471,18 +1465,6 @@ mod tests {
                 PathBuf::from(String::from_utf8(output.stdout).unwrap()),
                 dir.path()
             );
-        }
-        // A release below the minimum predates the public entry points the
-        // launcher composes and must be rejected.
-        for version in ["1.1.0", "1.0.4", "0.9.0"] {
-            std::fs::write(
-                &package,
-                format!(r#"{{"name":"@earendil-works/pi-coding-agent","version":"{version}"}}"#),
-            )
-            .unwrap();
-            let output = discover();
-            assert!(!output.status.success());
-            assert!(String::from_utf8_lossy(&output.stderr).contains("requires"));
         }
     }
 }

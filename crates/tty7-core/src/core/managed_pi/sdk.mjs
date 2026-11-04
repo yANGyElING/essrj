@@ -4,10 +4,6 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ManagedError } from "./control.mjs";
 
-// The lowest Pi release whose public surface this launcher was written
-// against. Newer 1.x releases are accepted; see supportedSdkVersion.
-export const MIN_SDK_VERSION = "1.2.0";
-
 // Public coding-agent entry points the launcher composes. Every one of them
 // is checked after load, so an SDK that renames or drops one fails with
 // "unsupported-sdk-capabilities" instead of a version-shaped message.
@@ -31,22 +27,6 @@ export const REQUIRED_SDK_EXPORTS = [
     "CONFIG_DIR_NAME",
 ];
 
-// Accept any 1.x release at or above the minimum, and any 2.x release: Pi's
-// public API is what this launcher depends on, and the capability checks are
-// the real guard. A pre-1.0 release predates the public entry points.
-export function supportedSdkVersion(version) {
-    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? ""));
-    if (!match) return false;
-    const major = Number(match[1]);
-    const minor = Number(match[2]);
-    const patch = Number(match[3]);
-    if (major >= 2) return true;
-    if (major !== 1) return false;
-    if (minor > 2) return true;
-    if (minor < 2) return false;
-    return patch >= 0;
-}
-
 // undici is a CommonJS package with a root entry point, so it cannot be
 // loaded through the ESM dist/ path helper above. Resolve it the way Node
 // itself would, from the installed Pi package directory.
@@ -65,14 +45,10 @@ export async function loadSdk(packageDir) {
     if (metadata.name !== "@earendil-works/pi-coding-agent") {
         throw new ManagedError("unsupported-sdk-package");
     }
-    // The pin is a supported range, not one exact build: Pi ships breaking
-    // public-API changes, and the launcher must keep working after the user
-    // upgrades Pi. What the launcher actually depends on is the public surface
-    // below, which is checked by capability after loading — an SDK that removes
-    // one of them fails with a precise code instead of a version string.
-    if (!supportedSdkVersion(metadata.version)) {
-        throw new ManagedError(`unsupported-sdk-version-requires-at-least-${MIN_SDK_VERSION}`);
-    }
+    // The installed Pi version is authoritative. Do not reject an upgrade by
+    // comparing its version string: the public surface check below is the
+    // compatibility gate and reports a precise capability error when an API
+    // required by tty7 is missing.
     const internal = (path) => import(pathToFileURL(join(root, "dist", path)).href);
     const dependency = (specifier) => {
         const parts = specifier.split("/");

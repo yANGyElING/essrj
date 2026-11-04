@@ -244,7 +244,7 @@ h_flex id="think-trigger" relative flex_shrink_0 items_center
 - **GUI 进程**:渲染侧栏、写选择/发布 provider、250ms 轮询 ack 状态。
 - **每个 managed Pi 进程**:一个 `Control`(身份 + 文件读写)+ 一个 `ManagedSession`(SDK 包装)。`$TTY7_PANE` 环境变量把 pane id 交给 `tty7 pi` CLI(`crates/tty7-cli/src/commands.rs`)。
 - **通信介质只有文件**,原子写(临时文件 + rename,`write_atomic_private`/`writePrivateJson`,权限 0600),无 IPC、无 socket、无共享内存。
-- Pi SDK 要求 `@earendil-works/pi-coding-agent ≥ 1.2.0`,只用公共导出(`InteractiveMode`、`createAgentSessionRuntime`、`ModelRuntime.registerNativeProvider/registerVirtualModel` 等),不 import 私有模块。
+- Pi SDK 使用当前已安装的 `@earendil-works/pi-coding-agent`,只用公共导出(`InteractiveMode`、`createAgentSessionRuntime`、`ModelRuntime.registerNativeProvider/registerVirtualModel` 等),不 import 私有模块;实际兼容性由公共导出能力校验决定。
 
 ## 3. 控制目录与文件协议 v3
 
@@ -524,7 +524,7 @@ Pi 内 `/think`:`effort.requested` 一旦被 GUI 命令设置过即被覆盖 —
 ```
 用户在 pane 内运行 `tty7 pi`(CLI 从 $TTY7_PANE 取 paneId)
 └ managed_pi::run:
-   1. resolve_sdk(版本≥1.2.0,dist/index.js 存在;TTY7_PI_SDK 可显式指定)
+   1. resolve_sdk(当前已安装包,dist/index.js 存在;TTY7_PI_SDK 可显式指定)
    2. Config 加载失败 → 拒绝启动
    3. publish_providers_at
    4. initialize_managed_pane_at:
@@ -621,7 +621,7 @@ lazyStream 打开时:
 | `managed_pi/control.mjs` | `Control`:实例生命周期(start/close/guard)、`read(target)`(屏障+校验+catalog)、`selectFromCommand`(/model 回写)、`refuseSelectionBarriers`、`ack`、`readEffort`;`capacity/physicalModel/providerId/snapshotKey` |
 | `managed_pi/runtime.mjs` | `ManagedSession`:prepare/registerCatalog/providerEntry/adoptModelCommand;attach(setModel 包装器 + prompt/prepareRequest/compact/dispose + fs.watch);sync/syncNow(含回退分支与 effort 应用);`createManagedDispatch` 门链;`installCompactionPolicy`;`createManagedRuntimeFactory` |
 | `managed_pi/launcher.mjs` | 参数解析/拒绝清单、信任解析、会话管理器选择、隔离 Settings、代理应用、interactive/print 双模式启动 |
-| `managed_pi/sdk.mjs` | SDK 加载、版本窗(≥1.2.0)、公共导出能力校验(缺失即 `unsupported-sdk-capabilities`) |
+| `managed_pi/sdk.mjs` | SDK 加载、公共导出能力校验(缺失即 `unsupported-sdk-capabilities`) |
 | `managed_pi/thinking.mjs` | `createThinkingResolver`(overrides/catalog/relay/toggle)、`publicThinking` |
 | `managed_pi/README.md` | 协议规范原文(与本文档互为对照) |
 
