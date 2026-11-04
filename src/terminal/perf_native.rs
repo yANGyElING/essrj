@@ -48,56 +48,6 @@ pub(crate) fn viewport_target(pane: u64, anchor: Option<(u64, u64, u64)>) {
     let _ = (pane, anchor);
 }
 
-/// Publication-worker telemetry: queue wait + run time per job, and the
-/// incremental/full split with row counts per capture. See the two-phase
-/// reflow's measurement plan.
-pub(crate) fn publication_job(generation: u64, sequence: u64, queued_us: u64, run_us: u64) {
-    #[cfg(windows)]
-    native::publication_job(
-        generation,
-        sequence,
-        std::time::Duration::from_micros(queued_us),
-        std::time::Duration::from_micros(run_us),
-    );
-    #[cfg(not(windows))]
-    let _ = (generation, sequence, queued_us, run_us);
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn publication_capture(
-    generation: u64,
-    sequence: u64,
-    columns: usize,
-    history_size: usize,
-    incremental: bool,
-    inspected_rows: usize,
-    copied_rows: usize,
-    run_us: u64,
-) {
-    #[cfg(windows)]
-    native::publication_capture(
-        generation,
-        sequence,
-        columns,
-        history_size,
-        incremental,
-        inspected_rows,
-        copied_rows,
-        std::time::Duration::from_micros(run_us),
-    );
-    #[cfg(not(windows))]
-    let _ = (
-        generation,
-        sequence,
-        columns,
-        history_size,
-        incremental,
-        inspected_rows,
-        copied_rows,
-        run_us,
-    );
-}
-
 /// Geometric facts from the same paint as the content/selection signatures.
 pub(crate) fn terminal_paint_bounds(
     pane: u64,

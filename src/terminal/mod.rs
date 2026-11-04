@@ -29,7 +29,6 @@ pub(crate) mod perf_native;
 mod prompt_reflow;
 pub(crate) mod published;
 mod remote;
-mod resize_gate;
 mod retirement;
 mod reverse_search;
 pub(crate) mod scrollbar;
@@ -38,7 +37,6 @@ mod signature;
 mod size;
 mod smart_select;
 mod typeahead;
-mod two_phase;
 pub mod view;
 
 pub(crate) use remote::notify_desktop;

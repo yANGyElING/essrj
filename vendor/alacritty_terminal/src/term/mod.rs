@@ -677,12 +677,10 @@ impl<T> Term<T> {
         let grid_line = &self.grid[line];
         let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
 
-        // Include wide char when trailing spacer is selected. A history row
-        // still awaiting width convergence can be shorter than the grid's
-        // columns; past its end there is no spacer to include.
-        if grid_line[..]
-            .get(cols.start.0)
-            .is_some_and(|cell| cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+        // Include wide char when trailing spacer is selected.
+        if grid_line[cols.start]
+            .flags
+            .contains(Flags::WIDE_CHAR_SPACER)
         {
             cols.start -= 1;
         }
@@ -767,42 +765,6 @@ impl<T> Term<T> {
 
     /// Resize terminal to new dimensions.
     pub fn resize<S: Dimensions>(&mut self, size: S) {
-        self.resize_inner(size, false);
-    }
-
-    /// Resize the terminal, reflowing only the visible screen.
-    ///
-    /// Phase one of a two-phase width change: the screen, cursor and prompt
-    /// land at the new width immediately, while history rows keep the old
-    /// width until [`Term::rewrap_history_step`] converges them in bounded
-    /// steps. See [`Grid::resize_screen`] for the exact seam semantics.
-    pub fn resize_screen<S: Dimensions>(&mut self, size: S) {
-        self.resize_inner(size, true);
-    }
-
-    /// Converge history wrapping to the current width, one bounded batch of
-    /// logical lines at a time. Returns `true` once nothing is pending.
-    pub fn rewrap_history_step(&mut self, budget: usize) -> bool {
-        let done = self.grid.rewrap_history_step(budget);
-        // A re-split moves content under a live selection and changes row
-        // counts, so the anchors cannot be rebased — the same reason a
-        // width commit drops the selection. Any selection reaching into
-        // history sits on coordinates the step may have shifted (a group's
-        // re-split changes the row count between it and the screen), and
-        // the intersection test would itself read drifted coordinates — so
-        // a history-reaching selection is cleared outright, while a purely
-        // on-screen selection (which convergence never touches) survives.
-        if self.grid.last_step_span().is_some() && let Some(selection) = &self.selection {
-            if let Some(range) = selection.to_range(self) {
-                if range.start.line.0 < 0 {
-                    self.selection = None;
-                }
-            }
-        }
-        done
-    }
-
-    fn resize_inner<S: Dimensions>(&mut self, size: S, screen_only: bool) {
         let old_cols = self.columns();
         let old_lines = self.screen_lines();
 
@@ -830,11 +792,7 @@ impl<T> Term<T> {
             self.grid.resize(false, num_lines, num_cols);
             self.defer_inactive_resize(num_lines, num_cols);
         } else {
-            if screen_only {
-                // Phase one: screen region only; history converges by steps.
-                self.grid
-                    .resize_screen(self.config.conpty_resize, num_lines, num_cols);
-            } else if self.config.conpty_resize {
+            if self.config.conpty_resize {
                 self.grid.resize_conpty(true, num_lines, num_cols);
             } else {
                 self.grid.resize(true, num_lines, num_cols);

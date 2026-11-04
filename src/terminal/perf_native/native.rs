@@ -87,48 +87,6 @@ pub(super) fn record(mut row: Value) {
         journal.dropped.fetch_add(1, Ordering::Relaxed);
     }
 }
-
-/// One publication-worker job's queue wait and run time. Queue wait is the
-/// input-latency story (did a keystroke wait behind a convergence step?);
-/// run time is the lock-hold story (how long did the step or capture hold
-/// the Term mutex?).
-pub(super) fn publication_job(generation: u64, sequence: u64, queued_for: Duration, ran_for: Duration) {
-    record(json!({
-        "event": "publication_job",
-        "generation": generation,
-        "sequence": sequence,
-        "queued_us": queued_for.as_micros() as u64,
-        "run_us": ran_for.as_micros() as u64,
-    }));
-}
-
-/// One snapshot capture: incremental (screen-only) or a full rebuild after
-/// reflow, with its row-inspection/copy counts and duration. The
-/// incremental/full split over a drag is the T1 evidence; the duration is
-/// the last history-scaled lock hold.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn publication_capture(
-    generation: u64,
-    sequence: u64,
-    columns: usize,
-    history_size: usize,
-    incremental: bool,
-    inspected_rows: usize,
-    copied_rows: usize,
-    ran_for: Duration,
-) {
-    record(json!({
-        "event": "publication_capture",
-        "generation": generation,
-        "sequence": sequence,
-        "columns": columns,
-        "history_size": history_size,
-        "incremental": incremental,
-        "inspected_rows": inspected_rows,
-        "copied_rows": copied_rows,
-        "run_us": ran_for.as_micros() as u64,
-    }));
-}
 pub(super) fn terminal_paint(
     pane: u64,
     columns: usize,

@@ -764,18 +764,7 @@ impl TerminalView {
             if cancelled.load(Ordering::Relaxed) {
                 return None;
             }
-            let cells = snapshot.line(line)?.cells.clone();
-            // A snapshot can mix converged and not-yet-converged widths
-            // (the two-phase reflow's convergence window). The shadow grid
-            // requires uniform width; short rows pad with default blanks,
-            // which is exactly what their unconverged tail is.
-            if cells.len() == snapshot.columns {
-                rows.push(cells);
-            } else {
-                let mut padded = (*cells).clone();
-                padded.resize(snapshot.columns, alacritty_terminal::term::cell::Cell::default());
-                rows.push(std::sync::Arc::new(padded));
-            }
+            rows.push(snapshot.line(line)?.cells.clone());
         }
         let term = Term::from_search_rows(
             snapshot.columns,

@@ -244,11 +244,6 @@ impl GridCell for Cell {
     }
 
     #[inline]
-    fn has_extras(&self) -> bool {
-        self.extra.is_some()
-    }
-
-    #[inline]
     fn flags(&self) -> &Flags {
         &self.flags
     }

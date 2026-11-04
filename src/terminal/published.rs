@@ -4,13 +4,6 @@
 //! Each generation owns at most history_size + screen_lines raw rows, rounded to
 //! 64-row pages. Old versions share unchanged rows/pages; retaining arbitrary old
 //! snapshots is deliberately not a history archive. Layout/GPU caches are separate.
-//!
-//! Ordinary refresh examines the screen and newly scrolled rows only; a
-//! capture after a reflow walks the whole grid but shares every row whose
-//! identity survived — which, with the two-phase width reflow
-//! (see [`super::two_phase`]), is all of history: only the screen is
-//! rewrapped at commit time, and convergence steps republish exactly the
-//! rows they rewrote.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -347,10 +340,6 @@ impl Dimensions for PublishedSnapshot {
 
 struct Job<T> {
     sequence: u64,
-    /// When the producer enqueued it. The worker turns this into queue-wait
-    /// measurements — the number that says whether input waited behind a
-    /// convergence step or a capture.
-    enqueued_at: Instant,
     action: Action<T>,
 }
 
@@ -419,15 +408,6 @@ impl<T: EventListener + Send + 'static> PublishedTerminal<T> {
 
     #[cfg(test)]
     pub(super) fn stream_frozen_for_test(&self) -> bool {
-        self.shared.stream_frozen.load(Ordering::Acquire)
-    }
-
-    /// Whether the byte stream is frozen (a replay or a synchronized
-    /// update is in flight). Convergence steps defer while this is set:
-    /// they are invisible behind the frozen publication, and stepping
-    /// against a replaying grid would interleave slices with row
-    /// insertions at replay volume.
-    pub fn stream_frozen(&self) -> bool {
         self.shared.stream_frozen.load(Ordering::Acquire)
     }
 
@@ -577,7 +557,6 @@ impl<T: EventListener + Send + 'static> PublishedTerminal<T> {
         });
         match self.shared.tx.try_send(Message::Job(Job {
             sequence: 0,
-            enqueued_at: Instant::now(),
             action,
         })) {
             Ok(()) => Ok(()),
@@ -743,20 +722,11 @@ fn worker<T: EventListener + Send + 'static>(
                 Message::Job(mut job) => {
                     sequence += 1;
                     job.sequence = sequence;
-                    let queued_for = job.enqueued_at.elapsed();
-                    let run_started = Instant::now();
                     let Some(completion) =
                         with_authoritative(&term, &shared, |owner| (job.action)(owner))
                     else {
                         break;
                     };
-                    #[cfg(feature = "performance-probe")]
-                    super::perf_native::publication_job(
-                        shared.generation,
-                        job.sequence,
-                        queued_for.as_micros() as u64,
-                        run_started.elapsed().as_micros() as u64,
-                    );
                     completions.push((job.sequence, completion));
                     std::thread::yield_now();
                     changed = true;
@@ -854,7 +824,6 @@ fn capture_with_permit<T: EventListener>(
     sequence: u64,
     permit: super::retirement::Permit,
 ) -> PublishedSnapshot {
-    let capture_started = Instant::now();
     let grid = term.grid();
     let identity = grid.identity();
     let topology_revision = grid.topology_epoch();
@@ -966,17 +935,6 @@ fn capture_with_permit<T: EventListener>(
         }
     }
     let content = term.renderable_content();
-    #[cfg(feature = "performance-probe")]
-    super::perf_native::publication_capture(
-        generation,
-        sequence,
-        columns,
-        history_size,
-        incremental,
-        inspected_rows,
-        copied_rows,
-        capture_started.elapsed().as_micros() as u64,
-    );
     PublishedSnapshot {
         ready: true,
         generation,
@@ -1080,95 +1038,6 @@ mod tests {
             assert!(Instant::now() < deadline, "publication did not converge");
             std::thread::sleep(Duration::from_millis(1));
         }
-    }
-
-    /// PROBE: the publication at tiny widths — the drag path. Phase one at
-    /// width `cols`, the capture right after it, and the capture after
-    /// convergence; the frame the renderer would project (first `cols` cells
-    /// of every visible row) must hold content at every width down to the
-    /// 1-column floor. History sits at its cap on purpose — a variant with
-    /// headroom lives in
-    /// [`a_convergence_step_that_grows_history_stays_publishable`], which is
-    /// the one that catches the incremental-capture underflow this probe's
-    /// saturated scrollback silently masks.
-    #[test]
-    fn probe_publication_frames_stay_nonempty_down_to_one_column() {
-        fn visible_frame(
-            snapshot: &PublishedSnapshot,
-            cols: usize,
-            rows: usize,
-        ) -> Vec<Vec<char>> {
-            let mut frame = Vec::new();
-            for row in 0..rows {
-                let mut cells = Vec::new();
-                for col in 0..cols {
-                    let cell = snapshot
-                        .line(row as i32 - snapshot.display_offset as i32)
-                        .and_then(|line| line.cells.get(col));
-                    cells.push(cell.map(|cell| cell.c).unwrap_or(' '));
-                }
-                frame.push(cells);
-            }
-            frame
-        }
-
-        fn assert_nonempty(frame: &[Vec<char>], width: usize, stage: &str) {
-            assert!(
-                frame.iter().any(|row| row.iter().any(|&c| c != ' ')),
-                "width {width} ({stage}): the published frame is blank ({frame:?})"
-            );
-        }
-
-        let mut terminal = term(2000);
-        feed(&mut terminal, &b"historical row\r\n".repeat(2020));
-        let mut publication = capture(&terminal, &PublishedSnapshot::empty(3), 3, 0);
-        for width in (1..=19).rev() {
-            terminal.resize_screen(super::super::size::TermSize::new(width, 4));
-            publication = capture(&terminal, &publication, 3, 1);
-            assert_nonempty(
-                &visible_frame(&publication, width, 4),
-                width,
-                "after phase one",
-            );
-            while !terminal.rewrap_history_step(4096) {}
-            publication = capture(&terminal, &publication, 3, 2);
-            assert_nonempty(
-                &visible_frame(&publication, width, 4),
-                width,
-                "after convergence",
-            );
-        }
-    }
-
-    /// A convergence step that GROWS history (a narrowing re-split divides
-    /// rows) must stay publishable. The incremental capture derives the oldest
-    /// published ordinal as `screen_start - history_size`, an arithmetic that
-    /// assumes history only changes by scroll-append (tracked by the scroll
-    /// count) under one topology epoch. A re-split that changes the row count
-    /// without a topology change made that subtraction underflow and killed
-    /// the publication worker thread — the pane then froze on its last frame
-    /// and never converged. This test keeps history headroom below the cap,
-    /// which is exactly what the cap-saturated probe above cannot see.
-    #[test]
-    fn a_convergence_step_that_grows_history_stays_publishable() {
-        let mut terminal = term(5000);
-        feed(&mut terminal, &b"row of output\r\n".repeat(200));
-        let mut publication = capture(&terminal, &PublishedSnapshot::empty(3), 3, 0);
-        // Phase one at a much narrower width: the screen reflows and overflows
-        // into history, which keeps the old width for now.
-        terminal.resize_screen(super::super::size::TermSize::new(5, 4));
-        publication = capture(&terminal, &publication, 3, 1);
-        // ONE partial convergence step: the newest group re-splits, history
-        // grows, nothing else moved. The next capture used to panic here.
-        terminal.rewrap_history_step(16);
-        publication = capture(&terminal, &publication, 3, 2);
-        assert_same(&publication, &terminal);
-        // And the whole convergence, step by step, every capture in between.
-        while !terminal.rewrap_history_step(4096) {
-            publication = capture(&terminal, &publication, 3, 2);
-        }
-        publication = capture(&terminal, &publication, 3, 2);
-        assert_same(&publication, &terminal);
     }
 
     #[test]
@@ -1584,63 +1453,6 @@ mod tests {
         assert_eq!(third.inspected_rows, 2);
         assert_eq!(third.copied_rows, 1);
         assert!(Arc::ptr_eq(&oldest, third.line(-100_000).unwrap()));
-    }
-
-    #[test]
-    fn a_convergence_step_republishes_its_rewrites_without_deep_copying_history() {
-        // Narrow reflows only the screen; history rows keep the old width
-        // until convergence. The capture after phase one still rebuilds the
-        // page shell (topology changed), but every history row's cell
-        // payload is shared untouched — the whole point of the two-phase
-        // reflow: no cell is copied for history at commit time.
-        let mut terminal = term(2000);
-        feed(&mut terminal, &b"historical row\r\n".repeat(2020));
-        let before = capture(&terminal, &PublishedSnapshot::empty(9), 9, 0);
-        terminal.resize_screen(super::super::size::TermSize::new(10, 4));
-        let phase_one = capture(&terminal, &before, 9, 1);
-        // The screen reflow overflowed rows into history, shifting line
-        // numbers; find the old row's payload by identity. Sharing it is
-        // the whole point of the two-phase reflow: no history cell is
-        // copied at commit time.
-        let shared = before.line(-100).unwrap().cells.clone();
-        assert!(
-            (-(phase_one.history_size as i32)..phase_one.screen_lines as i32).any(|line| {
-                phase_one
-                    .line(line)
-                    .is_some_and(|row| Arc::ptr_eq(&row.cells, &shared))
-            }),
-            "history payloads survive phase one unrewritten"
-        );
-        // Convergence rewrites history in place. A step that CHANGES the row
-        // count moves topology — it must, or the capture's ordinal arithmetic
-        // (`screen_start - history_size`) silently assumes a history that only
-        // grows by scroll-append and underflows, killing the publication
-        // worker (the frozen narrow pane). The record is then re-derived for
-        // every row, but the payload sharing is what carries the cost
-        // contract: untouched rows keep their cell `Arc`, so a step never
-        // deep-copies history it did not rewrite.
-        let partial = terminal.rewrap_history_step(100);
-        assert!(!partial, "a partial step leaves convergence work pending");
-        let converged = capture(&terminal, &phase_one, 9, 2);
-        assert!(
-            converged.copied_rows > 0,
-            "rewritten rows republish"
-        );
-        // Rows the step never reached — well above its frontier and outside
-        // the cap eviction the growth caused — keep their cell payloads.
-        let untouched = phase_one.line(-1500).unwrap();
-        assert!(
-            (-(converged.history_size as i32)..converged.screen_lines as i32).any(|line| {
-                converged
-                    .line(line)
-                    .is_some_and(|row| Arc::ptr_eq(&row.cells, &untouched.cells))
-            }),
-            "history the step did not rewrite keeps its cell payload"
-        );
-        assert_same(&converged, &terminal);
-        while !terminal.rewrap_history_step(4096) {}
-        let settled = capture(&terminal, &converged, 9, 3);
-        assert_same(&settled, &terminal);
     }
 
     #[test]
