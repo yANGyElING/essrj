@@ -2,7 +2,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, Axis, Bounds, Context, Div, ExternalPaths,
     FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString,
     Stateful, Window, canvas, deferred, div, ease_out_quint, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    prelude::*, px, radians,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent};
@@ -26,15 +26,15 @@ use crate::ui::reorder::{self, Reorder, Surface};
 use crate::ui::right_panel::RESIZE_HANDLE_WIDTH;
 use crate::ui::sidebar_agents::SubagentMark;
 use crate::ui::tab_strip::{
-    DragTab, REORDER_SLIDE_MS, abbreviate_home, elide_end_clusters, elide_label,
-    elide_path_keep_tail, measure_text,
+    attention_badge_rgb, badge_motion_enabled, DragTab, REORDER_SLIDE_MS, TRANSITION_MS,
+    elide_keep_edges, elide_label, measure_text, trailing_slot,
 };
 
 pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
 
 const GRAB_HANDLE_W: f32 = 48.;
 
-pub(crate) const ROW_GAP: f32 = 1.;
+pub(crate) const ROW_GAP: f32 = 0.;
 
 /// What marks a kept group, and what the header button that keeps one reads.
 ///
@@ -48,22 +48,22 @@ const PIN_MARK: &str = "icons/pin.svg";
 const PIN_MARK_SIZE: f32 = 11.;
 
 /// A single-line tab row: one line of `text_sm` and a little air.
-const ROW_HEIGHT: f32 = 30.;
+const ROW_HEIGHT: f32 = 34.;
 
-/// A row with a branch line under its title.
-const ROW_HEIGHT_TWO_LINE: f32 = 42.;
+/// Flat rows may still carry a branch line; grouped rows keep the same compact rhythm.
+const ROW_HEIGHT_TWO_LINE: f32 = 34.;
 
-/// The air between two groups — what makes a group a group without a box.
-const GROUP_GAP: f32 = 16.;
+/// A small, deliberate separation between group blocks.
+const GROUP_GAP: f32 = 4.;
 
-/// A group heading's line.
-const HEADER_HEIGHT: f32 = 22.;
+/// Group headers are the primary visual anchor of a grouped sidebar.
+const HEADER_HEIGHT: f32 = 38.;
 
-/// The group heading and the row's branch line: 11.5px at the default size.
-const META_REM: f32 = 11.5 / 16.;
+/// Branch and other metadata use the compact mono scale.
+const META_REM: f32 = 0.625;
 
 /// The rail's side inset, for its header tiles, controls and rows alike.
-const RAIL_INSET: f32 = 12.;
+const RAIL_INSET: f32 = 8.;
 
 /// The workspace chip and the search field under the rail's header.
 const HEAD_CONTROL_HEIGHT: f32 = 28.;
@@ -82,16 +82,17 @@ fn tabular() -> gpui::FontFeatures {
 /// that elides against a budget wider than it really has falls back to CSS
 /// truncation, which drops the tail this whole module exists to keep.
 mod row_metrics {
-    /// `border_r_1` on the sidebar itself.
+    /// The sidebar keeps its hairline boundary; text measurement includes it.
     pub(super) const BORDER: f32 = 1.;
-    /// `px_3` on the scrolling list that holds the rows.
-    pub(super) const LIST_PAD: f32 = 12.;
-    /// `pl_2` + `pr_2` on the row.
-    pub(super) const ROW_PAD: f32 = 8.;
+    /// The scrolling list uses the rail's own side rhythm.
+    pub(super) const LIST_PAD: f32 = 6.;
+    /// `px_1p5` on the row.
+    pub(super) const ROW_PAD: f32 = 6.;
     /// The avatar handed to `tab_avatar_plain`.
-    pub(super) const AVATAR: f32 = 16.;
-    /// `gap_2p5` between the row's children.
-    pub(super) const GAP: f32 = 10.;
+    /// The leading icon matches the 0.78125rem session title scale.
+    pub(super) const AVATAR: f32 = 13.;
+    /// The fixed gap between the icon tile and the label.
+    pub(super) const GAP: f32 = 8.;
     /// The trailing status mark, when the row has one.
     pub(super) const STATUS: f32 = crate::ui::tab_strip::ROW_STATUS_SLOT;
     /// The ⌘N badge, when one is shown.
@@ -100,8 +101,8 @@ mod row_metrics {
     pub(super) const ZOOM: f32 = 16.;
     /// `gap_1p5`, between a branch and the counts after it.
     pub(super) const META_GAP: f32 = 6.;
-    /// `px_2` on a group header.
-    pub(super) const HEADER_PAD: f32 = 8. + 8.;
+    /// `px_1p5` on a group header.
+    pub(super) const HEADER_PAD: f32 = 6. + 6.;
     /// The chevron a header opens with, and the pin that marks a folder
     /// group: both `xsmall` icons, which resolve to 12px.
     pub(super) const HEADER_ICON: f32 = 12.;
@@ -112,9 +113,9 @@ mod row_metrics {
     }
 
     /// What a group header can spend on its name and the branch beside it.
-    /// The chevron, the pin and the folded row count come off at the call
-    /// site, which knows whether they are drawn — an open group draws no
-    /// chevron, and reserving one anyway elided its branch with 18px to spare.
+    /// The chevron, pin and folded row count come off at the call site.
+    /// The chevron reserves its slot in both states so expanding does not
+    /// change the header's text geometry.
     pub(super) const fn header_budget(width: f32) -> f32 {
         width - BORDER - 2. * LIST_PAD - HEADER_PAD
     }
@@ -124,11 +125,9 @@ mod row_metrics {
 /// and an ellipsis, which is still a name and not a stub.
 const HEADER_NAME_FLOOR: f32 = 40.;
 
-/// The narrowest a row's title is allowed to get before the working directory
-/// beside it stops taking room, and the narrowest that path may be drawn at:
-/// below this it is an ellipsis and a slash, which names no directory.
+/// The narrowest a row's title is allowed to get before the controls at the
+/// row's trailing end take their space.
 const ROW_TITLE_FLOOR: f32 = 48.;
-const ROW_CWD_FLOOR: f32 = 24.;
 
 /// How a group header divides its line between the heading and the branch its
 /// rows share. The branch takes what it wants up to half the line, and the
@@ -191,7 +190,6 @@ struct SidebarRowShown {
     /// which nothing can expand.
     title: Option<(SharedString, SharedString)>,
     branch: Option<(SharedString, SharedString, u32, u32)>,
-    cwd: Option<(SharedString, SharedString)>,
 }
 
 #[derive(Clone)]
@@ -212,8 +210,6 @@ struct SidebarInfo {
     title: Option<SharedString>,
     /// Full branch plus diff counts, when the row's branch was elided.
     branch: Option<(SharedString, u32, u32)>,
-    /// Full working directory, when the row's second line was elided.
-    cwd: Option<SharedString>,
     /// Remote host, when the avatar only shows a dot for it.
     host: Option<SharedString>,
 }
@@ -300,9 +296,27 @@ impl Tty7App {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
-            .px_3()
-            .pb(px(20.))
+            .px(px(row_metrics::LIST_PAD))
+            .pt(px(4.))
+            .pb(px(8.))
             .gap(px(GROUP_GAP));
+
+        // The caption sits inside the list's own inset, so its first glyph
+        // lines up with every group name below it. It is a label, not a
+        // control: no hover, no click, no trailing slot.
+        let caption_ink = cx.theme().muted_foreground.opacity(0.7);
+        list = list.child(
+            div()
+                .w_full()
+                .h(px(22.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .text_size(px(0.59375 * window.rem_size().as_f32()))
+                .text_color(caption_ink)
+                .font_family(cx.theme().mono_font_family.clone())
+                .child("EMMA"),
+        );
 
         let keys: Rc<Vec<Option<GroupKey>>> = Rc::new(self.sidebar_group_keys(cx));
         let groups = &self.sidebar_groups;
@@ -376,11 +390,11 @@ impl Tty7App {
         // The sidebar's own text scale, read here rather than at the bottom of
         // the render: the rows need it too, for the pane-count trigger they
         // carry and for the width it takes off their label.
-        let sidebar_scale =
-            cx.global::<Config>().sidebar_font_size / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT;
+        let sidebar_scale = cx.global::<Config>().sidebar_font_size
+            / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT;
         let rem = window.rem_size().as_f32();
         // Measure with the same interface scale used to paint the header.
-        let header_size = rem * META_REM;
+        let header_size = 0.78125 * rem;
         // The git lines and the group header paint with `tabular()` figures,
         // which set a `1` as wide as an `8`; measuring them proportionally
         // came out a few pixels short on counts like `+1565 −124`, and the
@@ -554,9 +568,34 @@ impl Tty7App {
             // behind the chevron: the pane area shows the fresh shell and the
             // header count goes up, but the row waits for the group to open.
             let row_count = visible_by_section[group_ix].len();
-            let visible: Vec<usize> = match folded {
-                true => Vec::new(),
-                false => visible_by_section[group_ix].clone(),
+            // Where the fold stands, read off the state the toggle left behind.
+            // A group that has never been folded over has no entry and simply
+            // sits at its end state — no animation, no wrapper.
+            let fold_anim = group_key
+                .as_ref()
+                .and_then(|k| self.sidebar_group_fold.get(k))
+                .cloned();
+            let (fold_gen, fold_from, fold_progress) = match &fold_anim {
+                Some((generation, from, progress)) => (*generation, *from, Some(progress.clone())),
+                None => (0, 0., None),
+            };
+            let fold_target: f32 = match folded {
+                true => 0.,
+                false => 1.,
+            };
+            let fold_share = match &fold_progress {
+                Some(progress) => progress.get(),
+                None => fold_target,
+            };
+            // Mid-fold the rows are still there, being clipped away under the
+            // header; only once the clip has closed are they dropped, which is
+            // what stops a shut group from registering row rectangles a pane
+            // could be dropped into.
+            let folding = fold_progress.is_some() && (fold_share - fold_target).abs() > 0.002;
+            let rows_drawn = !folded || folding;
+            let visible: Vec<usize> = match rows_drawn {
+                true => visible_by_section[group_ix].clone(),
+                false => Vec::new(),
             };
             let visible_tabs: Vec<usize> = visible.clone();
             let row_slots: Rc<RefCell<Vec<Bounds<Pixels>>>> =
@@ -657,8 +696,8 @@ impl Tty7App {
                     - zoom_extra
                     - status_extra
                     - split_extra)
-                .max(48.);
-                let title_size = 0.875 * rem;
+                    .max(48.);
+                let title_size = 0.78125 * rem;
                 let meta_size = META_REM * rem;
                 let title_font = if is_active { &title_font_active } else { &font };
                 // Title: the *full* label, elided further down once the
@@ -695,7 +734,6 @@ impl Tty7App {
                     }
                 };
                 let mut branch_shown: Option<(SharedString, SharedString, u32, u32)> = None;
-                let mut cwd_shown: Option<(SharedString, SharedString)> = None;
                 let git_line = match shared_git.is_some() {
                     true => None,
                     false => tab.git_status(Some(window), cx),
@@ -710,9 +748,10 @@ impl Tty7App {
                         .text_color(cx.theme().muted_foreground)
                         .font_features(tabular());
                     let counts_w = counts_width(&window.text_system(), &meta_font, meta_size, &g);
-                    // Branch: cut from the end, the way any other label is.
+                    // Branch: keep both ends, so the identifying tail survives
+                    // a narrow sidebar the way the header's does.
                     let branch_avail = (label_avail - counts_w).max(0.);
-                    let shown = elide_end_clusters(
+                    let shown = elide_keep_edges(
                         &window.text_system(),
                         &meta_font,
                         meta_size,
@@ -769,75 +808,13 @@ impl Tty7App {
                     }
                     line
                 });
-                // Outside a repo there is no branch line, and the working
-                // directory rides on the title's own line rather than growing
-                // a second one under it: a group of plain shells was a column
-                // of two-line rows describing paths that mostly agree, which
-                // is twice the height for a line of small grey text nobody
-                // was reading. A row keeps its second line only for a branch.
-                let cwd_full: Option<SharedString> = match git_line.is_none()
-                    && shared_git.is_none()
-                {
-                    false => None,
-                    true => tab
-                        .pane
-                        .focused_or_first(window, cx)
-                        .and_then(|leaf| {
-                            let leaf = leaf.read(cx);
-                            Some((leaf.effective_cwd()?, leaf.display_home(cx)))
-                        })
-                        .map(|(cwd, home)| {
-                            let text = cwd.display().to_string();
-                            SharedString::from(abbreviate_home(&text, home.as_deref()).into_owned())
-                        })
-                        // The title already carries the whole path; a second
-                        // copy adds noise, not information.
-                        .filter(|full| full.as_ref() != title_text.as_ref()),
-                };
-                // The path takes what it needs up to half the line and the
-                // title keeps the rest — the same split a group header makes
-                // with the branch beside its heading. Flex would hand the
-                // overflow to the two of them in proportion to what each
-                // asked for, which cuts the longer string hardest.
-                let cwd_want = cwd_full.as_ref().map(|full| {
-                    row_metrics::META_GAP
-                        + measure_text(&window.text_system(), &font, meta_size, full)
-                });
-                let title_avail = match cwd_want {
-                    Some(want) => (label_avail - want.min(label_avail * 0.5)).max(ROW_TITLE_FLOOR),
-                    None => label_avail,
-                };
                 let shown_title = elide_label(
                     &window.text_system(),
                     title_font,
                     title_size,
                     &title_text,
-                    title_avail,
+                    label_avail,
                 );
-                if let Some(full) = cwd_full {
-                    // Measured against what the title actually took, not what
-                    // it was allowed to: a short title hands the slack back
-                    // instead of leaving the path elided around a gap.
-                    let avail = (label_avail
-                        - measure_text(
-                            &window.text_system(),
-                            title_font,
-                            title_size,
-                            &shown_title,
-                        )
-                        - row_metrics::META_GAP)
-                        .max(0.);
-                    if avail >= ROW_CWD_FLOOR {
-                        let shown = elide_path_keep_tail(
-                            &window.text_system(),
-                            &font,
-                            meta_size,
-                            &full,
-                            avail,
-                        );
-                        cwd_shown = Some((shown, full));
-                    }
-                }
                 let rename_input = self
                     .renaming
                     .as_ref()
@@ -847,7 +824,6 @@ impl Tty7App {
                 let shown = SidebarRowShown {
                     title: full_title.map(|full| (shown_title.clone(), full)),
                     branch: branch_shown.clone(),
-                    cwd: cwd_shown.clone(),
                 };
                 let info = self.sidebar_info(tab, window, cx, &shown);
                 // Colors are captured by value so the tooltip builder (which
@@ -940,15 +916,6 @@ impl Tty7App {
                                                 c.child(line)
                                             },
                                         )
-                                        .when_some(info.cwd.clone(), |c, cwd| {
-                                            c.child(
-                                                div()
-                                                    .max_w(px(420.))
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(cwd),
-                                            )
-                                        })
                                         .when_some(info.host.clone(), |c, host| {
                                             c.child(
                                                 h_flex()
@@ -972,32 +939,15 @@ impl Tty7App {
                             })
                         })
                         .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_sm()
-                                        .when(is_active, |d| d.font_weight(FontWeight::MEDIUM))
-                                        .child(shown_title),
-                                )
-                                // The path is elided to the room the title
-                                // left, so it may not shrink again here — a
-                                // second cut would come out of its tail, the
-                                // half that says which directory this is.
-                                .when_some(cwd_shown.map(|(cwd, _)| cwd), |line, cwd| {
-                                    line.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(cwd),
-                                    )
-                                }),
+                            h_flex().w_full().items_center().gap_1p5().child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .when(is_active, |d| d.font_weight(FontWeight::MEDIUM))
+                                    .child(shown_title),
+                            ),
                         )
                         .children(git_line)
                         .into_any_element(),
@@ -1042,8 +992,27 @@ impl Tty7App {
                     .items_center()
                     .justify_between()
                     .gap(px(row_metrics::GAP))
-                    .px_2()
+                    .px_1p5()
                     .rounded(crate::ui::rounding::ROW_RADIUS)
+                    // Waiting veil is inserted before the selected pill and
+                    // content, matching the reference layer order.
+                    .when(agent_status == Some(crate::core::cli_agent::AgentStatus::Waiting), |s| {
+                        let phase = self.sidebar_activity_phase.get();
+                        let breath = 0.5625 + 0.4375
+                            * (0.5 + 0.5 * (std::f32::consts::TAU * phase).cos());
+                        s.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(crate::ui::rounding::ROW_RADIUS)
+                                .bg(cx.theme().warning.opacity(0.32 * breath))
+                                .into_any_element(),
+                        )
+                    })
+                    // The selected surface is a single absolute pill child,
+                    // rather than the row's own background. This keeps the
+                    // row geometry stable while the selection can transition
+                    // independently on the next frame.
                     .when(is_active, |s| {
                         s.bg(gpui::rgb(sf.selected))
                             .text_color(gpui::rgb(sf.text_selected))
@@ -1135,78 +1104,89 @@ impl Tty7App {
                             cx,
                         ))
                     })
-                    .when(show_badges && badge_pos < 9 && close_confirm.is_none(), |row| {
-                        row.child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(20.))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if is_active {
-                                    gpui::rgb(sf.text_selected).into()
-                                } else {
-                                    cx.theme().muted_foreground
-                                })
-                                .child(tab_badge_label(badge_pos)),
-                        )
-                    })
-                    .when(close_confirm.is_some() || !(show_badges && badge_pos < 9), |row| {
-                        if let Some(confirm) = close_confirm {
-                            return row.child(self.sidebar_row_confirm(i, confirm, cx));
-                        }
-                        let backing: gpui::Hsla = if is_active {
-                            gpui::rgb(sf.selected).into()
-                        } else {
-                            gpui::rgb(sf.hover).into()
-                        };
-                        let mut fade_from = backing;
-                        fade_from.a = 0.;
-                        row.child(
-                            // The row's full height, not the button's: on a
-                            // two-line row the diff count sits under the
-                            // button's band, and a band-high backing left the
-                            // bottom of "+2" showing beneath the ×.
-                            h_flex()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .right(px(6.))
-                                .opacity(0.)
-                                .group_hover(SharedString::from(format!("tab-row-{i}")), |s| {
-                                    s.opacity(1.)
-                                })
-                                .child(div().w(px(10.)).h_full().bg(linear_gradient(
-                                    90.,
-                                    linear_color_stop(fade_from, 0.),
-                                    linear_color_stop(backing, 1.),
-                                )))
-                                .child(
-                                    div().h_full().flex().items_center().bg(backing).child(
-                                        crate::ui::tab_strip::hit_target(
+                    .when(
+                        show_badges && badge_pos < 9 && close_confirm.is_none(),
+                        |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(20.))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_active {
+                                        gpui::rgb(sf.text_selected).into()
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .child(tab_badge_label(badge_pos)),
+                            )
+                        },
+                    )
+                    .when(
+                        close_confirm.is_some() || !(show_badges && badge_pos < 9),
+                        |row| {
+                            if let Some(confirm) = close_confirm {
+                                return row.child(self.sidebar_row_confirm(i, confirm, cx));
+                            }
+                            let backing: gpui::Hsla = if is_active {
+                                gpui::rgb(sf.selected).into()
+                            } else {
+                                gpui::rgb(sf.hover).into()
+                            };
+                            let mut fade_from = backing;
+                            fade_from.a = 0.;
+                            row.child(
+                                // The row's full height, not the button's: on a
+                                // two-line row the diff count sits under the
+                                // button's band, and a band-high backing left the
+                                // bottom of "+2" showing beneath the ×.
+                                h_flex()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right(px(2.))
+                                    .opacity(0.)
+                                    .group_hover(SharedString::from(format!("tab-row-{i}")), |s| {
+                                        s.opacity(1.)
+                                    })
+                                    .child(div().w(px(10.)).h_full().bg(linear_gradient(
+                                        90.,
+                                        linear_color_stop(fade_from, 0.),
+                                        linear_color_stop(backing, 1.),
+                                    )))
+                                    .child(
+                                        div().h_full().flex().items_center().bg(backing).child(
                                             Button::new(("sidebar-close", i))
-                                                .icon(IconName::Close)
+                                                .icon(Icon::new(IconName::Close).size(px(9.)))
                                                 .ghost()
-                                                .xsmall(),
-                                        )
-                                        .tooltip(t(L10nKey::TabContextCloseTab))
-                                        // Held here, because the row behind it
-                                        // switches tabs on the release too:
-                                        // without this the same click closes
-                                        // tab `i` and then activates whichever
-                                        // tab slid into its place.
-                                        .on_click(
-                                            cx.listener(move |this, _, _window, cx| {
-                                                cx.stop_propagation();
-                                                this.ask_before_closing_sidebar_tab(i, cx);
-                                            }),
+                                                .xsmall()
+                                                // 22×22 at `right(px(2.))`: the mark's
+                                                // centre sits 13px from the row edge,
+                                                // aligned with the 14px trailing slot's
+                                                // centre and its 7px status dot.
+                                                .w(px(22.))
+                                                .h(px(22.))
+                                                .rounded(px(6.))
+                                                .tooltip(t(L10nKey::TabContextCloseTab))
+                                                // Held here, because the row behind it
+                                                // switches tabs on the release too:
+                                                // without this the same click closes
+                                                // tab `i` and then activates whichever
+                                                // tab slid into its place.
+                                                .on_click(cx.listener(
+                                                    move |this, _, _window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.ask_before_closing_sidebar_tab(i, cx);
+                                                    },
+                                                )),
                                         ),
                                     ),
-                                ),
-                        )
-                    });
+                            )
+                        },
+                    );
 
                 let menu_app = cx.entity().downgrade();
                 rows.push(row.context_menu(move |menu, window, cx| {
@@ -1286,6 +1266,39 @@ impl Tty7App {
                 .as_ref()
                 .filter(|r| Some(r.group) == pinned_id)
                 .map(|r| r.input.clone());
+            let folded_attention = folded.then(|| {
+                let mut best: Option<(crate::core::cli_agent::AgentStatus, usize)> = None;
+                for &tab_index in &visible_by_section[group_ix] {
+                    let tab = &self.tabs[tab_index];
+                    let count = tab.agent_attention_count(cx);
+                    if count == 0 {
+                        continue;
+                    }
+                    let status = tab.agent_attention_unread_status(cx)
+                        .unwrap_or(crate::core::cli_agent::AgentStatus::Done);
+                    let rank = match status {
+                        crate::core::cli_agent::AgentStatus::Waiting => 4,
+                        crate::core::cli_agent::AgentStatus::Error => 3,
+                        crate::core::cli_agent::AgentStatus::Done => 2,
+                        crate::core::cli_agent::AgentStatus::Working => 1,
+                        crate::core::cli_agent::AgentStatus::Idle => 0,
+                    };
+                    if best.as_ref().is_none_or(|(old, old_count)| {
+                        let old_rank = match old {
+                            crate::core::cli_agent::AgentStatus::Waiting => 4,
+                            crate::core::cli_agent::AgentStatus::Error => 3,
+                            crate::core::cli_agent::AgentStatus::Done => 2,
+                            crate::core::cli_agent::AgentStatus::Working => 1,
+                            crate::core::cli_agent::AgentStatus::Idle => 0,
+                        };
+                        rank > old_rank || (rank == old_rank && count > *old_count)
+                    }) {
+                        best = Some((status, count));
+                    }
+                }
+                best
+            })
+            .flatten();
             let header = section.name.clone().map(|name| {
                 // The header packs a heading and the branch its whole group
                 // shares onto one 11px line, and the branch is the unbounded
@@ -1310,6 +1323,9 @@ impl Tty7App {
                 if folded {
                     avail -= measure_text(&ts, &meta_font, header_size, &count_label)
                         + row_metrics::META_GAP;
+                    if folded_attention.is_some() {
+                        avail -= 16. + row_metrics::META_GAP;
+                    }
                 }
                 let avail = avail.max(HEADER_NAME_FLOOR);
                 // What the shared branch would take if nothing were in its
@@ -1338,8 +1354,8 @@ impl Tty7App {
                     .relative()
                     .w_full()
                     .items_center()
-                    .gap_1p5()
-                    .px_2()
+                    .gap(px(7.))
+                    .px_1p5()
                     // The air above a heading is the list's `GROUP_GAP`;
                     // the heading itself is one short caption line.
                     .h(px(HEADER_HEIGHT))
@@ -1382,16 +1398,68 @@ impl Tty7App {
                             }
                         })
                     })
-                    // The heading names the group; the chevron only says
-                    // something when there is something behind it. An open
-                    // group shows its rows, which is its own answer.
-                    .when(folded, |header| {
-                        header.child(
-                            div()
-                                .flex_shrink_0()
-                                .child(Icon::new(IconName::ChevronRight).xsmall()),
-                        )
+                    // Keep the chevron slot in both states. Rotating the
+                    // right-pointing glyph preserves the demo's 12px slot and
+                    // avoids a header-width jump when rows fold. It turns on
+                    // the same progress the rows shrink on, so the arrow and
+                    // the list move as one gesture.
+                    .child({
+                        let chevron = Icon::new(IconName::ChevronRight)
+                            .size(px(row_metrics::HEADER_ICON));
+                        let chevron = match (&fold_progress, group_key.clone()) {
+                            (Some(_), Some(key))
+                                if badge_motion_enabled() && !cfg!(test) =>
+                            {
+                                let from = fold_from;
+                                let target = fold_target;
+                                chevron
+                                    .with_animation(
+                                        (
+                                            SharedString::from(format!(
+                                                "sidebar-group-chevron-{key:?}"
+                                            )),
+                                            fold_gen as usize,
+                                        ),
+                                        Animation::new(std::time::Duration::from_millis(
+                                            TRANSITION_MS,
+                                        ))
+                                        .with_easing(ease_out_quint()),
+                                        move |icon, delta| {
+                                            let share = from + (target - from) * delta;
+                                            icon.rotate(radians(
+                                                std::f32::consts::FRAC_PI_2 * share,
+                                            ))
+                                        },
+                                    )
+                                    .into_any_element()
+                            }
+                            _ => {
+                                if let Some(progress) = &fold_progress {
+                                    progress.set(fold_target);
+                                }
+                                chevron
+                                    .rotate(radians(std::f32::consts::FRAC_PI_2 * fold_target))
+                                    .into_any_element()
+                            }
+                        };
+                        trailing_slot().child(chevron)
                     })
+                    .children(folded_attention.map(|(status, count)| {
+                        div()
+                            .flex_shrink_0()
+                            .min_w(px(16.))
+                            .h(px(16.))
+                            .px(px(4.))
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(gpui::rgb(attention_badge_rgb(status)))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(gpui::white())
+                            .child(count.min(9).to_string())
+                            .into_any_element()
+                    }))
                     // Every kept group carries the mark; it is what sets them
                     // apart from the derived groups below. On a folder group it
                     // is also the way to stop keeping it — a click unpins, and
@@ -1473,8 +1541,9 @@ impl Tty7App {
                         let sep = if counts_w > 0. { sep_w } else { 0. };
                         let branch_avail =
                             (avail - name_w - 2. * row_metrics::META_GAP - sep - counts_w).max(0.);
-                        // Cut from the end, like a row's.
-                        let branch = elide_end_clusters(
+                        // Keep both ends: the tail is most of what identifies
+                        // a branch, and so is the leading segment.
+                        let branch = elide_keep_edges(
                             &ts,
                             &meta_font,
                             header_size,
@@ -1617,9 +1686,9 @@ impl Tty7App {
                         .w_full()
                         .h(px(ROW_HEIGHT))
                         .items_center()
-                        .gap_2()
-                        .pl_2()
-                        .rounded(crate::ui::rounding::CARD_RADIUS)
+                        .gap(px(row_metrics::GAP))
+                        .pl_1p5()
+                        .rounded(crate::ui::rounding::ROW_RADIUS)
                         .cursor_pointer()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
@@ -1653,7 +1722,57 @@ impl Tty7App {
                     |b| b.rounded_md().bg(cx.theme().drag_border.opacity(0.15)),
                 )
                 .children(header)
-                .children(rows)
+                // The rows sit in a clipped box that shrinks to nothing as the
+                // group folds, so the list collapses under the header rather
+                // than vanishing between two frames. The box is the only place
+                // a fold can be animated: the block around it already carries
+                // the group's reorder slide.
+                .child({
+                    // Height, not flex_grow: the list inside the scroll area
+                    // is laid out at its content height, so there is no free
+                    // space for a grow to take. The box is clipped from the
+                    // bottom, so the rows slide up under the header as it
+                    // shuts.
+                    let rows_height = visible_tabs.len() as f32 * ROW_HEIGHT;
+                    let area = v_flex()
+                        .w_full()
+                        .flex_shrink(0.)
+                        .h(px(rows_height))
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .flex_shrink(0.)
+                                .children(rows),
+                        );
+                    match (&fold_progress, group_key.clone()) {
+                        (Some(_), Some(key)) if badge_motion_enabled() && !cfg!(test) => {
+                            let from = fold_from;
+                            let target = fold_target;
+                            let progress = fold_progress.clone().expect("checked");
+                            area.with_animation(
+                                (
+                                    SharedString::from(format!("sidebar-group-rows-{key:?}")),
+                                    fold_gen as usize,
+                                ),
+                                Animation::new(std::time::Duration::from_millis(TRANSITION_MS))
+                                    .with_easing(ease_out_quint()),
+                                move |area, delta| {
+                                    let share = from + (target - from) * delta;
+                                    progress.set(share);
+                                    area.h(px(rows_height * share))
+                                },
+                            )
+                            .into_any_element()
+                        }
+                        _ => {
+                            if let Some(progress) = &fold_progress {
+                                progress.set(fold_target);
+                            }
+                            area.h(px(rows_height * fold_target)).into_any_element()
+                        }
+                    }
+                })
                 .children(empty_row)
                 .child(
                     canvas(
@@ -2226,10 +2345,6 @@ impl Tty7App {
                 .as_ref()
                 .filter(|(shown, full, _, _)| shown != full)
                 .map(|(_, full, added, removed)| (full.clone(), *added, *removed)),
-            // The cwd only earns a card line when it was rendered *and*
-            // elided: a repo row already shows the full path as its title, so
-            // repeating the cwd under it would be noise, not information.
-            cwd: elided(&shown.cwd),
             host: None,
         };
         // The host is read off the same leaf the title and cwd came from; a
@@ -2242,8 +2357,7 @@ impl Tty7App {
         }) {
             info.host = Some(target);
         }
-        (info.title.is_some() || info.branch.is_some() || info.cwd.is_some() || info.host.is_some())
-            .then_some(info)
+        (info.title.is_some() || info.branch.is_some() || info.host.is_some()).then_some(info)
     }
 
     /// Where a tab being dragged in the sidebar would land if let go now,
@@ -2744,7 +2858,39 @@ impl Tty7App {
     /// statement about work you are done with for now, and every window onto
     /// the workspace — and the next launch — should still show it shut.
     pub(crate) fn toggle_sidebar_group(&mut self, key: Option<&GroupKey>, cx: &mut Context<Self>) {
+        // The rows and the chevron both animate off this one progress, so
+        // where the fold stands is read before the state flips: a toggle
+        // part-way through a fold turns the group around from where it is
+        // drawn, not from the end it was heading for.
+        if let Some(key) = key.cloned() {
+            let folded_now = self.sidebar_groups.is_folded(Some(&key));
+            let (generation, progress) = match self.sidebar_group_fold.get(&key) {
+                Some((generation, _, progress)) => (*generation + 1, progress.clone()),
+                None => (
+                    1,
+                    Rc::new(Cell::new(match folded_now {
+                        true => 0.,
+                        false => 1.,
+                    })),
+                ),
+            };
+            let from = progress.get();
+            self.sidebar_group_fold
+                .insert(key, (generation, from, progress));
+        }
         self.edit_groups(cx, |groups| groups.toggle_folded(key));
+        // The rows are dropped on the first build that sees the clip shut. The
+        // animation's last frame sets the progress at its end but draws from
+        // the value the build started with, so ask for one more frame once the
+        // turn is over — otherwise a shut group keeps its rows until something
+        // else happens to redraw the sidebar.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(TRANSITION_MS + 16))
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     /// Rule 2: a tab whose cwd walks into a pinned folder joins that group.

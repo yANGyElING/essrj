@@ -10,11 +10,10 @@
 /// elides against a budget wider than it really has falls back to CSS
 /// truncation, which drops the tail these sections exist to keep.
 pub(crate) mod row_metrics {
-    /// Horizontal padding of the scrolling lists (the demo's `.tabs` /
-    /// `.recent` both pad 8).
-    pub(crate) const LIST_PAD: f32 = 8.;
+    /// Horizontal padding of the scrolling lists, matching the tab rail.
+    pub(crate) const LIST_PAD: f32 = 6.;
     /// Horizontal padding on the row itself.
-    pub(crate) const ROW_PAD: f32 = 8.;
+    pub(crate) const ROW_PAD: f32 = 6.;
     /// `gap_2` between the row's children.
     pub(crate) const GAP: f32 = 8.;
 }

@@ -1,7 +1,7 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, Context, Div, FontWeight,
-    MouseButton, Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint,
-    linear_color_stop, linear_gradient, prelude::*, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, BoxShadow, Context, Div,
+    FontWeight, MouseButton, Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint,
+    linear_color_stop, linear_gradient, point, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _};
 use gpui_component::input::Input;
@@ -35,7 +35,7 @@ pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
 const CHIP_GAP: f32 = 6.;
 
 /// A sidebar row's trailing status dot, and the slot it centres in.
-pub(crate) const ROW_STATUS_DOT: f32 = 5.;
+pub(crate) const ROW_STATUS_DOT: f32 = 7.;
 pub(crate) const ROW_STATUS_SLOT: f32 = 14.;
 
 #[derive(Clone, Copy)]
@@ -1739,7 +1739,7 @@ impl Tty7App {
                         .child(
                             gpui::svg()
                                 .path(agent.icon_path())
-                                .size(px(size * 0.54))
+                                .size(px(size * 0.69))
                                 // SVG assets render as a single-colour mask, so
                                 // the mark's colour comes from the agent rather
                                 // than from the file. The tray icon reads the
@@ -1758,21 +1758,34 @@ impl Tty7App {
                     disc().bg(cx.theme().muted).child(
                         gpui::svg()
                             .path("icons/terminal.svg")
-                            .size(px(size * 0.56))
+                            .size(px(size * 0.69))
                             .text_color(cx.theme().foreground.opacity(0.65)),
                     ),
                 )
                 .when_some(ssh, |b, rgb| {
-                    b.child(Self::status_dot(gpui::rgb(rgb).into(), 0, size))
+                    // SSH is a corner indicator, not a second status slot.
+                    // Keep its seven-pixel footprint and let it overhang the
+                    // 13px tile by three pixels like the reference demo.
+                    b.child(
+                        div()
+                            .absolute()
+                            .right(px(-3.))
+                            .bottom(px(-3.))
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(gpui::rgb(rgb))
+                            .border_1()
+                            .border_color(cx.theme().background),
+                    )
                 })
                 .into_any_element(),
         }
     }
 
-    /// A row's trailing status mark: a 5px dot in the state's colour, hollow
-    /// while the agent waits on the user, blinking while it works — or the
-    /// unread count in a small pill once there is something to read. `None`
-    /// for a row with nothing to report.
+    /// A row's trailing status mark: an 8px dot in the state's colour, hollow
+    /// while the agent waits on the user, breathing with a matching glow while
+    /// it works — or the unread count in a small pill once there is something
+    /// to read. `None` for a row with nothing to report.
     pub(crate) fn row_status_dot(
         &self,
         status: Option<crate::core::cli_agent::AgentStatus>,
@@ -1812,13 +1825,27 @@ impl Tty7App {
                         .text_color(gpui::white())
                         .child(unread.min(9).to_string()),
                 ),
-                false => slot.child(
+                false => slot.child({
+                    let working = status == crate::core::cli_agent::AgentStatus::Working;
                     div()
                         .size(px(ROW_STATUS_DOT))
                         .rounded_full()
                         .when(!hollow, |d| d.bg(fill))
-                        .when(hollow, |d| d.border_1().border_color(fill)),
-                ),
+                        // Working is the one state that glows: the dot breathes
+                        // through `fill`'s alpha, and the halo rides that same
+                        // alpha at 45%, so the two brighten and fade together —
+                        // a lamp with a lit surround, not a halo on a dead bulb.
+                        .when(working, |d| {
+                            d.shadow(vec![BoxShadow {
+                                color: gpui::hsla(fill.h, fill.s, fill.l, fill.a * 0.45),
+                                offset: point(px(0.), px(0.)),
+                                blur_radius: px(7.),
+                                spread_radius: px(1.),
+                                inset: false,
+                            }])
+                        })
+                        .when(hollow, |d| d.border_1().border_color(fill))
+                }),
             }
             .into_any_element(),
         )

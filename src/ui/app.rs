@@ -1073,6 +1073,13 @@ pub struct Tty7App {
     pub(crate) sidebar_recent_from: f32,
     pub(crate) sidebar_recent_progress: Rc<Cell<f32>>,
     pub(crate) sidebar_recent_scroll: gpui::ScrollHandle,
+    /// Per-group fold animation state: generation, the progress it started
+    /// from, and the progress the group's rows are currently drawn at. A
+    /// group that has never been folded has no entry and sits at rest.
+    pub(crate) sidebar_group_fold: std::collections::HashMap<
+        crate::core::group_key::GroupKey,
+        (u64, f32, Rc<Cell<f32>>),
+    >,
     /// AGENTS section (see `sidebar_agents.rs`): the live subagent trees its
     /// rows render. UI-only for now — nothing populates it yet.
     pub(crate) sidebar_agents: Vec<crate::ui::sidebar_agents::AgentTree>,
@@ -1808,6 +1815,7 @@ impl Tty7App {
             sidebar_recent_from: 1.,
             sidebar_recent_progress: Rc::new(Cell::new(1.)),
             sidebar_recent_scroll: gpui::ScrollHandle::new(),
+            sidebar_group_fold: std::collections::HashMap::new(),
             sidebar_agents: Vec::new(),
             sidebar_agents_collapsed: false,
             sidebar_agents_gen: 0,

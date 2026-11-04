@@ -76,44 +76,81 @@ main{max-width:1330px;margin:0 auto;padding:0 24px}
 .search{height:28px;display:flex;align-items:center;gap:7px;padding:0 8px;border-radius:7px;background:rgba(15,20,25,.045);color:var(--fg-3);font-size:12.5px}
 .search svg{width:12px;height:12px;flex-shrink:0}
 
-.list{flex:1;min-height:0;overflow:hidden;position:relative;padding:0 6px}
+.list{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden;position:relative;padding:4px 6px 8px}
+/* EMMA caption: a label inside the list, not a floating title above it */
+.emma{height:22px;display:flex;align-items:center;font:9.5px/1 ui-monospace,Consolas,monospace;letter-spacing:.14em;color:var(--fg-3)}
 .pill{
-  position:absolute;left:6px;right:6px;top:0;height:42px;border-radius:8px;background:var(--sel);
+  position:absolute;left:6px;right:6px;top:0;height:34px;border-radius:6px;background:var(--sel);
   pointer-events:none;will-change:transform;
 }
-.group{height:22px;display:flex;align-items:center;padding:0 6px;font-size:11.5px;color:var(--fg-3);letter-spacing:.1px}
-.group.gap{margin-top:12px}
+.group{height:38px;display:flex;align-items:center;gap:7px;padding:0 6px;font-size:12.5px;font-weight:500;color:var(--fg);letter-spacing:0;border-radius:6px}
+.group:hover{background:var(--hover)}
+.group .gname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group.gap{margin-top:4px}
+.gblock.gap{margin-top:4px}
+/* the fold affordance keeps its 12px slot in both states and turns on the
+   right-pointing glyph, so the header width never jumps */
+.chev{width:12px;height:12px;flex-shrink:0;display:grid;place-items:center;color:var(--fg-3);transform:rotate(90deg);transition:transform .14s var(--spring)}
+.chev svg{width:12px;height:12px}
+.gblock.folded .chev{transform:rotate(0deg)}
+.gbranch{display:flex;align-items:center;gap:4px;flex-shrink:0;max-width:40%;font:10px/1 ui-monospace,Consolas,monospace;color:var(--fg-3);overflow:hidden;white-space:nowrap}
+.gbranch svg{width:11px;height:11px;flex-shrink:0}
+.gbranch span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gbadge{min-width:16px;height:16px;padding:0 4px;border-radius:999px;display:grid;place-items:center;font-size:10px;font-weight:700;color:#fff;flex-shrink:0}
+.rows{min-height:0;flex-shrink:0;overflow:hidden;transition:height .14s var(--spring)}
 .row{
-  position:relative;height:42px;display:flex;align-items:center;gap:10px;
-  padding:0 5px 0 8px;border-radius:8px;cursor:default;
+  position:relative;height:34px;display:flex;align-items:center;gap:8px;
+  padding:0 6px;border-radius:6px;cursor:default;
   transition:background .12s ease;
 }
 .row:hover{background:var(--hover)}
 .row.active:hover{background:transparent}
 .row.press{transform:scale(.986);transform-origin:left center;transition:transform .09s ease-out}
-.row .avatar{width:16px;height:16px;flex-shrink:0;position:relative}
-.disc{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;position:absolute;inset:0;transition:opacity .16s ease}
+.row .avatar{width:13px;height:13px;flex-shrink:0;position:relative}
+.disc{width:13px;height:13px;border-radius:50%;display:grid;place-items:center;position:absolute;inset:0;border:1px solid rgba(15,20,25,.16);background:#fff;transition:opacity .16s ease}
 .disc svg{width:9px;height:9px}
+/* SSH state sits on the tile's corner, haloed by the sidebar base so it reads
+   as attached to the tile rather than floating over the row */
+.ssh{position:absolute;right:-3px;bottom:-3px;width:7px;height:7px;border-radius:50%;background:#639d7c;box-shadow:0 0 0 1px #fff}
 .row .text{flex:1;min-width:0}
-.row .title{font-size:13px;line-height:1.35;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:transform .28s var(--spring)}
+.row .title{font-size:12.5px;line-height:1.35;color:var(--fg);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:transform .28s var(--spring)}
+.row.active{background:transparent}
 /* trailing: dot slot and close button share one centre line */
 .slot{width:14px;height:14px;flex-shrink:0;display:grid;place-items:center;position:relative;margin-left:auto}
-.dot{width:6px;height:6px;border-radius:50%;transition:opacity .14s ease}
-.dot.working{background:#7799cf;box-shadow:0 0 0 3px rgba(119,153,207,.16)}
+.dot{width:7px;height:7px;border-radius:50%;transition:opacity .14s ease}
+.dot.working{background:#7799cf;box-shadow:0 0 0 3px rgba(119,153,207,.16);animation:workingPulse 1.15s ease-in-out infinite}
+@keyframes workingPulse{0%,100%{opacity:.58;box-shadow:0 0 0 2px rgba(119,153,207,.10),0 0 5px rgba(119,153,207,.20)}50%{opacity:1;box-shadow:0 0 0 4px rgba(119,153,207,.20),0 0 10px rgba(119,153,207,.42)}}
 .dot.waiting{background:transparent;border:1px solid #c08a3e}
 .dot.done{background:#639d7c}
 .dot.error{background:#c8453f}
 .dot.idle{background:rgba(15,20,25,.28)}
+/* waiting: a veil over the whole row, breathing with the shared activity
+   phase; content is painted above it */
+.veil{position:absolute;inset:0;border-radius:6px;background:rgba(192,138,62,.32);pointer-events:none;animation:veilBreath 1s ease-in-out infinite}
+@keyframes veilBreath{0%,100%{opacity:1}50%{opacity:.5625}}
+/* unread replaces the dot with a count chip in the same 14px slot */
+.chip{min-width:14px;height:14px;padding:0 3px;border-radius:999px;display:grid;place-items:center;font-size:9px;font-weight:700;line-height:1;color:#fff;box-sizing:border-box}
 .close{
-  position:absolute;right:1px;top:10px;width:22px;height:22px;display:grid;place-items:center;
+  position:absolute;right:2px;top:50%;margin-top:-11px;width:22px;height:22px;padding:0;border:0;background:none;
+  display:grid;place-items:center;
   border-radius:6px;color:var(--fg-2);opacity:0;transition:opacity .14s ease,background .12s ease;
 }
 .close span{width:14px;height:14px;border-radius:5px;display:grid;place-items:center}
 .close svg{width:9px;height:9px}
-.row:hover .dot{opacity:0}
+/* hover swaps the mark in place: the dot leaves with no transition, so the two
+   glyphs never overlap mid-fade (an animating opacity from the Working breath
+   also beat a plain declaration, keeping the pulsing dot under the ×). */
+.row:hover .dot{opacity:0;transition:none;animation:none;box-shadow:none}
 .row:hover .close{opacity:1}
 .close:hover{background:rgba(15,20,25,.08);color:var(--fg)}
-.rail-foot{padding:8px 6px 6px;flex-shrink:0;display:flex;align-items:center;gap:8px}
+.rail-foot{padding:8px 8px 6px;flex-shrink:0;display:flex;align-items:center;gap:8px}
+/* comparison mode: reconstruct the previous roomy sidebar */
+.window.before .list{padding:0 6px}.window.before .emma{display:none}.window.before .chev,.window.before .gbadge{display:none}.window.before .veil{display:none}.window.before .pill{left:6px;right:6px;top:0;height:42px;border-radius:8px}.window.before .group{height:22px;padding:0 6px;font-size:11.5px;font-weight:400}.window.before .group.gap{margin-top:12px}
+.window.before .row{height:42px;gap:10px;padding:0 5px 0 8px;border-radius:8px}.window.before .row .avatar{width:12px;height:12px}.window.before .disc{width:12px;height:12px;border:0}.window.before .row .title{font-size:13px;font-weight:400}.window.before .slot{width:14px;height:14px}.window.before .dot{width:6px;height:6px}.window.before .dot.working{animation:none;box-shadow:0 0 0 3px rgba(119,153,207,.16)}.window.before .close{right:1px;top:50%;margin-top:-11px}
+.window.before .gblock.gap{margin-top:12px}
+.window.before .rows{transition:none}
+.window.before .chip{width:6px;min-width:0;height:6px;padding:0;border-radius:50%;font-size:0;background:rgba(15,20,25,.28)!important}
+.window.before .ssh{display:none}
 .model{height:30px;flex:1;display:flex;align-items:center;gap:7px;padding:0 6px;border-radius:7px;font-size:12.5px;color:var(--fg-2)}
 .model:hover{background:var(--hover)}
 .model .mark2{font:11px/1 ui-monospace,Consolas,monospace;color:#5e80bd}
@@ -253,6 +290,7 @@ section.ledger{margin-top:26px}
   <h1>左侧栏与右侧面板 · 9 项调整</h1>
   <p>目标态：侧栏与终端共用一条 44px 顶栏，三组控件统一 32px 高、中心落在同一条 y=28 的水平线上；侧栏与终端之间不再有分割线；选中态由一枚会滑动的 pill 承担。</p>
   <div class="tools">
+    <button id="btn-compare" aria-pressed="true">查看：调整后</button>
     <button id="btn-guide" aria-pressed="false">显示顶栏对齐线</button>
     <button id="btn-panel" aria-pressed="true">右侧面板：展开</button>
     <span class="tip">可点击左侧 session 行、行内 hover 看关闭按钮、顶栏右侧三个按钮。</span>
@@ -296,8 +334,8 @@ section.ledger{margin-top:26px}
 
         <div class="list" id="list">
           <div class="pill" id="pill"></div>
-          <div class="group">今天</div>
-          <!-- rows injected -->
+          <div class="emma">EMMA</div>
+          <!-- group blocks injected -->
         </div>
 
         <div class="rail-foot">
@@ -561,7 +599,7 @@ section.ledger{margin-top:26px}
       ['warn','  ● 正在改 src/ui/pane_header.rs:12-14  HEIGHT 28 → 44'],
       ['dim','  ○ 待办：三处引用 HEIGHT 的布局要一起改']
      ]},
-    {agent:'codex', title:'右侧面板圆角与边距', branch:'main', dot:'waiting',
+    {agent:'codex', title:'右侧面板圆角与边距', branch:'main', dot:'waiting', unread:2,
      term:[
       ['p','~/essrj'],['p','$ git diff --stat src/ui/right_panel.rs'],
       ['c',' src/ui/right_panel.rs | 31 ++++++++++++++++---------------'],
@@ -590,7 +628,7 @@ section.ledger{margin-top:26px}
       ['dim','  · 9 项逐条对照 + 可点的动效样张'],
       ['dim','  · 顶栏对齐线可开关']
      ]},
-    {agent:'claude', title:'窗口三键自绘', branch:'main', dot:'error',
+    {agent:'claude', title:'窗口三键自绘', branch:'main', dot:'error', unread:3, ssh:true,
      term:[
       ['p','~/essrj'],['p','$ cargo build'],
       ['c','error[E0433]: failed to resolve: use of undeclared crate `gpui_component`'],
@@ -619,6 +657,18 @@ section.ledger{margin-top:26px}
 
   const BRANCH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="6" r="2.2"/><circle cx="7" cy="18" r="2.2"/><circle cx="17" cy="8" r="2.2"/><path d="M7 8.2v7.6M17 10.2c0 4.2-6 3.4-6 5.8"/></svg>';
   const CLOSE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const CHEV_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 6 6-6 6"/></svg>';
+
+  // Attention rank decides which colour a folded group's badge wears:
+  // Waiting > Error > Done > Working > Idle.
+  const BADGE_RGB = {waiting:'#FFAF26', error:'#FA4855', done:'#19C98A', working:'#33B7ED', idle:'#889794'};
+  const RANK = {waiting:4, error:3, done:2, working:1, idle:0};
+
+  const GROUPS = [
+    {name:'今天', from:0, to:4},
+    {name:'更早', from:4, to:6, gap:true}
+  ];
+  const foldedGroups = new Set();
 
   let rows = [];
   let active = 0;
@@ -652,34 +702,108 @@ section.ledger{margin-top:26px}
     };
   }
 
+  function rowHTML(s, i){
+    const chip = s.unread
+      ? `<span class="chip" style="background:${BADGE_RGB[s.dot] || BADGE_RGB.working}">${Math.min(s.unread, 9)}</span>`
+      : `<span class="dot ${s.dot}"></span>`;
+    const ssh = s.ssh ? '<span class="ssh"></span>' : '';
+    return `<span class="avatar"></span>
+      <span class="text"><span class="title">${s.title}</span></span>
+      <span class="slot">${chip}</span>
+      <button class="close" tabindex="-1" aria-label="关闭会话"><span>${CLOSE_SVG}</span></button>${ssh}`;
+  }
+
   function buildRows(){
-    list.querySelectorAll('.row, .group.gap').forEach(n => n.remove());
-    SESSIONS.forEach((s, i) => {
-      if(i === 4){
-        const g = document.createElement('div');
-        g.className = 'group gap';
-        g.textContent = '更早';
-        list.appendChild(g);
-      }
-      const row = document.createElement('div');
-      row.className = 'row' + (i === active ? ' active' : '');
-      row.dataset.i = i;
-      row.innerHTML = `
-        <span class="avatar"></span>
-        <span class="text"><span class="title">${s.title}</span></span>
-        <span class="slot"><span class="dot ${s.dot}"></span></span>
-        <button class="close" tabindex="-1" aria-label="关闭会话"><span>${CLOSE_SVG}</span></button>`;
-      row.querySelector('.avatar').appendChild(disc(s.agent, false));
-      row.addEventListener('pointerdown', () => row.classList.add('press'));
-      row.addEventListener('pointerup', () => row.classList.remove('press'));
-      row.addEventListener('pointerleave', () => row.classList.remove('press'));
-      row.addEventListener('click', e => {
-        if(e.target.closest('.close')) return;
-        select(i);
+    list.querySelectorAll('.gblock').forEach(n => n.remove());
+    rows = [];
+    GROUPS.forEach(g => {
+      const block = document.createElement('div');
+      block.className = 'gblock' + (g.gap ? ' gap' : '');
+
+      const members = [];
+      for(let i = g.from; i < g.to; i++) members.push(i);
+
+      const header = document.createElement('div');
+      header.className = 'group';
+      block.appendChild(header);
+
+      const box = document.createElement('div');
+      box.className = 'rows';
+      members.forEach(i => {
+        const s = SESSIONS[i];
+        const row = document.createElement('div');
+        row.className = 'row' + (i === active ? ' active' : '');
+        row.dataset.i = i;
+        // Waiting paints a warning veil under the content; it breathes with
+        // the same 1s phase the working dot uses.
+        row.innerHTML = (s.dot === 'waiting' ? '<span class="veil"></span>' : '') + rowHTML(s, i);
+        row.querySelector('.avatar').appendChild(disc(s.agent, false));
+        row.addEventListener('pointerdown', () => row.classList.add('press'));
+        row.addEventListener('pointerup', () => row.classList.remove('press'));
+        row.addEventListener('pointerleave', () => row.classList.remove('press'));
+        row.addEventListener('click', e => {
+          if(e.target.closest('.close')) return;
+          select(i);
+        });
+        box.appendChild(row);
       });
-      list.appendChild(row);
+      block.appendChild(box);
+      list.appendChild(block);
+
+      box.style.height = members.length * 34 + 'px';
+      g.el = block; g.header = header; g.box = box; g.members = members;
+      header.addEventListener('click', () => {
+        if(foldedGroups.has(g.name)) foldedGroups.delete(g.name);
+        else foldedGroups.add(g.name);
+        applyFold(g, true);
+        // Folding must not rebuild the list: rebuilding would discard the
+        // height transition before the browser paints its first frame.
+      });
+      applyFold(g, false);
     });
     rows = [...list.querySelectorAll('.row')];
+  }
+
+  // Header contents follow the fold state: an unread badge takes the chevron's
+  // slot while the group is shut, and the chevron turns back to point right.
+  function applyFold(g, animate){
+    const folded = foldedGroups.has(g.name);
+    const badge = folded ? foldedAttention(g.members) : null;
+    const rep = g.members.includes(active) ? active : g.from;
+    g.el.classList.toggle('folded', folded);
+    g.header.innerHTML = `<span class="gname">${g.name}</span>
+      <span class="gbranch">${BRANCH_SVG}<span>${SESSIONS[rep].branch}</span></span>
+      ${badge
+        ? `<span class="gbadge" style="background:${BADGE_RGB[badge.dot]}">${Math.min(badge.count, 9)}</span>`
+        : `<span class="chev">${CHEV_SVG}</span>`}`;
+    const targetHeight = folded ? 0 : g.members.length * 34;
+    const currentHeight = g.box.getBoundingClientRect().height;
+    // The file:// demo occasionally retains the old used height when a CSS
+    // height transition is replaced synchronously. Use the Web Animations API
+    // for the same 140ms easing, while making the final inline geometry
+    // authoritative immediately and therefore measurable.
+    g.box.getAnimations().forEach(animation => animation.cancel());
+    g.box.style.transition = 'none';
+    g.box.style.setProperty('height', `${targetHeight}px`, 'important');
+    if (animate && Math.abs(currentHeight - targetHeight) > 0.5) {
+      const animation = g.box.animate(
+        [{height: `${currentHeight}px`}, {height: `${targetHeight}px`}],
+        {duration: 140, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'none'}
+      );
+      animation.finished.catch(() => {});
+    }
+  }
+
+  function foldedAttention(members){
+    let best = null;
+    members.forEach(i => {
+      const s = SESSIONS[i];
+      if(!s.unread) return;
+      const r = RANK[s.dot] ?? 0;
+      if(!best || r > best.rank || (r === best.rank && s.unread > best.count))
+        best = {rank:r, dot:s.dot, count:s.unread};
+    });
+    return best;
   }
 
   function select(i, instant){
@@ -715,9 +839,18 @@ section.ledger{margin-top:26px}
 
   /* ---------- toggles ---------- */
   const win = document.getElementById('win');
+  const btnCompare = document.getElementById('btn-compare');
   const btnGuide = document.getElementById('btn-guide');
   const btnPanel = document.getElementById('btn-panel');
   const panel = document.getElementById('panel');
+
+  btnCompare.addEventListener('click', () => {
+    const before = win.classList.toggle('before');
+    btnCompare.setAttribute('aria-pressed', String(!before));
+    btnCompare.textContent = before ? '查看：调整前' : '查看：调整后';
+    buildRows();
+    select(active, true);
+  });
 
   btnGuide.addEventListener('click', () => {
     const on = win.classList.toggle('show-guide');
