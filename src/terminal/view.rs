@@ -10586,7 +10586,7 @@ impl TerminalView {
         );
         let sliding = self.input_caret_position(
             caret_cell,
-            (cols, cell_w.as_f32(), lh.as_f32()),
+            (start_row, start_col, cols, cell_w.as_f32(), lh.as_f32()),
             focused && selection.is_none() && !has_marked,
             window,
             cx,

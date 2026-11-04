@@ -154,9 +154,15 @@ pub(in crate::terminal) struct InputCaret {
     /// grid's caret runs on, kept apart so a pane can have both.
     clock: Instant,
     motion: CursorMotion,
-    /// Columns, cell width and row height: any change means the cells moved
-    /// under the caret and the slide no longer describes what is on screen.
-    geometry: Option<(usize, f32, f32)>,
+    /// The bar's origin, its columns, cell width and row height: any change
+    /// means the cells moved under the caret and the slide no longer describes
+    /// what is on screen. The origin is in there because [`input_start`] moves
+    /// the whole bar to the next row — or to another column — when a prompt
+    /// leaves it too little room, and a trajectory measured against the old
+    /// origin would draw the caret a row away from the text it belongs to.
+    ///
+    /// [`input_start`]: crate::terminal::view::input_start
+    geometry: Option<(usize, usize, usize, f32, f32)>,
     frame_pending: bool,
 }
 
@@ -183,11 +189,12 @@ impl InputCaret {
     ///
     /// The editor's caret has no program behind it to authorize a retreat — a
     /// backspace here really does move the caret left — so the guard is off and
-    /// every move slides.
+    /// every move slides. The layout origin is part of the geometry: moving the
+    /// input bar to the next row must not reuse a trajectory from the old row.
     fn frame(
         &mut self,
         cell: (usize, usize),
-        geometry: (usize, f32, f32),
+        geometry: (usize, usize, usize, f32, f32),
         enabled: bool,
         now: Duration,
     ) -> Option<Position> {
@@ -201,7 +208,7 @@ impl InputCaret {
             now,
             enabled,
             false,
-            geometry.0,
+            geometry.2,
         );
         let on_cell = position.col == col as f64 && position.row == row as f64;
         (enabled && !on_cell).then_some(position)
@@ -219,7 +226,7 @@ impl TerminalView {
     pub(in crate::terminal) fn input_caret_position(
         &mut self,
         cell: (usize, usize),
-        geometry: (usize, f32, f32),
+        geometry: (usize, usize, usize, f32, f32),
         enabled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -416,8 +423,13 @@ mod tests {
     }
 
     /// The prompt editor's caret runs on the same curve, in the bar's own rows.
-    fn bar() -> (usize, f32, f32) {
-        (80, 9., 18.)
+    fn bar() -> (usize, usize, usize, f32, f32) {
+        (0, 0, 80, 9., 18.)
+    }
+
+    /// The same bar after its prompt grew enough to move the input down a row.
+    fn bar_below_the_prompt() -> (usize, usize, usize, f32, f32) {
+        (1, 0, 80, 9., 18.)
     }
 
     #[test]
@@ -447,9 +459,13 @@ mod tests {
 
         // On the grid a retreat is held until it repeats or an editing key
         // authorizes it. Here the user pressed the key: it slides at once.
-        let back = caret.frame((1, 7), bar(), true, at(150)).expect("in flight");
+        let back = caret
+            .frame((1, 7), bar(), true, at(150))
+            .expect("in flight");
         assert_eq!((back.col, back.row), (8.0, 1.0));
-        let halfway = caret.frame((1, 7), bar(), true, at(225)).expect("in flight");
+        let halfway = caret
+            .frame((1, 7), bar(), true, at(225))
+            .expect("in flight");
         assert!(halfway.col > 7.0 && halfway.col < 8.0, "{halfway:?}");
         assert_eq!(caret.frame((1, 7), bar(), true, at(300)), None);
     }
@@ -461,12 +477,45 @@ mod tests {
         caret.frame((1, 4), bar(), true, at(0));
         // New cell metrics move the cells under the caret, so the slide no
         // longer describes what is on screen.
-        assert_eq!(caret.frame((1, 4), (81, 9., 18.), true, at(10)), None);
+        assert_eq!(caret.frame((1, 4), (0, 0, 80, 9., 19.), true, at(10)), None);
         // The next move slides from where it snapped to.
         let next = caret
-            .frame((1, 8), (81, 9., 18.), true, at(10))
+            .frame((1, 8), (0, 0, 80, 9., 19.), true, at(10))
             .expect("in flight");
         assert_eq!((next.col, next.row), (4.0, 1.0));
+    }
+
+    /// The bar's own origin is part of what the trajectory describes: when the
+    /// prompt leaves too little room and the input moves down a row, the old
+    /// trajectory points at cells that are no longer where the bar draws them.
+    #[test]
+    fn the_bar_moving_down_a_row_drops_the_slide() {
+        let mut caret = InputCaret::default();
+        // The input sits beside the prompt on row 0, and the caret is
+        // mid-slide along it.
+        assert_eq!(caret.frame((0, 0), bar(), true, at(0)), None);
+        assert!(caret.frame((0, 4), bar(), true, at(0)).is_some());
+
+        // The prompt grows until the input moves below it. The cells are not
+        // the ones the trajectory was measured on, so the caret is taken at
+        // the bar's word rather than sliding in from the row above.
+        let moved = bar_below_the_prompt();
+        assert_eq!(caret.frame((1, 0), moved, true, at(10)), None);
+
+        // From there it slides along the new row like any other move.
+        let next = caret.frame((1, 4), moved, true, at(10)).expect("in flight");
+        assert_eq!((next.col, next.row), (0.0, 1.0));
+    }
+
+    /// A prompt that leaves the input at column 0 is the ordinary case; a
+    /// prompt that leaves it short of that is the same row in another column,
+    /// and a slide measured against the old column does not describe it.
+    #[test]
+    fn the_bar_moving_to_another_column_drops_the_slide() {
+        let mut caret = InputCaret::default();
+        assert_eq!(caret.frame((0, 0), bar(), true, at(0)), None);
+        assert!(caret.frame((0, 4), bar(), true, at(0)).is_some());
+        assert_eq!(caret.frame((0, 4), (0, 3, 80, 9., 18.), true, at(10)), None);
     }
 
     #[test]
