@@ -850,6 +850,16 @@ impl Tty7App {
                     &title_text,
                     label_avail,
                 );
+                let pane_trigger = (pane_count > 1).then(|| {
+                    self.pane_picker_trigger(
+                        tab.tree_id.get(),
+                        pane_count,
+                        sidebar_scale,
+                        22. * sidebar_scale,
+                        window,
+                        cx,
+                    )
+                });
                 let rename_input = self
                     .renaming
                     .as_ref()
@@ -884,8 +894,36 @@ impl Tty7App {
                         .on_click(|_, _, cx| cx.stop_propagation())
                         // No inset of its own: the label it replaces starts
                         // flush, and the field's 12px padding jumped the name
-                        // sideways the moment rename began.
-                        .child(Input::new(&input).appearance(false).px_0())
+                        // sideways the moment rename began. Keep the pane
+                        // count in the same first-line trailing slot while
+                        // renaming, so the picker does not disappear.
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .justify_center()
+                                .gap(px(2.))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .child(
+                                            Input::new(&input)
+                                                .appearance(false)
+                                                .px_0()
+                                                .flex_1()
+                                                .min_w_0(),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(path.clone()),
+                                ),
+                        )
                         .into_any_element(),
                     None => v_flex()
                         .id(("sidebar-label", i))
@@ -1168,17 +1206,14 @@ impl Tty7App {
                         row.child(self.zoom_mark(("sidebar-zoom", i), cx))
                     })
                     .child(label_region)
-                    // Keep the split affordance immediately before the status dot.
-                    .when(pane_count > 1, |row| {
-                        row.child(self.pane_picker_trigger(
-                            tab.tree_id.get(),
-                            pane_count,
-                            sidebar_scale,
-                            row_h - 8.,
-                            window,
-                            cx,
-                        ))
-                    })
+                    // Keep the count in the row's trailing slot, but align its
+                    // 22px trigger with the first line of the two-line label.
+                    .children(pane_trigger.map(|trigger| {
+                        v_flex()
+                            .h_full()
+                            .justify_start()
+                            .child(trigger)
+                    }))
                     .children(status_dot)
                     .when(
                         show_badges && badge_pos < 9 && close_confirm.is_none(),

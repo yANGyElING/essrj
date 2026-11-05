@@ -28,11 +28,10 @@ pub(crate) fn trigger_width(count: usize, scale: f32) -> f32 {
     if count <= 1 {
         return 0.;
     }
-    // The glyph's 12px cell and the 4px gap to the count are a fixed reserve
-    // (the icon below renders `flex_shrink_0`, so it can never be squeezed),
-    // the 10px on top is breathing room; only the digit run widens the budget
-    // past the 32px single-digit floor.
-    (12. + 4. + count.to_string().len() as f32 * 6. + 10.).max(32.) * scale
+    // The count is the only visible affordance now. Keep horizontal breathing
+    // room around the widest digit run so the text never touches the trigger's
+    // edge; wider counts get the extra width they need without shifting it.
+    (count.to_string().len() as f32 * 7. + 10.).max(20.) * scale
 }
 
 struct Trigger {
@@ -64,16 +63,13 @@ impl Tty7App {
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-trigger-{tab}").into())
             })
-            // The glyph reads its ink from a colour spelled out on itself (see
-            // below), so a group scopes the trigger's hover to it.
-            .group(trigger_id.clone())
             .track_focus(&focus)
             .tab_index(0)
             .relative()
             .flex_none()
+            .flex_shrink_0()
             .w(px(trigger_width(count, scale)))
             .h(px((22. * scale).min(content_height)))
-            .gap(px(4. * scale))
             .items_center()
             .justify_center()
             .rounded(px(4.))
@@ -91,24 +87,6 @@ impl Tty7App {
                 )
                 .absolute()
                 .size_full(),
-            )
-            .child(
-                gpui::svg()
-                    .path("icons/split-right.svg")
-                    // The icon's cell is fixed: neither the digit count nor
-                    // the row may shrink it out of view.
-                    .flex_shrink_0()
-                    .size(px(12. * scale))
-                    // A raw svg tints from its *own* text colour — the
-                    // trigger's `text_color` above never reaches it — so
-                    // without this the glyph paints nothing at all and only
-                    // the count shows. `group_hover` mirrors onto it the
-                    // hover swap the count inherits.
-                    .text_color(cx.theme().muted_foreground)
-                    .group_hover(trigger_id.clone(), |s| s.text_color(cx.theme().foreground))
-                    .when(cfg!(test), |icon| {
-                        icon.debug_selector(move || format!("pane-trigger-icon-{tab}").into())
-                    }),
             )
             .child(
                 div()
@@ -750,7 +728,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn split_trigger_shows_glyph_and_count_together_for_multi_pane_rows(
+    fn split_trigger_shows_only_the_count_for_multi_pane_rows(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::core::config::{Config, TabBarPosition};
@@ -759,10 +737,10 @@ mod tests {
         app.update_in(&mut vcx, |_, _, cx| {
             cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
         });
-        // One extra digit vs two: the single- and double-digit shapes of the
-        // trigger, where a starved budget would first eat the glyph.
+        // Exercise both single- and double-digit counts so the number cell
+        // keeps its width budget as the count grows.
         for extra in [1usize, 9] {
-            let (tab, scale) = app.update_in(&mut vcx, |app, _, cx| {
+            let tab = app.update_in(&mut vcx, |app, _, cx| {
                 let first = app.tabs[0].pane.first_leaf().unwrap();
                 let mut tree = Pane::leaf(first);
                 for n in 0..extra {
@@ -775,34 +753,19 @@ mod tests {
                 }
                 app.tabs[0].pane = tree;
                 cx.notify();
-                let scale = cx.global::<Config>().sidebar_font_size
-                    / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT;
-                (app.tabs[0].tree_id.get(), scale)
+                app.tabs[0].tree_id.get()
             });
             vcx.run_until_parked();
             let trigger = vcx
                 .debug_bounds(format!("pane-trigger-{tab}").leak())
                 .unwrap();
-            let icon = vcx
-                .debug_bounds(format!("pane-trigger-icon-{tab}").leak())
-                .unwrap();
             let count = vcx
                 .debug_bounds(format!("pane-trigger-count-{tab}").leak())
                 .unwrap();
-            // The glyph keeps its whole fixed cell — never squeezed to make
-            // room for the digits beside it.
-            assert!(
-                icon.size.width >= px(12. * scale) - px(0.5),
-                "extra={extra}: the glyph keeps its fixed cell, got {icon:?}"
-            );
             assert!(count.size.width > px(0.), "extra={extra}: the count shows");
             assert!(
-                icon.right() <= count.left(),
-                "extra={extra}: the count rides after the glyph, not over it"
-            );
-            assert!(
-                trigger.left() <= icon.left() && count.right() <= trigger.right(),
-                "extra={extra}: glyph and count both stay inside the trigger"
+                trigger.left() <= count.left() && count.right() <= trigger.right(),
+                "extra={extra}: count stays inside the trigger"
             );
         }
     }
@@ -869,11 +832,11 @@ mod tests {
     #[test]
     fn trigger_has_no_budget_for_single_pane_and_grows_for_counts() {
         assert_eq!(trigger_width(1, 1.), 0.);
-        assert_eq!(trigger_width(2, 1.), 32.);
+        assert_eq!(trigger_width(2, 1.), 20.);
         assert!(trigger_width(100, 1.) > trigger_width(2, 1.));
-        assert_eq!(trigger_width(2, 1.5), 48.);
-        // The 32px floor always covers the fixed icon cell, the gap to the
-        // count and one digit; extra digits only ever widen the box past it.
-        assert!(trigger_width(2, 1.) >= 12. + 4. + 6.);
+        assert_eq!(trigger_width(2, 1.5), 30.);
+        // The compact number cell has breathing room, and extra digits widen
+        // it without changing its right-edge alignment.
+        assert!(trigger_width(2, 1.) >= 7. + 10.);
     }
 }
