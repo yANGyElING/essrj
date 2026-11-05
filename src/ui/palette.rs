@@ -476,7 +476,10 @@ impl Command {
             Command::localized(L10nKey::CmdNextTab, SelectNextTab),
             Command::localized(L10nKey::CmdPreviousTab, SelectPrevTab),
             Command::localized(L10nKey::CmdCopyWorkingDirectory, CopyWorkingDirectory),
-            Command::localized(L10nKey::CmdNextAgentNeedingAttention, FocusNextAgentNeedingAttention),
+            Command::localized(
+                L10nKey::CmdNextAgentNeedingAttention,
+                FocusNextAgentNeedingAttention,
+            ),
             Command::localized(L10nKey::CmdCopySessionId, CopyAgentSessionId)
                 .with_subtitle(t(L10nKey::CmdCopySessionIdSubtitle)),
             Command::localized(L10nKey::CmdForkSession, ForkAgentSession)

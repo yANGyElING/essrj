@@ -1,18 +1,18 @@
 //! Pane titles keep pane gestures separate from the fixed window chrome.
-use gpui::{
-    App, Context, EntityId, FocusHandle, MouseButton, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{App, Context, EntityId, FocusHandle, MouseButton, SharedString, Window, div, prelude::*, px};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, IconName};
+use crate::ui::i18n::{L10nKey, t};
 
 use crate::ui::app::Tty7App;
-use crate::ui::i18n::{L10nKey, t};
 use crate::ui::pane::PaneSlot;
 use crate::ui::pane_drag::{self, DragPane};
 
-pub(crate) const HEIGHT: f32 = 28.;
+pub(crate) const HEIGHT: f32 = crate::ui::app::TITLE_BAR_HEIGHT;
 pub(crate) const CONTENT_INSET: f32 = 6.; // Additional to the terminal grid's own padding.
-pub(crate) const INSET: f32 = 5.;
+pub(crate) const INSET: f32 = 6.;
+/// Brand disc on the title row.
+const MARK_SIZE: f32 = 16.;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Reservation {
@@ -56,11 +56,9 @@ struct HeaderState {
     focus: FocusHandle,
     close_focus: FocusHandle,
     zoom_focus: FocusHandle,
-    shown: bool,
-    generation: usize,
 }
 
-fn button(
+fn header_button(
     id: EntityId,
     name: &'static str,
     icon: Icon,
@@ -79,6 +77,7 @@ fn button(
         .justify_center()
         .size(px(24.))
         .rounded(px(4.))
+        .opacity(if shown { 1. } else { 0. })
         .text_color(cx.theme().muted_foreground)
         .when(shown, |d| {
             d.focusable()
@@ -87,33 +86,16 @@ fn button(
                     s.bg(cx.theme().muted.opacity(0.65))
                         .text_color(cx.theme().foreground)
                 })
+                // iOS-style tactile acknowledgement: compress only while
+                // pressed, without moving the fixed title-bar geometry.
+                .active(|s| {
+                    s.bg(cx.theme().muted.opacity(0.82))
+                        .text_color(cx.theme().foreground)
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         })
         .child(icon.size(px(13.)))
-}
-
-fn fade(
-    d: gpui::Stateful<gpui::Div>,
-    id: EntityId,
-    part: &'static str,
-    generation: usize,
-    shown: bool,
-) -> gpui::AnyElement {
-    let opacity = if shown { 1. } else { 0. };
-    if cfg!(test) || !crate::ui::tab_strip::badge_motion_enabled() || generation == 0 {
-        return d.opacity(opacity).into_any_element();
-    }
-    use gpui::AnimationExt as _;
-    d.with_animation(
-        (
-            SharedString::from(format!("{part}-{}", id.as_u64())),
-            generation,
-        ),
-        gpui::Animation::new(std::time::Duration::from_millis(160)),
-        move |el, delta| el.opacity(if shown { delta } else { 1. - delta }),
-    )
-    .into_any_element()
 }
 
 impl Tty7App {
@@ -132,6 +114,7 @@ impl Tty7App {
                     name: None,
                     title: crate::terminal::view::DEFAULT_TITLE.to_string(),
                     osc_title: view.stated_title().map(str::to_string),
+                    task_title: view.agent_session().and_then(|s| s.title.clone()),
                     cwd: view.cwd().map(|p| p.display().to_string()),
                     agent: view.agent(),
                     status: None,
@@ -165,21 +148,12 @@ impl Tty7App {
                     focus: cx.focus_handle(),
                     close_focus: cx.focus_handle(),
                     zoom_focus: cx.focus_handle(),
-                    shown: false,
-                    generation: 0,
                 }
             });
         let focus = state.read(cx).focus.clone();
         let close_focus = state.read(cx).close_focus.clone();
         let zoom_focus = state.read(cx).zoom_focus.clone();
         let shown = state.read(cx).hover || focus.contains_focused(window, cx);
-        let generation = state.update(cx, |state, _| {
-            if shown != state.shown {
-                state.shown = shown;
-                state.generation += 1;
-            }
-            state.generation
-        });
         let terminal_focus = slot.focus_handle(cx);
         let drag = self.pane_drag.clone();
         let title_area = div()
@@ -205,103 +179,39 @@ impl Tty7App {
                         cx.new(|_| DragPane)
                     })
             })
-            .child(div().flex_1().min_w_0().truncate().child(title));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(self.font_size))
+                    .text_color(cx.theme().foreground)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(title),
+            );
         let tab = &self.tabs[self.active];
+        // The disc comes from the shared row chrome module the sidebar's
+        // Agents and Recent sections also draw from: full brand colour on the
+        // active pane, neutral grey everywhere else.
         let mark = div()
             .id(("pane-mark", id.as_u64() as usize))
-            .w(px(15.))
-            .h(px(15.))
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-mark-{}", id.as_u64()).into())
             })
-            .when(current, |d| {
-                let phase = self.pane_target_phase.get();
-                let alpha = if crate::ui::tab_strip::badge_motion_enabled() {
-                    0.55 + 0.45 * (1. + (phase * std::f32::consts::TAU).cos()) / 2.
-                } else {
-                    1.
-                };
-                d.flex().items_center().child(
-                    div()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(gpui::rgb(0x4b83ee).opacity(alpha)),
-                )
-            })
-            .when(!current, |d| {
-                // The disc comes from the shared row chrome module the
-                // sidebar's Agents and Recent sections also draw from.
-                d.child(crate::ui::sidebar_rows::session_icon(
-                    tab.agent(cx),
-                    tab.pane
-                        .focused_or_first(window, cx)
-                        .is_some_and(|leaf| leaf.read(cx).remote_context().is_some()),
-                    15.,
-                    cx.theme().mono_font_family.clone(),
-                    cx.theme().muted_foreground,
-                ))
-            });
-        let close = button(
-            id,
-            "pane-close",
-            Icon::new(IconName::Close),
-            t(L10nKey::AppMenuClosePaneTab).into(),
-            shown,
-            cx,
-        )
-        .absolute()
-        .left(px(-4.5))
-        .top(px(-4.5))
-        .when(shown, |d| {
-            d.track_focus(&close_focus)
-                .tab_index(1)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_pane_header(id, window, cx);
-                }))
-                .on_key_down(
-                    cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
-                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            this.close_pane_header(id, window, cx);
-                        }
-                    }),
-                )
-        });
-        let can_zoom = several && slot.terminal().is_some();
-        let zoom = button(
-            id,
-            "pane-zoom",
-            Icon::new(if maximized {
-                IconName::Minimize
-            } else {
-                IconName::Maximize
-            }),
-            t(if maximized {
-                L10nKey::PaneRestore
-            } else {
-                L10nKey::AppMenuZoomPane
-            })
-            .into(),
-            shown && can_zoom,
-            cx,
-        )
-        .when(shown && can_zoom, |d| {
-            d.track_focus(&zoom_focus)
-                .tab_index(2)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.zoom_pane_header(id, window, cx);
-                }))
-                .on_key_down(
-                    cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
-                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            this.zoom_pane_header(id, window, cx);
-                        }
-                    }),
-                )
-        });
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(MARK_SIZE))
+            .child(crate::ui::sidebar_rows::session_icon_shaded(
+                tab.agent(cx),
+                slot.terminal()
+                    .is_some_and(|terminal| terminal.read(cx).remote_context().is_some()),
+                MARK_SIZE,
+                cx.theme().mono_font_family.clone(),
+                cx.theme().muted_foreground,
+                !current,
+            ));
         div()
             .id(("pane-header", id.as_u64() as usize))
             .when(cfg!(test), |d| {
@@ -310,36 +220,12 @@ impl Tty7App {
             .track_focus(&focus)
             .tab_group()
             .tab_index(0)
-            .on_hover(move |hover, _, cx| {
-                state.update(cx, |state, cx| {
-                    state.hover = *hover;
-                    cx.notify();
-                })
-            })
             .on_key_down({
                 let terminal_focus = slot.focus_handle(cx);
                 move |ev, window, cx| {
                     if ev.keystroke.key == "escape" {
                         cx.stop_propagation();
                         window.focus(&terminal_focus, cx);
-                    }
-                    if ev.keystroke.key == "tab" {
-                        cx.stop_propagation();
-                        let targets = if can_zoom {
-                            vec![&focus, &close_focus, &zoom_focus]
-                        } else {
-                            vec![&focus, &close_focus]
-                        };
-                        let at = targets
-                            .iter()
-                            .position(|handle| handle.is_focused(window))
-                            .unwrap_or(0);
-                        let next = if ev.keystroke.modifiers.shift {
-                            (at + targets.len() - 1) % targets.len()
-                        } else {
-                            (at + 1) % targets.len()
-                        };
-                        window.focus(targets[next], cx);
                     }
                 }
             })
@@ -348,28 +234,77 @@ impl Tty7App {
             .w_full()
             .flex()
             .items_center()
-            .pl(px(12. + reservation.left))
-            .pr(px(3. + reservation.right))
+            .pl(px(10. + reservation.left))
+            .pr(px(4. + reservation.right))
             .gap(px(8.))
-            .text_size(px(12.))
-            .text_color(cx.theme().muted_foreground)
             .overflow_hidden()
-            .child(
-                div()
-                    .flex_none()
-                    .relative()
-                    .size(px(15.))
-                    .child(fade(mark, id, "pane-mark-fade", generation, !shown))
-                    .child(fade(close, id, "pane-close-fade", generation, shown)),
-            )
+            .on_hover(move |hover, _, cx| { state.update(cx, |s, cx| { s.hover = *hover; cx.notify(); }); })
+            .child(mark)
             .child(title_area)
-            .child(fade(
-                zoom,
-                id,
-                "pane-zoom-fade",
-                generation,
-                shown && can_zoom,
+            .child(crate::ui::app::window_move_gesture(
+                div()
+                    .id(("pane-header-window-drag", id.as_u64() as usize))
+                    .when(cfg!(test), |d| {
+                        d.debug_selector(move || format!("pane-header-window-drag-{}", id.as_u64()).into())
+                    })
+                    .h_full()
+                    .flex_1()
+                    .min_w_0(),
+                ("pane-header-window-drag", id.as_u64() as usize),
+                window,
+                cx,
             ))
+            .when(shown && several && slot.terminal().is_some(), |header| {
+                header.child(
+                    header_button(
+                        id,
+                        "pane-zoom",
+                        Icon::new(if maximized { IconName::Minimize } else { IconName::Maximize }),
+                        t(if maximized {
+                            L10nKey::PaneRestore
+                        } else {
+                            L10nKey::AppMenuZoomPane
+                        })
+                        .into(),
+                        true,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.zoom_pane_header(id, window, cx);
+                    }))
+                    .track_focus(&zoom_focus),
+                )
+            })
+            .when(shown || current, |header| {
+                header.child(
+                    header_button(
+                        id,
+                        "pane-close",
+                        Icon::new(IconName::Close),
+                        t(L10nKey::AppMenuClosePaneTab).into(),
+                        true,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_pane_header(id, window, cx);
+                    }))
+                    .track_focus(&close_focus),
+                )
+            })
+            .when_some(
+                self.split_confirmation.filter(|(pane, _)| *pane == id),
+                |header, (_, generation)| {
+                    header.child(crate::ui::tab_strip::confirmation_glyph(
+                        "split-confirmation",
+                        generation,
+                        MARK_SIZE,
+                        12.,
+                        cx,
+                    ))
+                },
+            )
             .into_any_element()
     }
 }
@@ -396,7 +331,7 @@ mod tests {
             Reservation {
                 left: 0.,
                 right: 195.,
-                body_top: 7.
+                body_top: 0.
             }
         );
         assert_eq!(

@@ -1645,6 +1645,7 @@ mod tests {
                 state: crate::core::cli_agent::AgentSessionState {
                     status: crate::core::cli_agent::AgentStatus::Waiting,
                     message: Some("needs permission".into()),
+                    title: None,
                     session_id: Some("sess-1".into()),
                     launch_argv: Some(vec!["claude".into()]),
                     rich: true,

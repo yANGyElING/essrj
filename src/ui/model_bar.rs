@@ -239,7 +239,10 @@ pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
 }
 
 impl Tty7App {
-    fn native_client(&self, cx: &gpui::App) -> Option<&tty7_core::core::client_control::ClientState> {
+    fn native_client(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<&tty7_core::core::client_control::ClientState> {
         match self.model_route_states.get(&self.active_pane_id(cx)?)? {
             crate::core::provider_runtime::RouteState::Native(client) => Some(client),
             _ => None,
@@ -319,15 +322,25 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<bool> {
         if let Some(client) = target.and_then(|target| target.native.as_ref()) {
-            let provider = cx.global::<Config>().agent_providers.iter()
+            let provider = cx
+                .global::<Config>()
+                .agent_providers
+                .iter()
                 .find(|provider| provider.id == from && provider.routable())
                 .ok_or_else(|| anyhow::anyhow!("Provider is no longer available"))?;
             let provider_id = provider.pi_provider_id();
             crate::core::provider_runtime::publish_providers_at(cx.global::<Config>(), directory)?;
-            tty7_core::core::client_control::select_model_at(client, &provider_id, pick, directory)?;
+            tty7_core::core::client_control::select_model_at(
+                client,
+                &provider_id,
+                pick,
+                directory,
+            )?;
             self.model_route_epoch = self.model_route_epoch.wrapping_add(1);
-            self.model_route_states.insert(client.pane_id,
-                crate::core::provider_runtime::read_state_at(client.pane_id, directory)?);
+            self.model_route_states.insert(
+                client.pane_id,
+                crate::core::provider_runtime::read_state_at(client.pane_id, directory)?,
+            );
             return Ok(true);
         }
         // Block this pane before any persistent selection/default change. Hold
@@ -395,12 +408,18 @@ impl Tty7App {
     /// sidebar click: make it the saved default for future sessions. Only a
     /// provider that still exists is adopted — the pane's live route shows the
     /// pick either way, and a dangling default would break new panes.
-    fn adopt_command_selection(&mut self, provider_uuid: &str, model: &str, cx: &mut Context<Self>) {
+    fn adopt_command_selection(
+        &mut self,
+        provider_uuid: &str,
+        model: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(provider) = uuid::Uuid::parse_str(provider_uuid) else {
             return;
         };
         let existing = cx.global::<Config>();
-        if existing.agent_provider == Some(provider) && existing.agent_model.as_deref() == Some(model)
+        if existing.agent_provider == Some(provider)
+            && existing.agent_model.as_deref() == Some(model)
         {
             return;
         }
@@ -505,7 +524,9 @@ impl Tty7App {
         cx: &gpui::App,
     ) -> Option<(&'a ProviderRow, String)> {
         if let Some(client) = self.native_client(cx) {
-            return rows.iter().find(|row| row.pi_id == client.actual.provider)
+            return rows
+                .iter()
+                .find(|row| row.pi_id == client.actual.provider)
                 .map(|row| (row, client.actual.id.clone()));
         }
         if let Some(pane) = self.active_pane_id(cx)
@@ -1276,9 +1297,7 @@ impl Tty7App {
                                 let stale_session = error
                                     .to_string()
                                     .contains("Pi instance changed")
-                                    || error
-                                        .to_string()
-                                        .contains("Pi selection barrier changed");
+                                    || error.to_string().contains("Pi selection barrier changed");
                                 window.push_notification(
                                     t(if stale_session {
                                         L10nKey::ModelRouteStaleSession

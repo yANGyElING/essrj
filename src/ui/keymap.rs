@@ -824,7 +824,10 @@ fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
             CommandGroup::Agents,
             t(L10nKey::CmdCopySessionId).to_string(),
         ),
-        "FocusNextAgentNeedingAttention" => (CommandGroup::Agents, t(L10nKey::CmdNextAgentNeedingAttention).to_string()),
+        "FocusNextAgentNeedingAttention" => (
+            CommandGroup::Agents,
+            t(L10nKey::CmdNextAgentNeedingAttention).to_string(),
+        ),
         "TogglePalette" => (
             CommandGroup::Application,
             t(L10nKey::AppMenuCommandPalette).to_string(),
@@ -1364,7 +1367,9 @@ fn make_binding(action: &str, keystroke: &str) -> Option<KeyBinding> {
         "ForkAgentSessionDown" => KeyBinding::new(keystroke, ForkAgentSessionDown, None),
         "ForkAgentSessionUp" => KeyBinding::new(keystroke, ForkAgentSessionUp, None),
         "CopyAgentSessionId" => KeyBinding::new(keystroke, CopyAgentSessionId, None),
-        "FocusNextAgentNeedingAttention" => KeyBinding::new(keystroke, FocusNextAgentNeedingAttention, None),
+        "FocusNextAgentNeedingAttention" => {
+            KeyBinding::new(keystroke, FocusNextAgentNeedingAttention, None)
+        }
         "SplitRight" => KeyBinding::new(keystroke, SplitRight, None),
         "SplitDown" => KeyBinding::new(keystroke, SplitDown, None),
         "FocusNextPane" => KeyBinding::new(keystroke, FocusNextPane, None),

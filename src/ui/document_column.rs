@@ -303,6 +303,9 @@ impl Tty7App {
                 .flex_none()
                 .w(px(width))
                 .h_full()
+                .when(self.local_window_chrome(cx), |d| {
+                    d.pt(px(crate::ui::pane_header::INSET))
+                })
                 .bg(crate::ui::theme::workspace_surface_color(cx))
                 .border_l_1()
                 .border_color(cx.theme().sidebar_border)
@@ -318,6 +321,10 @@ impl Tty7App {
                         .w_full()
                         .overflow_hidden()
                         .child(surface),
+                )
+                .when(
+                    self.local_window_chrome(cx) && !self.right_panel_open(cx),
+                    |d| d.child(self.local_chrome_band(window, cx)),
                 )
                 .child(handle)
                 .into_any_element(),
@@ -809,9 +816,8 @@ mod gpui_tests {
             .update_in(&mut vcx, |app, _, _| app.pane_area.get())
             .expect("the body area painted");
         let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
-        let inset = px(crate::ui::pane_header::INSET);
-        assert_eq!(pane.left(), workspace.left() + inset);
-        assert_eq!(pane.right(), workspace.right() - inset);
+        assert_eq!(pane.left(), workspace.left());
+        assert_eq!(pane.right(), workspace.right());
         assert!(
             (workspace.size.width.as_f32() - (body - docked)).abs() < 1.5,
             "workspace laid out at {} of a {body} body beside a {docked} column",

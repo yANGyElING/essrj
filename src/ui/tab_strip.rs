@@ -1,9 +1,9 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, BoxShadow, Context, Div,
-    FontWeight, MouseButton, Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint,
-    linear_color_stop, linear_gradient, point, prelude::*, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, Context, Div, FontWeight,
+    MouseButton, Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint,
+    linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::kbd::Kbd;
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -32,6 +32,8 @@ use crate::ui::reorder::{self, Reorder, Surface};
 /// enough that nobody waits on it.
 pub(crate) const TRANSITION_MS: u64 = 140;
 pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
+/// One-shot confirmation duration.
+pub(crate) const POP_MS: u64 = 420;
 const CHIP_GAP: f32 = 6.;
 
 /// A sidebar row's trailing status dot, and the slot it centres in.
@@ -204,6 +206,7 @@ pub(crate) fn label_of(
         // full where the one beside it says "…/dir" would be the same
         // disagreement in a new place.
         TabLabel::Osc(title) => shortened(title),
+        TabLabel::TaskTitle(title) => title.to_string(),
         TabLabel::Agent(agent) => agent.display_name().to_string(),
         TabLabel::Cwd(cwd) => shortened(cwd),
         TabLabel::Process(title) => title.to_string(),
@@ -231,7 +234,7 @@ fn tooltip_of(
     // The other rungs are never shortened: a given name and a process name are
     // printed whole, and an agent's is a word.
     let raw = match view.label() {
-        TabLabel::Osc(title) => title,
+        TabLabel::Osc(title) | TabLabel::TaskTitle(title) => title,
         TabLabel::Cwd(cwd) => cwd,
         _ => return None,
     };
@@ -711,27 +714,11 @@ const TAB_INNER_PAD: f32 = 8.;
 const TAB_COUNT_GAP: f32 = 5.;
 
 pub(crate) fn titlebar_tile_width() -> f32 {
-    if cfg!(target_os = "windows") {
-        crate::ui::app::WINDOW_CONTROLS_W / 3.
-    } else {
-        TILE_SIZE
-    }
+    TILE_SIZE
 }
 
 pub(crate) fn titlebar_tile(button: Button, glyph: f32, cx: &App) -> Button {
-    let button = chrome_tile_sized(button, titlebar_tile_width(), glyph, false, cx);
-    if cfg!(target_os = "windows") {
-        button.rounded(ButtonRounded::None)
-    } else {
-        button.rounded_lg()
-    }
-    .when(cfg!(target_os = "windows"), |button| {
-        button.h_full().custom(
-            chrome_tile_variant_for(false, cx)
-                .hover(cx.theme().secondary_hover)
-                .active(cx.theme().secondary_active),
-        )
-    })
+    chrome_tile_sized(button, TILE_SIZE, glyph, false, cx)
 }
 
 /// How wide the three chrome tiles at the trailing end of the title bar are, with
@@ -1187,12 +1174,43 @@ fn platform_motion_enabled() -> bool {
     true
 }
 
+/// Confirmation scale: small, slight overshoot, then full size.
 pub(crate) fn badge_pop_scale(delta: f32) -> f32 {
     if delta < 0.7 {
         0.5 + 0.66 * (delta / 0.7)
     } else {
         1.16 - 0.16 * ((delta - 0.7) / 0.3)
     }
+}
+
+/// Fixed-size confirmation slot; reduced motion keeps the check static.
+pub(crate) fn confirmation_glyph(
+    id: impl Into<gpui::SharedString>,
+    generation: u64,
+    box_px: f32,
+    glyph: f32,
+    cx: &App,
+) -> AnyElement {
+    let check = Icon::new(IconName::Check).text_color(cx.theme().success);
+    let slot = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(box_px))
+        .h(px(box_px));
+    if !badge_motion_enabled() {
+        return slot.child(check.size(px(glyph))).into_any_element();
+    }
+    slot.child(check.with_animation(
+        (id.into(), generation as usize),
+        Animation::new(std::time::Duration::from_millis(POP_MS)),
+        move |icon, delta| {
+            icon.size(px(glyph * badge_pop_scale(delta)))
+                .opacity(0.2 + 0.8 * delta)
+        },
+    ))
+    .into_any_element()
 }
 
 impl Tty7App {
@@ -1389,6 +1407,7 @@ impl Tty7App {
         let app = cx.entity().downgrade();
         div()
             .flex()
+            .items_center()
             .id("titlebar-appearance-wrapper")
             .when(cfg!(test), |d| {
                 d.debug_selector(|| "titlebar-appearance-bounds".into())
@@ -1404,7 +1423,7 @@ impl Tty7App {
                             button.debug_selector(|| "titlebar-appearance-button".into())
                         })
                         .icon(Icon::empty().path(icon)),
-                    13.,
+                    TILE_GLYPH,
                     cx,
                 )
                 .tooltip(t(L10nKey::SettingsNavAppearance))
@@ -1447,6 +1466,7 @@ impl Tty7App {
             .unwrap_or_else(|| self.home_focus.clone());
         div()
             .flex()
+            .items_center()
             .h_full()
             .occlude()
             .flex_shrink_0()
@@ -1476,7 +1496,90 @@ impl Tty7App {
             )
     }
 
-    /// Persistent window controls, including when either sidebar is collapsed.
+    pub(crate) fn window_controls(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let mut controls = h_flex().flex_none().gap(px(2.));
+        if !crate::ui::app::window_controls_drawn(window.is_fullscreen()) {
+            return controls;
+        }
+        for (id, icon, area) in [
+            (
+                "window-minimize",
+                IconName::WindowMinimize,
+                gpui::WindowControlArea::Min,
+            ),
+            (
+                "window-maximize",
+                if window.is_maximized() {
+                    IconName::WindowRestore
+                } else {
+                    IconName::WindowMaximize
+                },
+                gpui::WindowControlArea::Max,
+            ),
+            (
+                "window-close",
+                IconName::WindowClose,
+                gpui::WindowControlArea::Close,
+            ),
+        ] {
+            controls = controls.child(
+                div()
+                    .id(id)
+                    .when(cfg!(test), |d| d.debug_selector(move || id.into()))
+                    .occlude()
+                    .flex_none()
+                    .size(px(TILE_SIZE))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(cx.theme().muted_foreground)
+                    .hover(|s| s.bg(cx.theme().foreground.opacity(0.05)))
+                    .when(cfg!(target_os = "windows"), |d| d.window_control_area(area))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        match area {
+                            gpui::WindowControlArea::Min => window.minimize_window(),
+                            gpui::WindowControlArea::Max => window.zoom_window(),
+                            gpui::WindowControlArea::Close => this.close_window(window, cx),
+                            _ => unreachable!(),
+                        }
+                    }))
+                    .child(Icon::new(icon).size(px(14.))),
+            );
+        }
+        controls
+    }
+
+    pub(crate) fn local_chrome_band(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let chrome = self.window_chrome(window, cx);
+        let controls = self.window_controls(window, cx);
+        crate::ui::app::title_bar_drag(
+            h_flex()
+                .id("local-window-chrome")
+                .when(cfg!(test), |d| {
+                    d.debug_selector(|| "local-window-chrome".into())
+                })
+                .absolute()
+                .top(px(crate::ui::pane_header::INSET))
+                .right(px(crate::ui::pane_header::INSET))
+                .w(px(trailing_chrome_w(window.is_fullscreen())))
+                .h(px(crate::ui::app::TITLE_BAR_HEIGHT))
+                .occlude()
+                .child(chrome)
+                .child(controls),
+            "local-window-chrome",
+            window,
+            cx,
+        )
+    }
+
+    /// Persistent application controls, including when either sidebar is collapsed.
     pub(crate) fn window_chrome(
         &self,
         window: &Window,
@@ -1490,9 +1593,12 @@ impl Tty7App {
             .gap(px(2.))
             .pr(px(tile_trailing_inset()))
             .child(
-                div().h_full().occlude().flex_shrink_0().child(
+                h_flex().h_full().occlude().flex_shrink_0().child(
                     titlebar_tile(
                         Button::new("titlebar-right-panel")
+                            .when(cfg!(test), |b| {
+                                b.debug_selector(|| "right-panel-toggle-button".into())
+                            })
                             .icon(Icon::empty().path("icons/panel-right.svg")),
                         TILE_GLYPH,
                         cx,
@@ -1790,7 +1896,7 @@ impl Tty7App {
         &self,
         status: Option<crate::core::cli_agent::AgentStatus>,
         unread: usize,
-        surface: gpui::Hsla,
+        _surface: gpui::Hsla,
         cx: &App,
     ) -> Option<gpui::AnyElement> {
         let status = status?;
@@ -1801,51 +1907,67 @@ impl Tty7App {
             cx.theme().muted_foreground,
             *cx.global::<crate::ui::presets::ActiveFills>(),
         );
-        let fill = ink;
-        let slot = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .min_w(px(ROW_STATUS_SLOT));
+        let fill = if status == crate::core::cli_agent::AgentStatus::Working {
+            cx.theme().warning
+        } else {
+            ink
+        };
+        let slot = || {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .min_w(px(ROW_STATUS_SLOT))
+        };
         Some(
             match unread > 0 {
-                true => slot.child(
-                    div()
-                        .h(px(14.))
-                        .min_w(px(14.))
-                        .px(px(3.))
-                        .rounded_full()
-                        .bg(fill)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(9.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(gpui::white())
-                        .child(unread.min(9).to_string()),
-                ),
-                false => slot.child({
+                true => slot()
+                    .child(
+                        div()
+                            .h(px(14.))
+                            .min_w(px(14.))
+                            .px(px(3.))
+                            .rounded_full()
+                            .bg(fill)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(9.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(gpui::white())
+                            .child(unread.min(9).to_string()),
+                    )
+                    .into_any_element(),
+                false => {
                     let working = status == crate::core::cli_agent::AgentStatus::Working;
-                    div()
-                        .size(px(ROW_STATUS_DOT))
-                        .rounded_full()
-                        .when(!hollow, |d| d.bg(fill))
-                        // Working is the one state that glows: the dot breathes
-                        // through `fill`'s alpha, and the halo rides that same
-                        // alpha at 45%, so the two brighten and fade together —
-                        // a lamp with a lit surround, not a halo on a dead bulb.
-                        .when(working, |d| {
-                            d.shadow(vec![BoxShadow {
-                                color: gpui::hsla(fill.h, fill.s, fill.l, fill.a * 0.45),
-                                offset: point(px(0.), px(0.)),
-                                blur_radius: px(7.),
-                                spread_radius: px(1.),
-                                inset: false,
-                            }])
-                        })
-                        .when(hollow, |d| d.border_1().border_color(fill))
-                }),
+                    let content = if working {
+                        let loader = Icon::new(IconName::LoaderCircle)
+                            .size(px(15.))
+                            .text_color(fill);
+                        if badge_motion_enabled() && !cfg!(test) {
+                            loader
+                                .with_animation(
+                                    SharedString::from("sidebar-working-loader"),
+                                    Animation::new(std::time::Duration::from_millis(900)),
+                                    |icon, delta| {
+                                        icon.rotate(gpui::Radians(std::f32::consts::TAU * delta))
+                                    },
+                                )
+                                .into_any_element()
+                        } else {
+                            loader.into_any_element()
+                        }
+                    } else {
+                        div()
+                            .size(px(ROW_STATUS_DOT))
+                            .rounded_full()
+                            .when(!hollow, |d| d.bg(fill))
+                            .when(hollow, |d| d.border_1().border_color(fill))
+                            .into_any_element()
+                    };
+                    slot().child(content).into_any_element()
+                }
             }
             .into_any_element(),
         )
@@ -1870,6 +1992,7 @@ impl Tty7App {
             TabLabel::Osc(title) | TabLabel::Cwd(title) => {
                 abbreviate_home(strip_host_prefix(title.trim()), home.as_deref()).into_owned()
             }
+            TabLabel::TaskTitle(title) => title.to_string(),
             TabLabel::Agent(agent) => agent.display_name().to_string(),
             TabLabel::Named(name) => name.to_string(),
             TabLabel::Process(title) => title.to_string(),
@@ -2624,7 +2747,7 @@ impl Tty7App {
             });
         }
 
-        let add_button = div()
+        let add_button = h_flex()
             .h_full()
             .occlude()
             .flex_shrink_0()
@@ -2693,16 +2816,19 @@ impl Tty7App {
             // control, and a window that loses its identity when nobody is
             // pointing at it reads as a different window.
             .child(
-                div()
+                h_flex()
                     .occlude()
                     .flex_shrink_0()
                     .h_full()
                     .child(self.new_tab_button("titlebar-add-collapsed", cx)),
             )
             .child(
-                div().h_full().occlude().flex_shrink_0().child(
+                h_flex().h_full().occlude().flex_shrink_0().child(
                     titlebar_tile(
                         Button::new("titlebar-expand-sidebar")
+                            .when(cfg!(test), |b| {
+                                b.debug_selector(|| "sidebar-expand-button".into())
+                            })
                             .icon(Icon::empty().path("icons/panel-left.svg")),
                         TILE_GLYPH,
                         cx,
@@ -3517,6 +3643,7 @@ mod tests {
             name: None,
             title: crate::terminal::view::DEFAULT_TITLE.to_string(),
             osc_title: None,
+            task_title: None,
             cwd: None,
             agent: None,
             status: None,
@@ -3665,6 +3792,7 @@ mod tests {
                 name: None,
                 title: "zsh".into(),
                 osc_title: None,
+                task_title: None,
                 cwd: Some("/work/repo".into()),
                 agent: None,
                 status: None,

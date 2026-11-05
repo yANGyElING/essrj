@@ -18,6 +18,10 @@ pub(crate) mod row_metrics {
     pub(crate) const GAP: f32 = 8.;
 }
 
+/// The ink a brand field fades to when its pane is not the one in hand: the
+/// demo's neutral disc, white glyph kept for contrast.
+const BRAND_MUTED: u32 = 0x9aa3ae;
+
 /// The disc a session row leads with: the agent's brand field when one is
 /// driving the pane, a remote mark for an SSH pane, and the plain prompt
 /// otherwise.
@@ -27,6 +31,20 @@ pub(crate) fn session_icon(
     size: f32,
     family: gpui::SharedString,
     ink: gpui::Hsla,
+) -> gpui::Div {
+    session_icon_shaded(agent, remote, size, family, ink, false)
+}
+
+/// [`session_icon`] with the brand field held back: a pane that is not the one
+/// in hand keeps the mark but drops its colour, so the row still says which
+/// agent is running without competing with the current pane.
+pub(crate) fn session_icon_shaded(
+    agent: Option<crate::core::cli_agent::CLIAgent>,
+    remote: bool,
+    size: f32,
+    family: gpui::SharedString,
+    ink: gpui::Hsla,
+    shaded: bool,
 ) -> gpui::Div {
     use gpui::prelude::*;
 
@@ -38,11 +56,19 @@ pub(crate) fn session_icon(
         .size(gpui::px(size))
         .rounded_full()
         .when_some(agent, |disc, agent| {
-            disc.bg(gpui::rgb(agent.accent_rgb())).child(
+            let field = match shaded {
+                true => gpui::rgb(BRAND_MUTED),
+                false => gpui::rgb(agent.accent_rgb()),
+            };
+            let glyph_ink = match shaded {
+                true => gpui::rgb(0xffffff),
+                false => gpui::rgb(agent.icon_rgb()),
+            };
+            disc.bg(field).child(
                 gpui::svg()
                     .path(agent.icon_path())
                     .size(gpui::px(glyph))
-                    .text_color(gpui::rgb(agent.icon_rgb())),
+                    .text_color(glyph_ink),
             )
         })
         .when(agent.is_none(), |disc| {

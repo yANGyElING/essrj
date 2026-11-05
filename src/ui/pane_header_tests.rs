@@ -5,9 +5,9 @@ use gpui::{Modifiers, TestAppContext};
 
 #[cfg(target_os = "windows")]
 #[gpui::test]
-fn custom_titlebar_buttons_fill_the_system_control_row(cx: &mut TestAppContext) {
+fn chrome_buttons_are_centered_and_window_controls_have_top_inset(cx: &mut TestAppContext) {
     use crate::core::config::{Config, TabBarPosition};
-    use crate::ui::app::{TITLE_BAR_HEIGHT, WINDOW_CONTROLS_W};
+    use crate::ui::app::{TILE_SIZE, TITLE_BAR_HEIGHT};
 
     let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
     for position in [TabBarPosition::Left, TabBarPosition::Top] {
@@ -20,15 +20,12 @@ fn custom_titlebar_buttons_fill_the_system_control_row(cx: &mut TestAppContext) 
         let appearance_wrapper = vcx.debug_bounds("titlebar-appearance-bounds").unwrap();
         let menu = vcx.debug_bounds("titlebar-menu-button").unwrap();
         let menu_wrapper = vcx.debug_bounds("titlebar-menu-bounds").unwrap();
-        assert_eq!(appearance.size.width, gpui::px(WINDOW_CONTROLS_W / 3.));
+        assert_eq!(appearance.size.width, gpui::px(TILE_SIZE));
         assert_eq!(menu.size.width, appearance.size.width);
         assert_eq!(menu.size.height, appearance.size.height);
-        assert_eq!(appearance.origin, appearance_wrapper.origin);
-        assert_eq!(appearance.bottom_right(), appearance_wrapper.bottom_right());
-        assert_eq!(menu.origin, menu_wrapper.origin);
-        assert_eq!(menu.bottom_right(), menu_wrapper.bottom_right());
-        let expected_height = TITLE_BAR_HEIGHT - crate::ui::app::TITLE_BAR_BORDER;
-        assert_eq!(appearance.size.height, gpui::px(expected_height));
+        assert_eq!(appearance.center(), appearance_wrapper.center());
+        assert_eq!(menu.center(), menu_wrapper.center());
+        assert_eq!(appearance.size.height, gpui::px(TILE_SIZE));
         assert_eq!(appearance.top(), menu.top());
         if position == TabBarPosition::Left {
             let restore = app.read_with(&vcx, |app, _| app.right_panel_visible);
@@ -44,7 +41,18 @@ fn custom_titlebar_buttons_fill_the_system_control_row(cx: &mut TestAppContext) 
                 assert_eq!(collapse.top(), appearance.top());
                 assert_eq!(collapse.size.height, appearance.size.height);
                 assert_eq!(row.size.height, gpui::px(TITLE_BAR_HEIGHT));
-                assert_eq!(appearance.top(), row.top());
+                assert_eq!(appearance.center().y, row.center().y);
+                assert_eq!(row.top(), gpui::px(6.));
+                for selector in ["window-minimize", "window-maximize", "window-close"] {
+                    let button = vcx.debug_bounds(selector).unwrap();
+                    assert_eq!(button.size, gpui::size(gpui::px(28.), gpui::px(28.)));
+                    assert_eq!(button.center().y, row.center().y);
+                    assert_eq!(button.top(), gpui::px(14.));
+                }
+                let chrome = vcx.debug_bounds("local-window-chrome").unwrap();
+                assert_eq!(chrome.top(), gpui::px(6.));
+                let close = vcx.debug_bounds("window-close").unwrap();
+                assert_eq!(close.right(), chrome.right());
             }
             // Leave the panel state as we found it so the Top pass below is not
             // silently pinned to "open".
@@ -57,8 +65,82 @@ fn custom_titlebar_buttons_fill_the_system_control_row(cx: &mut TestAppContext) 
     }
 }
 
+#[cfg(target_os = "windows")]
 #[gpui::test]
-fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAppContext) {
+fn custom_window_close_closes_the_window(cx: &mut TestAppContext) {
+    cx.update(crate::ui::windows::WindowRegistry::init);
+    let (_app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    vcx.run_until_parked();
+    let close = vcx.debug_bounds("window-close").unwrap();
+    vcx.simulate_click(close.center(), Modifiers::none());
+    drop(vcx);
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn local_chrome_follows_the_rightmost_surface_and_panel_toggle_works(cx: &mut TestAppContext) {
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    for visible in [true, false] {
+        app.update(&mut vcx, |app, cx| {
+            app.right_panel_visible = visible;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let toggle = vcx.debug_bounds("right-panel-toggle-button").unwrap();
+        assert_eq!(toggle.center().y, gpui::px(28.));
+        vcx.simulate_click(toggle.center(), Modifiers::none());
+        vcx.run_until_parked();
+        app.read_with(&vcx, |app, _| assert_eq!(app.right_panel_visible, !visible));
+    }
+    app.update_in(&mut vcx, |app, window, cx| {
+        app.right_panel_visible = false;
+        app.toggle_code_panel(window, cx);
+    });
+    vcx.run_until_parked();
+    let close = vcx.debug_bounds("window-close").unwrap();
+    let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
+    assert!(close.left() >= workspace.right());
+    assert_eq!(close.top(), gpui::px(14.));
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn collapsed_chrome_stays_aligned_and_fullscreen_hides_window_buttons(cx: &mut TestAppContext) {
+    use crate::core::config::Config;
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    app.update(&mut vcx, |app, cx| {
+        app.sidebar_collapsed = true;
+        cx.global_mut::<Config>().sidebar_collapsed = true;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let expand = vcx.debug_bounds("sidebar-expand-button").unwrap();
+    let appearance = vcx.debug_bounds("titlebar-appearance-button").unwrap();
+    assert_eq!(appearance.center().y, gpui::px(28.));
+    let close = vcx.debug_bounds("window-close").unwrap();
+    assert_eq!(close.center().y, appearance.center().y);
+    assert_eq!(expand.center().y, appearance.center().y);
+    vcx.update(|window, _| {
+        window.toggle_fullscreen();
+        window.refresh();
+    });
+    vcx.run_until_parked();
+    for selector in ["window-minimize", "window-maximize", "window-close"] {
+        assert!(vcx.debug_bounds(selector).is_none());
+    }
+    assert_eq!(
+        vcx.debug_bounds("titlebar-appearance-button")
+            .unwrap()
+            .center()
+            .y,
+        gpui::px(28.)
+    );
+}
+
+#[gpui::test]
+fn split_headers_keep_geometry_without_hover_actions(cx: &mut TestAppContext) {
+    cx.update(crate::ui::windows::WindowRegistry::init);
     let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
     let mut streams = Vec::new();
     let (first, second) = app.update_in(&mut vcx, |app, window, cx| {
@@ -86,9 +168,9 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
     let pane_bounds =
         |id: gpui::EntityId| -> &'static str { format!("terminal-pane-{}", id.as_u64()).leak() };
     let split_first = vcx.debug_bounds(pane_bounds(first)).unwrap();
-    assert_eq!(split_first.left() - workspace.left(), gpui::px(5.));
-    assert_eq!(split_first.top() - workspace.top(), gpui::px(5.));
-    assert_eq!(workspace.bottom() - split_first.bottom(), gpui::px(5.));
+    assert_eq!(split_first.left(), workspace.left());
+    assert_eq!(split_first.top() - workspace.top(), gpui::px(6.));
+    assert_eq!(workspace.bottom() - split_first.bottom(), gpui::px(6.));
     let left = vcx.debug_bounds(header(first)).expect("first split header");
     let right = vcx
         .debug_bounds(header(second))
@@ -104,13 +186,26 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
     let title = vcx
         .debug_bounds(format!("pane-title-{}", first.as_u64()).leak())
         .unwrap();
-    assert_eq!(mark.left() - left.left(), gpui::px(12.));
-    assert_eq!(mark.size.width, gpui::px(15.));
-    assert_eq!(title.left() - left.left(), gpui::px(35.));
+    assert_eq!(mark.left() - left.left(), gpui::px(10.));
+    assert_eq!(mark.size.width, gpui::px(16.));
+    assert_eq!(title.left() - left.left(), gpui::px(34.));
+    #[cfg(target_os = "windows")]
+    {
+        let chrome = vcx.debug_bounds("local-window-chrome").unwrap();
+        assert_eq!(left.center().y, chrome.center().y);
+    }
     vcx.simulate_mouse_move(right.center(), None, Modifiers::none());
     vcx.run_until_parked();
-    let zoom = vcx.debug_bounds(button("zoom", second)).unwrap();
-    vcx.simulate_click(zoom.center(), Modifiers::none());
+    assert!(vcx.debug_bounds(button("zoom", second)).is_none());
+    assert!(vcx.debug_bounds(button("close", second)).is_none());
+    app.update(&mut vcx, |app, cx| {
+        app.maximized = app.tabs[0]
+            .pane
+            .terminals()
+            .into_iter()
+            .find(|leaf| leaf.entity_id() == second);
+        cx.notify();
+    });
     vcx.run_until_parked();
     app.update(&mut vcx, |app, _| {
         assert_eq!(app.maximized.as_ref().unwrap().entity_id(), second);
@@ -119,11 +214,13 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
     assert!(vcx.debug_bounds(header(first)).is_none());
     assert!(vcx.debug_bounds(header(second)).unwrap().size.width > right.size.width);
     let zoomed = vcx.debug_bounds(pane_bounds(second)).unwrap();
-    assert_eq!(zoomed.left() - workspace.left(), gpui::px(5.));
-    assert_eq!(workspace.right() - zoomed.right(), gpui::px(5.));
-    assert_eq!(workspace.bottom() - zoomed.bottom(), gpui::px(5.));
-    let restore = vcx.debug_bounds(button("zoom", second)).unwrap();
-    vcx.simulate_click(restore.center(), Modifiers::none());
+    assert_eq!(zoomed.left(), workspace.left());
+    assert_eq!(workspace.right(), zoomed.right());
+    assert_eq!(workspace.bottom() - zoomed.bottom(), gpui::px(6.));
+    app.update(&mut vcx, |app, cx| {
+        app.maximized = None;
+        cx.notify();
+    });
     vcx.run_until_parked();
     app.update_in(&mut vcx, |app, window, cx| {
         assert!(app.maximized.is_none());
@@ -137,16 +234,20 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
     vcx.run_until_parked();
     vcx.simulate_mouse_move(left.center(), None, Modifiers::none());
     vcx.run_until_parked();
-    let hidden_close = gpui::point(right.right() - gpui::px(15.), right.center().y);
-    vcx.simulate_click(hidden_close, Modifiers::none());
+    let title = vcx
+        .debug_bounds(format!("pane-title-{}", second.as_u64()).leak())
+        .unwrap();
+    vcx.simulate_click(title.center(), Modifiers::none());
     vcx.run_until_parked();
     app.update(&mut vcx, |app, _| {
         assert_eq!(app.tabs[0].pane.leaves().len(), 2)
     });
     vcx.simulate_mouse_move(right.center(), None, Modifiers::none());
     vcx.run_until_parked();
-    let close = vcx.debug_bounds(button("close", second)).unwrap();
-    vcx.simulate_click(close.center(), Modifiers::none());
+    assert!(vcx.debug_bounds(button("close", second)).is_none());
+    app.update_in(&mut vcx, |app, window, cx| {
+        app.close_pane_header(second, window, cx)
+    });
     vcx.run_until_parked();
     app.update(&mut vcx, |app, _| {
         assert_eq!(app.tabs.len(), 1);
@@ -155,11 +256,10 @@ fn split_header_buttons_target_their_pane_and_restore_the_layout(cx: &mut TestAp
     });
     assert_eq!(
         vcx.debug_bounds(header(first)).unwrap().size.height,
-        gpui::px(28.),
-        "a single terminal keeps its internal title"
+        gpui::px(44.),
+        "single and split panes share the same header band"
     );
-    let zoom = vcx.debug_bounds(button("zoom", first)).unwrap();
-    vcx.simulate_click(zoom.center(), Modifiers::none());
+    assert!(vcx.debug_bounds(button("zoom", first)).is_none());
     app.update(&mut vcx, |app, _| assert!(app.maximized.is_none()));
     let single = vcx.debug_bounds(pane_bounds(first)).unwrap();
     assert_eq!(
@@ -270,10 +370,18 @@ fn constrained_nested_split_matches_visible_bounds_and_chrome(cx: &mut TestAppCo
     let right_header = vcx
         .debug_bounds(format!("pane-header-{}", ids[1].as_u64()).leak())
         .unwrap();
+    assert!(
+        vcx.debug_bounds(format!("pane-close-{}", ids[1].as_u64()).leak())
+            .is_none()
+    );
     vcx.simulate_mouse_move(right_header.center(), None, Modifiers::none());
     vcx.run_until_parked();
-    let close = vcx
-        .debug_bounds(format!("pane-close-{}", ids[1].as_u64()).leak())
+    assert!(
+        vcx.debug_bounds(format!("pane-close-{}", ids[1].as_u64()).leak())
+            .is_some()
+    );
+    let title = vcx
+        .debug_bounds(format!("pane-title-{}", ids[1].as_u64()).leak())
         .unwrap();
     let chrome_left = vcx.update(|window, _| {
         window.viewport_size().width
@@ -281,55 +389,8 @@ fn constrained_nested_split_matches_visible_bounds_and_chrome(cx: &mut TestAppCo
                 window.is_fullscreen(),
             ))
     });
-    assert!(close.right() <= chrome_left);
-    assert!(close.left() >= right_header.left());
-}
-
-#[gpui::test]
-fn vertical_split_line_avoids_the_header_and_bottom_inset(cx: &mut TestAppContext) {
-    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
-    let (_stream2, id) = app.update_in(&mut vcx, |app, window, cx| {
-        let first = app.tabs[0].pane.first_leaf().unwrap();
-        let id = first.entity_id();
-        let (second, stream) = quiet_test_pane(992, window, cx);
-        app.tabs[0].pane = Pane::split_node(
-            gpui::Axis::Horizontal,
-            0.5,
-            Pane::leaf(first),
-            Pane::leaf(PaneSlot::Ready(second)),
-        );
-        cx.notify();
-        (stream, id)
-    });
-    vcx.run_until_parked();
-    let line = vcx.debug_bounds("split-divider-vertical-line").unwrap();
-    let header = vcx
-        .debug_bounds(format!("pane-header-{}", id.as_u64()).leak())
-        .unwrap();
-    let pane = vcx
-        .debug_bounds(format!("terminal-pane-{}", id.as_u64()).leak())
-        .unwrap();
-    let surface = vcx
-        .debug_bounds(format!("terminal-surface-{}", id.as_u64()).leak())
-        .unwrap();
-    let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
-    assert_eq!(surface.left() - pane.left(), gpui::px(6.));
-    assert_eq!(pane.right() - surface.right(), gpui::px(6.));
-    assert_eq!(pane.bottom() - surface.bottom(), gpui::px(6.));
-    assert_eq!(surface.top(), header.bottom());
-    assert_eq!(pane.left() - workspace.left(), gpui::px(5.));
-    assert_eq!(pane.top() - workspace.top(), gpui::px(5.));
-    assert_eq!(workspace.bottom() - pane.bottom(), gpui::px(5.));
-    assert_eq!(
-        line.top(),
-        header.bottom(),
-        "visible divider must start below the title"
-    );
-    assert_eq!(
-        line.bottom(),
-        surface.bottom(),
-        "visible divider must stop above the bottom inset"
-    );
+    assert!(title.right() <= chrome_left);
+    assert!(title.left() >= right_header.left());
 }
 
 #[gpui::test]

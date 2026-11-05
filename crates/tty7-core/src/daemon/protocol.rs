@@ -1853,6 +1853,7 @@ mod tests {
             DaemonMsg::AgentStatus(Some(crate::core::cli_agent::AgentSessionState {
                 status: crate::core::cli_agent::AgentStatus::Waiting,
                 message: Some("Claude needs your permission to use Bash".into()),
+                title: None,
                 session_id: Some("abc-123".into()),
                 launch_argv: Some(vec![
                     "claude".into(),

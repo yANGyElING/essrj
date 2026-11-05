@@ -58,7 +58,11 @@ fn feed(run: &Run, stale_cut: Option<u64>) -> SubagentFeed {
         name: run.name.clone().into(),
         elapsed: elapsed_at(run, stale_cut),
         running: run.status.running() && !stale,
-        status: Some(if stale { Status::Interrupted } else { run.status }),
+        status: Some(if stale {
+            Status::Interrupted
+        } else {
+            run.status
+        }),
         mode: Some(run.mode),
         truncated: run.truncated,
         event_ids: run.events.iter().map(|e| e.id.clone()).collect(),
@@ -222,8 +226,7 @@ impl Tty7App {
                 .and_then(|leaf| {
                     leaf.terminal().and_then(|t| {
                         let view = t.read(cx);
-                        view.subagents()
-                            .map(|s| (s, view.subagents_stale_cutoff()))
+                        view.subagents().map(|s| (s, view.subagents_stale_cutoff()))
                     })
                 })
                 .filter(|(s, _)| s.session_id == target.session && s.epoch == target.epoch)
@@ -467,7 +470,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn stale_running_rows_render_interrupted_until_a_real_batch_lands(cx: &mut gpui::TestAppContext) {
+    fn stale_running_rows_render_interrupted_until_a_real_batch_lands(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (app, mut vcx, mut streams) = harness_with_tabs(cx, 1);
         let leaf = app.update_in(&mut vcx, |app, _, _| {
             app.tabs[0]
@@ -508,7 +513,11 @@ mod tests {
             let trees = app.live_subagent_trees(cx);
             let kid = &trees[0].kids[0];
             assert!(matches!(kid.mark, SubagentMark::Interrupted));
-            assert!(kid.title.as_ref().contains(status_label(Status::Interrupted)));
+            assert!(
+                kid.title
+                    .as_ref()
+                    .contains(status_label(Status::Interrupted))
+            );
             assert!(!app.subagent_clock_needed(cx));
             app.open_live_subagent(&kid.id.clone(), cx);
             let view = app.tabs[0].subagent_view.as_ref().unwrap();

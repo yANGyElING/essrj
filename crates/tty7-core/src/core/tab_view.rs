@@ -22,6 +22,8 @@ pub struct TabView {
     /// window that owns it puts on its tab. See
     /// [`PaneRecord::osc_title`](crate::core::machine::PaneRecord::osc_title).
     pub osc_title: Option<String>,
+    /// A stable task summary supplied by the agent session.
+    pub task_title: Option<String>,
     pub cwd: Option<String>,
     pub agent: Option<CLIAgent>,
     pub status: Option<AgentStatus>,
@@ -37,6 +39,8 @@ pub struct TabView {
 pub enum TabLabel<'a> {
     /// Someone named this tab, so nothing else gets a say.
     Named(&'a str),
+    /// The stable task summary supplied by the agent session.
+    TaskTitle(&'a str),
     /// The terminal's own title. Second only to a given name because it is what
     /// the window owning the tab is showing: a shell writes where it is, an
     /// agent writes what it is doing, and either way disagreeing with the tab
@@ -180,6 +184,14 @@ impl TabView {
             return TabLabel::Named(name);
         }
         if let Some(title) = self
+            .task_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            return TabLabel::TaskTitle(title);
+        }
+        if let Some(title) = self
             .osc_title
             .as_deref()
             .map(str::trim)
@@ -226,6 +238,7 @@ pub fn tab_views_of(ws: &Workspace, panes: &[PaneRecord]) -> Vec<TabView> {
                 name: tab.name.clone(),
                 title: head.map(|p| p.title.clone()).unwrap_or_default(),
                 osc_title: titled.and_then(|p| p.osc_title.clone()),
+                task_title: facts.and_then(|f| f.title.clone()),
                 cwd: head.and_then(|p| p.cwd.clone()),
                 agent: facts.map(|f| f.agent),
                 status: facts.and_then(|f| f.status),
@@ -312,6 +325,7 @@ mod tests {
             name: Some("\u{2733} release".to_string()),
             title: "zsh".to_string(),
             osc_title: Some("\u{2733} fixing the switcher".to_string()),
+            task_title: None,
             cwd: None,
             agent: None,
             status: None,
@@ -337,6 +351,7 @@ mod tests {
             name: None,
             title: String::new(),
             osc_title: None,
+            task_title: None,
             cwd: None,
             agent: None,
             status: None,
@@ -360,12 +375,13 @@ mod tests {
         // switcher listing the same tab has to show it too — naming it after
         // the agent is what made every tab of a workspace read "Claude Code".
         let titled = TabView {
+            task_title: Some("修复切换器".into()),
             osc_title: Some("  ✳ fixing the switcher  ".into()),
             agent: Some(CLIAgent::Claude),
             cwd: Some("/work".into()),
             ..view()
         };
-        assert_eq!(titled.label(), TabLabel::Osc("fixing the switcher"));
+        assert_eq!(titled.label(), TabLabel::TaskTitle("修复切换器"));
 
         let blank_title = TabView {
             osc_title: Some("   ".into()),
@@ -427,6 +443,7 @@ mod tests {
                     session_id: None,
                     launch_argv: None,
                     status: None,
+                    title: None,
                 }),
                 ..PaneRecord::new(2)
             },

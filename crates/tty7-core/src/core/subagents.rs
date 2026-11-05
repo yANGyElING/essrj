@@ -286,11 +286,7 @@ impl Store {
                 }
             }
         } else {
-            self.heard = next
-                .runs
-                .iter()
-                .map(|r| (r.id.clone(), now_ms))
-                .collect();
+            self.heard = next.runs.iter().map(|r| (r.id.clone(), now_ms)).collect();
             self.snapshot = Some(Snapshot {
                 partial: false,
                 ..next
@@ -319,8 +315,12 @@ impl Store {
             // `max` keeps the wire invariant `completed_at >= started_at`
             // when the emitter's clock runs ahead of the pane's.
             run.completed_at = Some(
-                run.started_at
-                    .max(self.heard.get(&run.id).copied().unwrap_or(self.last_part_at)),
+                run.started_at.max(
+                    self.heard
+                        .get(&run.id)
+                        .copied()
+                        .unwrap_or(self.last_part_at),
+                ),
             );
             changed = true;
         }

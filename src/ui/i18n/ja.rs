@@ -190,7 +190,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::ModelRouteUnmanaged => {
             "実行中のクライアントは管理されていません。対応する管理 Pi ランチャーで開き直してください。"
         }
-        L10nKey::ModelRouteStaleSession => "実行中のセッションが置き換えられたため、選択は適用されませんでした。新しいセッションで再度モデルを選択してください。",
+        L10nKey::ModelRouteStaleSession => {
+            "実行中のセッションが置き換えられたため、選択は適用されませんでした。新しいセッションで再度モデルを選択してください。"
+        }
         L10nKey::ModelDefaultSaved => "新規セッションの既定として保存しました。",
         L10nKey::ModelThinkingUnsupported => {
             "現在のモデルではこのレベルが未対応、または機能が未確認です。"

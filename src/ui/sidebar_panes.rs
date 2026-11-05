@@ -51,14 +51,10 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let trigger_id = SharedString::from(format!("pane-trigger-{tab}"));
-        let state = window.use_keyed_state(
-            trigger_id.clone(),
-            cx,
-            |_, cx| Trigger {
-                anchor: Rc::new(Cell::new(None)),
-                focus: cx.focus_handle(),
-            },
-        );
+        let state = window.use_keyed_state(trigger_id.clone(), cx, |_, cx| Trigger {
+            anchor: Rc::new(Cell::new(None)),
+            focus: cx.focus_handle(),
+        });
         let anchor = state.read(cx).anchor.clone();
         let focus = state.read(cx).focus.clone();
         let click_anchor = anchor.clone();
@@ -109,22 +105,18 @@ impl Tty7App {
                     // the count shows. `group_hover` mirrors onto it the
                     // hover swap the count inherits.
                     .text_color(cx.theme().muted_foreground)
-                    .group_hover(trigger_id.clone(), |s| {
-                        s.text_color(cx.theme().foreground)
-                    })
+                    .group_hover(trigger_id.clone(), |s| s.text_color(cx.theme().foreground))
                     .when(cfg!(test), |icon| {
-                        icon.debug_selector(move || {
-                            format!("pane-trigger-icon-{tab}").into()
-                        })
+                        icon.debug_selector(move || format!("pane-trigger-icon-{tab}").into())
                     }),
             )
             .child(
-                div().flex_shrink_0().when(cfg!(test), |cell| {
-                    cell.debug_selector(move || {
-                        format!("pane-trigger-count-{tab}").into()
+                div()
+                    .flex_shrink_0()
+                    .when(cfg!(test), |cell| {
+                        cell.debug_selector(move || format!("pane-trigger-count-{tab}").into())
                     })
-                })
-                .child(count.to_string()),
+                    .child(count.to_string()),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {

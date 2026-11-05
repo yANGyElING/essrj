@@ -3892,6 +3892,7 @@ mod tests {
             name: Some("  build  ".to_string()),
             title: "zsh".to_string(),
             osc_title: Some("✳ 修复 workspace switcher".to_string()),
+            task_title: None,
             cwd: Some("/Users/x/repo/tty7".to_string()),
             agent: Some(crate::core::cli_agent::CLIAgent::Claude),
             status: None,

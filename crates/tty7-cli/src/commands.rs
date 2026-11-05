@@ -3608,6 +3608,7 @@ mod tests {
             session_id: None,
             launch_argv: None,
             status: None,
+            title: None,
         });
     }
 

@@ -395,12 +395,16 @@ mod tests {
             app.menu_fade_gen(overlay).unwrap()
         });
         vcx.run_until_parked();
-        vcx.executor().advance_clock(Duration::from_millis(transition / 2));
+        vcx.executor()
+            .advance_clock(Duration::from_millis(transition / 2));
         vcx.run_until_parked();
 
         let second = app.update(&mut vcx, |app, cx| {
             app.ws_menu_open = true;
-            assert!(!app.fading_visible(overlay), "reopening hides the fading card");
+            assert!(
+                !app.fading_visible(overlay),
+                "reopening hides the fading card"
+            );
             app.close_ws_menu(cx);
             let generation = app.menu_fade_gen(overlay).unwrap();
             assert!(generation > first);
@@ -408,7 +412,8 @@ mod tests {
             generation
         });
         vcx.run_until_parked();
-        vcx.executor().advance_clock(Duration::from_millis(transition - transition / 2));
+        vcx.executor()
+            .advance_clock(Duration::from_millis(transition - transition / 2));
         vcx.run_until_parked();
         app.update(&mut vcx, |app, _| {
             assert_eq!(

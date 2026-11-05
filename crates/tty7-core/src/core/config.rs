@@ -1770,7 +1770,10 @@ mod tests {
             ..Config::default()
         })
         .unwrap();
-        assert!(text.contains("\"sidebar_auto_grouping\":false"), "persisted");
+        assert!(
+            text.contains("\"sidebar_auto_grouping\":false"),
+            "persisted"
+        );
         let back: Config = serde_json::from_str(&text).unwrap();
         assert!(!back.sidebar_auto_grouping);
 

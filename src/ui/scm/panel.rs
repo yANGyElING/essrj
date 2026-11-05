@@ -1218,9 +1218,7 @@ impl Tty7App {
                 ) {
                     Ok(out) => out,
                     Err(error) => {
-                        log::warn!(
-                            "[DEBUG-repo-root] host={id:?} cwd={dir:?} error={error}"
-                        );
+                        log::warn!("[DEBUG-repo-root] host={id:?} cwd={dir:?} error={error}");
                         return None;
                     }
                 };
@@ -1234,10 +1232,12 @@ impl Tty7App {
                 }
                 match String::from_utf8(out.stdout) {
                     Ok(stdout) => {
-                        log::debug!(
-                            "[DEBUG-repo-root] host={id:?} cwd={dir:?} stdout={stdout:?}"
-                        );
-                        if stdout.lines().next().is_none_or(|line| line.trim().is_empty()) {
+                        log::debug!("[DEBUG-repo-root] host={id:?} cwd={dir:?} stdout={stdout:?}");
+                        if stdout
+                            .lines()
+                            .next()
+                            .is_none_or(|line| line.trim().is_empty())
+                        {
                             log::warn!(
                                 "[DEBUG-repo-root] host={id:?} cwd={dir:?} empty root output"
                             );

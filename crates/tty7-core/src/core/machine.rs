@@ -367,6 +367,8 @@ pub struct AgentFacts {
     pub launch_argv: Option<Vec<String>>,
     #[serde(default)]
     pub status: Option<crate::core::cli_agent::AgentStatus>,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

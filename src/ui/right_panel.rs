@@ -1,4 +1,7 @@
-use gpui::{AnyElement, Context, Window, div, prelude::*, px, rems};
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, Context, Window, div, ease_out_quint, prelude::*, px,
+    rems,
+};
 use gpui_component::button::Button;
 use gpui_component::input::Input;
 use gpui_component::{
@@ -86,6 +89,11 @@ pub(crate) const TAB_TEXT: f32 = 12.5 * STEP;
 
 /// How tall a Session, section-heading or search row is.
 const INFO_ROW_H: f32 = 28.;
+
+/// How long the check stays on a row after it copied, before the copy glyph
+/// takes the place back. Long enough to be seen without turning a hover strip
+/// into a status line.
+const COPY_CONFIRM_MS: u64 = 1200;
 
 /// How tall a process row is — a notch tighter than the Session rows, since
 /// the list is read as one block rather than line by line.
@@ -239,6 +247,8 @@ pub(crate) struct RightPanelState {
     pub(crate) cpu: crate::ui::proc_usage::CpuTracker,
     pub(crate) procs_loading: bool,
     pub(crate) procs_gen: u64,
+    pub(crate) copy_feedback: Option<(Option<u64>, &'static str, String)>,
+    pub(crate) copy_feedback_gen: u64,
     pub(crate) procs_forwards: Option<crate::ui::app::ForwardRoute>,
     /// Who to ask about `procs_pane` — `None` means this machine's daemon.
     pub(crate) procs_host: Option<crate::ui::host_ops::SharedHost>,
@@ -504,6 +514,7 @@ impl Tty7App {
     pub(crate) fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
         let next = !self.right_panel_visible;
         self.right_panel_visible = next;
+        self.panel_anim_gen = self.panel_anim_gen.wrapping_add(1);
         self.update_config(cx, |cfg| cfg.right_panel_visible = next);
         cx.notify();
     }
@@ -512,11 +523,33 @@ impl Tty7App {
         let tab = shown_tab(tab);
         self.right_panel_tab = tab;
         self.right_panel_visible = true;
+        self.panel_anim_gen = self.panel_anim_gen.wrapping_add(1);
         self.update_config(cx, |cfg| {
             cfg.right_panel_tab = tab;
             cfg.right_panel_visible = true;
         });
         cx.notify();
+    }
+
+    /// Takes the check off a copied row once it has been read.
+    ///
+    /// The generation is captured at the call and re-checked when the timer
+    /// fires, so a second copy in the same row replaces the first timer
+    /// instead of being cleared early by it.
+    fn clear_copy_feedback(&mut self, cx: &mut Context<Self>) {
+        let generation = self.right_panel.copy_feedback_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(COPY_CONFIRM_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.right_panel.copy_feedback_gen == generation {
+                    this.right_panel.copy_feedback = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn render_right_panel(
@@ -537,85 +570,86 @@ impl Tty7App {
         let width = self.right_panel_px(window, cx);
         let tab = self.right_panel_tab;
 
-        let body = match tab {
-            RightPanelTab::Info => self.render_panel_info(window, cx),
-            RightPanelTab::Scm => self.render_panel_scm(window, cx),
-            RightPanelTab::Files | RightPanelTab::Search => self.render_panel_files(window, cx),
-            RightPanelTab::GitHub => self.render_panel_github(window, cx),
-        };
+        let body = v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(match tab {
+                RightPanelTab::Info => self.render_panel_info(window, cx),
+                RightPanelTab::Scm => self.render_panel_scm(window, cx),
+                RightPanelTab::Files | RightPanelTab::Search => self.render_panel_files(window, cx),
+                RightPanelTab::GitHub => self.render_panel_github(window, cx),
+            })
+            .map(|body| {
+                if !crate::ui::tab_strip::badge_motion_enabled() {
+                    return body.into_any_element();
+                }
+                body.with_animation(
+                    ("right-panel-content", self.panel_anim_gen as usize),
+                    Animation::new(std::time::Duration::from_millis(220))
+                        .with_easing(ease_out_quint()),
+                    |element, delta| {
+                        element
+                            .opacity(delta)
+                            .relative()
+                            .left(px(10. * (1. - delta)))
+                    },
+                )
+                .into_any_element()
+            });
         let (backing, handle) = self.right_panel_resize(window, cx);
-
+        let local = self.local_window_chrome(cx);
+        let content = v_flex()
+            .relative()
+            .size_full()
+            .rounded(px(13.))
+            .overflow_hidden()
+            .bg(crate::ui::theme::workspace_surface_color(cx))
+            .child(crate::ui::pane_surface::frame(cx))
+            .when(local, |panel| {
+                panel.child(div().flex_none().h(px(crate::ui::app::TITLE_BAR_HEIGHT)))
+            })
+            .children(cfg!(target_os = "macos").then(|| {
+                let row = h_flex()
+                    .id("right-panel-titlebar-drag")
+                    .flex_none()
+                    .title_strip_row(px(TITLE_BAR_BORDER), cx.theme().transparent);
+                crate::ui::app::window_move_gesture(row, "right-panel-titlebar-drag", window, cx)
+                    .on_double_click(|_, window, _| window.titlebar_double_click())
+                    .pl(px(TAB_ROW_LEAD))
+                    .relative()
+                    .children(self.right_panel_tabs(cx))
+                    .child(div().flex_1())
+                    .child(self.window_chrome(window, cx))
+            }))
+            .children(
+                (cfg!(target_os = "macos")
+                    && matches!(tab, RightPanelTab::Files | RightPanelTab::Search))
+                .then(|| div().flex_none().h(px(8.))),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(CONTENT_INSET))
+                    .pb(px(CONTENT_INSET))
+                    .child(body),
+            )
+            .children(self.sftp_transfers_footer(cx));
         Some(
-            v_flex()
+            div()
                 .id("right-panel")
                 .relative()
                 .flex_none()
                 .w(px(width))
                 .h_full()
-                .child(backing)
-                // The app-level theme/menu/native controls are rendered once
-                // by the window root. Keep only the titlebar-height spacer in
-                // the docked panel so its content starts below that row; putting
-                // window_chrome here gave the panel a second coordinate system.
-                .when(self.local_window_chrome(cx), |panel| {
-                    panel.child(
-                        crate::ui::app::window_move_gesture(
-                            div()
-                                .id("right-panel-local-chrome")
-                                .w_full()
-                                .flex_none()
-                                .title_strip_row(
-                                    px(TITLE_BAR_BORDER),
-                                    cx.theme().transparent,
-                                ),
-                            "right-panel-local-chrome",
-                            window,
-                            cx,
-                        )
-                        .on_double_click(|_, window, _| window.titlebar_double_click()),
-                    )
+                .when(local, |d| {
+                    d.py(px(crate::ui::pane_header::INSET))
+                        .pr(px(crate::ui::pane_header::INSET))
                 })
-                .bg(crate::ui::theme::workspace_surface_color(cx))
-                .border_l(crate::ui::theme::hairline(window))
-                .border_color(cx.theme().sidebar_border)
-                .children(cfg!(target_os = "macos").then(|| {
-                    let row = h_flex()
-                        .id("right-panel-titlebar-drag")
-                        .flex_none()
-                        // Match TitleBar's content height, including its invisible
-                        // bottom border. Otherwise this row centres the toggle
-                        // half a point below its position in the closed panel.
-                        .title_strip_row(px(TITLE_BAR_BORDER), cx.theme().transparent);
-                    crate::ui::app::window_move_gesture(
-                        row,
-                        "right-panel-titlebar-drag",
-                        window,
-                        cx,
-                    )
-                    .on_double_click(|_, window, _| window.titlebar_double_click())
-                    .items_center()
-                    .pl(px(TAB_ROW_LEAD))
-                    .relative()
-                    .children(self.right_panel_tabs(cx))
-                    .child(div().flex_1())
-                    // The toggle keeps its title-bar size and trailing inset
-                    // when it moves into this row, so opening the panel does
-                    // not shift the glyph or change its hover target.
-                    .child(self.window_chrome(window, cx))
-                }))
-                // Only the Files and Search tabs step down 8px. Their first row
-                // is a filled search well whose top edge is the first thing you
-                // see, so it wants air under the tab row. Info and Source Control open on
-                // bare text centred in a 28px row, which already sits ~7px
-                // under the row's top; adding 8 more put their first line a
-                // visible step lower than the Files well beside them.
-                .children(
-                    (cfg!(target_os = "macos")
-                        && matches!(tab, RightPanelTab::Files | RightPanelTab::Search))
-                    .then(|| div().flex_none().h(px(8.))),
-                )
-                .child(body)
-                .children(self.sftp_transfers_footer(cx))
+                .child(backing)
+                .child(content)
+                .when(local, |d| d.child(self.local_chrome_band(window, cx)))
                 .child(handle)
                 .into_any_element(),
         )
@@ -699,20 +733,13 @@ impl Tty7App {
             .occlude()
             .absolute()
             .top_0()
-            .left(px(-(RESIZE_HANDLE_WIDTH / 2.)))
+            .left_0()
             .w(px(RESIZE_HANDLE_WIDTH))
             .h_full()
             .flex()
             .items_center()
             .justify_center()
             .cursor_col_resize()
-            .child(
-                div()
-                    .w(px(1.))
-                    .h_full()
-                    .when(active, |d| d.bg(cx.theme().drag_border))
-                    .group_hover("right-panel-resize", |s| s.bg(cx.theme().drag_border)),
-            )
             .on_mouse_down(MouseButton::Left, {
                 let dragging = self.right_panel_dragging.clone();
                 move |_ev, window, _cx| {
@@ -1028,7 +1055,7 @@ impl Tty7App {
         // rows are on, one tab over.
         let mut list = v_flex().px(px(CONTENT_INSET));
         for (i, row) in rows.into_iter().enumerate() {
-            list = list.child(self.info_row(i, row, label_w, cx));
+            list = list.child(self.info_row(i, pane_id, row, label_w, cx));
         }
 
         let inner = v_flex()
@@ -1055,6 +1082,7 @@ impl Tty7App {
     fn info_row(
         &self,
         i: usize,
+        pane_id: Option<u64>,
         row: InfoRow,
         label_w: gpui::Pixels,
         cx: &mut Context<Self>,
@@ -1203,17 +1231,59 @@ impl Tty7App {
                 )
                 .on_click(move |_, _window, cx| {
                     cx.reveal_path(&crate::ui::path_display::native_separators(&cwd))
-                }),
+                })
+                .into_any_element(),
             );
         }
         if let Some(text) = row.copy {
             has_tiles = true;
-            tiles = tiles.child(
-                self.info_tile(("panel-info-copy", i), IconName::Copy, copy_label, cx)
-                    .on_click(move |_, _window, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-                    }),
+            let app = cx.entity();
+            let label = row.label;
+            let confirming = self.right_panel.copy_feedback.as_ref().is_some_and(
+                |(pane, copied_label, copied)| {
+                    *pane == pane_id && *copied_label == label && copied == &text
+                },
             );
+            let tile = self
+                .info_tile(("panel-info-copy", i), IconName::Copy, copy_label, cx)
+                .when(confirming, |button| {
+                    button.icon(Icon::new(IconName::Check).text_color(cx.theme().success))
+                })
+                .on_click(move |_, _window, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                    app.update(cx, |this: &mut Tty7App, cx| {
+                        this.right_panel.copy_feedback = Some((pane_id, label, text.clone()));
+                        this.right_panel.copy_feedback_gen =
+                            this.right_panel.copy_feedback_gen.wrapping_add(1);
+                        this.clear_copy_feedback(cx);
+                        cx.notify();
+                    });
+                });
+            let success = cx.theme().success;
+            let tile = if confirming && crate::ui::tab_strip::badge_motion_enabled() {
+                tile.with_animation(
+                    (
+                        gpui::SharedString::from(format!("panel-info-copy-check-{i}")),
+                        self.right_panel.copy_feedback_gen as usize,
+                    ),
+                    Animation::new(std::time::Duration::from_millis(
+                        crate::ui::tab_strip::POP_MS,
+                    )),
+                    move |tile, delta| {
+                        let scale = crate::ui::tab_strip::badge_pop_scale(delta);
+                        tile.icon(
+                            Icon::new(IconName::Check)
+                                .text_color(success)
+                                .transform(gpui::Transformation::scale(gpui::size(scale, scale))),
+                        )
+                        .opacity(0.2 + 0.8 * delta)
+                    },
+                )
+                .into_any_element()
+            } else {
+                tile.into_any_element()
+            };
+            tiles = tiles.child(tile);
         }
         // A row with nothing to reveal gets no strip at all, rather than an
         // empty one carrying a hover subscription for a set of buttons that
@@ -1840,6 +1910,7 @@ impl Tty7App {
         }
         if self.right_panel.procs_pane != Some(pane_id) {
             self.right_panel.procs_pane = Some(pane_id);
+            self.right_panel.copy_feedback = None;
             self.right_panel.procs = None;
             self.loopback_panel.managed.clear();
             self.right_panel.procs_gen += 1;

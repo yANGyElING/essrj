@@ -43,9 +43,7 @@ impl IdeaStatus {
             Self::Pending | Self::Running | Self::Paused => {
                 crate::ui::recent_sessions::RecentBucket::Open
             }
-            Self::Implemented | Self::Discarded => {
-                crate::ui::recent_sessions::RecentBucket::Closed
-            }
+            Self::Implemented | Self::Discarded => crate::ui::recent_sessions::RecentBucket::Closed,
         }
     }
 }
@@ -142,15 +140,13 @@ fn frontmatter_value(front: &str, key: &str) -> Option<String> {
 /// (`project: {name: ..., path: ...}` or a `project:` block); both shapes are
 /// read leniently, one pair at a time.
 fn frontmatter_project(front: &str) -> (Option<String>, Option<String>) {
-    if let Some(inline) = frontmatter_value(front, "project")
-        .and_then(|value: String| {
-            let inner = value
-                .strip_prefix('{')
-                .and_then(|v| v.strip_suffix('}'))?
-                .to_owned();
-            Some(inner)
-        })
-    {
+    if let Some(inline) = frontmatter_value(front, "project").and_then(|value: String| {
+        let inner = value
+            .strip_prefix('{')
+            .and_then(|v| v.strip_suffix('}'))?
+            .to_owned();
+        Some(inner)
+    }) {
         return (
             frontmatter_value(&inline, "name"),
             frontmatter_value(&inline, "path"),
@@ -186,10 +182,12 @@ fn parse_idea_file(path: &std::path::Path, name: &str) -> Option<IdeaEntry> {
     let contents = read_prefix(path)?;
     let (front, body) = split_frontmatter(&contents)?;
     let status = IdeaStatus::from_str(&frontmatter_value(&front, "status")?)?;
-    let created_at =
-        crate::ui::recent_sessions::iso_unix_seconds_public(&frontmatter_value(&front, "createdAt")?)
-            .or_else(|| file_mtime(path))
-            .unwrap_or(0);
+    let created_at = crate::ui::recent_sessions::iso_unix_seconds_public(&frontmatter_value(
+        &front,
+        "createdAt",
+    )?)
+    .or_else(|| file_mtime(path))
+    .unwrap_or(0);
     let (project_name, project_path) = frontmatter_project(&front);
     Some(IdeaEntry {
         id: name.strip_suffix(".md")?.to_owned(),
@@ -284,11 +282,7 @@ mod tests {
         with_ideas_home(home.path(), |home| {
             let dir = home.join(".emma").join("ideas");
             fs::create_dir_all(&dir).unwrap();
-            write_idea(
-                &dir,
-                "0af1c2d3-4e5b-6789-abcd-ef0123456789",
-                IDEA,
-            );
+            write_idea(&dir, "0af1c2d3-4e5b-6789-abcd-ef0123456789", IDEA);
             let ideas = scan_ideas(None);
             assert_eq!(ideas.len(), 1);
             let idea = &ideas[0];
@@ -315,7 +309,10 @@ mod tests {
             let ideas = scan_ideas(None);
             assert_eq!(ideas.len(), 1);
             assert_eq!(ideas[0].title, "带围栏的原始想法");
-            assert_eq!(ideas[0].status.bucket(), crate::ui::recent_sessions::RecentBucket::Open);
+            assert_eq!(
+                ideas[0].status.bucket(),
+                crate::ui::recent_sessions::RecentBucket::Open
+            );
         });
     }
 

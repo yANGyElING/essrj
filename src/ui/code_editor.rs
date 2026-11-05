@@ -23,6 +23,9 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 const RELOAD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// Lifetime of a successful-save confirmation.
+const SAVE_CONFIRM_MS: u64 = 1200;
+
 pub(crate) struct OpenFile {
     pub(crate) path: PathBuf,
     /// The machine `path` lives on, held rather than looked up. Saves,
@@ -92,6 +95,9 @@ impl TabCode {
 }
 
 pub(crate) struct EditorPanelState {
+    /// File and generation of the latest successful save.
+    saved: Option<(gpui::EntityId, u64)>,
+    saved_gen: u64,
     /// Where to put the cursor once a particular file is on screen, for a
     /// `file.rs:120:3` that has to load first. Carried rather than applied at
     /// the call site because opening is asynchronous: the click is long over
@@ -131,6 +137,8 @@ impl EditorPanelState {
         })
         .detach();
         Self {
+            saved: None,
+            saved_gen: 0,
             pending_cursor: None,
             watch: None,
             watch_host: None,
@@ -983,6 +991,10 @@ impl Tty7App {
                 if wrote && let Some(dir) = &saved_in {
                     app.scm_invalidate_cwd(host_id, dir, cx);
                 }
+                // Only confirm a fully saved buffer, after its last queued write.
+                if landing.clean && !landing.requeue && app.editor_active_file_id() == Some(id) {
+                    app.mark_editor_saved(id, cx);
+                }
                 if landing.requeue {
                     app.editor_save_file(id, false, window, cx);
                     cx.notify();
@@ -998,6 +1010,33 @@ impl Tty7App {
             },
         );
         cx.notify();
+    }
+
+    /// The id of the file the editor header is showing, if any.
+    fn editor_active_file_id(&self) -> Option<gpui::EntityId> {
+        self.tab_code()
+            .and_then(|c| c.active_file())
+            .map(|f| f.input.entity_id())
+    }
+
+    /// Puts a check on the editor header for [`SAVE_CONFIRM_MS`], replacing
+    /// whatever check was there.
+    fn mark_editor_saved(&mut self, id: gpui::EntityId, cx: &mut Context<Self>) {
+        self.editor.saved_gen = self.editor.saved_gen.wrapping_add(1);
+        let generation = self.editor.saved_gen;
+        self.editor.saved = Some((id, generation));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(SAVE_CONFIRM_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.editor.saved_gen == generation {
+                    this.editor.saved = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn editor_file_mut(&mut self, id: gpui::EntityId) -> Option<&mut OpenFile> {
@@ -1345,6 +1384,11 @@ impl Tty7App {
         let active = self.tab_code().and_then(|c| c.active_file());
         let name = active.map(|f| f.label());
         let dirty = active.is_some_and(|f| f.dirty);
+        let active_saved = active
+            .map(|f| f.input.entity_id())
+            .filter(|_| !dirty)
+            .and_then(|id| self.editor.saved.filter(|(saved, _)| *saved == id))
+            .map(|(_, generation)| ("editor-saved-check", generation));
         let local = self.local_window_chrome(cx);
         let (lead, trailing) = chrome.header_padding(
             local,
@@ -1380,15 +1424,22 @@ impl Tty7App {
                         name.unwrap_or_else(|| SharedString::from(t(L10nKey::EditorNoFileOpen))),
                     ),
             )
-            .when(dirty, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(cx.theme().warning),
-                )
-            })
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(14.))
+                    .when(dirty, |slot| {
+                        slot.child(div().size(px(6.)).rounded_full().bg(cx.theme().warning))
+                    })
+                    .when_some(active_saved, |slot, (id, generation)| {
+                        slot.child(crate::ui::tab_strip::confirmation_glyph(
+                            id, generation, 14., 12., cx,
+                        ))
+                    }),
+            )
             .child(
                 div().occlude().flex_shrink_0().child(
                     crate::ui::tab_strip::chrome_tile_sized(

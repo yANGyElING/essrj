@@ -10638,8 +10638,7 @@ impl TerminalView {
                 .left(px(cell_w.as_f32() * col as f32))
                 .top(px(lh.as_f32() * row as f32))
                 .w(width)
-                .h(lh)
-                .relative();
+                .h(lh);
             match cursor_paint {
                 Some(InputCaretPaint::Block) => {
                     d = d.bg(caret_col).flex().items_center().text_color(caret_ink);

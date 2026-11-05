@@ -8,8 +8,10 @@ use gpui_component::{
 
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
-use crate::ui::recent_sessions::{EmmaStage, MAX_TAGS, MAX_VISIBLE_PER_BUCKET, RecentBucket, RecentSession, TaskTag, bucket_rows};
 use crate::ui::ideas::{IdeaEntry, IdeaStatus};
+use crate::ui::recent_sessions::{
+    EmmaStage, MAX_TAGS, MAX_VISIBLE_PER_BUCKET, RecentBucket, RecentSession, TaskTag, bucket_rows,
+};
 use crate::ui::sidebar_rows::{compact_time_ago, row_metrics};
 
 fn stage_label(stage: EmmaStage) -> &'static str {
@@ -642,25 +644,27 @@ impl Tty7App {
             // the turn rather than swapping glyphs: the motion says which
             // way the section went.
             .child(
-                crate::ui::tab_strip::trailing_slot().child(
-                    Icon::new(IconName::ChevronRight)
-                        .size(px(12.))
-                        .text_color(dim)
-                        .with_animation(
-                            ("sidebar-recent-chevron", self.sidebar_recent_gen as usize),
-                            Animation::new(std::time::Duration::from_millis(
-                                crate::ui::tab_strip::TRANSITION_MS,
-                            ))
-                            .with_easing(ease_out_quint()),
-                            move |icon, delta| {
-                                let share = chevron_from + (chevron_target - chevron_from) * delta;
-                                icon.rotate(radians(std::f32::consts::FRAC_PI_2 * share))
-                            },
-                        ),
-                )
-                .when(cfg!(test), |slot| {
-                    slot.debug_selector(|| "sidebar-recent-caption-tail".to_string())
-                }),
+                crate::ui::tab_strip::trailing_slot()
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(12.))
+                            .text_color(dim)
+                            .with_animation(
+                                ("sidebar-recent-chevron", self.sidebar_recent_gen as usize),
+                                Animation::new(std::time::Duration::from_millis(
+                                    crate::ui::tab_strip::TRANSITION_MS,
+                                ))
+                                .with_easing(ease_out_quint()),
+                                move |icon, delta| {
+                                    let share =
+                                        chevron_from + (chevron_target - chevron_from) * delta;
+                                    icon.rotate(radians(std::f32::consts::FRAC_PI_2 * share))
+                                },
+                            ),
+                    )
+                    .when(cfg!(test), |slot| {
+                        slot.debug_selector(|| "sidebar-recent-caption-tail".to_string())
+                    }),
             )
             .on_click(cx.listener(|this, _, _window, cx| {
                 cx.stop_propagation();
@@ -813,9 +817,7 @@ impl Tty7App {
             // The switch has to fit inside the sidebar's own content width,
             // the same width the rows' list measures against — less the
             // source pair and its gap when that is mounted in the same row.
-            self.sidebar_width.get()
-                - 2. * row_metrics::LIST_PAD
-                - source_pair.unwrap_or(0.),
+            self.sidebar_width.get() - 2. * row_metrics::LIST_PAD - source_pair.unwrap_or(0.),
         );
         let widths = geometry.cell_widths;
         let cell_h = BucketGeometry::CELL_H.max(label_size * 1.25 + 4.);
@@ -1035,7 +1037,10 @@ impl Tty7App {
         } else {
             pill(from_left, from_width)
                 .with_animation(
-                    ("sidebar-recent-source-pill", self.recent_source_gen as usize),
+                    (
+                        "sidebar-recent-source-pill",
+                        self.recent_source_gen as usize,
+                    ),
                     Animation::new(std::time::Duration::from_millis(
                         crate::ui::tab_strip::TRANSITION_MS,
                     ))

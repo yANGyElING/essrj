@@ -15,6 +15,7 @@ use crate::resolve;
 pub fn tab_label(view: &TabView) -> String {
     match view.label() {
         TabLabel::Named(name) => name.to_string(),
+        TabLabel::TaskTitle(title) => title.to_string(),
         TabLabel::Osc(title) => {
             let title = strip_host_prefix(title);
             // A title that is only a path is what a shell integration writes,
@@ -554,6 +555,7 @@ mod tests {
                 name: None,
                 title: String::new(),
                 osc_title: None,
+                task_title: None,
                 cwd: None,
                 agent: None,
                 status: None,

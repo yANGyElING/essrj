@@ -3108,6 +3108,7 @@ fn observed_facts(st: &PaneState) -> ObservedFacts {
                 .and_then(|s| s.launch_argv.clone())
                 .or_else(|| st.agent_argv.clone()),
             status: effective.as_ref().map(|s| s.status),
+            title: effective.as_ref().and_then(|s| s.title.clone()),
         });
     ObservedFacts {
         cwd,
@@ -3135,6 +3136,7 @@ fn agent_facts_changed(
                 || a.session_id != b.session_id
                 || a.launch_argv != b.launch_argv
                 || a.status != b.status
+                || a.title != b.title
         }
         _ => true,
     }
@@ -3304,6 +3306,21 @@ fn apply_agent_signals(
             && current != from
         {
             continue;
+        }
+        // Generic Emma activity is not agent-tagged. It must still be bound to
+        // the currently observed agent session, otherwise a stale title from a
+        // previous Pi session could overwrite this pane.
+        // A task title belongs to an existing session. It must not create a
+        // session, change its identity, or cross a session boundary.
+        if event.kind == crate::core::cli_agent::AgentEventKind::TaskTitle {
+            let matches_current = st
+                .agent_session
+                .as_ref()
+                .and_then(|session| session.session_id.as_deref())
+                .is_some_and(|current| event.session_id.as_deref() == Some(current));
+            if !matches_current {
+                continue;
+            }
         }
         if st.agent.is_none() && event.agent.is_some() {
             st.agent = event.agent;
@@ -3994,6 +4011,8 @@ impl OscSniffer {
                 }
             } else if let Some(part) = crate::core::subagents::parse_part(payload) {
                 signals.agent_signals.push(AgentSignal::Subagents(part));
+            } else if let Some(event) = crate::core::cli_agent::parse_activity_event(payload) {
+                signals.agent_signals.push(AgentSignal::Host(event));
             } else if let Some(event) = crate::core::cli_agent::parse_agent_event(payload) {
                 signals.agent_signals.push(AgentSignal::Host(event));
             } else if let Some((_, body)) = crate::core::osc::parse_notification(payload) {
@@ -6083,6 +6102,7 @@ mod tests {
                         session_id: Some("sess-1".to_string()),
                         launch_argv: Some(vec!["claude".to_string()]),
                         status: None,
+                        title: None,
                     }),
                     shell: None,
                 },
@@ -6475,6 +6495,7 @@ mod tests {
             status: AgentStatus::Working,
             message: None,
             session_id: Some("sid".into()),
+            title: None,
             launch_argv: None,
             rich: true,
             cwd: None,
@@ -8385,6 +8406,89 @@ mod tests {
         );
         assert_eq!(pane, dir.join("daemon.sock"));
         assert_eq!(control, dir.join("control.sock"));
+    }
+
+    #[test]
+    fn task_title_requires_the_current_session_and_follows_its_lifecycle() {
+        use crate::core::cli_agent::{AgentEvent, AgentEventKind, AgentSessionState, AgentStatus};
+        let event = |kind, session_id: Option<&str>, message: Option<&str>| AgentEvent {
+            agent: None,
+            kind,
+            session_id: session_id.map(str::to_owned),
+            message: message.map(str::to_owned),
+            cwd: None,
+            prompt: None,
+            model: None,
+            provider: None,
+            thinking_level: None,
+        };
+        let mut st = test_state(true);
+        st.agent_session = Some(AgentSessionState {
+            status: AgentStatus::Working,
+            session_id: Some("session-a".into()),
+            ..Default::default()
+        });
+
+        // A new session establishes a new identity and clears the old title;
+        // a late title from the old session is then ignored.
+        apply_agent_signals(
+            &mut st,
+            vec![event(
+                AgentEventKind::SessionStart,
+                Some("session-b"),
+                None,
+            )],
+            None,
+        );
+        assert_eq!(st.agent_session.as_ref().unwrap().session_id.as_deref(), Some("session-b"));
+        assert_eq!(st.agent_session.as_ref().unwrap().title, None);
+        apply_agent_signals(
+            &mut st,
+            vec![event(AgentEventKind::TaskTitle, Some("session-a"), Some("旧标题"))],
+            None,
+        );
+        assert_eq!(st.agent_session.as_ref().unwrap().title, None);
+
+        apply_agent_signals(
+            &mut st,
+            vec![event(AgentEventKind::TaskTitle, Some("session-b"), Some("错误标题"))],
+            None,
+        );
+        assert_eq!(st.agent_session.as_ref().unwrap().title, None);
+
+        apply_agent_signals(
+            &mut st,
+            vec![event(AgentEventKind::TaskTitle, None, Some("无 session"))],
+            None,
+        );
+        assert_eq!(st.agent_session.as_ref().unwrap().title, None);
+
+        apply_agent_signals(
+            &mut st,
+            vec![event(AgentEventKind::TaskTitle, Some("session-b"), Some("修复标题"))],
+            None,
+        );
+        assert_eq!(st.agent_session.as_ref().unwrap().title.as_deref(), Some("修复标题"));
+
+        apply_agent_signals(
+            &mut st,
+            vec![event(AgentEventKind::PromptSubmit, Some("session-b"), None)],
+            None,
+        );
+        assert_eq!(st.agent_session.as_ref().unwrap().title.as_deref(), Some("修复标题"));
+        apply_agent_signals(
+            &mut st,
+            vec![event(AgentEventKind::Stop, Some("session-b"), None)],
+            None,
+        );
+        assert_eq!(st.agent_session.as_ref().unwrap().title.as_deref(), Some("修复标题"));
+
+        apply_agent_signals(
+            &mut st,
+            vec![event(AgentEventKind::SessionEnd, Some("session-b"), None)],
+            None,
+        );
+        assert_eq!(st.agent_session.as_ref().unwrap().title, None);
     }
 
     #[test]

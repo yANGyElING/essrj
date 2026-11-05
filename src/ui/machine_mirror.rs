@@ -1135,6 +1135,7 @@ mod tests {
                 session_id: Some("managed-session".into()),
                 launch_argv: None,
                 status: Some(AgentStatus::Idle),
+                title: None,
             });
             MachineMirrors::install(
                 cx,

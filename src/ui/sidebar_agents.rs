@@ -275,24 +275,21 @@ impl Tty7App {
                             .path("icons/status-running.svg")
                             .size(px(DOT))
                             .text_color(working)
-                            .when(
-                                crate::ui::tab_strip::badge_motion_enabled(),
-                                |arc| {
-                                    arc.with_transformation(gpui::Transformation::rotate(
-                                        radians(std::f32::consts::TAU * spin_phase),
-                                    ))
-                                },
-                            )
+                            .when(crate::ui::tab_strip::badge_motion_enabled(), |arc| {
+                                arc.with_transformation(gpui::Transformation::rotate(radians(
+                                    std::f32::consts::TAU * spin_phase,
+                                )))
+                            })
                             .into_any_element(),
-                        SubagentMark::Done => dot_mark(gpui::rgb(
-                            crate::ui::presets::SUBAGENT_MARK_DONE,
-                        )),
-                        SubagentMark::Error => dot_mark(gpui::rgb(
-                            crate::ui::presets::SUBAGENT_MARK_ERROR,
-                        )),
-                        SubagentMark::Interrupted => dot_mark(gpui::rgb(
-                            crate::ui::presets::SUBAGENT_MARK_INTERRUPTED,
-                        )),
+                        SubagentMark::Done => {
+                            dot_mark(gpui::rgb(crate::ui::presets::SUBAGENT_MARK_DONE))
+                        }
+                        SubagentMark::Error => {
+                            dot_mark(gpui::rgb(crate::ui::presets::SUBAGENT_MARK_ERROR))
+                        }
+                        SubagentMark::Interrupted => {
+                            dot_mark(gpui::rgb(crate::ui::presets::SUBAGENT_MARK_INTERRUPTED))
+                        }
                         SubagentMark::Neutral => div()
                             .flex_shrink_0()
                             .size(px(DOT))
@@ -424,25 +421,27 @@ impl Tty7App {
             .hover(|s| s.bg(hover).text_color(muted))
             .child(t(L10nKey::SidebarAgentsGroup).to_uppercase())
             .child(
-                crate::ui::tab_strip::trailing_slot().child(
-                    Icon::new(IconName::ChevronRight)
-                        .size(px(12.))
-                        .text_color(dim)
-                        .with_animation(
-                            ("sidebar-agents-chevron", self.sidebar_agents_gen as usize),
-                            Animation::new(std::time::Duration::from_millis(
-                                crate::ui::tab_strip::TRANSITION_MS,
-                            ))
-                            .with_easing(ease_out_quint()),
-                            move |icon, delta| {
-                                let share = chevron_from + (chevron_target - chevron_from) * delta;
-                                icon.rotate(radians(std::f32::consts::FRAC_PI_2 * share))
-                            },
-                        ),
-                )
-                .when(cfg!(test), |slot| {
-                    slot.debug_selector(|| "sidebar-agents-caption-tail".to_string())
-                }),
+                crate::ui::tab_strip::trailing_slot()
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(12.))
+                            .text_color(dim)
+                            .with_animation(
+                                ("sidebar-agents-chevron", self.sidebar_agents_gen as usize),
+                                Animation::new(std::time::Duration::from_millis(
+                                    crate::ui::tab_strip::TRANSITION_MS,
+                                ))
+                                .with_easing(ease_out_quint()),
+                                move |icon, delta| {
+                                    let share =
+                                        chevron_from + (chevron_target - chevron_from) * delta;
+                                    icon.rotate(radians(std::f32::consts::FRAC_PI_2 * share))
+                                },
+                            ),
+                    )
+                    .when(cfg!(test), |slot| {
+                        slot.debug_selector(|| "sidebar-agents-caption-tail".to_string())
+                    }),
             )
             .on_click(cx.listener(|this, _, _window, cx| {
                 cx.stop_propagation();
