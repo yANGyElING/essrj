@@ -89,8 +89,8 @@ mod row_metrics {
     /// `px_1p5` on the row.
     pub(super) const ROW_PAD: f32 = 6.;
     /// The avatar handed to `tab_avatar_plain`.
-    /// Match the two-line text block's height so the leading mark anchors the row.
-    pub(super) const AVATAR: f32 = 36.;
+    /// Match the two-line text block without overpowering the labels.
+    pub(super) const AVATAR: f32 = 28.;
     /// The fixed gap between the icon tile and the label.
     pub(super) const GAP: f32 = 8.;
     /// The trailing status mark, when the row has one.
@@ -1020,6 +1020,7 @@ impl Tty7App {
                                             .min_w_0()
                                             .truncate()
                                             .text_sm()
+                                            .line_height(px(17.))
                                             .when(is_active, |d| d.font_weight(FontWeight::MEDIUM))
                                             .child(shown_title),
                                     ),
@@ -1030,6 +1031,7 @@ impl Tty7App {
                                         .truncate()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
+                                        .line_height(px(15.))
                                         .child(path.clone()),
                                 ),
                         )

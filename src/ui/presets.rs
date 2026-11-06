@@ -171,6 +171,8 @@ impl Global for ActiveFills {}
 /// is done, and what a counted disc wears whatever the count stands for: a
 /// count says "unseen", not "working".
 pub const BADGE_WORKING: u32 = 0x7799CF;
+/// The sidebar's running spinner uses the amber accent from the reference demo.
+pub const SIDEBAR_RUNNING_SPINNER: u32 = 0xF59E0B;
 /// Where the working badge's breath lands at its dim end, as an alpha on
 /// [`BADGE_WORKING`] — the reference's own number. Kept as a constant because the
 /// tests check the breath against the render rather than against a range.

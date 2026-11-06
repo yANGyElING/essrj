@@ -9967,7 +9967,9 @@ impl Render for Tty7App {
                         .inset_0(),
                     )
                     .child(if let Some(motion) = zoom_motion {
-                        content
+                        div()
+                            .size_full()
+                            .child(content)
                             .with_animation(
                                 ("pane-zoom-transition", motion.generation as usize),
                                 Animation::new(std::time::Duration::from_millis(PANE_ZOOM_MOTION_MS))

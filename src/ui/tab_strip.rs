@@ -1942,18 +1942,15 @@ impl Tty7App {
                 false => {
                     let working = status == crate::core::cli_agent::AgentStatus::Working;
                     let content = if working {
-                        let loader = Icon::new(IconName::LoaderCircle)
+                        let loader = Icon::empty()
+                            .path("icons/status-running-spinner.svg")
                             .size(px(15.))
-                            .text_color(fill);
+                            .text_color(gpui::rgb(crate::ui::presets::SIDEBAR_RUNNING_SPINNER));
                         if badge_motion_enabled() && !cfg!(test) {
                             loader
-                                .with_animation(
-                                    SharedString::from("sidebar-working-loader"),
-                                    Animation::new(std::time::Duration::from_millis(900)),
-                                    |icon, delta| {
-                                        icon.rotate(gpui::Radians(std::f32::consts::TAU * delta))
-                                    },
-                                )
+                                .rotate(gpui::Radians(
+                                    std::f32::consts::TAU * self.sidebar_running_phase.get(),
+                                ))
                                 .into_any_element()
                         } else {
                             loader.into_any_element()

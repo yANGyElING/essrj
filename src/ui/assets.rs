@@ -29,6 +29,9 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/status-done-small.svg" => include_bytes!("../../assets/icons/status-done-small.svg"),
         "icons/status-error.svg" => include_bytes!("../../assets/icons/status-error.svg"),
         "icons/status-running.svg" => include_bytes!("../../assets/icons/status-running.svg"),
+        "icons/status-running-spinner.svg" => {
+            include_bytes!("../../assets/icons/status-running-spinner.svg")
+        }
         "icons/terminal.svg" => include_bytes!("../../assets/icons/terminal.svg"),
         "icons/clock.svg" => include_bytes!("../../assets/icons/clock.svg"),
         "icons/compass.svg" => include_bytes!("../../assets/icons/compass.svg"),
@@ -177,6 +180,7 @@ mod tests {
             "icons/status-done-small.svg",
             "icons/status-error.svg",
             "icons/status-running.svg",
+            "icons/status-running-spinner.svg",
             "icons/clock.svg",
             "icons/compass.svg",
             "icons/list-checks.svg",
@@ -239,6 +243,7 @@ mod tests {
             "status-done",
             "status-error",
             "status-running",
+            "status-running-spinner",
         ] {
             let source = glyph(name);
             let tree = resvg::usvg::Tree::from_str(&source, &Default::default()).unwrap();
