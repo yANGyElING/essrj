@@ -1901,16 +1901,19 @@ impl Tty7App {
     ) -> Option<gpui::AnyElement> {
         let status = status?;
         let hollow = status == crate::core::cli_agent::AgentStatus::Waiting;
+        let fills = *cx.global::<crate::ui::presets::ActiveFills>();
         let ink = crate::ui::presets::badge_fill(
             status,
             self.sidebar_activity_phase.get(),
             cx.theme().muted_foreground,
-            *cx.global::<crate::ui::presets::ActiveFills>(),
+            fills,
         );
-        let fill = if status == crate::core::cli_agent::AgentStatus::Working {
-            cx.theme().warning
-        } else {
-            ink
+        let fill = match status {
+            crate::core::cli_agent::AgentStatus::Working => gpui::rgb(fills.sidebar_warning).into(),
+            crate::core::cli_agent::AgentStatus::Done => gpui::rgb(fills.sidebar_success).into(),
+            crate::core::cli_agent::AgentStatus::Error => gpui::rgb(fills.sidebar_danger).into(),
+            crate::core::cli_agent::AgentStatus::Waiting => gpui::rgb(fills.sidebar_waiting).into(),
+            _ => ink,
         };
         let slot = || {
             div()
@@ -1945,7 +1948,7 @@ impl Tty7App {
                         let loader = Icon::empty()
                             .path("icons/status-running-spinner.svg")
                             .size(px(15.))
-                            .text_color(gpui::rgb(crate::ui::presets::SIDEBAR_RUNNING_SPINNER));
+                            .text_color(gpui::rgb(fills.sidebar_warning));
                         if badge_motion_enabled() && !cfg!(test) {
                             loader
                                 .rotate(gpui::Radians(

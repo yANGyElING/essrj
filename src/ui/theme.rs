@@ -686,6 +686,12 @@ pub(crate) fn apply_theme(mut window: Option<&mut Window>, cx: &mut App) {
         warning: sem.warning.fill,
         success: sem.success.fill,
         danger: sem.danger.fill,
+        // Sidebar dots use the brighter demo palette, with darker variants
+        // on light surfaces so the same vivid hues remain legible.
+        sidebar_warning: if theme.dark { 0xFFD23F } else { 0xE0A900 },
+        sidebar_danger: if theme.dark { 0xFF3F5B } else { 0xF02F4D },
+        sidebar_success: if theme.dark { 0x43E6A0 } else { 0x16A36B },
+        sidebar_waiting: if theme.dark { 0xFFD23F } else { 0xD08F00 },
     });
     cx.set_global(presets::ActiveEmmaStages(theme.emma_stages()));
     // Same treatment as `Surfaces`: derived once here rather than recomputed

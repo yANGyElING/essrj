@@ -156,6 +156,11 @@ pub struct ActiveFills {
     pub warning: u32,
     pub success: u32,
     pub danger: u32,
+    /// Brighter sidebar-only status colours from the approved dot demo.
+    pub sidebar_warning: u32,
+    pub sidebar_danger: u32,
+    pub sidebar_success: u32,
+    pub sidebar_waiting: u32,
 }
 
 impl Global for ActiveFills {}
@@ -171,8 +176,6 @@ impl Global for ActiveFills {}
 /// is done, and what a counted disc wears whatever the count stands for: a
 /// count says "unseen", not "working".
 pub const BADGE_WORKING: u32 = 0x7799CF;
-/// The sidebar's running spinner uses the amber accent from the reference demo.
-pub const SIDEBAR_RUNNING_SPINNER: u32 = 0xF59E0B;
 /// Where the working badge's breath lands at its dim end, as an alpha on
 /// [`BADGE_WORKING`] — the reference's own number. Kept as a constant because the
 /// tests check the breath against the render rather than against a range.
@@ -2749,6 +2752,10 @@ ansi:
             warning: 0x222222,
             success: 0x333333,
             danger: 0x444444,
+            sidebar_warning: 0x555555,
+            sidebar_danger: 0x666666,
+            sidebar_success: 0x777777,
+            sidebar_waiting: 0x888888,
         };
         let rgb_of = |fill: gpui::Hsla| (u32::from(gpui::Rgba::from(fill)) >> 8) & 0xff_ffff;
         let alpha_of = |fill: gpui::Hsla| fill.a;
