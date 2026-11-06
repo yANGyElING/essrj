@@ -1087,14 +1087,6 @@ pub struct Tty7App {
         crate::core::group_key::GroupKey,
         (u64, f32, Rc<Cell<f32>>),
     >,
-    /// AGENTS section (see `sidebar_agents.rs`): the live subagent trees its
-    /// rows render. UI-only for now — nothing populates it yet.
-    pub(crate) sidebar_agents: Vec<crate::ui::sidebar_agents::AgentTree>,
-    pub(crate) sidebar_agents_collapsed: bool,
-    pub(crate) sidebar_agents_gen: u64,
-    pub(crate) sidebar_agents_from: f32,
-    pub(crate) sidebar_agents_progress: Rc<Cell<f32>>,
-    pub(crate) sidebar_agents_scroll: gpui::ScrollHandle,
     pub(crate) renaming: Option<Renaming>,
     pub(crate) worktree_prompt: Option<crate::ui::worktree_prompt::WorktreePrompt>,
     pub(crate) maximized: Option<Entity<TerminalView>>,
@@ -1834,12 +1826,6 @@ impl Tty7App {
             sidebar_recent_progress: Rc::new(Cell::new(1.)),
             sidebar_recent_scroll: gpui::ScrollHandle::new(),
             sidebar_group_fold: std::collections::HashMap::new(),
-            sidebar_agents: Vec::new(),
-            sidebar_agents_collapsed: false,
-            sidebar_agents_gen: 0,
-            sidebar_agents_from: 1.,
-            sidebar_agents_progress: Rc::new(Cell::new(1.)),
-            sidebar_agents_scroll: gpui::ScrollHandle::new(),
             renaming: None,
             worktree_prompt: None,
             maximized: None,
@@ -5111,9 +5097,20 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.get(self.active) else { return; };
-        let Some(slot) = tab.pane.leaves().into_iter().find(|slot| slot.entity_id() == id) else { return; };
-        let Some(terminal) = slot.terminal().cloned() else { return; };
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let Some(slot) = tab
+            .pane
+            .leaves()
+            .into_iter()
+            .find(|slot| slot.entity_id() == id)
+        else {
+            return;
+        };
+        let Some(terminal) = slot.terminal().cloned() else {
+            return;
+        };
         let was_zoomed = self
             .maximized
             .as_ref()
@@ -5858,7 +5855,9 @@ impl Tty7App {
         zooming_in: bool,
         cx: &mut Context<Self>,
     ) {
-        let generation = self.zoom_motion.map_or(1, |motion| motion.generation.wrapping_add(1));
+        let generation = self
+            .zoom_motion
+            .map_or(1, |motion| motion.generation.wrapping_add(1));
         if !crate::ui::tab_strip::badge_motion_enabled() {
             self.zoom_motion = None;
             return;
@@ -5875,7 +5874,10 @@ impl Tty7App {
                 .timer(std::time::Duration::from_millis(PANE_ZOOM_CLEANUP_MS))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.zoom_motion.is_some_and(|motion| motion.generation == generation) {
+                if this
+                    .zoom_motion
+                    .is_some_and(|motion| motion.generation == generation)
+                {
                     this.zoom_motion = None;
                     cx.notify();
                 }
@@ -9972,8 +9974,10 @@ impl Render for Tty7App {
                             .child(content)
                             .with_animation(
                                 ("pane-zoom-transition", motion.generation as usize),
-                                Animation::new(std::time::Duration::from_millis(PANE_ZOOM_MOTION_MS))
-                                    .with_easing(ease_out_quint()),
+                                Animation::new(std::time::Duration::from_millis(
+                                    PANE_ZOOM_MOTION_MS,
+                                ))
+                                .with_easing(ease_out_quint()),
                                 |content, delta| content.opacity(0.94 + 0.06 * delta),
                             )
                             .into_any_element()

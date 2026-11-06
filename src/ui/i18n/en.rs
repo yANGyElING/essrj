@@ -2188,8 +2188,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SidebarIdeaImplemented => "Done",
         L10nKey::SidebarIdeaDiscarded => "Discarded",
         L10nKey::SidebarNoSessionsInBucket => "No sessions in this tab.",
-        L10nKey::SidebarAgentsGroup => "Agents",
-        L10nKey::SidebarNoAgents => "No subagents running",
         L10nKey::SidebarAgentDone => "Done",
         L10nKey::SubagentViewEmpty => "Subagent output isn't available yet.",
         L10nKey::SubagentThinking => "thinking…",

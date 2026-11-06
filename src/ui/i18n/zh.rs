@@ -2049,8 +2049,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarIdeaImplemented => "已完成",
         L10nKey::SidebarIdeaDiscarded => "已废弃",
         L10nKey::SidebarNoSessionsInBucket => "此分类暂无会话。",
-        L10nKey::SidebarAgentsGroup => "代理",
-        L10nKey::SidebarNoAgents => "没有正在运行的子代理",
         L10nKey::SidebarAgentDone => "已完成",
         L10nKey::SubagentViewEmpty => "子代理的输出暂不可用。",
         L10nKey::SubagentThinking => "思考中…",

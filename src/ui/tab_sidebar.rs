@@ -24,7 +24,6 @@ use crate::ui::hints::tab_badge_label;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::reorder::{self, Reorder, Surface};
 use crate::ui::right_panel::RESIZE_HANDLE_WIDTH;
-use crate::ui::sidebar_agents::SubagentMark;
 use crate::ui::tab_strip::{
     DragTab, REORDER_SLIDE_MS, TRANSITION_MS, attention_badge_rgb, badge_motion_enabled,
     elide_keep_edges, elide_label, measure_text, trailing_slot,
@@ -904,16 +903,13 @@ impl Tty7App {
                                 .justify_center()
                                 .gap(px(2.))
                                 .child(
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .child(
-                                            Input::new(&input)
-                                                .appearance(false)
-                                                .px_0()
-                                                .flex_1()
-                                                .min_w_0(),
-                                        ),
+                                    h_flex().w_full().items_center().child(
+                                        Input::new(&input)
+                                            .appearance(false)
+                                            .px_0()
+                                            .flex_1()
+                                            .min_w_0(),
+                                    ),
                                 )
                                 .child(
                                     div()
@@ -1210,12 +1206,10 @@ impl Tty7App {
                     .child(label_region)
                     // Keep the count in the row's trailing slot, but align its
                     // 22px trigger with the first line of the two-line label.
-                    .children(pane_trigger.map(|trigger| {
-                        v_flex()
-                            .h_full()
-                            .justify_start()
-                            .child(trigger)
-                    }))
+                    .children(
+                        pane_trigger
+                            .map(|trigger| v_flex().h_full().justify_start().child(trigger)),
+                    )
                     .children(status_dot)
                     .when(
                         show_badges && badge_pos < 9 && close_confirm.is_none(),
@@ -2098,24 +2092,8 @@ impl Tty7App {
             .child(self.workspace_head(sidebar_family.clone(), sidebar_scale, cx))
             .child(search);
 
-        // The two sections this app keeps that the rail above does not have:
-        // Agents and Recent, stacked under the group list. A folded section
-        // keeps its caption on screen, and the column's slack would otherwise
-        // hang underneath it and leave the caption floating mid-rail, so an
-        // elastic gap ahead of the folded caption carries that slack instead.
-        // A folded Agents under an expanded Recent is the one case a gap
-        // cannot fix — Recent grows into the slack — so the two sections swap
-        // places there, which keeps every folded caption on the rail's bottom
-        // edge.
-        let agents_area =
-            self.sidebar_agents_area(sidebar_family.clone(), sidebar_scale, window, cx);
         let recent_area =
             self.sidebar_recent_area(sidebar_family.clone(), sidebar_scale, window, cx);
-        let agents_folded = self.sidebar_agents_collapsed;
-        let recent_folded = self.sidebar_recent_collapsed;
-        let gap_before_agents = agents_folded && recent_folded;
-        let gap_before_recent = recent_folded && !agents_folded;
-        let swap_sections = agents_folded && !recent_folded;
 
         let container: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
         // Read while there is still a `cx` to read it from: the drag handler
@@ -2230,14 +2208,7 @@ impl Tty7App {
                                 &self.sidebar_scroll,
                             ),
                         );
-                        let col = if swap_sections {
-                            col.child(recent_area).child(agents_area)
-                        } else {
-                            col.when(gap_before_agents, |col| col.child(div().flex_1()))
-                                .child(agents_area)
-                                .when(gap_before_recent, |col| col.child(div().flex_1()))
-                                .child(recent_area)
-                        };
+                        let col = col.child(recent_area);
                         col.into_any_element()
                     })
                     // The rail's last row: the model trigger and the thinking
@@ -5167,13 +5138,6 @@ impl Tty7App {
             tab.subagent_view
                 .as_ref()
                 .is_some_and(|view| view.feed.running)
-        }) {
-            return true;
-        }
-        if self.live_subagent_trees(cx).iter().any(|tree| {
-            tree.kids
-                .iter()
-                .any(|kid| matches!(kid.mark, SubagentMark::Running))
         }) {
             return true;
         }

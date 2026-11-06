@@ -1205,8 +1205,6 @@ l10n_keys! {
     SidebarIdeaImplemented,
     SidebarIdeaDiscarded,
     SidebarNoSessionsInBucket,
-    SidebarAgentsGroup,
-    SidebarNoAgents,
     SidebarAgentDone,
     SubagentViewEmpty,
     SubagentThinking,

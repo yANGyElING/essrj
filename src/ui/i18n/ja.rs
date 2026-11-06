@@ -2278,8 +2278,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarIdeaImplemented => "実装済み",
         L10nKey::SidebarIdeaDiscarded => "破棄",
         L10nKey::SidebarNoSessionsInBucket => "この分類にセッションはありません。",
-        L10nKey::SidebarAgentsGroup => "エージェント",
-        L10nKey::SidebarNoAgents => "実行中のサブエージェントはありません",
         L10nKey::SidebarAgentDone => "完了",
         L10nKey::SubagentViewEmpty => "サブエージェントの出力はまだ利用できません。",
         L10nKey::SubagentThinking => "思考中…",
