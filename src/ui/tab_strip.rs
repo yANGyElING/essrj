@@ -1870,14 +1870,14 @@ impl Tty7App {
                 )
                 .when_some(ssh, |b, rgb| {
                     // SSH is a corner indicator, not a second status slot.
-                    // Keep its seven-pixel footprint and let it overhang the
-                    // 13px tile by three pixels like the reference demo.
+                    // Keep the SSH mark subordinate to the smaller session
+                    // icon while preserving its corner-indicator role.
                     b.child(
                         div()
                             .absolute()
-                            .right(px(-3.))
-                            .bottom(px(-3.))
-                            .size(px(7.))
+                            .right(px(-2.))
+                            .bottom(px(-2.))
+                            .size(px(6.))
                             .rounded_full()
                             .bg(gpui::rgb(rgb))
                             .border_1()
