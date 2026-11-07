@@ -186,9 +186,15 @@ fn split_headers_keep_geometry_without_hover_actions(cx: &mut TestAppContext) {
     let title = vcx
         .debug_bounds(format!("pane-title-{}", first.as_u64()).leak())
         .unwrap();
-    assert_eq!(mark.left() - left.left(), gpui::px(10.));
+    // The drag grip leads and lines up with the terminal text (body inset 6
+    // + grid pad 8); the mark and title follow it.
+    let grip = vcx
+        .debug_bounds(format!("pane-grip-{}", first.as_u64()).leak())
+        .unwrap();
+    assert_eq!(grip.left() - left.left(), gpui::px(14.));
+    assert_eq!(mark.left() - left.left(), gpui::px(32.));
     assert_eq!(mark.size.width, gpui::px(16.));
-    assert_eq!(title.left() - left.left(), gpui::px(34.));
+    assert_eq!(title.left() - left.left(), gpui::px(56.));
     #[cfg(target_os = "windows")]
     {
         let chrome = vcx.debug_bounds("local-window-chrome").unwrap();
@@ -374,7 +380,13 @@ fn constrained_nested_split_matches_visible_bounds_and_chrome(cx: &mut TestAppCo
         vcx.debug_bounds(format!("pane-close-{}", ids[1].as_u64()).leak())
             .is_none()
     );
-    vcx.simulate_mouse_move(right_header.center(), None, Modifiers::none());
+    // Hover the header's leading mark: in this cramped pane the header's
+    // centre already falls inside the window-controls reservation.
+    let _ = right_header;
+    let mark = vcx
+        .debug_bounds(format!("pane-mark-{}", ids[1].as_u64()).leak())
+        .unwrap();
+    vcx.simulate_mouse_move(mark.center(), None, Modifiers::none());
     vcx.run_until_parked();
     assert!(
         vcx.debug_bounds(format!("pane-close-{}", ids[1].as_u64()).leak())
@@ -416,9 +428,30 @@ fn split_header_title_focuses_and_drag_still_picks_up_that_pane(cx: &mut TestApp
         .unwrap();
     vcx.simulate_click(bounds.center(), Modifiers::none());
     assert!(vcx.update(|window, cx| second.contains_focused(window, cx)));
+    // Dragging the title text no longer lifts the pane...
     vcx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Left, Modifiers::none());
     vcx.simulate_mouse_move(
         bounds.center() + gpui::point(gpui::px(30.), gpui::px(20.)),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    app.update(&mut vcx, |app, _| {
+        assert_eq!(crate::ui::pane_drag::lifted(&app.pane_drag), None);
+    });
+    vcx.simulate_mouse_up(
+        bounds.center() + gpui::point(gpui::px(30.), gpui::px(20.)),
+        gpui::MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    // ...only the grip left of the mark does.
+    let mark = vcx
+        .debug_bounds(format!("pane-grip-{}", second.entity_id().as_u64()).leak())
+        .unwrap();
+    vcx.simulate_mouse_move(mark.center(), None, Modifiers::none());
+    vcx.simulate_mouse_down(mark.center(), gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        mark.center() + gpui::point(gpui::px(30.), gpui::px(20.)),
         Some(gpui::MouseButton::Left),
         Modifiers::none(),
     );

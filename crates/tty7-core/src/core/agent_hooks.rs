@@ -2143,6 +2143,16 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   }});
   let stopEffort: (() => void) | undefined;
   let stopModel: (() => void) | undefined;
+  // Emma owns the task title; ask it, never derive one here.
+  const syncTitle = (ctx: any) => {{
+    // Before session start there is no session to pin a title to.
+    if (!ctx) return;
+    const request: any = {{ cwd: ctx?.cwd, piSessionId: ctx?.sessionManager?.getSessionId?.() }};
+    try {{ pi.events?.emit?.("emma:status.v1", request); }} catch {{}}
+    const title = request.result?.title;
+    if (typeof title === "string" && title) emit("task-title", ctx, {{ message: title }});
+  }};
+  const stopTitle = pi.events?.on?.("emma:workflow_changed.v1", () => syncTitle(sessionCtx));
   // A UI prompt may interrupt either a live turn or an idle session.
   let turn = "session-start";
   pi.on("agent_start", (_event, ctx) => emit((turn = "prompt-submit"), ctx));
@@ -2155,7 +2165,7 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   pi.on("session_shutdown", (_event, ctx) => {{
     if (!hostBridgeAllowed()) return;
     stopEffort?.(); stopModel?.(); sessionCtx = undefined;
-    observations.dispose(); sender.dispose(); stopReady?.();
+    observations.dispose(); sender.dispose(); stopReady?.(); stopTitle?.();
     if ((globalThis as any)[Symbol.for("tty7:host-event-bus")] === pi.events) {{
       delete (globalThis as any)[Symbol.for("tty7:host-event-bus")];
     }}
@@ -2181,6 +2191,7 @@ export default {factory_async}function (pi: ExtensionAPI) {{
         provider: String(model?.provider ?? "").trim(),
         thinking_level: String(ctx?.thinkingLevel ?? pi.getThinkingLevel?.()).trim().toLowerCase(),
       }});
+      syncTitle(ctx);
     }});
   }} catch {{}}
   // Preserve the interrupted turn; closing /model while idle must not

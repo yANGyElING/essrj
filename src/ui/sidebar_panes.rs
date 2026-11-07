@@ -31,7 +31,9 @@ pub(crate) fn trigger_width(count: usize, scale: f32) -> f32 {
     // The count is the only visible affordance now. Keep horizontal breathing
     // room around the widest digit run so the text never touches the trigger's
     // edge; wider counts get the extra width they need without shifting it.
-    (count.to_string().len() as f32 * 7. + 10.).max(20.) * scale
+    // A fixed slot (wide enough for two digits) keeps every row's count on the
+    // same column; only absurd 3+ digit counts grow it.
+    (count.to_string().len() as f32 * 7. + 8.).max(22.) * scale
 }
 
 struct Trigger {
@@ -76,6 +78,10 @@ impl Tty7App {
             .cursor_pointer()
             .text_color(cx.theme().muted_foreground)
             .text_size(px(10. * scale))
+            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                "tnum".to_string(),
+                1,
+            )])))
             .hover(|s| {
                 s.bg(cx.theme().muted.opacity(0.5))
                     .text_color(cx.theme().foreground)
@@ -728,9 +734,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn split_trigger_shows_only_the_count_for_multi_pane_rows(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn split_trigger_shows_only_the_count_for_multi_pane_rows(cx: &mut gpui::TestAppContext) {
         use crate::core::config::{Config, TabBarPosition};
         use crate::ui::pane::Pane;
         let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
@@ -832,11 +836,13 @@ mod tests {
     #[test]
     fn trigger_has_no_budget_for_single_pane_and_grows_for_counts() {
         assert_eq!(trigger_width(1, 1.), 0.);
-        assert_eq!(trigger_width(2, 1.), 20.);
+        assert_eq!(trigger_width(2, 1.), 22.);
         assert!(trigger_width(100, 1.) > trigger_width(2, 1.));
-        assert_eq!(trigger_width(2, 1.5), 30.);
+        assert_eq!(trigger_width(2, 1.5), 33.);
+        // One and two digits share a slot, so counts line up across rows.
+        assert_eq!(trigger_width(2, 1.), trigger_width(12, 1.));
         // The compact number cell has breathing room, and extra digits widen
         // it without changing its right-edge alignment.
-        assert!(trigger_width(2, 1.) >= 7. + 10.);
+        assert!(trigger_width(2, 1.) >= 7. + 8.);
     }
 }

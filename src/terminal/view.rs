@@ -44,7 +44,7 @@ use crate::ui::i18n::{L10nKey, t, t_fmt};
 
 pub(super) mod cursor;
 
-const GRID_PAD_X: f32 = 8.;
+pub(crate) const GRID_PAD_X: f32 = 8.;
 const GRID_PAD_Y: f32 = 4.;
 
 // Bound both collection and dispatch. Awaiting an already-ready receiver alone
@@ -1410,7 +1410,11 @@ impl TerminalView {
     /// report into a cooked shell would be echoed onto the prompt line, so a
     /// pane that did not ask is left alone.
     pub(crate) fn report_color_scheme(&self, cx: &App) {
-        let mode = self.terminal.term.try_lock_unfair().map(|term| *term.mode());
+        let mode = self
+            .terminal
+            .term
+            .try_lock_unfair()
+            .map(|term| *term.mode());
         let dark = crate::ui::presets::surface_is_dark(cx.theme().background);
         if let Some(bytes) = mode.and_then(|mode| color_scheme_report(mode, dark)) {
             self.terminal.write(bytes);
@@ -11776,7 +11780,11 @@ fn color_scheme_report(mode: TermMode, dark: bool) -> Option<&'static [u8]> {
     if !mode.contains(TermMode::COLOR_SCHEME_REPORTS) {
         return None;
     }
-    Some(if dark { b"\x1b[?997;1n" } else { b"\x1b[?997;2n" })
+    Some(if dark {
+        b"\x1b[?997;1n"
+    } else {
+        b"\x1b[?997;2n"
+    })
 }
 
 fn completion_row_icon(
@@ -12266,8 +12274,8 @@ mod tests {
     };
     use super::{
         before_input, color_scheme_report, description_budget, drag_scroll_step, elide,
-        encode_mouse, expand_file_command_template, fallback_chain, fig_icon_emoji,
-        fig_icon_glyph, focus_report_bytes, highlight_runs, input_cells, input_char_positions,
+        encode_mouse, expand_file_command_template, fallback_chain, fig_icon_emoji, fig_icon_glyph,
+        focus_report_bytes, highlight_runs, input_cells, input_char_positions,
         input_overflow_shift, input_overlay_rows, input_start, menu_layout, paste_bytes,
         select_end_copy, should_show_context_menu, smooth_scroll_step, submit_bytes,
         trim_trailing_spaces, wheel_route, wrapped_click_index,
@@ -13370,12 +13378,15 @@ mod tests {
         assert_eq!(color_scheme_report(TermMode::empty(), true), None);
         assert_eq!(color_scheme_report(TermMode::empty(), false), None);
         let mode = TermMode::COLOR_SCHEME_REPORTS;
-        assert_eq!(color_scheme_report(mode, true), Some(b"\x1b[?997;1n".as_slice()));
-        assert_eq!(color_scheme_report(mode, false), Some(b"\x1b[?997;2n".as_slice()));
         assert_eq!(
-            color_scheme_report(TermMode::FOCUS_IN_OUT, false),
-            None
+            color_scheme_report(mode, true),
+            Some(b"\x1b[?997;1n".as_slice())
         );
+        assert_eq!(
+            color_scheme_report(mode, false),
+            Some(b"\x1b[?997;2n".as_slice())
+        );
+        assert_eq!(color_scheme_report(TermMode::FOCUS_IN_OUT, false), None);
     }
 
     #[test]
@@ -17755,6 +17766,7 @@ mod gpui_tests {
             DaemonMsg::AgentStatus(Some(AgentSessionState {
                 status,
                 message: None,
+                title: None,
                 session_id: Some("sid-abc".into()),
                 launch_argv: Some(vec!["claude".into()]),
                 rich: true,
@@ -17817,6 +17829,7 @@ mod gpui_tests {
         DaemonMsg::AgentStatus(Some(AgentSessionState {
             status: AgentStatus::Idle,
             message: None,
+            title: None,
             session_id: Some("sid-abc".into()),
             launch_argv: Some(vec!["claude".into()]),
             rich: true,
@@ -17915,6 +17928,7 @@ mod gpui_tests {
         let state = AgentSessionState {
             status,
             message: None,
+            title: None,
             session_id: Some("sid-abc".into()),
             launch_argv: Some(vec!["claude".into()]),
             rich: true,
@@ -17957,6 +17971,7 @@ mod gpui_tests {
         let state = AgentSessionState {
             status,
             message: message.map(str::to_string),
+            title: None,
             session_id: Some(session.to_string()),
             launch_argv: Some(vec!["claude".into()]),
             rich: true,
@@ -18705,6 +18720,7 @@ mod gpui_tests {
         DaemonMsg::AgentStatus(Some(AgentSessionState {
             status: AgentStatus::Working,
             message: None,
+            title: None,
             session_id: Some("sid-wt".into()),
             launch_argv: Some(vec!["claude".into()]),
             rich: true,

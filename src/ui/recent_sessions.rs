@@ -418,7 +418,15 @@ fn scan_session(dir: &Path, name: &str) -> Option<RecentSession> {
         (stage, intent, updated_at, stashed_from, tags)
     };
 
-    let title = title_from(intent.as_deref(), &dir.join("prd.md"), stage);
+    // Emma's canonical title is the one the pane's tab shows; older
+    // sessions have none and keep the intent / prd chain.
+    let title = status
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| title_from(intent.as_deref(), &dir.join("prd.md"), stage));
     Some(RecentSession {
         id: pi_id,
         task_dir: name.to_owned(),
@@ -698,6 +706,7 @@ mod tests {
             serde_json::json!({
                 "status": "stashed",
                 "command": "direct",
+                "title": "修复已批准问题",
                 "intent": "执行 issue.md 已批准的修复",
                 "updatedAt": "2026-09-28T23:58:01.000Z",
             }),
@@ -759,6 +768,8 @@ mod tests {
         assert_eq!(found[0].title, "shape 已确认：RECENT 改读 Emma sessions");
         assert_eq!(found[1].stage, EmmaStage::Stashed);
         assert_eq!(found[1].stashed_from, Some(EmmaStage::Direct));
+        // The canonical title wins over the intent.
+        assert_eq!(found[1].title, "修复已批准问题");
         assert_eq!(found[2].stage, EmmaStage::Completed);
         assert_eq!(found[2].title, "把 tab 活动徽章移到图标右下角");
         assert_eq!(found[3].title, "Diff overlay over the terminal pane");

@@ -1083,10 +1083,8 @@ pub struct Tty7App {
     /// Per-group fold animation state: generation, the progress it started
     /// from, and the progress the group's rows are currently drawn at. A
     /// group that has never been folded has no entry and sits at rest.
-    pub(crate) sidebar_group_fold: std::collections::HashMap<
-        crate::core::group_key::GroupKey,
-        (u64, f32, Rc<Cell<f32>>),
-    >,
+    pub(crate) sidebar_group_fold:
+        std::collections::HashMap<crate::core::group_key::GroupKey, (u64, f32, Rc<Cell<f32>>)>,
     pub(crate) renaming: Option<Renaming>,
     pub(crate) worktree_prompt: Option<crate::ui::worktree_prompt::WorktreePrompt>,
     pub(crate) maximized: Option<Entity<TerminalView>>,

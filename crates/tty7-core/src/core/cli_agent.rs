@@ -757,7 +757,6 @@ fn is_interpreter(stem: &str) -> bool {
 }
 
 pub const AGENT_EVENT_SENTINEL: &str = "tty7://cli-agent";
-pub const ACTIVITY_EVENT_SENTINEL: &str = "tty7://activity";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -848,18 +847,16 @@ impl AgentSessionState {
 
     pub fn apply_metadata(&mut self, ev: &AgentEvent) {
         self.rich = true;
-        if ev.kind == AgentEventKind::TaskTitle {
-            if let Some(title) = ev.message.as_deref() {
-                self.title = Some(title.to_owned());
+        if let Some(id) = &ev.session_id {
+            // A task title belongs to one session; a native Pi pane never
+            // runs the status arm that clears it on session-start.
+            if self.session_id.as_ref() != Some(id) {
+                self.title = None;
             }
+            self.session_id = Some(id.clone());
         }
-        // Generic activity events carry the producer's session identity. It
-        // is not necessarily the agent hook identity that owns this pane, so
-        // never replace tty7's session binding from a title-only event.
-        if ev.kind != AgentEventKind::TaskTitle {
-            if let Some(id) = &ev.session_id {
-                self.session_id = Some(id.clone());
-            }
+        if ev.kind == AgentEventKind::TaskTitle && ev.message.is_some() {
+            self.title = ev.message.clone();
         }
         if let Some(cwd) = &ev.cwd {
             self.cwd = Some(cwd.clone());
@@ -974,43 +971,6 @@ pub struct AgentEvent {
     pub thinking_level: Option<String>,
 }
 
-pub fn parse_activity_event(payload: &[u8]) -> Option<AgentEvent> {
-    let rest = payload.strip_prefix(b"777;notify;")?;
-    let rest = rest.strip_prefix(ACTIVITY_EVENT_SENTINEL.as_bytes())?;
-    let json = rest.strip_prefix(b";")?;
-
-    #[derive(Deserialize)]
-    struct Wire {
-        v: u32,
-        #[serde(rename = "type")]
-        event_type: String,
-        #[serde(rename = "sessionId")]
-        session_id: String,
-        title: String,
-    }
-
-    let w: Wire = serde_json::from_slice(json).ok()?;
-    if w.v != 1 || w.event_type != "task-title" || w.session_id.trim().is_empty()
-        || w.session_id.chars().any(|c| c.is_control())
-        || w.title.trim().is_empty()
-        || w.title.chars().count() > 15
-        || w.title.chars().any(|c| c.is_control())
-    {
-        return None;
-    }
-    Some(AgentEvent {
-        agent: None,
-        kind: AgentEventKind::TaskTitle,
-        session_id: Some(w.session_id),
-        message: Some(w.title),
-        cwd: None,
-        prompt: None,
-        model: None,
-        provider: None,
-        thinking_level: None,
-    })
-}
-
 pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
     let rest = payload.strip_prefix(b"777;notify;")?;
     let rest = rest.strip_prefix(AGENT_EVENT_SENTINEL.as_bytes())?;
@@ -1042,12 +1002,15 @@ pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
 
     let w: Wire = serde_json::from_slice(json).ok()?;
     let kind = serde_json::from_value::<AgentEventKind>(serde_json::Value::String(w.event)).ok()?;
-    // Canonical task titles arrive through the generic activity adapter, not
-    // through an agent-specific hook event.
-    if kind == AgentEventKind::TaskTitle {
+    let nonempty = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+    // The title rides `message`. Emma already caps it at 15 characters; a
+    // longer or multi-line one is not a label.
+    if kind == AgentEventKind::TaskTitle
+        && !nonempty(w.message.clone())
+            .is_some_and(|t| t.chars().count() <= 15 && !t.chars().any(char::is_control))
+    {
         return None;
     }
-    let nonempty = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
     Some(AgentEvent {
         agent: w.agent.as_deref().and_then(CLIAgent::from_slug),
         kind,
@@ -1507,21 +1470,24 @@ mod tests {
         assert_eq!(ev.session_id.as_deref(), Some("abc-123"));
         assert!(ev.message.as_deref().unwrap().contains("permission"));
 
-        let title = parse_activity_event(
-            r#"777;notify;tty7://activity;{"v":1,"type":"task-title","sessionId":"emma-1","title":"修复 sidebar"}"#.as_bytes(),
+        let title = parse_agent_event(
+            r#"777;notify;tty7://cli-agent;{"v":1,"agent":"pi","event":"task-title","session_id":"pi-1","message":"修复 sidebar"}"#.as_bytes(),
         )
-        .expect("canonical task title event");
+        .expect("task title event");
         let mut state = AgentSessionState {
-            session_id: Some("agent-hook-session".into()),
+            session_id: Some("pi-1".into()),
             ..Default::default()
         };
         state.apply_event(&title);
         assert_eq!(state.title.as_deref(), Some("修复 sidebar"));
-        assert_eq!(state.session_id.as_deref(), Some("agent-hook-session"));
-        assert_eq!(title.session_id.as_deref(), Some("emma-1"));
-        assert_eq!(parse_activity_event(
-            r#"777;notify;tty7://activity;{"v":1,"type":"task-title","sessionId":"emma-1","title":"标题超过十五个字符会被拒绝"}"#.as_bytes(),
-        ), None);
+        assert_eq!(state.status, AgentStatus::Idle);
+        for message in ["标题超过十五个字符就会被直接拒绝", r"两行\n标题", " "]
+        {
+            let payload = format!(
+                r#"777;notify;tty7://cli-agent;{{"agent":"pi","event":"task-title","message":"{message}"}}"#
+            );
+            assert_eq!(parse_agent_event(payload.as_bytes()), None, "{message}");
+        }
 
         assert_eq!(parse_agent_event(b"777;notify;Build;done"), None);
         assert_eq!(

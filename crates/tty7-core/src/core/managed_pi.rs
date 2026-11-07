@@ -1449,7 +1449,16 @@ mod tests {
         };
         // Discovery follows the installed version. Capability validation is
         // performed later by the managed launcher after loading the SDK.
-        for version in ["0.9.0", "1.0.4", "1.1.0", "1.2.0", "1.5.0", "2.0.0", "3.1.4", "2026.11.4"] {
+        for version in [
+            "0.9.0",
+            "1.0.4",
+            "1.1.0",
+            "1.2.0",
+            "1.5.0",
+            "2.0.0",
+            "3.1.4",
+            "2026.11.4",
+        ] {
             std::fs::write(
                 &package,
                 format!(r#"{{"name":"@earendil-works/pi-coding-agent","version":"{version}"}}"#),

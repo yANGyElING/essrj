@@ -1206,11 +1206,11 @@ impl Tty7App {
                     .child(label_region)
                     // Keep the count in the row's trailing slot, but align its
                     // 22px trigger with the first line of the two-line label.
-                    .children(
-                        pane_trigger
-                            .map(|trigger| v_flex().h_full().justify_start().child(trigger)),
-                    )
+                    // Status first, count last: the count then lands on the same
+                    // trailing column in every row, vertically centred like the
+                    // dot, instead of drifting with whether a dot is shown.
                     .children(status_dot)
+                    .children(pane_trigger)
                     .when(
                         show_badges && badge_pos < 9 && close_confirm.is_none(),
                         |row| {
