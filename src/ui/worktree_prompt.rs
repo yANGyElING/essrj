@@ -238,7 +238,7 @@ impl Tty7App {
                 .flex_col()
                 .items_center()
                 .justify_start()
-                .pt(px(crate::ui::switcher::CARD_TOP))
+                .pt(px(crate::ui::MODAL_CARD_TOP))
                 .child(card)
                 .into_any_element(),
         )

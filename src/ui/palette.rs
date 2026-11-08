@@ -17,12 +17,6 @@ use crate::ui::i18n::{L10nKey, alias_translations, t, t_fmt};
 #[derive(Clone, PartialEq, Eq)]
 pub enum CommandKind {
     NewTab,
-    NewWorkspace,
-    OpenWorkspacePicker,
-    RenameWorkspace,
-    StopWorkspace,
-    DeleteWorkspace,
-    NewWindow,
     CloseWindow,
     SplitRight,
     SplitDown,
@@ -126,12 +120,6 @@ impl CommandKind {
         use CommandKind::*;
         Some(match self {
             NewTab => "new-tab",
-            NewWorkspace => "new-workspace",
-            OpenWorkspacePicker => "switch-workspace",
-            RenameWorkspace => "rename-workspace",
-            StopWorkspace => "stop-workspace",
-            DeleteWorkspace => "delete-workspace",
-            NewWindow => "new-window",
             CloseWindow => "close-window",
             SplitRight => "split-right",
             SplitDown => "split-down",
@@ -242,11 +230,6 @@ impl CommandKind {
         }
         let action = match self {
             NewTab => "NewTab",
-            NewWorkspace => "NewWorkspace",
-            RenameWorkspace => "RenameWorkspace",
-            StopWorkspace => "StopWorkspace",
-            DeleteWorkspace => "DeleteWorkspace",
-            NewWindow => "NewWindow",
             CloseWindow => "CloseWindow",
             SplitRight => "SplitRight",
             SplitDown => "SplitDown",
@@ -273,8 +256,8 @@ impl CommandKind {
             ResizePaneDown => "ResizePaneDown",
             SwapPaneNext => "SwapPaneNext",
             SwapPanePrev => "SwapPanePrev",
-            // What the palette runs is the plain next/previous step, not the
-            // MRU switcher `NextTab` opens, so its chord hint is that one's.
+            // The palette runs the plain next/previous step, so its chord hint
+            // is that action's, not Ctrl+Tab's.
             SelectNextTab => "SelectNextTab",
             SelectPrevTab => "SelectPrevTab",
             ToggleMaximizePane => "ToggleMaximizePane",
@@ -333,7 +316,6 @@ impl CommandKind {
             | SendGitDiffToAgent
             | UpdateLocalServer
             | UpdateRemoteServer
-            | OpenWorkspacePicker
             | OpenThemePicker
             | OpenSshConnectInput
             | OpenSshConnect(_)
@@ -491,16 +473,6 @@ impl Command {
             Command::localized(L10nKey::CmdReopenClosedTab, ReopenClosedTab),
         ];
 
-        let workspaces = [
-            Command::localized(L10nKey::CmdNewWorkspace, NewWorkspace),
-            Command::localized(L10nKey::CmdSwitchWorkspace, OpenWorkspacePicker),
-            Command::localized(L10nKey::CmdRenameWorkspace, RenameWorkspace),
-            Command::localized(L10nKey::CmdStopWorkspace, StopWorkspace)
-                .with_subtitle(t(L10nKey::CmdStopWorkspaceSubtitle)),
-            Command::localized(L10nKey::CmdDeleteWorkspace, DeleteWorkspace)
-                .with_subtitle(t(L10nKey::CmdDeleteWorkspaceSubtitle)),
-        ];
-
         let view = [
             Command::localized(
                 if sidebar_hidden {
@@ -606,7 +578,6 @@ impl Command {
         ];
 
         let application = [
-            Command::localized(L10nKey::CmdNewWindow, NewWindow),
             Command::localized(L10nKey::CmdSettings, OpenSettings),
             Command::localized(L10nKey::CmdKeyboardShortcuts, ShowKeyboardShortcuts),
             Command::localized(L10nKey::CmdAboutTty7, About),
@@ -632,7 +603,6 @@ impl Command {
             out.extend(cmds.into_iter().map(|c| c.in_group(group)));
         };
         push(tabs.into(), CommandGroup::TabsPanes);
-        push(workspaces.into(), CommandGroup::Workspaces);
         push(view.into(), CommandGroup::View);
         push(git.into(), CommandGroup::Git);
         push(terminal.into(), CommandGroup::Terminal);
@@ -1300,9 +1270,6 @@ impl PaletteView {
                     Some(CommandKind::OpenSshConnectInput) => {
                         self.menu = PaletteMenu::SshConnect;
                         self.show_ssh_connect(window, cx);
-                    }
-                    Some(kind @ CommandKind::OpenWorkspacePicker) => {
-                        cx.emit(PaletteEvent::Confirm(kind))
                     }
                     Some(CommandKind::OpenSshConnect(input)) if input.trim().is_empty() => {}
                     Some(kind) => cx.emit(PaletteEvent::Confirm(kind)),

@@ -28,16 +28,6 @@ pub fn init(cx: &mut App) {
     }
     rebuild_keymap(cx);
     cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-    // On the app rather than on a window, for the same reason `Quit` is: this
-    // is the one action in the table whose whole point is the state where no
-    // window is there to dispatch it. `show_tray_icon` is on by default, so
-    // closing the last window retires tty7 to the tray instead of quitting —
-    // process alive, nothing on screen — and a `NewWindow` that only exists on
-    // a window's render root is dead in exactly the state a New Window chord
-    // is for. `Tty7App`'s own listener still wins wherever there is a window:
-    // gpui runs the window's bubble phase first and returns before the global
-    // one, so the two never both fire.
-    cx.on_action(|_: &NewWindow, cx: &mut App| crate::ui::windows::open(cx, None));
     set_menus(cx);
 }
 
@@ -52,18 +42,6 @@ fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("tab", SendTab, Some("Terminal")),
         KeyBinding::new("shift-tab", SendBackTab, Some("Terminal")),
     ];
-    // The switcher's footer tells you Tab is the way across to the tab column
-    // once a query is in the box. gpui-component's Root binds `tab` to its
-    // focus walker, actions are dispatched before key listeners, and the panel
-    // was therefore losing every Tab to the ellipsis button in its own header —
-    // ring and all. A binding on the panel's own context is deeper in the
-    // dispatch path, so it wins.
-    bindings.push(KeyBinding::new("tab", SwitcherAcross, Some("Switcher")));
-    bindings.push(KeyBinding::new(
-        "shift-tab",
-        SwitcherAcrossBack,
-        Some("Switcher"),
-    ));
     // The palette has nowhere for Tab to go — the arrows walk the list and
     // Enter runs it — but Root's focus walker still had somewhere to send it:
     // out of the modal, onto whichever chrome tile is behind it, ring and all.
@@ -295,17 +273,6 @@ fn per_platform(mac: &'static str, other: &'static str) -> &'static str {
 pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
     vec![
         ("NewTab", per_platform("secondary-t", "secondary-shift-t")),
-        ("NewWorkspace", "secondary-shift-n"),
-        // Cmd+N is what "New Window" means on macOS, and nothing else here
-        // claims it. Off macOS both chords the convention offers are gone:
-        // Ctrl+N is a C0 byte the shell is owed, which
-        // `no_default_binding_sits_on_a_terminal_control_code` fails a build
-        // over, and Ctrl+Shift+N — where that same test says window actions
-        // belong — has been `NewWorkspace` for far longer than this action has
-        // existed. Minting an unguessable third chord would be worse than
-        // shipping unbound: the palette and the Keybindings page both carry
-        // this, so a key is one line of config away.
-        ("NewWindow", per_platform("secondary-n", "")),
         ("CloseWindow", ""),
         (
             "CloseActiveTab",
@@ -324,10 +291,6 @@ pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
         ("ForkAgentSessionUp", ""),
         ("CopyAgentSessionId", ""),
         ("FocusNextAgentNeedingAttention", "secondary-shift-u"),
-        ("StopWorkspace", ""),
-        ("DeleteWorkspace", ""),
-        ("RenameWorkspace", ""),
-        ("ToggleSwitcher", "secondary-shift-o"),
         (
             "SplitRight",
             per_platform("secondary-d", "secondary-shift-d"),
@@ -363,9 +326,8 @@ pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
         ("ResizePaneDown", ""),
         ("SwapPaneNext", ""),
         ("SwapPanePrev", ""),
-        // Ctrl+Tab opens the most-recently-used switcher (a quick tap lands
-        // on the tab you were just in); these step to the neighbouring tab
-        // in strip order with no popup (#867). ⌘⇧] / ⌘⇧[ is iTerm2's and
+        // Ctrl+Tab and the chords below all step to the neighbouring tab in
+        // strip order, wrapping at the ends, with no popup (#867). ⌘⇧] / ⌘⇧[ is iTerm2's and
         // Safari's chord. Off macOS Ctrl+Shift+] is FocusNextPane, so they
         // take Ctrl+PgDn / Ctrl+PgUp, the chord GNOME Terminal, xfce4-terminal
         // and every browser use for the same thing.
@@ -388,15 +350,6 @@ pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
         ("ActivateTab7", per_platform("secondary-7", "alt-7")),
         ("ActivateTab8", per_platform("secondary-8", "alt-8")),
         ("ActivateTab9", per_platform("secondary-9", "alt-9")),
-        ("SelectWorkspace1", ""),
-        ("SelectWorkspace2", ""),
-        ("SelectWorkspace3", ""),
-        ("SelectWorkspace4", ""),
-        ("SelectWorkspace5", ""),
-        ("SelectWorkspace6", ""),
-        ("SelectWorkspace7", ""),
-        ("SelectWorkspace8", ""),
-        ("SelectWorkspace9", ""),
         ("IncreaseFontSize", "secondary-="),
         ("DecreaseFontSize", "secondary--"),
         ("ResetFontSize", "secondary-0"),
@@ -572,12 +525,6 @@ fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
             t_fmt(L10nKey::KeybindGoToTab, &[("n", n)]),
         ));
     }
-    if let Some(n) = action.strip_prefix("SelectWorkspace") {
-        return Some((
-            CommandGroup::Workspaces,
-            t_fmt(L10nKey::KeybindGoToWorkspace, &[("n", n)]),
-        ));
-    }
     Some(match action {
         "NewTab" => (CommandGroup::TabsPanes, t(L10nKey::CmdNewTab).to_string()),
         "CloseActiveTab" => (
@@ -667,41 +614,20 @@ fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
             t(L10nKey::CmdSwapPanePrevious).to_string(),
         ),
         // `NextTab` / `PrevTab` keep their names — `Config::keybindings` is
-        // keyed by them — but what they do is open the MRU switcher, so that
-        // is what the page calls them. "Next Tab" belongs to the action that
-        // actually goes to the next tab, the same one the palette runs.
+        // keyed by them. They cycle in strip order like `SelectNextTab`, but
+        // hold Ctrl+Tab, so the page names them apart from "Next Tab".
         "NextTab" => (
             CommandGroup::TabsPanes,
-            t(L10nKey::CmdRecentTabSwitcher).to_string(),
+            t(L10nKey::CmdCycleTabs).to_string(),
         ),
         "PrevTab" => (
             CommandGroup::TabsPanes,
-            t(L10nKey::CmdRecentTabSwitcherReverse).to_string(),
+            t(L10nKey::CmdCycleTabsReverse).to_string(),
         ),
         "SelectNextTab" => (CommandGroup::TabsPanes, t(L10nKey::CmdNextTab).to_string()),
         "SelectPrevTab" => (
             CommandGroup::TabsPanes,
             t(L10nKey::CmdPreviousTab).to_string(),
-        ),
-        "NewWorkspace" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdNewWorkspace).to_string(),
-        ),
-        "RenameWorkspace" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdRenameWorkspace).to_string(),
-        ),
-        "StopWorkspace" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdStopWorkspace).to_string(),
-        ),
-        "DeleteWorkspace" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdDeleteWorkspace).to_string(),
-        ),
-        "ToggleSwitcher" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdSwitchWorkspace).to_string(),
         ),
         "IncreaseFontSize" => (
             CommandGroup::View,
@@ -831,10 +757,6 @@ fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
         "TogglePalette" => (
             CommandGroup::Application,
             t(L10nKey::AppMenuCommandPalette).to_string(),
-        ),
-        "NewWindow" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdNewWindow).to_string(),
         ),
         "CloseWindow" => (
             CommandGroup::Application,
@@ -1059,8 +981,7 @@ fn tmux_preset(prefix: &str) -> Vec<(String, String)> {
         ("FocusNextPane", p("o")),
         ("FocusPrevPane", p(";")),
         // tmux's `next-window` / `previous-window`: straight to the
-        // neighbour, no chooser. The MRU switcher it used to open never
-        // committed here — the modifier it waits on is not held (#867).
+        // neighbour, no chooser (#867).
         ("SelectNextTab", p("n")),
         ("SelectPrevTab", p("p")),
         ("ActivateTab1", p("1")),
@@ -1255,17 +1176,6 @@ pub(crate) fn key_chords(spec: &str) -> Vec<Vec<String>> {
     spec.split_whitespace().map(key_tokens).collect()
 }
 
-/// How to write the "secondary" modifier for this platform — ⌘ on macOS, Ctrl
-/// everywhere else. Anything spelling a shortcut out in the UI needs this
-/// rather than a literal ⌘.
-pub(crate) fn secondary_glyph() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘"
-    } else {
-        "Ctrl"
-    }
-}
-
 pub(crate) fn key_tokens(spec: &str) -> Vec<String> {
     #[cfg(target_os = "macos")]
     const MODS: [(&str, &str); 6] = [
@@ -1347,12 +1257,6 @@ fn action_context(action: &str) -> Option<&'static str> {
 fn make_binding(action: &str, keystroke: &str) -> Option<KeyBinding> {
     Some(match action {
         "NewTab" => KeyBinding::new(keystroke, NewTab, None),
-        "NewWorkspace" => KeyBinding::new(keystroke, NewWorkspace, None),
-        "StopWorkspace" => KeyBinding::new(keystroke, StopWorkspace, None),
-        "DeleteWorkspace" => KeyBinding::new(keystroke, DeleteWorkspace, None),
-        "RenameWorkspace" => KeyBinding::new(keystroke, RenameWorkspace, None),
-        "ToggleSwitcher" => KeyBinding::new(keystroke, ToggleSwitcher, None),
-        "NewWindow" => KeyBinding::new(keystroke, NewWindow, None),
         "CloseWindow" => KeyBinding::new(keystroke, CloseWindow, None),
         "CloseActiveTab" => KeyBinding::new(keystroke, CloseActiveTab, None),
         "RenameTab" => KeyBinding::new(keystroke, RenameTab, None),
@@ -1397,15 +1301,6 @@ fn make_binding(action: &str, keystroke: &str) -> Option<KeyBinding> {
         "ActivateTab7" => KeyBinding::new(keystroke, ActivateTab7, None),
         "ActivateTab8" => KeyBinding::new(keystroke, ActivateTab8, None),
         "ActivateTab9" => KeyBinding::new(keystroke, ActivateTab9, None),
-        "SelectWorkspace1" => KeyBinding::new(keystroke, SelectWorkspace1, None),
-        "SelectWorkspace2" => KeyBinding::new(keystroke, SelectWorkspace2, None),
-        "SelectWorkspace3" => KeyBinding::new(keystroke, SelectWorkspace3, None),
-        "SelectWorkspace4" => KeyBinding::new(keystroke, SelectWorkspace4, None),
-        "SelectWorkspace5" => KeyBinding::new(keystroke, SelectWorkspace5, None),
-        "SelectWorkspace6" => KeyBinding::new(keystroke, SelectWorkspace6, None),
-        "SelectWorkspace7" => KeyBinding::new(keystroke, SelectWorkspace7, None),
-        "SelectWorkspace8" => KeyBinding::new(keystroke, SelectWorkspace8, None),
-        "SelectWorkspace9" => KeyBinding::new(keystroke, SelectWorkspace9, None),
         "IncreaseFontSize" => KeyBinding::new(keystroke, IncreaseFontSize, None),
         "DecreaseFontSize" => KeyBinding::new(keystroke, DecreaseFontSize, None),
         "ResetFontSize" => KeyBinding::new(keystroke, ResetFontSize, None),
@@ -1572,70 +1467,15 @@ mod tests {
         // palette and the docs all say Zoom Pane.
         assert_eq!(action_entry("ToggleMaximizePane").1, "Zoom Pane");
         assert_eq!(action_entry("CloseActiveTab").1, "Close Pane / Tab");
-        assert_eq!(action_entry("NewWindow").1, "New Window");
         assert_eq!(action_entry("CloseWindow").1, "Close Window");
         assert_eq!(action_entry("ClearScrollback").1, "Clear Scrollback");
         assert_eq!(action_entry("TogglePalette").1, "Command Palette…");
-        assert_eq!(action_entry("ToggleSwitcher").1, "Switch Workspace…");
         // The numbered families are templated, not nine strings per locale.
         assert_eq!(action_entry("ActivateTab3").1, "Go to Tab 3");
-        assert_eq!(action_entry("SelectWorkspace7").1, "Go to Workspace 7");
         // And they land in the section they belong to.
         assert_eq!(action_entry("ActivateTab3").0, CommandGroup::TabsPanes);
-        assert_eq!(action_entry("SelectWorkspace7").0, CommandGroup::Workspaces);
         assert_eq!(action_entry("ToggleSftp").0, CommandGroup::Ssh);
         assert_eq!(action_entry("ForkAgentSessionUp").0, CommandGroup::Agents);
-    }
-
-    #[test]
-    fn new_window_ships_a_chord_only_where_one_is_free() {
-        let mut effective: Vec<(String, String)> = default_bindings()
-            .into_iter()
-            .map(|(a, k)| (a.to_string(), k.to_string()))
-            .collect();
-        let default = effective
-            .iter()
-            .find(|(action, _)| action == "NewWindow")
-            .map(|(_, key)| key.clone())
-            .expect("NewWindow has to be listed here or it cannot be bound at all");
-        assert_eq!(
-            default,
-            if cfg!(target_os = "macos") {
-                "secondary-n"
-            } else {
-                ""
-            },
-            "macOS gets Cmd+N; off macOS this ships unbound on purpose"
-        );
-
-        // Ask the keymap rather than the table. A default can look bound and
-        // dispatch nothing — gpui folds shift into the punctuation glyph, so
-        // `secondary-shift-]` reached no action at all off macOS (#750). An
-        // exact match is also the conflict check: any other action holding
-        // this chord would show up in the list.
-        if !default.is_empty() {
-            assert_eq!(
-                dispatched(&effective, &default, "Terminal"),
-                vec![NewWindow::name_for_type()],
-                "{default} must reach NewWindow, and nothing else may answer it"
-            );
-        }
-
-        // Unbound still has to mean bindable. `set_binding` only writes into
-        // slots this table already has, and `make_binding` is what turns the
-        // name back into a dispatchable binding; miss either and the action
-        // sits on the Keybindings page, takes a key, and does nothing — which
-        // is the whole complaint in #710, not just the missing default.
-        effective
-            .iter_mut()
-            .find(|(action, _)| action == "NewWindow")
-            .expect("found once already")
-            .1 = "ctrl-alt-shift-n".to_string();
-        assert_eq!(
-            dispatched(&effective, "ctrl-alt-shift-n", "Terminal"),
-            vec![NewWindow::name_for_type()],
-            "a chord the user assigns to NewWindow has to reach it"
-        );
     }
 
     #[cfg(target_os = "macos")]
@@ -2584,7 +2424,7 @@ mod gpui_tests {
                 fired(cx, "ctrl-alt-]").first(),
                 Some(&SelectNextTab::name_for_type())
             );
-            // The MRU switcher the preset no longer takes over keeps Ctrl+Tab.
+            // The preset leaves Ctrl+Tab to `NextTab`.
             assert_eq!(
                 fired(cx, "ctrl-tab").first(),
                 Some(&NextTab::name_for_type())

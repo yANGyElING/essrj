@@ -2089,7 +2089,6 @@ impl Tty7App {
             .px(px(RAIL_INSET))
             .pt(px(4.))
             .pb(px(8.))
-            .child(self.workspace_head(sidebar_family.clone(), sidebar_scale, cx))
             .child(search);
 
         let recent_area =
@@ -5099,22 +5098,6 @@ fn sidebar_activity_needed(
 ) -> bool {
     use crate::core::cli_agent::AgentStatus;
     statuses.any(|(visible, status)| visible && status == Some(AgentStatus::Working))
-}
-
-/// An inline name box in the rail: the height the row it replaces has, the
-/// sidebar's own type, and the padding that keeps the text off its edge.
-pub(crate) fn sidebar_inline_input(
-    input: gpui_component::input::Input,
-    family: gpui::SharedString,
-    font_size: f32,
-    line_height: f32,
-    padding: f32,
-) -> gpui_component::input::Input {
-    gpui::Styled::h(input, px((line_height + padding * 2.).max(24.)))
-        .font_family(family)
-        .text_size(px(font_size))
-        .line_height(px(line_height))
-        .py(px(padding))
 }
 
 impl Tty7App {

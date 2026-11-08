@@ -552,9 +552,6 @@ pub struct Tab {
     /// each of those flip the other.
     pub(crate) document_layout: Option<crate::core::config::DocumentLayout>,
     pub(crate) tree_id: std::cell::Cell<tty7_core::core::machine::TabId>,
-    /// Monotonic stamp of when this tab was last activated, used to order the
-    /// switcher's tab column most-recently-used first. Zero means never.
-    pub(crate) last_used: std::cell::Cell<u64>,
     /// Where a directional focus move started, keyed by the pane it landed on
     /// and the direction that undoes it, so reversing a move comes back here
     /// instead of wherever geometry ranks first (#738). Per tab because the
@@ -601,7 +598,6 @@ impl Tab {
             auto_group: std::cell::RefCell::new(None),
             folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::fresh()),
             tree_id: std::cell::Cell::new(tty7_core::core::machine::TabId::new()),
-            last_used: std::cell::Cell::new(0),
             focus_origin: Default::default(),
             subagent_view: None,
         }
@@ -625,7 +621,6 @@ impl Tab {
             // window that hears of it reaches the same answer.
             folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::fresh()),
             tree_id: std::cell::Cell::new(tree.id),
-            last_used: std::cell::Cell::new(0),
             focus_origin: Default::default(),
             subagent_view: None,
         }
@@ -962,11 +957,6 @@ pub(crate) struct Renaming {
     _subs: Vec<Subscription>,
 }
 
-pub(crate) struct WorkspaceRename {
-    pub(crate) input: Entity<InputState>,
-    _subs: Vec<Subscription>,
-}
-
 pub(crate) struct GroupRename {
     /// The pinned group being renamed. By id, so a rename that lands after
     /// another window reordered or renamed the groups still names this one.
@@ -1019,11 +1009,6 @@ const PANE_ZOOM_CLEANUP_MS: u64 = PANE_ZOOM_MOTION_MS + 40;
 pub struct Tty7App {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: usize,
-    /// Hands out `Tab::last_used` stamps. A counter rather than a clock so two
-    /// activations in the same second still order.
-    tab_use_seq: std::cell::Cell<u64>,
-    /// A tab asked for before its workspace finished hydrating.
-    pending_tab: Option<tty7_core::core::machine::TabId>,
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
     pub(crate) font_family: String,
@@ -1037,7 +1022,6 @@ pub struct Tty7App {
     _keystroke_watch: Subscription,
     _activation_watch: Subscription,
     _git_status_watch: Subscription,
-    _pane_liveness_watch: Subscription,
     _appearance_watch: Subscription,
     palette: Option<Entity<PaletteView>>,
     palette_sub: Option<Subscription>,
@@ -1210,9 +1194,6 @@ pub struct Tty7App {
     pub(crate) pane_area: Rc<Cell<Option<Bounds<Pixels>>>>,
     pane_edges: Rc<Cell<Option<(f32, f32)>>>,
     pane_viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub(crate) ws_menu_open: bool,
-    pub(crate) ws_head_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub(crate) ws_menu_scroll: gpui::ScrollHandle,
     /// The footer's model dropdown and thinking-strength ladder: which is
     /// open, what the running Pi in each pane last reported, and where the
     /// two triggers last painted (their cards hang off those bounds).
@@ -1227,8 +1208,7 @@ pub struct Tty7App {
     pub(crate) menu_anim_gen: u64,
     pub(crate) model_menu_gen: u64,
     pub(crate) think_menu_gen: u64,
-    pub(crate) ws_menu_gen: u64,
-    pub(crate) menu_fades: Vec<crate::ui::sidebar_workspace_menu::MenuFade>,
+    pub(crate) menu_fades: Vec<crate::ui::menu_fade::MenuFade>,
     pub(crate) model_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) think_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) model_menu_scroll: gpui::ScrollHandle,
@@ -1262,30 +1242,18 @@ pub struct Tty7App {
     pub(crate) group_rename: Option<GroupRename>,
     window_bounds: Bounds<Pixels>,
     pub(crate) workspace: WorkspaceId,
-    pub(crate) workspace_rename: Option<WorkspaceRename>,
     window_title: std::cell::RefCell<String>,
     pub(crate) connect: Option<crate::ui::remote_workspace::ConnectFlow>,
-    pub(crate) switcher: Option<crate::ui::switcher::Switcher>,
-    pub(crate) host_snapshots: std::collections::HashMap<
-        crate::ui::host_registry::HostId,
-        crate::ui::switcher::HostSnapshot,
-    >,
-    /// Errors reported for a remote host that should be shown inside that host's
-    /// switcher group instead of as a global modal or toast.
-    pub(crate) remote_host_errors: std::collections::HashMap<String, String>,
-    /// Parked switcher groups (#485) whose notice the user dismissed by key —
-    /// the entries stay, only the "will not reconnect" block is hidden.
-    pub(crate) parked_dismissed: std::collections::HashSet<String>,
     /// A create asked of a machine that was not connected yet; the connect
     /// finishing is what completes it (see `Tty7App::finish_connect`).
-    pub(crate) pending_create: Option<crate::ui::switcher::PendingCreate>,
+    pub(crate) pending_create: Option<crate::ui::remote_workspace::PendingCreate>,
     /// A create whose connect was refused for the control dialect — the state
     /// the "update server" button answers. Set aside rather than dropped, so
     /// the update the user runs next still ends in the workspace they asked
     /// for. Held apart from `pending_create` on purpose: only a connect to the
     /// same machine may spend it, and giving the machine up (dismissing the
     /// refusal, disconnecting) discards it.
-    pub(crate) parked_create: Option<crate::ui::switcher::PendingCreate>,
+    pub(crate) parked_create: Option<crate::ui::remote_workspace::PendingCreate>,
     /// Why the window opened with no terminal in it. Shown on the home screen,
     /// which is otherwise indistinguishable from having closed everything.
     pub(crate) startup_error: Option<gpui::SharedString>,
@@ -1690,11 +1658,6 @@ impl Tty7App {
                 this.right_panel_refresh_changes(cx);
                 cx.notify();
             });
-        cx.default_global::<crate::terminal::pane_liveness::PaneLivenessCache>();
-        let pane_liveness_watch = cx
-            .observe_global::<crate::terminal::pane_liveness::PaneLivenessCache>(|_this, cx| {
-                cx.notify();
-            });
         let this = cx.weak_entity();
         let keystroke_watch = cx.intercept_keystrokes(move |_ev, _window, cx| {
             let _ = this.update(cx, |this, cx| this.dismiss_mod_hint(cx));
@@ -1702,9 +1665,6 @@ impl Tty7App {
         let activation_watch = cx.observe_window_activation(window, |this, window, cx| {
             this.dismiss_mod_hint(cx);
             this.set_link_modifier(false, cx);
-            // A modifier released over another window never reports here, so a
-            // Ctrl+Tab panel would hang waiting for a commit that cannot come.
-            this.switcher_release_hold(cx);
             if window.is_window_active() {
                 WorkspaceStore::focus(cx, this.workspace);
                 this.refresh_git_status_all(cx);
@@ -1785,8 +1745,6 @@ impl Tty7App {
         let mut app = Self {
             tabs,
             active,
-            tab_use_seq: std::cell::Cell::new(0),
-            pending_tab: None,
             font_size,
             line_height,
             font_family,
@@ -1800,7 +1758,6 @@ impl Tty7App {
             _keystroke_watch: keystroke_watch,
             _activation_watch: activation_watch,
             _git_status_watch: git_status_watch,
-            _pane_liveness_watch: pane_liveness_watch,
             _appearance_watch: appearance_watch,
             palette: None,
             palette_sub: None,
@@ -1901,9 +1858,6 @@ impl Tty7App {
             pane_area: Rc::new(Cell::new(None)),
             pane_edges: Rc::new(Cell::new(None)),
             pane_viewport: Rc::new(Cell::new(None)),
-            ws_menu_open: false,
-            ws_head_bounds: Rc::new(Cell::new(None)),
-            ws_menu_scroll: gpui::ScrollHandle::new(),
             model_menu_open: false,
             model_route_states: Default::default(),
             model_route_epoch: 0,
@@ -1912,7 +1866,6 @@ impl Tty7App {
             menu_anim_gen: 0,
             model_menu_gen: 0,
             think_menu_gen: 0,
-            ws_menu_gen: 0,
             menu_fades: Vec::new(),
             model_trigger_bounds: Rc::new(Cell::new(None)),
             think_trigger_bounds: Rc::new(Cell::new(None)),
@@ -1940,13 +1893,8 @@ impl Tty7App {
             group_rename: None,
             window_bounds: window_bounds_to_remember(window),
             workspace,
-            workspace_rename: None,
             window_title: std::cell::RefCell::new(String::new()),
             connect: None,
-            switcher: None,
-            host_snapshots: std::collections::HashMap::new(),
-            remote_host_errors: std::collections::HashMap::new(),
-            parked_dismissed: std::collections::HashSet::new(),
             pending_create: None,
             parked_create: None,
             startup_error,
@@ -2296,22 +2244,6 @@ impl Tty7App {
         crate::ui::windows::refresh_menu(cx);
     }
 
-    /// Opens a second window, on a workspace of its own.
-    ///
-    /// A window on *this* workspace is not the other reading of "new window";
-    /// it is a thing the app cannot hold. `WindowRegistry` is keyed by
-    /// workspace — `window_for`, `app_for`, `unregister` and `rebind` all
-    /// address a window by the workspace it shows — and `windows::open`
-    /// answers a workspace that already has a window by activating it. Asking
-    /// for the current one here would raise the window you are already in.
-    ///
-    /// So this is the same call the switcher makes for "Open in New Window",
-    /// with no workspace named: a fresh one, which is also what a new window
-    /// holds everywhere else it is offered.
-    pub(crate) fn new_window(&self, cx: &mut App) {
-        crate::ui::windows::open(cx, None);
-    }
-
     fn prepare_window_close(&self, cx: &mut App) {
         let last_window = crate::ui::windows::WindowRegistry::count(cx) <= 1;
         self.detach_workspace(cx);
@@ -2342,79 +2274,6 @@ impl Tty7App {
         window.remove_window();
     }
 
-    pub(crate) fn teardown_workspace_forwards(&self, cx: &gpui::App) {
-        let Some(route) = self
-            .tabs
-            .iter()
-            .flat_map(|tab| tab.pane.terminals())
-            .find_map(|leaf| {
-                let view = leaf.read(cx);
-                let workspace = view.workspace().cloned()?;
-                Some(ForwardRoute {
-                    pane_id: view.pane_id,
-                    workspace: Some(workspace),
-                })
-            })
-        else {
-            return;
-        };
-        cx.background_executor()
-            .spawn(async move {
-                let left = route.teardown();
-                if !left.is_empty() {
-                    log::warn!("{} forwards survived a workspace teardown", left.len());
-                }
-            })
-            .detach();
-    }
-
-    pub(crate) fn stop_workspace(
-        &mut self,
-        id: WorkspaceId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        crate::ui::windows::confirm_and_stop(cx, window, id);
-        cx.notify();
-    }
-
-    pub(crate) fn delete_workspace(
-        &mut self,
-        id: WorkspaceId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        crate::ui::windows::confirm_and_delete(cx, window, id);
-        cx.notify();
-    }
-
-    pub(crate) fn select_workspace_slot(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((id, _open)) = crate::ui::windows::menu_order(cx).get(index).copied() else {
-            return;
-        };
-        self.reveal_workspace(id, window, cx);
-    }
-
-    pub(crate) fn reveal_workspace(
-        &mut self,
-        id: WorkspaceId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(handle) = crate::ui::windows::WindowRegistry::window_for(cx, id) {
-            let _ = handle.update(cx, |_, other, _| other.activate_window());
-            return;
-        }
-        // Switching workspaces happens in place. A second window is something
-        // you ask for — with the platform modifier, or "Open in New Window".
-        self.switch_workspace(Some(id), window, cx);
-    }
-
     /// Trades this window's workspace for another one. `None` starts a fresh
     /// workspace here rather than opening one in a new window.
     pub(crate) fn switch_workspace(
@@ -2427,8 +2286,6 @@ impl Tty7App {
         if id == Some(previous) {
             return;
         }
-        // Anything parked for the workspace we are leaving is now meaningless.
-        self.pending_tab = None;
         if self.tabs.is_empty() && crate::ui::tree_sync::workspace_is_disposable(cx, previous) {
             crate::ui::tree_sync::fire_workspace_op(cx, previous, |ws| {
                 tty7_core::daemon::control::ControlRequest::WorkspaceRemove { workspace: ws }
@@ -2534,7 +2391,6 @@ impl Tty7App {
                 folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::fresh()),
                 subagent_view: None,
                 tree_id: std::cell::Cell::new(tty7_core::core::machine::TabId::new()),
-                last_used: std::cell::Cell::new(0),
                 focus_origin: Default::default(),
             },
         );
@@ -2553,16 +2409,6 @@ impl Tty7App {
         })
     }
 
-    pub(crate) fn agent_waited_for_tab(tab: &Tab, now_ms: u64, cx: &App) -> Option<String> {
-        tab.pane
-            .terminals()
-            .into_iter()
-            .filter_map(|l| l.read(cx).agent_session())
-            .filter(|s| s.status == crate::core::cli_agent::AgentStatus::Waiting)
-            .filter_map(|s| s.status_age_secs(now_ms))
-            .max()
-            .map(crate::ui::home::waiting_for)
-    }
     pub(crate) fn agent_rows(&self, cx: &App) -> Vec<crate::ui::tray::AgentRow> {
         use crate::core::cli_agent::AgentStatus;
         let now_ms = crate::core::config::unix_now().saturating_mul(1000);
@@ -5685,32 +5531,6 @@ impl Tty7App {
         cx.notify();
     }
 
-    /// Activates the tab carrying `id`. A workspace this window just switched
-    /// to hydrates its tabs asynchronously, so when the tab is not here yet the
-    /// request is parked and claimed on the frame it arrives.
-    pub(crate) fn activate_tree_tab(
-        &mut self,
-        id: tty7_core::core::machine::TabId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.tabs.iter().position(|t| t.tree_id.get() == id) {
-            Some(index) => self.activate(index, window, cx),
-            None => self.pending_tab = Some(id),
-        }
-    }
-
-    fn claim_pending_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(want) = self.pending_tab else {
-            return;
-        };
-        let Some(index) = self.tabs.iter().position(|t| t.tree_id.get() == want) else {
-            return;
-        };
-        self.pending_tab = None;
-        self.activate(index, window, cx);
-    }
-
     /// Declare to the pane registry which terminals are on screen this
     /// frame: the active tab's, nobody else's. Stated per frame rather than
     /// maintained at every tab operation, the way `scm_sync_watchers` is.
@@ -5730,22 +5550,6 @@ impl Tty7App {
         );
     }
 
-    /// Stamps whichever tab is active right now. Called once per frame rather
-    /// than from the ten places that assign `self.active` — it is idempotent,
-    /// so the stamp only advances on the first frame after a switch.
-    pub(crate) fn touch_active_tab(&self) {
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        let top = self.tab_use_seq.get();
-        if top != 0 && tab.last_used.get() == top {
-            return;
-        }
-        let next = top + 1;
-        self.tab_use_seq.set(next);
-        tab.last_used.set(next);
-    }
-
     pub(crate) fn active_pane_id(&self, cx: &gpui::App) -> Option<u64> {
         let focus = self.tabs.get(self.active)?.focus_target()?;
         let terminal = focus.terminal()?;
@@ -5760,13 +5564,6 @@ impl Tty7App {
         let terminal = focus.terminal()?;
         let terminal = terminal.read(cx);
         Some((terminal.pane_id, terminal.agent_session()?))
-    }
-
-    /// Tab indices most-recently-used first. The active tab always leads, even
-    /// before its own stamp lands; tabs never activated trail in strip order.
-    pub(crate) fn tabs_by_mru(&self) -> Vec<usize> {
-        let stamps: Vec<u64> = self.tabs.iter().map(|t| t.last_used.get()).collect();
-        mru_order(&stamps, self.active)
     }
 
     /// The neighbouring tab in the order the strip shows them, wrapping at
@@ -6650,37 +6447,6 @@ impl Tty7App {
         cx.notify();
     }
 
-    pub(crate) fn start_workspace_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current =
-            crate::ui::machine_mirror::display_name_for(cx, self.workspace).unwrap_or_default();
-        let input = Self::rename_box(current, window, cx);
-        let subs = vec![cx.subscribe_in(
-            &input,
-            window,
-            |this, _input, ev: &InputEvent, window, cx| match ev {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    this.commit_workspace_rename(window, cx)
-                }
-                _ => {}
-            },
-        )];
-        self.workspace_rename = Some(WorkspaceRename { input, _subs: subs });
-        cx.notify();
-    }
-
-    pub(crate) fn commit_workspace_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rename) = self.workspace_rename.take() else {
-            return;
-        };
-        let value = rename.input.read(cx).value().trim().to_string();
-        let id = self.workspace;
-        crate::ui::tree_sync::rename_workspace(cx, id, (!value.is_empty()).then_some(value));
-        crate::ui::windows::refresh_menu(cx);
-        self.sync_window_title(window, cx);
-        self.focus_active(window, cx);
-        cx.notify();
-    }
-
     fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = self.renaming.take() else {
             return;
@@ -6857,11 +6623,6 @@ impl Tty7App {
         self.bump_command_frecency(&kind, cx);
         match kind {
             NewTab => self.new_tab(window, cx),
-            NewWorkspace => self.open_workspace_form(window, cx),
-            NewWindow => self.new_window(cx),
-            OpenWorkspacePicker => self.open_switcher(window, cx),
-            StopWorkspace => self.stop_workspace(self.workspace, window, cx),
-            DeleteWorkspace => self.delete_workspace(self.workspace, window, cx),
             CloseWindow => self.close_window(window, cx),
             SplitRight => self.split(Axis::Horizontal, window, cx),
             SplitDown => self.split(Axis::Vertical, window, cx),
@@ -6941,7 +6702,6 @@ impl Tty7App {
             FocusNextAgentNeedingAttention => self.focus_next_agent_needing_attention(window, cx),
             ForkAgentSession => self.fork_active_pane_session(ForkPlacement::NewTab, window, cx),
             CopyAgentSessionId => self.copy_agent_session_id(self.active, window, cx),
-            RenameWorkspace => self.start_workspace_rename(window, cx),
             OpenSettings => self.toggle_settings(window, cx),
             ShowKeyboardShortcuts => {
                 self.open_settings_section(SettingsSection::Keybindings, window, cx)
@@ -9585,14 +9345,6 @@ impl ForwardRoute {
         Self::forwards(crate::terminal::RemoteTerminal::on_workspace(req))
     }
 
-    pub(crate) fn teardown(&self) -> Vec<crate::daemon::protocol::ManagedForward> {
-        let Some(req) = self.workspace_op(crate::daemon::protocol::WorkspaceOp::TeardownForwards)
-        else {
-            return Vec::new();
-        };
-        Self::forwards(crate::terminal::RemoteTerminal::on_workspace(req)).unwrap_or_default()
-    }
-
     /// The local port that reaches `remote_host:remote_port` over this route,
     /// building the forward if there is not one yet.
     ///
@@ -9647,11 +9399,9 @@ impl Render for Tty7App {
         // (`text_sm`, `text_xs`, `rems(..)`) resolves against it, and the
         // terminal grid, sized in absolute px from `font_size`, does not move.
         window.set_rem_size(px(cx.global::<Config>().ui_font_size));
-        self.claim_pending_tab(window, cx);
         // Before anything asks where a tab is drawn: a tab that walked into a
         // pinned folder since the last frame is filed there on this one.
         self.settle_sidebar_groups(cx);
-        self.touch_active_tab();
         self.declare_displayed_panes(cx);
         self.scm_sync_watchers(window, cx);
         // Keeps looking for new listening ports on the pane in front, panel
@@ -10297,53 +10047,6 @@ impl Render for Tty7App {
                 .text_color(cx.theme().foreground)
                 .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
                 .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
-                .on_action(cx.listener(|this, _: &SelectWorkspace1, window, cx| {
-                    this.select_workspace_slot(0, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SelectWorkspace2, window, cx| {
-                    this.select_workspace_slot(1, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SelectWorkspace3, window, cx| {
-                    this.select_workspace_slot(2, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SelectWorkspace4, window, cx| {
-                    this.select_workspace_slot(3, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SelectWorkspace5, window, cx| {
-                    this.select_workspace_slot(4, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SelectWorkspace6, window, cx| {
-                    this.select_workspace_slot(5, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SelectWorkspace7, window, cx| {
-                    this.select_workspace_slot(6, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SelectWorkspace8, window, cx| {
-                    this.select_workspace_slot(7, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SelectWorkspace9, window, cx| {
-                    this.select_workspace_slot(8, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &RenameWorkspace, window, cx| {
-                    this.start_workspace_rename(window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &ToggleSwitcher, window, cx| {
-                    this.toggle_switcher(window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &StopWorkspace, window, cx| {
-                    let id = this.workspace;
-                    this.stop_workspace(id, window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &DeleteWorkspace, window, cx| {
-                    let id = this.workspace;
-                    this.delete_workspace(id, window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| {
-                    this.open_workspace_form(window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &NewWindow, _window, cx| {
-                    this.new_window(cx);
-                }))
                 .on_action(
                     cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
                 )
@@ -10395,10 +10098,10 @@ impl Render for Tty7App {
                     this.swap_pane(false, window, cx)
                 }))
                 .on_action(
-                    cx.listener(|this, _: &NextTab, window, cx| this.tab_switch(true, window, cx)),
+                    cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(true, window, cx)),
                 )
                 .on_action(
-                    cx.listener(|this, _: &PrevTab, window, cx| this.tab_switch(false, window, cx)),
+                    cx.listener(|this, _: &PrevTab, window, cx| this.cycle_tab(false, window, cx)),
                 )
                 .on_action(cx.listener(|this, _: &SelectNextTab, window, cx| {
                     this.cycle_tab(true, window, cx)
@@ -10656,8 +10359,6 @@ impl Render for Tty7App {
                 .when_some(self.render_ssh_prompt_overlay(window, cx), |this, el| {
                     this.child(el)
                 })
-                .children(self.render_switcher(window, cx))
-                .children(self.render_ws_menu(window, cx))
                 .children(self.render_pane_picker(window, cx))
                 .children(self.render_model_menu(window, cx))
                 .children(self.render_think_menu(window, cx))
@@ -10671,10 +10372,6 @@ impl Render for Tty7App {
     }
 }
 
-/// Orders tab indices most-recently-used first from their `last_used` stamps.
-/// A zero stamp means the tab was never activated, and those keep strip order
-/// at the back. `active` leads regardless — its own stamp only lands on the
-/// next frame.
 /// The tab after (or before) `active` in `order`, wrapping round. `None`
 /// when there is nowhere else to go; a tab missing from `order` starts from
 /// its end, so the step still lands on a tab the user can see.
@@ -10691,16 +10388,6 @@ fn step_in_order(order: &[usize], active: usize, forward: bool) -> Option<usize>
         (None, false) => n - 1,
     };
     Some(order[next]).filter(|&i| i != active)
-}
-
-fn mru_order(stamps: &[u64], active: usize) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..stamps.len()).collect();
-    order.sort_by_key(|&i| (stamps[i] == 0, std::cmp::Reverse(stamps[i]), i));
-    if let Some(pos) = order.iter().position(|&i| i == active) {
-        let lead = order.remove(pos);
-        order.insert(0, lead);
-    }
-    order
 }
 
 fn tab_to_session(tab: &Tab, cx: &App) -> SessionTab {
@@ -11303,7 +10990,6 @@ fn tabs_from_session(
                 st.tree_id
                     .unwrap_or_else(tty7_core::core::machine::TabId::new),
             ),
-            last_used: std::cell::Cell::new(0),
             focus_origin: Default::default(),
         });
     }
@@ -12189,9 +11875,9 @@ mod tests {
     use super::{
         CloseReason, CloseTarget, DOCUMENT_MIN_W, Dir, Pane, Rename, TERMINAL_MIN_W,
         TITLE_BAR_HEIGHT, Tab, TabAgentSession, clear_window_override_values, close_hint,
-        document_column_px, join_shell_args, leaf_shares_the_window_daemon, mru_order,
-        pane_free_for, parse_ssh_connect_input, parse_ssh_option_words, rename_outcome,
-        side_panel_max, split_shell_args, step_in_order, strip_band, wd_path_saveable,
+        document_column_px, join_shell_args, leaf_shares_the_window_daemon, pane_free_for,
+        parse_ssh_connect_input, parse_ssh_option_words, rename_outcome, side_panel_max,
+        split_shell_args, step_in_order, strip_band, wd_path_saveable,
     };
     use crate::core::config::{Config, TabBarPosition};
     use crate::ui::i18n::{L10nKey, t};
@@ -12729,35 +12415,14 @@ mod tests {
     }
 
     #[test]
-    fn mru_puts_the_active_tab_first_and_the_last_one_used_behind_it() {
-        // Tab 2 is active; 0 was used most recently before it, then 1.
-        assert_eq!(mru_order(&[7, 4, 9], 2), vec![2, 0, 1]);
-    }
-
-    #[test]
-    fn mru_leads_with_the_active_tab_even_before_its_stamp_lands() {
-        assert_eq!(mru_order(&[5, 0, 3], 1), vec![1, 0, 2]);
-    }
-
-    #[test]
-    fn mru_trails_never_activated_tabs_in_strip_order() {
-        assert_eq!(mru_order(&[0, 6, 0, 0], 1), vec![1, 0, 2, 3]);
-    }
-
-    #[test]
-    fn mru_of_a_windowless_workspace_is_empty() {
-        assert!(mru_order(&[], 0).is_empty());
-    }
-
-    #[test]
     fn stepping_through_tabs_follows_the_strip_and_wraps() {
         let order = [0, 1, 2];
         assert_eq!(step_in_order(&order, 0, true), Some(1));
         assert_eq!(step_in_order(&order, 2, true), Some(0));
         assert_eq!(step_in_order(&order, 0, false), Some(2));
         assert_eq!(step_in_order(&order, 1, false), Some(0));
-        // Pressing it again keeps going — this is not the MRU switcher, which
-        // bounces between the last two tabs (#867).
+        // Pressing it again keeps going rather than bouncing between the
+        // last two tabs (#867).
         let mut at = 0;
         let seen: Vec<usize> = (0..4)
             .map(|_| {
@@ -14541,123 +14206,6 @@ mod managed_forward_gpui_tests {
                 "the form is still editing it"
             );
             assert!(app.loopback_panel.mf_error.is_some());
-        });
-    }
-}
-
-#[cfg(test)]
-mod new_window_action_tests {
-    use crate::core::actions::NewWindow;
-    use crate::core::config::Config;
-    use crate::core::session::Session;
-    use crate::ui::app::Tty7App;
-    use crate::ui::windows::WindowRegistry;
-    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
-
-    /// `NewWindow` has to open a window, not merely exist.
-    ///
-    /// Everything else about the action is a table entry — the `actions!`
-    /// row, the keymap slot, the palette command — and every one of those can
-    /// be there while the action reaches nothing. This drives the real
-    /// dispatch path and then asks the registry, so the assertion is "a second
-    /// window is open, on a workspace of its own, and the first one is still
-    /// here": the same `windows::open` the switcher calls for "Open in New
-    /// Window", with no workspace named.
-    #[gpui::test]
-    fn dispatching_new_window_opens_a_second_window_beside_the_first(cx: &mut TestAppContext) {
-        crate::core::config::pin_test_config_dir();
-        cx.executor().allow_parking();
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            cx.set_global(Config::default());
-            crate::ui::keymap::init(cx);
-            WindowRegistry::init(cx);
-        });
-        let window = cx.add_window(|window, cx| {
-            let app =
-                cx.new(|cx| Tty7App::with_session(None, Some(Session::default()), window, cx));
-            gpui_component::Root::new(app, window, cx)
-        });
-        let app = window
-            .update(cx, |root, _, _| {
-                root.view()
-                    .clone()
-                    .downcast::<Tty7App>()
-                    .ok()
-                    .expect("window root wraps a Tty7App")
-            })
-            .unwrap();
-        // Registered the way an opened window registers itself; without it the
-        // registry cannot tell the two windows apart afterwards.
-        let handle = window.into();
-        let weak = app.downgrade();
-        app.update(cx, |app, cx| {
-            WindowRegistry::register(cx, app.workspace, handle, weak);
-        });
-
-        let mut vcx = VisualTestContext::from_window(handle, cx);
-        vcx.background_executor.run_until_parked();
-        let first = app.update(&mut vcx, |app, _| app.workspace);
-        assert_eq!(
-            vcx.update(|_, cx| WindowRegistry::count(cx)),
-            1,
-            "the harness starts with exactly the one window"
-        );
-
-        vcx.dispatch_action(NewWindow);
-        vcx.background_executor.run_until_parked();
-
-        let open = vcx.update(|_, cx| WindowRegistry::open_windows(cx));
-        assert_eq!(
-            open.len(),
-            2,
-            "NewWindow has to reach windows::open; it opened {} window(s)",
-            open.len()
-        );
-        assert!(
-            open.iter().any(|(id, _)| *id == first),
-            "the window the action was fired from must survive it"
-        );
-        // The registry is keyed by workspace, so a second window on the
-        // current one is not a thing it could tell apart from the first.
-        assert!(
-            open.iter().any(|(id, _)| *id != first),
-            "the new window belongs on a workspace of its own"
-        );
-    }
-
-    /// The windowless state is the one `NewWindow` exists for.
-    ///
-    /// `show_tray_icon` is on by default, so closing the last window retires
-    /// tty7 to the tray rather than quitting it: the process is alive, the
-    /// menu bar is still tty7's, and there is nothing on screen. A listener
-    /// that lives only on `Tty7App`'s render root reaches nothing there, and
-    /// the chord that means "give me a window" is the one chord that has to
-    /// answer. `App::dispatch_action` falls through to the global listeners
-    /// when no window is active, which is where `keymap::init` puts this one.
-    #[gpui::test]
-    fn new_window_answers_with_no_window_to_dispatch_it(cx: &mut TestAppContext) {
-        crate::core::config::pin_test_config_dir();
-        cx.executor().allow_parking();
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            cx.set_global(Config::default());
-            crate::ui::keymap::init(cx);
-            WindowRegistry::init(cx);
-            assert_eq!(
-                WindowRegistry::count(cx),
-                0,
-                "the retired-to-tray state this covers has no window in it"
-            );
-            cx.dispatch_action(&NewWindow);
-        });
-        cx.run_until_parked();
-        cx.update(|cx| {
-            assert_eq!(
-                WindowRegistry::count(cx),
-                1,
-                "NewWindow has to reach windows::open with no window to bubble through"
-            );
         });
     }
 }

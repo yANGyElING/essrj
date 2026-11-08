@@ -484,18 +484,7 @@ pub fn display_name_for(cx: &App, client_ws: WorkspaceId) -> Option<String> {
 /// mirror is the only place that knows about workspaces this window does not
 /// own, so the switcher's tab column reads them from here — and so does
 /// `tty7 tab ls`, which is why the reading itself lives in the core.
-pub use tty7_core::core::tab_view::{TabLabel, TabView, tab_views_of};
-
-pub fn tab_views_for(cx: &App, client_ws: WorkspaceId) -> Option<(Vec<TabView>, Option<TabId>)> {
-    let (ws, panes) = match crate::core::session::WorkspaceStore::all(cx).get(client_ws) {
-        Some(entry) => view_of(cx, entry)?,
-        // Not in the store: a workspace some other client made, which this
-        // window has never opened. It can only be on this machine, and its
-        // tree id is the id we were handed.
-        None => local_view_of(cx, client_ws)?,
-    };
-    Some((tab_views_of(ws, panes), ws.active_tab))
-}
+pub use tty7_core::core::tab_view::{TabLabel, TabView};
 
 fn local_view_of(cx: &App, id: WorkspaceId) -> Option<(&Workspace, &[PaneRecord])> {
     let machine = MachineMirrors::machine(cx, HostId::LOCAL)?;
@@ -508,49 +497,6 @@ fn local_view_of(cx: &App, id: WorkspaceId) -> Option<(&Workspace, &[PaneRecord]
 /// session back would erase them.
 pub fn machine_holds_tabs(cx: &App, id: WorkspaceId) -> bool {
     local_view_of(cx, id).is_some_and(|(ws, _)| !ws.tabs.is_empty())
-}
-
-/// A workspace this machine holds that the local store has never heard of.
-pub struct UnclaimedWorkspace {
-    pub id: WorkspaceId,
-    pub name: String,
-    pub path: Option<String>,
-    pub last_active: u64,
-    pub live: bool,
-}
-
-/// Workspaces made by the CLI, or by another client — as real as any other,
-/// the only thing they lack is a window here. The switcher lists them so that
-/// `tty7 new` does not look like it did nothing.
-pub fn unclaimed_local_workspaces(cx: &App) -> Vec<UnclaimedWorkspace> {
-    let Some(machine) = MachineMirrors::machine(cx, HostId::LOCAL) else {
-        return Vec::new();
-    };
-    let views = crate::core::session::WorkspaceStore::all(cx);
-    machine
-        .workspaces
-        .iter()
-        .filter(|ws| views.get(ws.id).is_none())
-        .map(|ws| UnclaimedWorkspace {
-            id: ws.id,
-            name: display_name_of(ws, &machine.panes),
-            path: subject_path_of(ws, &machine.panes),
-            last_active: ws.last_active,
-            live: ws
-                .tabs
-                .iter()
-                .flat_map(|t| t.root.pane_ids())
-                .filter_map(|id| machine.panes.iter().find(|p| p.id == id))
-                .any(|p| p.live),
-        })
-        .collect()
-}
-
-pub fn subject_path(cx: &App, entry: &crate::core::session::WindowView) -> Option<String> {
-    match view_of(cx, entry) {
-        Some((ws, panes)) => subject_path_of(ws, panes).or_else(|| entry.subject.clone()),
-        None => entry.subject.clone(),
-    }
 }
 
 pub fn display_hint(
@@ -590,6 +536,20 @@ mod tests {
 
     fn leaf_tab(pane: u64) -> Tab {
         Tab::leaf(pane)
+    }
+
+    /// #604: a window is left out of the deltas its own ops raise, so the name
+    /// the machine gave the workspace it just created reaches it only through
+    /// the answer to that create. Once it has, the full tree a rebuild pulls
+    /// says the same thing and nothing on screen moves; until it did, the chip
+    /// read the directory and the first full pull looked like a rename.
+    /// What the window's subject reads as: the live hint once the machine is
+    /// pulled, the stamp in views.json until then.
+    fn subject_path(cx: &App, entry: &crate::core::session::WindowView) -> Option<String> {
+        match display_hint(cx, entry) {
+            Some((_, subject)) => subject.or_else(|| entry.subject.clone()),
+            None => entry.subject.clone(),
+        }
     }
 
     #[gpui::test]
@@ -638,6 +598,7 @@ mod tests {
     /// the answer to that create. Once it has, the full tree a rebuild pulls
     /// says the same thing and nothing on screen moves; until it did, the chip
     /// read the directory and the first full pull looked like a rename.
+
     #[gpui::test]
     fn a_named_workspace_reads_the_same_before_and_after_a_full_pull(
         cx: &mut gpui::TestAppContext,
@@ -700,14 +661,6 @@ mod tests {
         });
     }
 
-    /// #612: the deltas that carry a pane's record — `TabRestructured`'s
-    /// rider, `PaneFacts` on a change; `TabCreated` carries none at all —
-    /// reach every window but the one whose op raised them. The window seeded
-    /// the pane, so it records what it seeded; the full tree a rebuild pulls
-    /// then says the same thing and nothing on screen moves. Until it did,
-    /// the window's own workspace answered no subject path: an unnamed one
-    /// read "Untitled", and saving geometry stamped a null subject over what
-    /// views.json remembered.
     #[gpui::test]
     fn a_seeded_pane_reads_the_same_before_and_after_a_full_pull(cx: &mut gpui::TestAppContext) {
         use crate::core::session::{WindowView, WindowViews, WorkspaceStore};
@@ -902,70 +855,6 @@ mod tests {
                 machine.workspaces.is_empty() && machine.panes.is_empty(),
                 "a tree that has dropped them says so: {machine:?}"
             );
-        });
-    }
-
-    #[gpui::test]
-    fn a_workspace_the_store_never_saw_is_still_listed_and_still_readable(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::core::session::{WindowView, WindowViews, WorkspaceStore};
-
-        cx.update(|cx| {
-            let mine = WindowView::default();
-            let known = mine.id;
-            WorkspaceStore::install_for_test(
-                cx,
-                WindowViews {
-                    views: vec![mine],
-                    active: None,
-                },
-            );
-
-            // What `tty7 new` leaves behind: on the machine, named, with a
-            // tab — and no window here has ever heard of it.
-            let theirs = Workspace {
-                name: Some("demo".into()),
-                tabs: vec![leaf_tab(7)],
-                ..Workspace::default()
-            };
-            let cli_made = theirs.id;
-            MachineMirrors::install(
-                cx,
-                HostId::LOCAL,
-                Machine {
-                    workspaces: vec![
-                        Workspace {
-                            id: known,
-                            tabs: vec![leaf_tab(1)],
-                            ..Workspace::default()
-                        },
-                        theirs,
-                    ],
-                    panes: vec![PaneRecord {
-                        cwd: Some("/repo/demo".into()),
-                        live: true,
-                        ..PaneRecord::new(7)
-                    }],
-                },
-            );
-
-            let unclaimed = unclaimed_local_workspaces(cx);
-            assert_eq!(unclaimed.len(), 1, "the store's own workspace is not new");
-            assert_eq!(unclaimed[0].id, cli_made);
-            assert_eq!(unclaimed[0].name, "demo");
-            assert_eq!(unclaimed[0].path.as_deref(), Some("/repo/demo"));
-            assert!(unclaimed[0].live);
-
-            assert!(
-                machine_holds_tabs(cx, cli_made),
-                "opening it has to pull those tabs, not save an empty session over them"
-            );
-            let (tabs, _) = tab_views_for(cx, cli_made).expect("readable without a store entry");
-            assert_eq!(tabs.len(), 1);
-            assert_eq!(tabs[0].cwd.as_deref(), Some("/repo/demo"));
-
-            assert!(!machine_holds_tabs(cx, WorkspaceId::new()));
         });
     }
 

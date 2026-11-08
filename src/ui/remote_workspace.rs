@@ -12,7 +12,7 @@ use crate::daemon::control::{ControlEvent, ControlRequest, ReplyOk};
 use crate::daemon::install::InstallDecision;
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
-use crate::ui::remote_connect::{self, HostChoice, RemoteWorkspaceRow};
+use crate::ui::remote_connect::{self, HostChoice};
 
 pub enum ConnectFlow {
     Connecting { choice: HostChoice },
@@ -571,8 +571,6 @@ impl Tty7App {
 
     pub(crate) fn connect_to_host(&mut self, choice: HostChoice, cx: &mut Context<Self>) {
         remote_connect::register(cx);
-        // Whatever went wrong last time is about to be answered by this attempt.
-        self.remote_host_errors.remove(&choice.target.to_string());
         let header = match remote_connect::control_route(&choice.target, cx) {
             Ok(header) => header,
             Err(e) => {
@@ -657,32 +655,14 @@ impl Tty7App {
         match result {
             Ok(connected) => {
                 let home = connected.home.clone();
-                let rows = connected.rows.clone();
-                self.host_snapshots.insert(
-                    choice.target.host_id(),
-                    crate::ui::switcher::HostSnapshot {
-                        target: choice.target.clone(),
-                        rows: rows.clone(),
-                    },
-                );
                 remote_connect::HostLinks::insert(cx, connected.host, home.clone());
-                // The listing outlives the link: mirrored into the store so
-                // the switcher still knows this machine's workspaces after a
-                // restart, without a connection.
-                let listing: Vec<(WorkspaceId, String, u64)> = rows
-                    .iter()
-                    .map(|r| (r.id, r.name.clone(), r.last_active))
-                    .collect();
-                WorkspaceStore::sync_remote(cx, &choice.target, &listing);
                 self.prompt_remote_daemon_mismatch_later(cx);
                 self.connect = None;
                 // A create that was waiting on this link (the switcher's form,
                 // asked of a machine that was not connected yet) can now run:
                 // the link just told us the home directory to root it at.
                 if let Some(pending) = self.take_create_waiting_on(&choice.target) {
-                    self.close_switcher(window, cx);
                     self.create_remote_workspace(pending.target, home, window, cx);
-                    self.name_fresh_workspace(pending.name, window, cx);
                 }
             }
             Err(error) => {
@@ -717,7 +697,7 @@ impl Tty7App {
     fn take_create_waiting_on(
         &mut self,
         target: &RemoteTarget,
-    ) -> Option<crate::ui::switcher::PendingCreate> {
+    ) -> Option<crate::ui::remote_workspace::PendingCreate> {
         for slot in [&mut self.pending_create, &mut self.parked_create] {
             if slot.as_ref().is_some_and(|p| &p.target == target) {
                 return slot.take();
@@ -753,18 +733,6 @@ impl Tty7App {
                 cx,
             );
         }
-    }
-
-    pub(crate) fn open_remote_workspace(
-        &mut self,
-        target: RemoteTarget,
-        row: RemoteWorkspaceRow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let host = RemoteRef::new(target, row.id);
-        let id = WorkspaceStore::claim_remote(cx, host);
-        self.enter_remote_workspace(id, window, cx);
     }
 
     pub(crate) fn create_remote_workspace(
@@ -882,7 +850,7 @@ impl Tty7App {
             Some(target) => self.replace_remote_server(target, label, false, window, cx),
             None => {
                 let e = t_fmt(L10nKey::RemoteNoRouteToHost, &[("machine", &label)]);
-                self.report_remote_host_error(None, &label, &e, window, cx);
+                self.report_remote_host_error(&label, &e, window, cx);
             }
         }
     }
@@ -923,7 +891,7 @@ impl Tty7App {
         let header = match remote_connect::control_route(&target, cx) {
             Ok(header) => header.restart_server(),
             Err(e) => {
-                self.report_remote_host_error(Some(&target), &label, &e, window, cx);
+                self.report_remote_host_error(&label, &e, window, cx);
                 return;
             }
         };
@@ -948,7 +916,7 @@ impl Tty7App {
                 }
                 Err(e) => {
                     log::warn!("could not restart tty7's server on {label}: {e}");
-                    this.report_remote_host_error(Some(&target_for_error), &label, &e, window, cx);
+                    this.report_remote_host_error(&label, &e, window, cx);
                 }
             });
         })
@@ -1049,7 +1017,7 @@ impl Tty7App {
             Ok(header) => header.replace_server(),
             Err(e) => {
                 log::warn!("could not address {label} to replace its server: {e}");
-                self.report_remote_host_error(Some(&target), &label, &e, window, cx);
+                self.report_remote_host_error(&label, &e, window, cx);
                 return;
             }
         };
@@ -1074,19 +1042,16 @@ impl Tty7App {
                 }
                 Err(e) => {
                     log::warn!("could not replace tty7's server on {label}: {e}");
-                    this.report_remote_host_error(Some(&target_for_error), &label, &e, window, cx);
+                    this.report_remote_host_error(&label, &e, window, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// Retire everything still on screen about this host's last failure. The
-    /// switcher paints a failed `connect` in preference to `remote_host_errors`,
-    /// so leaving one behind would show the stale complaint again in place of
-    /// whatever this attempt has to say.
+    /// Retire this host's last failed connect, so a stale complaint is not
+    /// read again in place of whatever this attempt has to say.
     fn clear_remote_host_error(&mut self, target: &RemoteTarget) {
-        self.remote_host_errors.remove(&target.to_string());
         if let Some(ConnectFlow::Failed { choice, .. }) = &self.connect
             && &choice.target == target
         {
@@ -1096,22 +1061,11 @@ impl Tty7App {
 
     fn report_remote_host_error(
         &mut self,
-        target: Option<&RemoteTarget>,
         label: &str,
         error: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The grouped report is only visible while the switcher is open. Anywhere
-        // else — the window menu's "restart server", or a mismatch raised mid-connect
-        // — the modal is the only thing the user would see, so keep it.
-        if let (Some(target), true) = (target, self.switcher.is_some()) {
-            let key = target.to_string();
-            self.remote_host_errors.insert(key, error.to_string());
-            cx.notify();
-            return;
-        }
-
         let answer = window.prompt(
             PromptLevel::Warning,
             &t_fmt(L10nKey::RemoteRestartFailedTitle, &[("machine", label)]),
@@ -1263,10 +1217,6 @@ struct MachineLink {
     /// `Failed` on the very next tick, so this is the only place the reason
     /// survives long enough for anyone to read it.
     last_error: Option<String>,
-    /// The failure the user dismissed in the switcher, word for word. The
-    /// band stays quiet while the machine keeps failing the same way and
-    /// speaks again on a different reason; the link coming up forgets it.
-    dismissed_error: Option<String>,
     /// The workspaces this client has sent a `WorkspaceAttach` for over the
     /// link that is up right now, whether or not the far end took it. Scoped
     /// to one link on purpose: a new link has heard nothing from us.
@@ -1300,21 +1250,6 @@ enum LinkState {
     /// this one alone — see `pump_tick` — so it is the one state that survives
     /// a tick without being rewritten to `Reconnecting`.
     Mismatched(String),
-}
-
-/// What the supervisor knows about one *machine's* link, for readers outside
-/// this module. `RemoteStatus` answers for a single workspace; the switcher
-/// draws a machine, and until it had this it had to guess from whether a
-/// `HostLinks` entry happened to exist.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum MachineStatus {
-    Connecting,
-    Attached,
-    Reconnecting {
-        attempt: u32,
-        last_error: Option<String>,
-    },
-    Failed(String),
 }
 
 #[derive(Default)]
@@ -1421,66 +1356,6 @@ impl RemoteLinks {
         })
     }
 
-    /// The supervisor's view of one machine, for the switcher. `None` means it
-    /// has never had anything to do with this machine — not that the link is
-    /// down, which is `Reconnecting`.
-    pub(crate) fn machine_status(cx: &gpui::App, host: HostId) -> Option<MachineStatus> {
-        let link = cx.try_global::<RemoteLinks>()?.machines.get(&host)?;
-        Some(match &link.state {
-            LinkState::Connecting => MachineStatus::Connecting,
-            LinkState::Attached => MachineStatus::Attached,
-            LinkState::Reconnecting => MachineStatus::Reconnecting {
-                attempt: link.backoff.attempt(),
-                last_error: link.last_error.clone(),
-            },
-            LinkState::Failed(e) => MachineStatus::Failed(e.clone()),
-            // Failed, as far as the switcher is concerned: a parked machine is
-            // not reachable and not being retried. The refusal travels with it,
-            // which is all the error band needs — it already recognises one and
-            // grows an Update Server button.
-            LinkState::Mismatched(e) => MachineStatus::Failed(e.clone()),
-        })
-    }
-
-    /// What the switcher's error band should say for this machine, if
-    /// anything: the supervisor's last failure, unless an attempt is on the
-    /// wire right now (the band says Connecting then, or a Try Again would
-    /// look like it did nothing) or the user already dismissed this very
-    /// failure.
-    pub(crate) fn machine_error(cx: &gpui::App, host: HostId) -> Option<String> {
-        let link = cx.try_global::<RemoteLinks>()?.machines.get(&host)?;
-        if link.attempting {
-            return None;
-        }
-        let error = match &link.state {
-            LinkState::Reconnecting => link.last_error.clone()?,
-            LinkState::Failed(e) | LinkState::Mismatched(e) => e.clone(),
-            LinkState::Connecting | LinkState::Attached => return None,
-        };
-        (link.dismissed_error.as_ref() != Some(&error)).then_some(error)
-    }
-
-    /// The switcher's Dismiss on a failure the supervisor reported. Only that
-    /// failure is silenced — the next different one is shown again.
-    pub(crate) fn dismiss_machine_error(cx: &mut gpui::App, host: HostId, error: &str) {
-        if let Some(link) = cx.default_global::<RemoteLinks>().machines.get_mut(&host) {
-            link.dismissed_error = Some(error.to_string());
-        }
-        cx.refresh_windows();
-    }
-
-    /// The open workspaces on this machine that another client is holding.
-    pub(crate) fn preempted_on(cx: &gpui::App, host: HostId) -> Vec<WorkspaceId> {
-        let Some(links) = cx.try_global::<RemoteLinks>() else {
-            return Vec::new();
-        };
-        workspaces_on(cx, host)
-            .into_iter()
-            .map(|(id, _)| id)
-            .filter(|id| links.preempted.contains_key(id))
-            .collect()
-    }
-
     pub(crate) fn retry_now(cx: &mut gpui::App, workspace: WorkspaceId) {
         let Some(host) = WorkspaceStore::remote_ref(cx, workspace) else {
             return;
@@ -1506,7 +1381,6 @@ impl RemoteLinks {
             next_attempt: None,
             attempting: false,
             last_error: None,
-            dismissed_error: None,
             attach_sent: Default::default(),
         });
         link.backoff.reset();
@@ -1527,21 +1401,6 @@ impl RemoteLinks {
         cx.refresh_windows();
     }
 
-    pub(crate) fn disconnect(cx: &mut gpui::App, host: HostId) {
-        cx.default_global::<RemoteLinks>().suspended.insert(host);
-        for (workspace, _) in workspaces_on(cx, host) {
-            release_panes(cx, workspace);
-            let links = cx.default_global::<RemoteLinks>();
-            links.preempted.remove(&workspace);
-            links.reclaiming.remove(&workspace);
-            links.attaching.remove(&workspace);
-        }
-        remote_connect::HostLinks::remove(cx, host);
-        cx.default_global::<RemoteLinks>().machines.remove(&host);
-        log::info!("disconnected from a machine at the user's request");
-        cx.refresh_windows();
-    }
-
     fn mark(cx: &mut gpui::App, host: HostId, f: impl FnOnce(&mut MachineLink)) {
         let link = cx
             .default_global::<RemoteLinks>()
@@ -1553,7 +1412,6 @@ impl RemoteLinks {
                 next_attempt: None,
                 attempting: false,
                 last_error: None,
-                dismissed_error: None,
                 attach_sent: Default::default(),
             });
         f(link);
@@ -1602,7 +1460,6 @@ fn pump_tick(cx: &mut gpui::App) -> bool {
                 link.backoff.reset();
                 link.next_attempt = None;
                 link.last_error = None;
-                link.dismissed_error = None;
             });
             // A live link is not an attachment. Preemption of a GUI client
             // leaves the control connection alone (only a `dedicated` client is
@@ -1821,18 +1678,16 @@ fn finish_reclaim(
 
 /// Retire what the *windows* still say about a failed connect to this machine.
 ///
-/// `ConnectFlow::Failed` and `remote_host_errors` belong to whichever window
-/// ran the manual attempt, and the switcher paints both in preference to
-/// anything the supervisor knows. A link the supervisor brought up on its own
-/// therefore leaves the last failure on screen forever, because the window that
-/// recorded it never hears that the machine came back.
+/// `ConnectFlow::Failed` belongs to whichever window ran the manual attempt. A
+/// link the supervisor brought up on its own would otherwise leave that failure
+/// in place forever, because the window that recorded it never hears that the
+/// machine came back.
 fn clear_window_failures_for(cx: &mut gpui::App, target: &RemoteTarget) {
     let host = target.host_id();
     for (_, app) in crate::ui::windows::WindowRegistry::open_windows(cx) {
         let Some(app) = app.upgrade() else {
             continue;
         };
-        let key = target.to_string();
         app.update(cx, |app, cx| {
             let failed = match &app.connect {
                 Some(ConnectFlow::Failed { choice, .. }) if choice.target.host_id() == host => {
@@ -1840,13 +1695,10 @@ fn clear_window_failures_for(cx: &mut gpui::App, target: &RemoteTarget) {
                 }
                 _ => None,
             };
-            let had_error = app.remote_host_errors.remove(&key).is_some();
-            match failed {
-                Some(target) => app.clear_remote_host_error(&target),
-                None if !had_error => return,
-                None => {}
+            if let Some(target) = failed {
+                app.clear_remote_host_error(&target);
+                cx.notify();
             }
-            cx.notify();
         });
     }
 }
@@ -2055,32 +1907,7 @@ fn finish_attempt(
     match outcome {
         Ok((connected, sent)) => {
             let restarted = server_restarted(cx, host, &connected.host);
-            let rows = connected.rows.clone();
             remote_connect::HostLinks::insert(cx, connected.host, connected.home);
-            // Every successful attach carries the machine's own workspace
-            // listing, not just the switcher's explicit connect: a workspace
-            // another client created on this machine only becomes visible
-            // here if this path merges the listing too.
-            let listing: Vec<(WorkspaceId, String, u64)> = rows
-                .iter()
-                .map(|r| (r.id, r.name.clone(), r.last_active))
-                .collect();
-            WorkspaceStore::sync_remote(cx, target, &listing);
-            for (_, app) in crate::ui::windows::WindowRegistry::open_windows(cx) {
-                let Some(app) = app.upgrade() else {
-                    continue;
-                };
-                app.update(cx, |app, cx| {
-                    app.host_snapshots.insert(
-                        host,
-                        crate::ui::switcher::HostSnapshot {
-                            target: target.clone(),
-                            rows: rows.clone(),
-                        },
-                    );
-                    cx.notify();
-                });
-            }
             for (id, key) in workspaces_on(cx, host) {
                 let reclaimed = {
                     let links = cx.default_global::<RemoteLinks>();
@@ -2790,9 +2617,8 @@ mod tests {
         };
 
         app.update_in(&mut vcx, |app, window, cx| {
-            app.pending_create = Some(crate::ui::switcher::PendingCreate {
+            app.pending_create = Some(crate::ui::remote_workspace::PendingCreate {
                 target: target.clone(),
-                name: Some("deploy".into()),
             });
             app.connect = Some(ConnectFlow::Connecting {
                 choice: choice.clone(),
@@ -2811,11 +2637,6 @@ mod tests {
             let own = WorkspaceStore::remote_ref(cx, app.workspace)
                 .expect("the parked create ran and this window entered its workspace");
             assert_eq!(own.target, target);
-            assert_eq!(
-                crate::ui::tree_sync::chosen_name_for(cx, app.workspace).as_deref(),
-                Some("deploy"),
-                "the name travels with the create it was typed for"
-            );
         });
     }
 
@@ -2835,9 +2656,8 @@ mod tests {
         };
 
         app.update_in(&mut vcx, |app, window, cx| {
-            app.pending_create = Some(crate::ui::switcher::PendingCreate {
+            app.pending_create = Some(crate::ui::remote_workspace::PendingCreate {
                 target: target.clone(),
-                name: None,
             });
             app.connect = Some(ConnectFlow::Connecting {
                 choice: choice.clone(),
@@ -3541,44 +3361,6 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn disconnecting_rests_at_not_connected_and_connect_undoes_it(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            crate::core::config::pin_test_config_dir();
-            cx.set_global(crate::core::config::Config::default());
-            crate::ui::windows::WindowRegistry::init(cx);
-
-            let (host, target) = machine("build-box");
-            let mut entry = crate::core::session::WindowView::on_remote(RemoteRef::new(
-                target,
-                WorkspaceId::new(),
-            ));
-            entry.open = true;
-            let id = entry.id;
-            WorkspaceStore::install_for_test(
-                cx,
-                crate::core::session::WindowViews {
-                    views: vec![entry],
-                    active: None,
-                },
-            );
-
-            RemoteLinks::disconnect(cx, host);
-            assert!(cx.default_global::<RemoteLinks>().suspended.contains(&host));
-            assert_eq!(
-                RemoteLinks::status_of(cx, id),
-                Some(RemoteStatus::Disconnected),
-                "a disconnected machine rests where a never-connected one does"
-            );
-
-            RemoteLinks::retry_now(cx, id);
-            assert!(
-                !cx.default_global::<RemoteLinks>().suspended.contains(&host),
-                "asking to connect must outrank having asked to disconnect"
-            );
-        });
-    }
-
     #[test]
     fn a_reconnect_says_what_went_wrong_last_time() {
         crate::ui::i18n::set_locale("en");
@@ -3947,60 +3729,27 @@ mod tests {
             );
         });
     }
+}
 
-    /// The switcher's error band reads the supervisor through `machine_error`.
-    /// Dismiss has to silence exactly the failure on screen — the band used
-    /// to come straight back on the next frame — and Try Again has to turn
-    /// the band into Connecting while the dial is out.
-    #[gpui::test]
-    fn the_switcher_band_hears_dismiss_and_retry(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            let (host, _) = resolvable_machine("dismissed-box");
-            RemoteLinks::mark(cx, host, |link| {
-                link.state = LinkState::Reconnecting;
-                link.last_error = Some("connection timed out".into());
-            });
-            assert_eq!(
-                RemoteLinks::machine_error(cx, host).as_deref(),
-                Some("connection timed out")
-            );
+/// A create the user asked for on a machine that was not connected yet: the
+/// connect has to land first, because only a live link knows the home
+/// directory a fresh workspace is rooted at. `finish_connect` consumes it.
+pub(crate) struct PendingCreate {
+    pub target: tty7_core::core::session::RemoteTarget,
+}
 
-            RemoteLinks::dismiss_machine_error(cx, host, "connection timed out");
-            assert_eq!(
-                RemoteLinks::machine_error(cx, host),
-                None,
-                "the same failure again stays dismissed"
-            );
-
-            RemoteLinks::mark(cx, host, |link| {
-                link.last_error = Some("host key changed".into());
-            });
-            assert_eq!(
-                RemoteLinks::machine_error(cx, host).as_deref(),
-                Some("host key changed"),
-                "a different failure is news"
-            );
-
-            RemoteLinks::mark(cx, host, |link| link.attempting = true);
-            assert_eq!(
-                RemoteLinks::machine_error(cx, host),
-                None,
-                "an attempt on the wire is Connecting, not the old reason"
-            );
-
-            RemoteLinks::mark(cx, host, |link| {
-                link.attempting = false;
-                link.state = LinkState::Reconnecting;
-                link.backoff = Backoff::default();
-            });
-            RemoteLinks::retry_machine_now(cx, host);
-            let links = cx.default_global::<RemoteLinks>();
-            let link = links.machines.get(&host).expect("still supervised");
-            assert!(
-                link.next_attempt.is_some_and(|at| at <= Instant::now()),
-                "Try Again dials on the next tick instead of waiting out the backoff"
-            );
-            assert!(!links.suspended.contains(&host));
-        });
+/// The label for the row that edits (or saves) a connection's host profile;
+/// `None` where there is no profile to speak of.
+pub(crate) fn host_form_label(
+    target: &tty7_core::core::session::RemoteTarget,
+) -> Option<&'static str> {
+    use crate::ui::i18n::{L10nKey, t};
+    use tty7_core::core::session::RemoteTarget;
+    match target {
+        RemoteTarget::Profile { .. } => Some(t(L10nKey::SwitcherEditHost)),
+        RemoteTarget::Alias { .. } | RemoteTarget::Direct { .. } => {
+            Some(t(L10nKey::SwitcherSaveAsHost))
+        }
+        RemoteTarget::Wsl { .. } | RemoteTarget::LocalStdio { .. } => None,
     }
 }

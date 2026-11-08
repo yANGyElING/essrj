@@ -20,6 +20,7 @@ pub mod ideas;
 pub mod keymap;
 pub mod local_link;
 pub mod machine_mirror;
+pub mod menu_fade;
 pub mod model_bar;
 pub mod notice;
 pub mod palette;
@@ -51,12 +52,10 @@ pub mod sidebar_brand;
 pub(crate) mod sidebar_panes;
 pub mod sidebar_recent;
 pub mod sidebar_rows;
-pub mod sidebar_workspace_menu;
 pub mod ssh_connect;
 pub mod ssh_prompt;
 pub mod subagent_runtime;
 pub mod subagent_view;
-pub mod switcher;
 pub mod tab_sidebar;
 pub mod tab_strip;
 pub mod theme;
@@ -94,3 +93,6 @@ mod tests {
         assert!(keep.is_cancel(), "only a cancel answer is given Escape");
     }
 }
+
+/// How far a window-level modal card hangs below the window's top edge.
+pub(crate) const MODAL_CARD_TOP: f32 = 120.0;

@@ -715,9 +715,8 @@ impl Tty7App {
                 .justify_start()
                 // Window-level now, so the old 48px — measured from the top of
                 // the terminal area — would ride up under the title bar. The
-                // same drop the switcher, the palette and the worktree prompt
-                // take.
-                .pt(px(crate::ui::switcher::CARD_TOP))
+                // same drop the worktree prompt takes.
+                .pt(px(crate::ui::MODAL_CARD_TOP))
                 .child(stack)
                 .into_any_element(),
         )

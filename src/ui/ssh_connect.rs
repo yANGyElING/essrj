@@ -261,7 +261,7 @@ impl Tty7App {
     /// comes from the same [`host_form_label`] the switcher's machine menu
     /// uses, so the two rows cannot drift apart.
     ///
-    /// [`host_form_label`]: crate::ui::switcher::host_form_label
+    /// [`host_form_label`]: crate::ui::remote_workspace::host_form_label
     pub(crate) fn tab_ssh_host_form(
         &self,
         index: usize,
@@ -271,7 +271,7 @@ impl Tty7App {
         let leaf = self.tabs.get(index)?.pane.focused_or_first(window, cx)?;
         let spec = leaf.read(cx).ssh_spec()?;
         let target = ssh_host_target_of_spec(&spec, &cx.global::<Config>().ssh_profiles);
-        let label = crate::ui::switcher::host_form_label(&target)?;
+        let label = crate::ui::remote_workspace::host_form_label(&target)?;
         let form = match target {
             crate::core::session::RemoteTarget::Profile { .. } => TabHostForm::Saved(target),
             _ => TabHostForm::Unsaved(spec),
@@ -487,7 +487,7 @@ pub(crate) enum TabHostForm {
 /// while the form itself opens on the whole live spec, which carries far more
 /// than an address does.
 ///
-/// [`host_form_label`]: crate::ui::switcher::host_form_label
+/// [`host_form_label`]: crate::ui::remote_workspace::host_form_label
 pub(crate) fn ssh_host_target_of_spec(
     spec: &NativeSshSpec,
     profiles: &[SshProfile],

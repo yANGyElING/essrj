@@ -4,21 +4,6 @@ actions!(
     tty7,
     [
         NewTab,
-        NewWorkspace,
-        StopWorkspace,
-        DeleteWorkspace,
-        RenameWorkspace,
-        ToggleSwitcher,
-        SelectWorkspace1,
-        SelectWorkspace2,
-        SelectWorkspace3,
-        SelectWorkspace4,
-        SelectWorkspace5,
-        SelectWorkspace6,
-        SelectWorkspace7,
-        SelectWorkspace8,
-        SelectWorkspace9,
-        NewWindow,
         CloseWindow,
         CloseActiveTab,
         RenameTab,
@@ -122,8 +107,6 @@ actions!(
         RestartSshSession,
         SendTab,
         SendBackTab,
-        SwitcherAcross,
-        SwitcherAcrossBack,
         Quit
     ]
 );

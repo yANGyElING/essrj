@@ -8,10 +8,10 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::kbd::Kbd;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 
-use crate::core::actions::{NewTab, OpenSettings, ReopenClosedTab, TogglePalette, ToggleSwitcher};
+use crate::core::actions::{NewTab, OpenSettings, ReopenClosedTab, TogglePalette};
 use crate::core::session::{SessionPane, SessionTab};
 use crate::ui::app::Tty7App;
-use crate::ui::i18n::{L10nKey, t, t_fmt, t_plural};
+use crate::ui::i18n::{L10nKey, t, t_fmt};
 
 const LOGO: [&str; 4] = [
     " ▄▄▄ ▄▄▄ ▄  ▄ ▄▄▄▄",
@@ -27,13 +27,7 @@ const LOGO_PX: f32 = 20.0;
 /// word when there is none — the home page was advertising two chords that do
 /// nothing from the only screen that offers them. `ReopenClosedTab` earns its
 /// row only while something is on the closed stack.
-const HOME_SHORTCUTS: [&str; 5] = [
-    "NewTab",
-    "ReopenClosedTab",
-    "ToggleSwitcher",
-    "TogglePalette",
-    "OpenSettings",
-];
+const HOME_SHORTCUTS: [&str; 4] = ["NewTab", "ReopenClosedTab", "TogglePalette", "OpenSettings"];
 
 const CLOSED_LABEL_MAX: usize = 20;
 
@@ -64,8 +58,6 @@ fn clamp_label(s: &str) -> String {
     }
 }
 
-pub(crate) const PICKER_PATH_MAX: usize = 34;
-
 pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -74,34 +66,6 @@ pub(crate) fn now_secs() -> u64 {
 }
 
 const DAY: u64 = 86_400;
-const WEEK: u64 = 7 * DAY;
-/// A twelfth of a year, not 30 days. Dividing by 30 would report "0 months
-/// ago" for the five days between the last whole week and the first whole
-/// 30-day month; a twelfth tiles the year with no such seam.
-const MONTH: u64 = 31_536_000 / 12;
-const YEAR: u64 = 365 * DAY;
-
-pub(crate) fn relative_time(now: u64, then: u64) -> String {
-    if then == 0 || then >= now {
-        return t(L10nKey::HomeTimeJustNow).to_string();
-    }
-    let secs = now - then;
-    match secs {
-        s if s < 60 => t(L10nKey::HomeTimeJustNow).to_string(),
-        s if s < 3_600 => t_plural(L10nKey::HomeTimeMinutesAgo, (s / 60) as usize, &[]),
-        s if s < 7_200 => t(L10nKey::HomeTimeHourAgo).to_string(),
-        s if s < DAY => t_plural(L10nKey::HomeTimeHoursAgo, (s / 3_600) as usize, &[]),
-        s if s < 2 * DAY => t(L10nKey::HomeTimeYesterday).to_string(),
-        s if s < WEEK => t_plural(L10nKey::HomeTimeDaysAgo, (s / DAY) as usize, &[]),
-        // The ladder used to stop here, so a workspace last opened a year ago
-        // and one opened eight days ago both read "over a week ago". In the
-        // switcher, where recency is the whole reason the line is there, that
-        // collapsed the interesting half of the range into one label.
-        s if s < MONTH => t_plural(L10nKey::HomeTimeWeeksAgo, (s / WEEK) as usize, &[]),
-        s if s < YEAR => t_plural(L10nKey::HomeTimeMonthsAgo, (s / MONTH) as usize, &[]),
-        _ => t(L10nKey::HomeTimeOverYearAgo).to_string(),
-    }
-}
 
 /// How long something has been going on, as short as a status line can take
 /// it: `<1m`, `14m`, `2h`, `3d`. Whole minutes at the finest, so a label
@@ -120,44 +84,6 @@ pub(crate) fn compact_age(secs: u64) -> String {
 /// has been blocked on the user for `secs`.
 pub(crate) fn waiting_for(secs: u64) -> String {
     t_fmt(L10nKey::AgentWaitingFor, &[("age", &compact_age(secs))])
-}
-
-/// `home` belongs to the machine the workspace is on — every row here can
-/// name a directory on another one, and this machine's home says nothing
-/// about those (#580). `None` shows the path in full.
-pub(crate) fn display_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    let text = path.to_string_lossy();
-    // Same home-abbreviation the Info panel and tab strip use: separators
-    // normalized, case folded (#544).
-    let shortened = crate::ui::path_display::abbreviate_home(&text, home).into_owned();
-    if shortened.chars().count() <= PICKER_PATH_MAX {
-        return shortened;
-    }
-    let tail: String = shortened
-        .chars()
-        .skip(shortened.chars().count() - PICKER_PATH_MAX)
-        .collect();
-    format!("…{}", snap_to_separator(&tail))
-}
-
-/// Drops a leading half-component from a front-elided path.
-///
-/// Cutting at a character count lands mid-name as often as not, and the
-/// remainder reads as a directory that exists: "…eeply/nested/projects" offers
-/// "eeply" with the same weight as "nested". A partial name carries no
-/// information the rest of the path does not, so it goes — unless it is the
-/// longer half, which happens when a single component overruns the whole
-/// budget and there is nothing else left to show.
-fn snap_to_separator(tail: &str) -> &str {
-    let Some(cut) = tail.find('/') else {
-        return tail;
-    };
-    let (dropped, kept) = tail.split_at(cut);
-    if dropped.is_empty() || dropped.chars().count() <= kept.chars().count() {
-        kept
-    } else {
-        tail
-    }
 }
 
 /// The first keystroke bound to `action`, as a `Keystroke`.
@@ -180,7 +106,6 @@ fn home_shortcut_label(action: &str, closed: Option<&str>) -> String {
     let label = match action {
         "NewTab" => crate::ui::i18n::t(crate::ui::i18n::L10nKey::HomeNewTab),
         "ReopenClosedTab" => crate::ui::i18n::t(crate::ui::i18n::L10nKey::HomeReopenClosedTab),
-        "ToggleSwitcher" => crate::ui::i18n::t(crate::ui::i18n::L10nKey::HomeSwitchWorkspace),
         "TogglePalette" => crate::ui::i18n::t(crate::ui::i18n::L10nKey::HomeCommandPalette),
         "SplitRight" => crate::ui::i18n::t(crate::ui::i18n::L10nKey::HomeSplitRight),
         "SplitDown" => crate::ui::i18n::t(crate::ui::i18n::L10nKey::HomeSplitDown),
@@ -252,7 +177,6 @@ impl Tty7App {
                         let command: Box<dyn gpui::Action> = match action {
                             "NewTab" => Box::new(NewTab),
                             "ReopenClosedTab" => Box::new(ReopenClosedTab),
-                            "ToggleSwitcher" => Box::new(ToggleSwitcher),
                             "TogglePalette" => Box::new(TogglePalette),
                             "OpenSettings" => Box::new(OpenSettings),
                             _ => return,
@@ -593,53 +517,6 @@ mod tests {
     }
 
     #[test]
-    fn relative_time_reads_coarsely_across_the_ranges() {
-        set_locale("en");
-        let now = 10_000_000u64;
-        assert_eq!(relative_time(now, now), "just now");
-        assert_eq!(relative_time(now, now - 30), "just now");
-        assert_eq!(relative_time(now, now - 120), "2 min ago");
-        assert_eq!(relative_time(now, now - 3600), "1 hour ago");
-        assert_eq!(relative_time(now, now - 4 * 3600), "4 hours ago");
-        assert_eq!(relative_time(now, now - 90_000), "yesterday");
-        assert_eq!(relative_time(now, now - 3 * 86_400), "3 days ago");
-        assert_eq!(relative_time(now, now - 10 * 86_400), "1 week ago");
-        assert_eq!(relative_time(now, now - 31 * 86_400), "1 month ago");
-
-        set_locale("zh-CN");
-        assert_eq!(relative_time(now, now - 30), "刚刚");
-        assert_eq!(relative_time(now, now - 120), "2 分钟前");
-        assert_eq!(relative_time(now, now - 3600), "1 小时前");
-        assert_eq!(relative_time(now, now - 90_000), "昨天");
-    }
-
-    /// Every step of the ladder has to hand off to the next one without
-    /// leaving a gap that rounds down to zero — "0 months ago" is the kind of
-    /// label a coarser boundary produces and nobody notices until it ships.
-    #[test]
-    fn relative_time_never_counts_down_to_zero_between_ranges() {
-        set_locale("en");
-        // Far enough from the epoch that subtracting years stays positive.
-        let now = 400_000_000u64;
-        for days in 7..=400u64 {
-            let label = relative_time(now, now - days * 86_400);
-            assert!(
-                !label.starts_with('0'),
-                "{days} days ago rendered as {label:?}"
-            );
-        }
-        // The handoffs themselves, spelled out.
-        assert_eq!(relative_time(now, now - 6 * 86_400), "6 days ago");
-        assert_eq!(relative_time(now, now - 7 * 86_400), "1 week ago");
-        // Weeks run to a twelfth of a year, so day 30 is still four weeks.
-        assert_eq!(relative_time(now, now - 30 * 86_400), "4 weeks ago");
-        assert_eq!(relative_time(now, now - 31 * 86_400), "1 month ago");
-        assert_eq!(relative_time(now, now - 364 * 86_400), "11 months ago");
-        assert_eq!(relative_time(now, now - 365 * 86_400), "over a year ago");
-        assert_eq!(relative_time(now, now - 3_000 * 86_400), "over a year ago");
-    }
-
-    #[test]
     fn waiting_age_reads_in_whole_units() {
         set_locale("en");
         assert_eq!(waiting_for(0), "waiting <1m");
@@ -651,69 +528,6 @@ mod tests {
 
         set_locale("zh-CN");
         assert_eq!(waiting_for(180), "已等待 3 分钟");
-    }
-
-    #[test]
-    fn relative_time_never_renders_a_negative_age() {
-        set_locale("en");
-        let now = 1_000_000u64;
-        assert_eq!(relative_time(now, 0), "just now");
-        assert_eq!(relative_time(now, now + 5_000), "just now");
-    }
-
-    #[test]
-    fn display_path_collapses_home_and_elides_from_the_front() {
-        // The home is handed in rather than set in the environment: the row
-        // being drawn may belong to a workspace on another machine, so the
-        // caller names the home and nothing here reads `$HOME` (#580).
-        let home = Some(std::path::Path::new("/Users/tester"));
-        let shown = |p: &str| display_path(std::path::Path::new(p), home);
-
-        assert_eq!(shown("/Users/tester/repo/tty7"), "~/repo/tty7");
-        assert_eq!(shown("/opt/work"), "/opt/work");
-
-        let long = shown("/Users/tester/very/deeply/nested/projects/area/thing");
-        assert!(long.starts_with('…'), "{long} should be front-elided");
-        assert!(long.ends_with("thing"), "{long} must keep the tail");
-        // Snapping to a separator can only shorten what the char budget kept.
-        assert!(long.chars().count() <= PICKER_PATH_MAX + 1);
-
-        // A cut that lands mid-name drops the fragment rather than passing it
-        // off as a directory.
-        let midname = shown("/Users/tester/verylongish/deeply/nested/projects/area/thing");
-        assert_eq!(midname, "…/deeply/nested/projects/area/thing");
-    }
-
-    /// A workspace on another machine is elided the same way, but only its
-    /// own host's home may put a `~` on it (#580).
-    #[test]
-    fn display_path_does_not_measure_another_machine_by_this_one() {
-        let remote = std::path::Path::new("/home/deploy/app");
-        assert_eq!(
-            display_path(remote, Some(std::path::Path::new("/home/deploy"))),
-            "~/app"
-        );
-        assert_eq!(
-            display_path(remote, Some(std::path::Path::new("/Users/tester"))),
-            "/home/deploy/app"
-        );
-        // No link to that host yet, so nothing here knows what `~` is there.
-        assert_eq!(display_path(remote, None), "/home/deploy/app");
-    }
-
-    /// The fragment only goes when the rest of the path can stand without it.
-    #[test]
-    fn a_path_that_is_one_huge_name_keeps_what_it_can() {
-        // Nothing to snap to.
-        assert_eq!(snap_to_separator("abcdefghij"), "abcdefghij");
-        // The fragment is the longer half, so dropping it would leave almost
-        // nothing — better a partial name than "…/ui".
-        assert_eq!(
-            snap_to_separator("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ui"),
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ui"
-        );
-        // Already on a boundary: nothing is dropped.
-        assert_eq!(snap_to_separator("/src/ui/i18n"), "/src/ui/i18n");
     }
 
     #[test]

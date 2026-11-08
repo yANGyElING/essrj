@@ -1,7 +1,6 @@
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Bounds, Global, Styled as _,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations, WindowOptions, point, px,
-    size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Global, Styled as _, TitlebarOptions,
+    WeakEntity, Window, WindowBounds, WindowDecorations, WindowOptions, point, px, size,
 };
 use gpui_component::{Root, TitleBar};
 
@@ -9,7 +8,6 @@ use crate::core::config::{Config, StartupMode};
 use crate::core::session::{WorkspaceId, WorkspaceStore};
 use crate::core::window_state::{WindowGeometry as _, WindowState};
 use crate::ui::app::Tty7App;
-use crate::ui::i18n::{L10nKey, t, t_fmt, t_plural};
 
 const CASCADE_STEP: f32 = 28.0;
 
@@ -202,28 +200,6 @@ impl WindowRegistry {
 
 pub fn open(cx: &mut App, workspace: Option<WorkspaceId>) {
     open_at(cx, workspace, None);
-}
-
-/// Reveals `workspace` and activates one of its tabs. The window may already be
-/// open, may belong to this process but be behind, or may not exist yet — the
-/// caller does not care which. The tab is named by id rather than position
-/// because the caller read it out of the machine tree, not out of that window.
-pub fn open_at_tab(cx: &mut App, workspace: WorkspaceId, tab: tty7_core::core::machine::TabId) {
-    open_at(cx, Some(workspace), None);
-    let Some(handle) = WindowRegistry::window_for(cx, workspace) else {
-        return;
-    };
-    let Some(app) = WindowRegistry::app_for(cx, workspace) else {
-        return;
-    };
-    let _ = handle.update(cx, |_, window, cx| {
-        window.activate_window();
-        let _ = app.update(cx, |this, cx| {
-            // A window opened just now may still be hydrating its tabs, so the
-            // request parks until the tab arrives rather than probing once.
-            this.activate_tree_tab(tab, window, cx);
-        });
-    });
 }
 
 pub fn open_at(
@@ -427,7 +403,7 @@ pub type RestoreTarget = (WorkspaceId, usize);
 /// to disagree: "Open in tty7" from Explorer, or `tty7 <PATH>`, skipped the
 /// restore outright whenever no window was already up, so a folder opened that
 /// way came back as one blank terminal with the previous tabs nowhere — still
-/// live on the machine, but reachable only through the switcher.
+/// live on the machine, but out of reach.
 ///
 /// What a path does change is that it will not follow the layout onto a remote
 /// machine. The requested directory is a path on this computer and a remote
@@ -444,28 +420,6 @@ pub fn restore_target(cx: &mut App, path: Option<&std::path::Path>) -> Option<Re
     WorkspaceStore::restore_one(cx)
 }
 
-/// Tell the user about the workspaces a launch restored away. A desktop toast
-/// would work, but the window is right there — and the notification names the
-/// place the workspaces can be got back from.
-pub fn announce_detached_at_launch(cx: &mut App, restored: Option<RestoreTarget>) {
-    let Some((workspace, detached)) = restored else {
-        return;
-    };
-    if detached == 0 {
-        return;
-    }
-    let Some(handle) = WindowRegistry::window_for(cx, workspace) else {
-        return;
-    };
-    let _ = handle.update(cx, |_, window, cx| {
-        gpui_component::WindowExt::push_notification(
-            window,
-            t_plural(L10nKey::LaunchWorkspacesLeftRunning, detached, &[]),
-            cx,
-        );
-    });
-}
-
 /// Opens a window after CLI routing reaches a GUI process with no live windows.
 ///
 /// Both shapes of request follow the same restoration policy as normal startup;
@@ -477,7 +431,6 @@ fn open_missing_cli_window_with(
 ) {
     let restore = restore_target(cx, path.as_deref());
     open(cx, restore.map(|(id, _)| id), path);
-    announce_detached_at_launch(cx, restore);
 }
 
 /// Brings the UI back when macOS relaunches a tty7 that is already running.
@@ -508,215 +461,10 @@ pub fn refresh_menu(cx: &mut App) {
     crate::ui::theme::set_menus(cx);
 }
 
-pub const MENU_SLOTS: usize = 9;
-
-/// The workspaces behind `SelectWorkspace1`…`9` and the Workspaces menu, in
-/// slot order, each with whether a window has it open. A stable order —
-/// [`WindowViews::numbered`](crate::core::session::WindowViews::numbered) —
-/// not the most recently used one: slot 3 is the same workspace however
-/// often the others are switched to (#760).
-pub fn menu_order(cx: &App) -> Vec<(WorkspaceId, bool)> {
-    WorkspaceStore::all(cx)
-        .numbered()
-        .take(MENU_SLOTS)
-        .map(|w| (w.id, w.open))
-        .collect()
-}
-
-pub struct PaneCountQuery {
-    route: crate::terminal::PaneRoute,
-    claimed: Vec<u64>,
-}
-
-pub fn pane_count_query(cx: &App, workspace: WorkspaceId) -> Option<PaneCountQuery> {
-    let ws = WorkspaceStore::all(cx).get(workspace)?;
-    Some(PaneCountQuery {
-        route: crate::ui::remote_workspace::pane_route_for(cx, workspace),
-        claimed: crate::ui::machine_mirror::pane_ids(cx, ws)?,
-    })
-}
-
-pub fn live_pane_count(q: &PaneCountQuery) -> Option<usize> {
-    let PaneCountQuery { route, claimed } = q;
-    if claimed.is_empty() {
-        return Some(0);
-    }
-    match crate::terminal::RemoteTerminal::try_list_panes_on(route) {
-        Ok(panes) => {
-            let alive: std::collections::HashSet<u64> = panes
-                .into_iter()
-                .filter(|p| p.alive)
-                .map(|p| p.pane_id)
-                .collect();
-            Some(claimed.iter().filter(|id| alive.contains(id)).count())
-        }
-        Err(_) if matches!(route, crate::terminal::PaneRoute::Local) => Some(0),
-        Err(_) => None,
-    }
-}
-
-pub fn confirm_and_stop(cx: &mut App, window: &mut Window, workspace: WorkspaceId) {
-    confirm_destructive(cx, window, workspace, "Stop", stop_workspace);
-}
-
-pub fn confirm_and_delete(cx: &mut App, window: &mut Window, workspace: WorkspaceId) {
-    confirm_destructive(cx, window, workspace, "Delete", delete_workspace);
-}
-
-fn destructive_detail(live: Option<usize>, verb: &str) -> String {
-    match (live, verb) {
-        (None, "Delete") => t(L10nKey::WindowDeleteUnreachable).to_string(),
-        (None, _) => t(L10nKey::WindowStopUnreachable).to_string(),
-        (Some(0), _) => t_plural(L10nKey::WindowStopShells, 0, &[]),
-        (Some(n), "Delete") => t_plural(L10nKey::WindowDeleteShells, n, &[]),
-        (Some(n), _) => t_plural(L10nKey::WindowStopShells, n, &[]),
-    }
-}
-
-fn confirm_destructive(
-    cx: &mut App,
-    window: &mut Window,
-    workspace: WorkspaceId,
-    verb: &'static str,
-    act: fn(&mut App, WorkspaceId),
-) {
-    let name = crate::ui::machine_mirror::display_name_for(cx, workspace)
-        .unwrap_or_else(|| t(L10nKey::WindowThisWorkspace).to_string());
-    let query = pane_count_query(cx, workspace);
-    let handle = window.window_handle();
-
-    cx.spawn(async move |cx| {
-        let live = match query {
-            Some(q) => {
-                cx.background_spawn(async move { live_pane_count(&q) })
-                    .await
-            }
-            None => None,
-        };
-
-        if live == Some(0) && verb == "Stop" {
-            let _ = cx.update(|cx| act(cx, workspace));
-            return;
-        }
-
-        let detail = destructive_detail(live, verb);
-        let verb_key = if verb == "Delete" {
-            L10nKey::WindowDelete
-        } else {
-            L10nKey::WindowStop
-        };
-        let verb_label = t(verb_key);
-        let title = t_fmt(
-            L10nKey::WindowConfirmTitle,
-            &[("verb", verb_label), ("name", &name)],
-        );
-        let Ok(answer) = handle.update(cx, |_, window, cx| {
-            window.prompt(
-                gpui::PromptLevel::Warning,
-                &title,
-                Some(&detail),
-                &crate::ui::confirm_answers(verb_label, t(L10nKey::Cancel)),
-                cx,
-            )
-        }) else {
-            return;
-        };
-
-        if let Ok(0) = answer.await {
-            let _ = cx.update(|cx| act(cx, workspace));
-        }
-    })
-    .detach();
-}
-
-pub fn stop_workspace(cx: &mut App, workspace: WorkspaceId) {
-    let doomed = doomed_pane_ids(cx, workspace);
-    stop_workspace_keeping(cx, workspace, doomed);
-}
-
-fn doomed_pane_ids(cx: &App, workspace: WorkspaceId) -> Vec<u64> {
-    WorkspaceStore::all(cx)
-        .get(workspace)
-        .and_then(|ws| crate::ui::machine_mirror::pane_ids(cx, ws))
-        .unwrap_or_default()
-}
-
-fn stop_workspace_keeping(cx: &mut App, workspace: WorkspaceId, ids: Vec<u64>) {
-    let route = crate::ui::remote_workspace::pane_route_for(cx, workspace);
-    let host = WorkspaceStore::all(cx)
-        .get(workspace)
-        .map(|w| w.host_id())
-        .unwrap_or(crate::ui::host_ops::HostId::LOCAL);
-    if !ids.is_empty() {
-        let route = route.clone();
-        cx.background_executor()
-            .spawn(async move {
-                for pane_id in ids {
-                    crate::terminal::RemoteTerminal::kill_pane_on(&route, pane_id);
-                }
-            })
-            .detach();
-    }
-    if cx
-        .try_global::<crate::terminal::pane_liveness::PaneLivenessCache>()
-        .is_some()
-    {
-        cx.update_global::<crate::terminal::pane_liveness::PaneLivenessCache, _>(|cache, _| {
-            cache.invalidate(host)
-        });
-    }
-    if let Some(app) = WindowRegistry::app_for(cx, workspace)
-        && let Some(app) = app.upgrade()
-    {
-        app.read(cx).teardown_workspace_forwards(cx);
-    }
-    close_window_for(cx, workspace);
-    WorkspaceStore::close_window(cx, workspace);
-    refresh_menu(cx);
-}
-
-pub fn delete_workspace(cx: &mut App, workspace: WorkspaceId) {
-    let remote = WorkspaceStore::remote_ref(cx, workspace);
-    let doomed = delete_from_tree(cx, workspace);
-    stop_workspace_keeping(cx, workspace, doomed);
-    WorkspaceStore::remove(cx, workspace);
-    if let Some(remote) = remote {
-        scrub_host_snapshots(cx, &remote);
-    }
-    release_unused_hosts(cx);
-    refresh_menu(cx);
-}
-
-/// Drops a deleted workspace's row from every window's machine-listing
-/// snapshot. The snapshot is captured at connect time and merged into the
-/// switcher every frame, deduped against the store — so with the store entry
-/// just removed, nothing holds that row back any more and the workspace the
-/// user deleted pops straight back into the panel as an adoptable machine row
-/// until the next reconnect replaces the snapshot. `forget_workspace` must
-/// *not* do this: forgetting keeps the machine's session, and re-discovering
-/// it from the listing is that flow's whole point (#485).
-fn scrub_host_snapshots(cx: &mut App, remote: &crate::core::session::RemoteRef) {
-    let host = remote.host_id();
-    let machine_ws = remote.workspace;
-    for (_, app) in WindowRegistry::open_windows(cx) {
-        let Some(app) = app.upgrade() else {
-            continue;
-        };
-        app.update(cx, |app, cx| {
-            if let Some(snapshot) = app.host_snapshots.get_mut(&host) {
-                snapshot.rows.retain(|row| row.id != machine_ws);
-                cx.notify();
-            }
-        });
-    }
-}
-
 /// Drop a workspace's local bookmark without telling its machine anything.
-/// `delete_workspace` goes through `fire_workspace_op`, which sends
-/// `WorkspaceRemove` — and with a live link that really kills the remote
-/// panes. Forgetting only stops tracking the entry here; the remote daemon
-/// keeps the session, and the switcher re-discovers it from the machine's
-/// own workspace list if a route to it ever exists again (#485).
+/// Going through `fire_workspace_op` would send `WorkspaceRemove` — and with
+/// a live link that really kills the remote panes. Forgetting only stops
+/// tracking the entry here; the remote daemon keeps the session (#485).
 pub fn forget_workspace(cx: &mut App, workspace: WorkspaceId) {
     crate::ui::tree_sync::forget(cx, workspace);
     WorkspaceStore::remove(cx, workspace);
@@ -733,8 +481,7 @@ pub fn forget_workspace(cx: &mut App, workspace: WorkspaceId) {
 /// store entry without closing the window, and a window whose workspace
 /// the store has forgotten reads as local — its next tab would open a
 /// local shell on what the user still sees as a remote box. Whatever
-/// survives the deletion falls into the parked state instead, which is
-/// where the entry can be dismissed deliberately.
+/// survives the deletion stays as it is.
 pub fn cascade_for_profile(cx: &mut App, profile: uuid::Uuid) -> Vec<WorkspaceId> {
     WorkspaceStore::all(cx)
         .workspaces_via_profile(profile)
@@ -745,15 +492,6 @@ pub fn cascade_for_profile(cx: &mut App, profile: uuid::Uuid) -> Vec<WorkspaceId
                 && WindowRegistry::app_for(cx, *ws).is_none()
         })
         .collect()
-}
-
-fn delete_from_tree(cx: &mut App, workspace: WorkspaceId) -> Vec<u64> {
-    let doomed = doomed_pane_ids(cx, workspace);
-    crate::ui::tree_sync::fire_workspace_op(cx, workspace, |ws| {
-        tty7_core::daemon::control::ControlRequest::WorkspaceRemove { workspace: ws }
-    });
-    crate::ui::tree_sync::forget(cx, workspace);
-    doomed
 }
 
 fn release_unused_hosts(cx: &mut App) {
@@ -768,30 +506,6 @@ fn release_unused_hosts(cx: &mut App) {
             crate::ui::remote_connect::HostLinks::remove(cx, id);
         }
     }
-}
-
-fn close_window_for(cx: &mut App, workspace: WorkspaceId) {
-    let showing = WindowRegistry::app_for(cx, workspace);
-    let Some(handle) = WindowRegistry::window_for(cx, workspace) else {
-        return;
-    };
-    let Some(app) = showing.and_then(|weak| weak.upgrade()) else {
-        return;
-    };
-
-    if WindowRegistry::count(cx) > 1 {
-        WindowRegistry::unregister(cx, workspace);
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
-        return;
-    }
-
-    let fresh = WorkspaceStore::claim(cx, None);
-    WindowRegistry::rebind(cx, workspace, fresh);
-    let _ = handle.update(cx, |_, window, cx| {
-        app.update(cx, |app, cx| {
-            app.adopt_workspace(fresh, crate::core::session::Session::default(), window, cx)
-        });
-    });
 }
 
 fn window_options(cx: &mut App, workspace: Option<WorkspaceId>) -> WindowOptions {
@@ -886,7 +600,6 @@ fn cascade(bounds: Bounds<gpui::Pixels>, existing: usize) -> Bounds<gpui::Pixels
 mod tests {
     use super::*;
     use crate::core::session::{RemoteRef, RemoteTarget, WindowView, WindowViews};
-    use crate::ui::i18n::{L10nKey, set_locale, t_plural};
 
     fn bounds_at(x: f32, y: f32) -> Bounds<gpui::Pixels> {
         Bounds {
@@ -1143,90 +856,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn the_confirmation_says_which_of_the_three_answers_it_got() {
-        set_locale("en");
-        assert_eq!(
-            destructive_detail(Some(1), "Stop"),
-            t_plural(L10nKey::WindowStopShells, 1, &[])
-        );
-        assert_eq!(
-            destructive_detail(Some(3), "Stop"),
-            t_plural(L10nKey::WindowStopShells, 3, &[])
-        );
-        assert_eq!(
-            destructive_detail(Some(1), "Delete"),
-            t_plural(L10nKey::WindowDeleteShells, 1, &[])
-        );
-        assert_eq!(
-            destructive_detail(Some(3), "Delete"),
-            t_plural(L10nKey::WindowDeleteShells, 3, &[])
-        );
-        assert_eq!(
-            destructive_detail(Some(0), "Delete"),
-            t_plural(L10nKey::WindowStopShells, 0, &[])
-        );
-
-        for verb in ["Stop", "Delete"] {
-            let detail = destructive_detail(None, verb);
-            assert!(
-                detail.contains("could not be reached"),
-                "{verb}: {detail:?} must say why there is no count"
-            );
-            assert!(
-                !detail.contains("forgotten.") || verb == "Delete",
-                "{verb}: {detail:?} promises a delete-only consequence"
-            );
-            assert!(
-                !detail.chars().any(|c| c.is_ascii_digit()),
-                "{verb}: {detail:?} states a count it does not have"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn a_delete_reads_its_kill_list_before_the_removal_blanks_the_mirror(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use tty7_core::core::machine::{Machine, PaneRecord, Tab, Workspace as TreeWorkspace};
-
-        cx.update(|cx| {
-            let view = WindowView::default();
-            let id = view.id;
-            WorkspaceStore::install_for_test(
-                cx,
-                WindowViews {
-                    views: vec![view],
-                    active: None,
-                },
-            );
-            crate::ui::machine_mirror::MachineMirrors::install(
-                cx,
-                crate::ui::host_ops::HostId::LOCAL,
-                Machine {
-                    workspaces: vec![TreeWorkspace {
-                        id,
-                        tabs: vec![Tab::leaf(1), Tab::leaf(2), Tab::leaf(3)],
-                        ..TreeWorkspace::default()
-                    }],
-                    panes: vec![PaneRecord::new(1), PaneRecord::new(2), PaneRecord::new(3)],
-                },
-            );
-
-            let doomed = delete_from_tree(cx, id);
-            assert_eq!(
-                doomed,
-                vec![1, 2, 3],
-                "every shell the confirm prompt counted must be on the kill list"
-            );
-            assert!(
-                doomed_pane_ids(cx, id).is_empty(),
-                "the removal has been folded into the mirror — which is exactly why \
-                 the list must be read first"
-            );
-        });
-    }
-
     #[gpui::test]
     fn the_cascade_counts_only_the_deleted_profiles_unlinked_entries(
         cx: &mut gpui::TestAppContext,
@@ -1361,24 +990,6 @@ mod tests {
             assert!(
                 machine.workspaces.iter().any(|w| w.id == machine_ws),
                 "forgetting fired no WorkspaceRemove — the machine keeps its session"
-            );
-
-            // Contrast: the delete path means it, and the mirror folds the
-            // removal in even with the control link down.
-            let view = WindowView::on_remote(RemoteRef::new(target, machine_ws));
-            let entry = view.id;
-            WorkspaceStore::install_for_test(
-                cx,
-                WindowViews {
-                    views: vec![view],
-                    active: None,
-                },
-            );
-            delete_from_tree(cx, entry);
-            let machine = crate::ui::machine_mirror::MachineMirrors::machine(cx, host).unwrap();
-            assert!(
-                !machine.workspaces.iter().any(|w| w.id == machine_ws),
-                "delete_from_tree noted the remove it fired"
             );
         });
     }

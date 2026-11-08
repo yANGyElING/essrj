@@ -143,25 +143,6 @@ fn profile_label(profile: &crate::core::ssh_profile::SshProfile) -> String {
     }
 }
 
-pub fn filter_hosts(hosts: &[HostChoice], query: &str) -> Vec<HostChoice> {
-    let query = query.trim();
-    if query.is_empty() {
-        return hosts.to_vec();
-    }
-    let mut scored: Vec<(i32, &HostChoice)> = hosts
-        .iter()
-        .filter_map(|host| host_score(query, host).map(|score| (score, host)))
-        .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
-    scored.into_iter().map(|(_, host)| host.clone()).collect()
-}
-
-fn host_score(query: &str, host: &HostChoice) -> Option<i32> {
-    let label = crate::ui::palette::fuzzy_score(query, &host.label);
-    let detail = crate::ui::palette::fuzzy_score(query, &host.detail).map(|score| score - 3);
-    label.into_iter().chain(detail).max()
-}
-
 pub const LOCAL_STDIO_ENV: &str = "TTY7_LOCAL_STDIO_SERVER";
 
 fn local_stdio_host() -> Option<HostChoice> {
@@ -334,7 +315,6 @@ pub fn control_route(target: &RemoteTarget, cx: &App) -> Result<RouteHeader, Str
 pub struct Connected {
     pub host: Arc<RemoteHost>,
     pub home: PathBuf,
-    pub rows: Vec<RemoteWorkspaceRow>,
 }
 
 pub fn connect_blocking(
@@ -373,7 +353,9 @@ pub fn connect_blocking(
         )
     })?;
 
-    let rows = list_workspaces(&host).map_err(|e| {
+    // Asking for the machine tree proves the link answers control requests
+    // before anything is built on it.
+    list_workspaces(&host).map_err(|e| {
         t_fmt(
             L10nKey::RemoteWorkspaceListFailed,
             &[("machine", label), ("error", &e.to_string())],
@@ -381,7 +363,7 @@ pub fn connect_blocking(
     })?;
     let home = host.home();
     refresh_agent_hooks_once(&host, &home);
-    Ok(Connected { host, home, rows })
+    Ok(Connected { host, home })
 }
 
 static HOOKS_REFRESHED: Mutex<Vec<HostId>> = Mutex::new(Vec::new());
@@ -1378,52 +1360,6 @@ mod tests {
         assert_eq!(rows[1].name, "api", "a user-set name wins");
     }
 
-    fn host(label: &str, detail: &str) -> HostChoice {
-        HostChoice {
-            target: RemoteTarget::Alias {
-                alias: label.to_string(),
-            },
-            label: label.to_string(),
-            detail: detail.to_string(),
-        }
-    }
-
-    #[test]
-    fn an_empty_query_keeps_every_machine_in_order() {
-        let hosts = vec![
-            host("gate2jup", "root@18.143.92.244"),
-            host("aws-xy", "root@52.199.113.213"),
-        ];
-        let all = filter_hosts(&hosts, "   ");
-        assert_eq!(all, hosts);
-    }
-
-    #[test]
-    fn a_query_matches_the_name_or_the_endpoint() {
-        let hosts = vec![
-            host("gate2jup", "root@18.143.92.244"),
-            host("aws-xy", "root@52.199.113.213"),
-            host("orb", "default@127.0.0.1:32222"),
-        ];
-
-        let by_name = filter_hosts(&hosts, "jup");
-        assert_eq!(by_name.len(), 1);
-        assert_eq!(by_name[0].label, "gate2jup");
-
-        let by_address = filter_hosts(&hosts, "52.199");
-        assert_eq!(by_address.len(), 1);
-        assert_eq!(by_address[0].label, "aws-xy");
-
-        let mixed = filter_hosts(&hosts, "or");
-        assert_eq!(mixed[0].label, "orb", "a name match beats an endpoint one");
-    }
-
-    #[test]
-    fn a_query_nothing_matches_returns_nothing() {
-        let hosts = vec![host("gate2jup", "root@18.143.92.244")];
-        assert!(filter_hosts(&hosts, "zzz").is_empty());
-    }
-
     #[test]
     fn a_wsl_row_names_the_distro_verbatim() {
         let rows = wsl_choices(&["Ubuntu-22.04".to_string(), "Arch".to_string()]);
@@ -1442,20 +1378,6 @@ mod tests {
     #[test]
     fn no_distros_is_no_rows() {
         assert!(wsl_choices(&[]).is_empty());
-    }
-
-    #[test]
-    fn a_distro_is_found_by_name_or_by_wsl() {
-        let mut hosts = vec![host("gate2jup", "root@18.143.92.244")];
-        hosts.extend(wsl_choices(&["Ubuntu".to_string()]));
-
-        let by_name = filter_hosts(&hosts, "ubun");
-        assert_eq!(by_name.len(), 1);
-        assert_eq!(by_name[0].label, "Ubuntu");
-
-        let by_kind = filter_hosts(&hosts, "wsl");
-        assert_eq!(by_kind.len(), 1);
-        assert_eq!(by_kind[0].label, "Ubuntu");
     }
 
     #[test]

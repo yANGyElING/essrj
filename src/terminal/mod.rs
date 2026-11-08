@@ -22,7 +22,6 @@ mod link_probe;
 mod loopback;
 pub(crate) mod notification;
 pub mod palette;
-pub(crate) mod pane_liveness;
 pub(crate) mod parked_cursor;
 #[cfg(feature = "performance-probe")]
 pub(crate) mod perf_native;

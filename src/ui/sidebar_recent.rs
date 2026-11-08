@@ -1252,9 +1252,12 @@ mod tests {
                     recent.top() - tabs.bottom() <= gpui::px(140.),
                     "Recent should follow the tabs and compact Agents header: tabs={tabs:?}, recent={recent:?}"
                 );
+                // The tabs and Recent split the column evenly; Recent only
+                // gives up its filter row. A fixed share of the viewport would
+                // shift with every change to the chrome above the list.
                 assert!(
-                    tabs.size.height <= gpui::px(_window.viewport_size().height.as_f32() * 0.4),
-                    "a long tab list must leave space for Recent"
+                    tabs.size.height <= recent.size.height + gpui::px(48.),
+                    "a long tab list must leave space for Recent: tabs={tabs:?}, recent={recent:?}"
                 );
                 if count == 20 {
                     assert!(app.sidebar_recent_scroll.max_offset().y > gpui::px(0.));

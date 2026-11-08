@@ -1312,35 +1312,6 @@ fn unsendable(request: &ControlRequest, why: &str) {
     }
 }
 
-/// Names a workspace this window is in the middle of creating.
-///
-/// Parked rather than sent: the machine has not been asked to create the
-/// workspace yet, so a rename addressed to it right now comes back `NotFound`
-/// and is dropped on the floor — which is how a name typed into the create form
-/// used to lose to the generated one (#618). `start_prime` spends it on the
-/// create itself.
-///
-/// A window already synced with its machine has no create coming, so there is
-/// nothing to ride along with and the rename goes out as usual.
-pub(crate) fn name_new_workspace(cx: &mut App, client_ws: WorkspaceId, name: String) {
-    // Read before the state is borrowed, and read *now* rather than at settle
-    // time: this is the moment the user named a particular workspace, and it is
-    // the only moment at which the pairing is certain.
-    let workspace = tree_workspace_id(cx, client_ws);
-    // A window tree-sync has never heard of is as unprimed as one it is
-    // priming right now: either way the create is still ahead of us.
-    let state = cx
-        .default_global::<TreeSync>()
-        .windows
-        .entry(client_ws)
-        .or_default();
-    if matches!(state.sync, SyncPhase::Unprimed { .. }) {
-        state.chosen_name = Some(ChosenName { workspace, name });
-        return;
-    }
-    rename_workspace(cx, client_ws, Some(name));
-}
-
 /// Puts `client_ws` in the state a window is in once its pull has landed:
 /// primed on `tabs` and speaking for the machine in full. Marked in flight, so
 /// what a sync queues stays queued for [`queued_for_test`] to read.
@@ -1366,17 +1337,6 @@ pub(crate) fn queued_for_test(cx: &mut App, client_ws: WorkspaceId) -> Vec<Contr
         .get(&client_ws)
         .map(|state| state.queue.iter().cloned().collect())
         .unwrap_or_default()
-}
-
-/// The name parked for a create that has not run yet, for tests that need to
-/// see it got that far.
-#[cfg(test)]
-pub(crate) fn chosen_name_for(cx: &mut App, client_ws: WorkspaceId) -> Option<String> {
-    cx.default_global::<TreeSync>()
-        .windows
-        .get(&client_ws)
-        .and_then(|state| state.chosen_name.as_ref())
-        .map(|chosen| chosen.name.clone())
 }
 
 pub(crate) fn rename_workspace(cx: &mut App, client_ws: WorkspaceId, name: Option<String>) {
@@ -3096,35 +3056,6 @@ mod tests {
             !note_instance(&mut fresh, "abc"),
             "the first real instance after an unknown one is a first sighting"
         );
-    }
-
-    /// A name typed into the create form is for a workspace the machine has
-    /// not been told to make yet. Sending it as a rename is sending it into a
-    /// `NotFound`, which `unsendable` swallows, and the create that follows
-    /// then names the workspace whatever it rolled — the user's name lost to a
-    /// generated one every time (#618).
-    #[gpui::test]
-    fn a_typed_name_waits_for_the_create_rather_than_racing_it(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            let ws = WorkspaceId::new();
-            cx.default_global::<TreeSync>()
-                .windows
-                .entry(ws)
-                .or_default();
-
-            name_new_workspace(cx, ws, "deploy".into());
-
-            let parked = cx.default_global::<TreeSync>().windows[&ws]
-                .chosen_name
-                .clone()
-                .expect("the name rides along with the create instead of chasing it");
-            assert_eq!(parked.name, "deploy");
-            assert_eq!(
-                parked.workspace, ws,
-                "and it is parked against the workspace it was typed for, so a window \
-                 that walks into a different one cannot spend it (#716)"
-            );
-        });
     }
 
     /// `start_prime` spends the typed name on the create, so a machine that

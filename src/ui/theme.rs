@@ -39,7 +39,6 @@ pub(crate) fn set_menus(cx: &mut App) {
         ]),
         Menu::new(t(L10nKey::AppMenuFile)).items([
             MenuItem::action(t(L10nKey::AppMenuNewTab), NewTab),
-            MenuItem::action(t(L10nKey::AppMenuNewWorkspace), NewWorkspace),
             MenuItem::action(t(L10nKey::AppMenuNewWorktreeTab), NewWorktreeTab),
             MenuItem::separator(),
             // SSH is one of the reasons to pick tty7 and it had no entry in the
@@ -64,11 +63,6 @@ pub(crate) fn set_menus(cx: &mut App) {
             MenuItem::action(t(L10nKey::AppMenuCloseOtherTabs), CloseOtherTabs),
             MenuItem::action(t(L10nKey::AppMenuCloseTabsRight), CloseTabsToTheRight),
             MenuItem::action(t(L10nKey::AppMenuReopenClosedTab), ReopenClosedTab),
-            MenuItem::separator(),
-            MenuItem::action(t(L10nKey::AppMenuRenameWorkspace), RenameWorkspace),
-            MenuItem::action(t(L10nKey::AppMenuStopWorkspace), StopWorkspace),
-            MenuItem::separator(),
-            MenuItem::action(t(L10nKey::AppMenuDeleteWorkspace), DeleteWorkspace),
         ]),
         Menu::new(t(L10nKey::AppMenuEdit)).items([
             MenuItem::os_action(t(L10nKey::AppMenuUndo), UndoEdit, OsAction::Undo),
@@ -115,7 +109,7 @@ pub(crate) fn set_menus(cx: &mut App) {
             // command twice, under two different shortcuts. ⌘↵ still works and
             // is listed on the Keybindings page.
         ]),
-        Menu::new(t(L10nKey::AppMenuWindow)).items(window_menu_items(cx)),
+        Menu::new(t(L10nKey::AppMenuWindow)).items(window_menu_items()),
         Menu::new(t(L10nKey::AppMenuHelp)).items([
             MenuItem::action(t(L10nKey::AppMenuDocumentation), OpenDocumentation),
             MenuItem::action(t(L10nKey::AppMenuKeyboardShortcuts), ShowKeyboardShortcuts),
@@ -128,56 +122,11 @@ pub(crate) fn set_menus(cx: &mut App) {
     ]);
 }
 
-fn window_menu_items(cx: &App) -> Vec<MenuItem> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let order = crate::ui::windows::menu_order(cx);
-    let store = crate::core::session::WorkspaceStore::all(cx);
-
-    let slot_action = crate::ui::tab_strip::select_workspace_action;
-
-    let mut items = vec![
+fn window_menu_items() -> Vec<MenuItem> {
+    vec![
         MenuItem::action(t(L10nKey::AppMenuMinimize), MinimizeWindow),
         MenuItem::action(t(L10nKey::AppMenuZoom), ZoomWindow),
-        MenuItem::separator(),
-    ];
-    let workspace_start = items.len();
-    // Slot order, open and closed interleaved: the item's position is its
-    // number and its shortcut, so it cannot move when a window closes (#760).
-    // A closed one says so with its age instead.
-    for (i, (id, open)) in order.iter().enumerate() {
-        let Some(workspace) = store.get(*id) else {
-            continue;
-        };
-        let Some(action) = slot_action(i) else { break };
-        let name = crate::ui::machine_mirror::display_name(cx, workspace)
-            .unwrap_or_else(|| t(L10nKey::WindowUntitled).to_string());
-        let label = if *open {
-            name
-        } else {
-            format!(
-                "{}  —  {}",
-                name,
-                crate::ui::home::relative_time(now, workspace.last_active)
-            )
-        };
-        items.push(MenuItem::Action {
-            name: label.into(),
-            action,
-            os_action: None,
-            checked: false,
-            disabled: false,
-        });
-    }
-    if items.len() == workspace_start {
-        items.push(MenuItem::action(
-            t(L10nKey::AppMenuNewWorkspace),
-            NewWorkspace,
-        ));
-    }
-    items
+    ]
 }
 
 pub(crate) fn window_background(bg: &presets::ActiveBackground) -> Background {

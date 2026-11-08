@@ -13,9 +13,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::core::actions::{
     CloseActiveTab, CloseOtherTabs, CloseTabsToTheRight, CopyAgentSessionId, CopyWorkingDirectory,
-    ForkAgentSession, MarkTabUnread, NewWorktreeTab, OpenSettings, RenameTab, SelectWorkspace1,
-    SelectWorkspace2, SelectWorkspace3, SelectWorkspace4, SelectWorkspace5, SelectWorkspace6,
-    SelectWorkspace7, SelectWorkspace8, SelectWorkspace9, SplitDown, SplitRight, TogglePalette,
+    ForkAgentSession, MarkTabUnread, NewWorktreeTab, OpenSettings, RenameTab, SplitDown,
+    SplitRight, TogglePalette,
 };
 use crate::core::config::RightPanelTab;
 use crate::core::shells::DetectedShell;
@@ -567,13 +566,6 @@ impl Render for DragTab {
     }
 }
 
-pub(crate) fn chord_hint(what: &str, action: &str, cx: &gpui::App) -> SharedString {
-    match crate::ui::home::key_hint(action, cx) {
-        Some(keys) => SharedString::from(format!("{what}  {keys}")),
-        None => SharedString::from(what.to_string()),
-    }
-}
-
 /// What a chrome tile says on hover: what it does, then the chord that does it.
 /// The tile's own name is no use as a tooltip — the workspace head already
 /// wears it as its label.
@@ -1041,66 +1033,6 @@ pub(crate) fn agent_status_label(
     }
 }
 
-pub(crate) const LIVE_DOT: u32 = 0x22C55E;
-
-pub(crate) const UNKNOWN_DOT: u32 = 0x9AA0A6;
-
-pub(crate) fn workspace_avatar(
-    name: &str,
-    live: crate::terminal::pane_liveness::Liveness,
-    size: f32,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    use crate::terminal::pane_liveness::Liveness;
-    let dot = match live {
-        Liveness::Alive => Some(LIVE_DOT),
-        Liveness::Unknown => Some(UNKNOWN_DOT),
-        Liveness::Stopped => None,
-    };
-    let initial: String = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "~".to_string());
-    // The disc reads the same on every row, current one included: the rows that
-    // are the current workspace already say so with a badge, a heavier name and
-    // a selected background, and dimming the disc on top of that only pushed the
-    // monogram under the liveness dot beside it, which is never dimmed.
-    div()
-        .relative()
-        .flex_shrink_0()
-        .size(px(size))
-        .child(
-            div()
-                .size(px(size))
-                .rounded_full()
-                .bg(cx.theme().secondary)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px((size * 0.46).round()))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(cx.theme().foreground.opacity(0.65))
-                .child(initial),
-        )
-        .children(dot.map(|rgb| Tty7App::status_dot(gpui::rgb(rgb).into(), 0, size)))
-}
-
-pub(crate) fn select_workspace_action(index: usize) -> Option<Box<dyn gpui::Action>> {
-    Some(match index {
-        0 => Box::new(SelectWorkspace1) as Box<dyn gpui::Action>,
-        1 => Box::new(SelectWorkspace2),
-        2 => Box::new(SelectWorkspace3),
-        3 => Box::new(SelectWorkspace4),
-        4 => Box::new(SelectWorkspace5),
-        5 => Box::new(SelectWorkspace6),
-        6 => Box::new(SelectWorkspace7),
-        7 => Box::new(SelectWorkspace8),
-        8 => Box::new(SelectWorkspace9),
-        _ => return None,
-    })
-}
-
 pub(crate) fn attention_badge_rgb(status: crate::core::cli_agent::AgentStatus) -> u32 {
     use crate::core::cli_agent::AgentStatus;
     match status {
@@ -1214,183 +1146,6 @@ pub(crate) fn confirmation_glyph(
 }
 
 impl Tty7App {
-    pub(crate) fn workspace_head(
-        &self,
-        family: gpui::SharedString,
-        scale: f32,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        if let Some(rename) = self.workspace_rename.as_ref() {
-            return h_flex()
-                .id("workspace-rename")
-                .when(cfg!(test), |field| {
-                    field.debug_selector(|| "workspace-rename".into())
-                })
-                .flex_shrink_0()
-                .items_center()
-                .min_h(px((30. * scale).max(30.)))
-                .w_full()
-                .px(px(7.))
-                .rounded_md()
-                .bg(cx.theme().sidebar_accent)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    Input::new(&rename.input)
-                        .appearance(false)
-                        .xsmall()
-                        .map(|input| {
-                            crate::ui::tab_sidebar::sidebar_inline_input(
-                                input,
-                                family,
-                                13. * scale,
-                                18. * scale,
-                                3. * scale,
-                            )
-                        }),
-                )
-                .into_any_element();
-        }
-
-        crate::terminal::pane_liveness::sweep(cx);
-        let entry = crate::core::session::WorkspaceStore::all(cx).get(self.workspace);
-        let current = match entry {
-            Some(entry) => crate::ui::machine_mirror::display_name(cx, entry)
-                .unwrap_or_else(|| "tty7".to_string()),
-            None => "tty7".to_string(),
-        };
-        let monogram: String = current
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "~".to_string());
-        // The head's second line: the workspace's own subject path, spelled
-        // the way the switcher spells it — abbreviated against the home of the
-        // machine it lives on, not this one (#580).
-        let subject: Option<String> = entry.and_then(|entry| {
-            let home = crate::ui::path_display::home_for_host(cx, entry.host_id());
-            crate::ui::machine_mirror::subject_path(cx, entry)
-                .map(|p| crate::ui::home::display_path(std::path::Path::new(&p), home.as_deref()))
-        });
-
-        let border = cx.theme().border;
-        let muted = cx.theme().muted_foreground;
-        let accent = gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0);
-        let raised = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().popover.base);
-        let mono = family.to_string();
-
-        div()
-            .occlude()
-            .w_full()
-            .capture_any_mouse_down(|ev: &gpui::MouseDownEvent, _window, cx| {
-                if ev.button == MouseButton::Right {
-                    cx.stop_propagation();
-                }
-            })
-            .child(
-                div()
-                    .id("rail-workspace-head")
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .w_full()
-                    .min_h(px(38.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .hover(|s| s.border_color(border).bg(raised))
-                    .cursor_pointer()
-                    .child(
-                        // The workspace mark: a bordered 24px tile carrying the
-                        // monogram in the accent colour — the same shape
-                        // language as a tab's icon box, so the head and the rows
-                        // below it read as one surface.
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .justify_center()
-                            .size(px(24.))
-                            .border_1()
-                            .border_color(border)
-                            .rounded(px(5.))
-                            .text_color(accent)
-                            .text_size(px(9. * scale))
-                            .font_weight(FontWeight::BOLD)
-                            .font_family(mono.clone())
-                            .child(monogram),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .truncate()
-                                    .text_size(px(13. * scale))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SharedString::from(current.clone())),
-                            )
-                            .when_some(subject, |col, subject| {
-                                col.child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .mt(px(1.))
-                                        .text_size(px(10. * scale))
-                                        .text_color(muted)
-                                        .font_family(mono)
-                                        .child(subject),
-                                )
-                            }),
-                    )
-                    // The expander centers in the trailing slot — the same
-                    // centre line the tab rows' status dots and attention
-                    // chips sit on. A 13px glyph hugging the end edge put its
-                    // centre 2.5px past the dots'; the slot pins the centre,
-                    // not the edge.
-                    .child(
-                        trailing_slot().child(
-                            Icon::empty()
-                                .path("icons/chevrons-up-down.svg")
-                                .size(px(13.))
-                                .text_color(muted.opacity(0.7)),
-                        ),
-                    )
-                    // Where this trigger last painted: the dropdown hangs
-                    // from its bottom-left corner, and this is how it knows
-                    // where that is without hardcoding the rows above it.
-                    .child(
-                        canvas(
-                            {
-                                let cell = self.ws_head_bounds.clone();
-                                move |bounds, _, _| cell.set(Some(bounds))
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .when(!self.ws_menu_open, |head| {
-                        let hint =
-                            chord_hint(t(L10nKey::HomeSwitchWorkspace), "ToggleSwitcher", cx);
-                        head.tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
-                        })
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ws_menu_open = !this.ws_menu_open;
-                        if this.ws_menu_open {
-                            this.ws_menu_gen = this.menu_enter_gen();
-                        }
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
-    }
-
     /// The appearance tile: the sun, the moon, or both glyphs together for
     /// whichever of the three modes is live, and the menu that moves between
     /// them. Lives here rather than in the sidebar rail because a theme is
