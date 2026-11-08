@@ -21,9 +21,11 @@ pub(crate) enum Metric {
     InputPaint,
     ReflowWait,
     Reflow,
+    RedrawStart,
+    RedrawDone,
 }
 
-const METRICS: usize = 15;
+const METRICS: usize = 17;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 const LABELS: [&str; METRICS] = [
     "drain",
@@ -41,6 +43,8 @@ const LABELS: [&str; METRICS] = [
     "input_paint",
     "reflow_wait",
     "reflow",
+    "redraw_start",
+    "redraw_done",
 ];
 
 #[derive(Default)]
@@ -95,6 +99,7 @@ pub(crate) struct InteractionTrace {
     bar_deferrals: AtomicU64,
     resizes_sent: AtomicU64,
     resize_cols: AtomicU64,
+    redraw_overruns: AtomicU64,
     timings: [Timing; METRICS],
 }
 
@@ -136,6 +141,7 @@ impl InteractionTrace {
             bar_deferrals: AtomicU64::new(0),
             resizes_sent: AtomicU64::new(0),
             resize_cols: AtomicU64::new(0),
+            redraw_overruns: AtomicU64::new(0),
             timings: std::array::from_fn(|_| Timing::default()),
         })
     }
@@ -208,6 +214,12 @@ impl InteractionTrace {
     pub(crate) fn resize_sent(&self, cols: usize) {
         self.resizes_sent.fetch_add(1, Ordering::Relaxed);
         self.resize_cols.store(cols as u64, Ordering::Relaxed);
+    }
+
+    /// A new geometry was applied before the program finished drawing the
+    /// last one, so it is being asked for frames faster than it delivers them.
+    pub(crate) fn redraw_overrun(&self) {
+        self.redraw_overruns.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn output_bytes(&self, bytes: usize) {
@@ -333,10 +345,11 @@ impl InteractionTrace {
             self.search_open.load(Ordering::Relaxed),
         );
         line.push_str(&format!(
-            " bar_deferred={} resize_sent={} cols={}",
+            " bar_deferred={} resize_sent={} cols={} redraw_overrun={}",
             self.bar_deferrals.swap(0, Ordering::Relaxed),
             self.resizes_sent.swap(0, Ordering::Relaxed),
             self.resize_cols.load(Ordering::Relaxed),
+            self.redraw_overruns.swap(0, Ordering::Relaxed),
         ));
         for (label, timing) in LABELS.iter().zip(&self.timings) {
             let TimingWindow {
@@ -399,6 +412,7 @@ mod tests {
         assert!(burst.contains("resize_sent=2 cols=118"), "{burst}");
         assert!(burst.contains("reflow_wait=1/3.00/3.00ms"), "{burst}");
         assert!(burst.contains(" reflow=1/9.00/9.00ms"), "{burst}");
+        assert!(burst.contains("redraw_overrun=0"), "{burst}");
         let quiet = trace.summary(trace.start + Duration::from_secs(2));
         assert!(quiet.contains("resize_sent=0 cols=118"), "{quiet}");
         assert!(quiet.contains(" reflow=-"), "{quiet}");

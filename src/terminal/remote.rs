@@ -1850,6 +1850,9 @@ impl RemoteTerminal {
                 };
 
                 let mut out_batch: Vec<u8> = Vec::new();
+                // Trace only: when the latest live `Size` was applied, and
+                // whether any output has answered it yet.
+                let mut redraw_echo: Option<(std::time::Instant, bool)> = None;
 
                 // Whether this chunk ends with the title the pane is showing
                 // belonging to a command that has finished. The emulator has
@@ -1976,6 +1979,18 @@ impl RemoteTerminal {
                                 }
                                 if let Some(trace) = proxy.interaction_trace.as_ref().and_then(std::sync::Weak::upgrade) {
                                     trace.output_bytes(out_batch.len());
+                                    if let Some((echo_at, started)) = redraw_echo.as_mut() {
+                                        if !*started {
+                                            *started = true;
+                                            trace.record(super::interaction_trace::Metric::RedrawStart, echo_at.elapsed());
+                                        }
+                                        // A program that brackets its frame holds the
+                                        // sync open until the whole frame has arrived.
+                                        if processor.sync_timeout().sync_timeout().is_none() {
+                                            trace.record(super::interaction_trace::Metric::RedrawDone, echo_at.elapsed());
+                                            redraw_echo = None;
+                                        }
+                                    }
                                 }
                                 proxy.send_event(AlacEvent::Wakeup);
                                 out_batch.clear();
@@ -2045,6 +2060,14 @@ impl RemoteTerminal {
                                     // Still under Term: whoever sees the new
                                     // grid also sees the echo counted.
                                     resize_echoes.fetch_add(1, Ordering::Release);
+                                }
+                                if !replaying_state
+                                    && let Some(trace) = proxy.interaction_trace.as_ref().and_then(std::sync::Weak::upgrade)
+                                {
+                                    if redraw_echo.is_some() {
+                                        trace.redraw_overrun();
+                                    }
+                                    redraw_echo = Some((std::time::Instant::now(), false));
                                 }
                                 proxy.send_event(AlacEvent::Wakeup);
                             }
