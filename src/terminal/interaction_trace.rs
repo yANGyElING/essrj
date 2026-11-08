@@ -19,9 +19,11 @@ pub(crate) enum Metric {
     Search,
     Paint,
     InputPaint,
+    ReflowWait,
+    Reflow,
 }
 
-const METRICS: usize = 13;
+const METRICS: usize = 15;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 const LABELS: [&str; METRICS] = [
     "drain",
@@ -37,6 +39,8 @@ const LABELS: [&str; METRICS] = [
     "search_scan",
     "paint",
     "input_paint",
+    "reflow_wait",
+    "reflow",
 ];
 
 #[derive(Default)]
@@ -89,6 +93,8 @@ pub(crate) struct InteractionTrace {
     search_open: AtomicU64,
     history: AtomicU64,
     bar_deferrals: AtomicU64,
+    resizes_sent: AtomicU64,
+    resize_cols: AtomicU64,
     timings: [Timing; METRICS],
 }
 
@@ -128,6 +134,8 @@ impl InteractionTrace {
             search_open: AtomicU64::new(0),
             history: AtomicU64::new(0),
             bar_deferrals: AtomicU64::new(0),
+            resizes_sent: AtomicU64::new(0),
+            resize_cols: AtomicU64::new(0),
             timings: std::array::from_fn(|_| Timing::default()),
         })
     }
@@ -193,6 +201,13 @@ impl InteractionTrace {
 
     pub(crate) fn bar_deferred(&self) {
         self.bar_deferrals.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// One geometry the owner was asked to adopt. A burst of these against the
+    /// `reflow` timings says how much of a drag became whole-history work.
+    pub(crate) fn resize_sent(&self, cols: usize) {
+        self.resizes_sent.fetch_add(1, Ordering::Relaxed);
+        self.resize_cols.store(cols as u64, Ordering::Relaxed);
     }
 
     pub(crate) fn output_bytes(&self, bytes: usize) {
@@ -318,8 +333,10 @@ impl InteractionTrace {
             self.search_open.load(Ordering::Relaxed),
         );
         line.push_str(&format!(
-            " bar_deferred={}",
-            self.bar_deferrals.swap(0, Ordering::Relaxed)
+            " bar_deferred={} resize_sent={} cols={}",
+            self.bar_deferrals.swap(0, Ordering::Relaxed),
+            self.resizes_sent.swap(0, Ordering::Relaxed),
+            self.resize_cols.load(Ordering::Relaxed),
         ));
         for (label, timing) in LABELS.iter().zip(&self.timings) {
             let TimingWindow {
@@ -369,6 +386,22 @@ mod tests {
         assert!(next.contains("pending~=2 pending_age_upper_ms="));
         assert!(next.contains("ui_idle_ms=3000"));
         assert!(next.contains("wheel_wait=-"));
+    }
+
+    #[test]
+    fn a_resize_burst_reports_its_demand_and_reflow_cost_per_window() {
+        let trace = InteractionTrace::new();
+        trace.resize_sent(119);
+        trace.resize_sent(118);
+        trace.record(Metric::ReflowWait, Duration::from_millis(3));
+        trace.record(Metric::Reflow, Duration::from_millis(9));
+        let burst = trace.summary(trace.start + Duration::from_secs(1));
+        assert!(burst.contains("resize_sent=2 cols=118"), "{burst}");
+        assert!(burst.contains("reflow_wait=1/3.00/3.00ms"), "{burst}");
+        assert!(burst.contains(" reflow=1/9.00/9.00ms"), "{burst}");
+        let quiet = trace.summary(trace.start + Duration::from_secs(2));
+        assert!(quiet.contains("resize_sent=0 cols=118"), "{quiet}");
+        assert!(quiet.contains(" reflow=-"), "{quiet}");
     }
 
     #[test]

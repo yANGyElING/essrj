@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::io::Read as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -351,6 +351,9 @@ struct ReaderSignals {
     /// its [`PtySource`], and shared rather than copied because the reader can
     /// learn better mid-stream — see the `RemoteContext` arm.
     local_conpty: Arc<AtomicBool>,
+    /// Counts the `Size` frames this pane's readers have applied. See
+    /// [`RemoteTerminal::echo_in_flight`].
+    resize_echoes: Arc<AtomicU64>,
 }
 
 /// What kind of pty is at the far end of a pane's link, which is what decides
@@ -1081,6 +1084,13 @@ pub struct RemoteTerminal {
     /// route it is what tells "the echo is still in flight" apart from "the
     /// echo is never coming" — see [`RESIZE_ECHO_GRACE`].
     resize_sent_at: Option<std::time::Instant>,
+    /// `Size` frames the reader has applied, reflow included.
+    resize_echoes: Arc<AtomicU64>,
+    /// The `resize_echoes` count that answers the last `Resize` sent.
+    awaited_echo: Option<u64>,
+    /// The layout has moved on from the last `Resize` sent. `size` holds the
+    /// geometry to send once that one's echo is back.
+    resize_deferred: bool,
     link: LinkWriter,
     retired_writer_counts: (u64, u64),
     pub(super) input_budget: super::bounded_work::Budget,
@@ -1493,6 +1503,7 @@ impl RemoteTerminal {
                 // it was before the link dropped, and only this value still
                 // remembers what a `RemoteContext` taught the old reader.
                 local_conpty: self.local_conpty.clone(),
+                resize_echoes: self.resize_echoes.clone(),
             },
         );
         self.reader_thread = Some(reader);
@@ -1504,6 +1515,10 @@ impl RemoteTerminal {
         self.link = LinkWriter::new(stream, self.input_loss())?;
         self.route = route.clone();
         self.synced_size = false;
+        // The old link took any echo it owed with it. Nothing on this one is
+        // on its way yet, so the geometry below must not wait for it.
+        self.awaited_echo = None;
+        self.resize_deferred = false;
         self.resize(size, cell_w, cell_h);
         Ok(())
     }
@@ -1596,6 +1611,7 @@ impl RemoteTerminal {
 
         let reader_quit = Arc::new(AtomicBool::new(false));
         let local_conpty = Arc::new(AtomicBool::new(pty == PtySource::LocalConpty));
+        let resize_echoes = Arc::new(AtomicU64::new(0));
         let reader_thread = Self::spawn_reader(
             term.clone(),
             proxy.clone(),
@@ -1603,6 +1619,7 @@ impl RemoteTerminal {
             buffered,
             reader_quit.clone(),
             ReaderSignals {
+                resize_echoes: resize_echoes.clone(),
                 cwd: cwd.clone(),
                 shell: shell_state.clone(),
                 remote: remote_context.clone(),
@@ -1641,6 +1658,9 @@ impl RemoteTerminal {
             synced_size: false,
             synced_cell: (0, 0),
             resize_sent_at: None,
+            resize_echoes,
+            awaited_echo: None,
+            resize_deferred: false,
             link,
             retired_writer_counts: (0, 0),
             input_budget: super::bounded_work::Budget::default(),
@@ -1753,6 +1773,7 @@ impl RemoteTerminal {
                     clipboard_writes: _,
                     clipboard_write_busy,
                     local_conpty,
+                    resize_echoes,
                 } = signals;
                 let mut awaiting_replay = awaiting_replay;
                 crate::core::threads::promote_to_user_interactive();
@@ -2005,15 +2026,25 @@ impl RemoteTerminal {
                                     && !local_conpty.load(Ordering::Relaxed)
                                     && shell.lock().is_ok_and(|s| s.active && s.at_prompt);
                                 {
+                                    let lock_start = std::time::Instant::now();
                                     let mut term = term.lock();
+                                    let lock_wait = lock_start.elapsed();
                                     if quit.load(Ordering::SeqCst) {
                                         return;
                                     }
+                                    let reflow_start = std::time::Instant::now();
                                     super::prompt_reflow::resize(
                                         &mut term,
                                         TermSize::new(ws.cols as usize, ws.rows as usize),
                                         shell_redraws,
                                     );
+                                    if let Some(trace) = proxy.interaction_trace.as_ref().and_then(std::sync::Weak::upgrade) {
+                                        trace.record(super::interaction_trace::Metric::ReflowWait, lock_wait);
+                                        trace.record(super::interaction_trace::Metric::Reflow, reflow_start.elapsed());
+                                    }
+                                    // Still under Term: whoever sees the new
+                                    // grid also sees the echo counted.
+                                    resize_echoes.fetch_add(1, Ordering::Release);
                                 }
                                 proxy.send_event(AlacEvent::Wakeup);
                             }
@@ -2685,6 +2716,14 @@ impl RemoteTerminal {
     /// remaining cases never defer: an older server does not advertise the
     /// echo, an unroutable route reaches no daemon at all, and deferral must
     /// not hang the grid on an echo nobody promised.
+    ///
+    /// Each echo costs a reflow of the whole history with `Term` held, and on a
+    /// pane with a pty a repaint from whatever runs in it. Geometry already on
+    /// the wire has to be applied in order, so it cannot be merged once sent:
+    /// the merging happens here, before sending. A drag asks for a new width
+    /// every frame, and [`Self::resize`] holds one request on the wire at a
+    /// time. That paces it at what the pane can actually absorb, with no timer
+    /// to tune and nothing queued behind the reflow.
     fn resize_echoed(&self) -> bool {
         match &self.route {
             PaneRoute::Local => crate::daemon::spawn::local_daemon_supports(
@@ -2693,6 +2732,19 @@ impl RemoteTerminal {
             PaneRoute::Remote { resize_echo, .. } => *resize_echo,
             PaneRoute::Unroutable(_) => false,
         }
+    }
+
+    /// Whether the last `Resize` is still owed an echo. The count, not the
+    /// geometry, answers this: a drag can come back to a width it already
+    /// passed through. A replayed `Size` counts too, which at worst lets one
+    /// more request out early. The grace bounds a missing echo, which must
+    /// never hold back the geometry the layout wants.
+    fn echo_in_flight(&self) -> bool {
+        self.awaited_echo
+            .is_some_and(|awaited| self.resize_echoes.load(Ordering::Acquire) < awaited)
+            && self
+                .resize_sent_at
+                .is_some_and(|at| at.elapsed() < RESIZE_ECHO_GRACE)
     }
 
     pub fn resize(&mut self, size: TermSize, cell_w: u16, cell_h: u16) {
@@ -2708,19 +2760,27 @@ impl RemoteTerminal {
             {
                 return;
             }
-            if echoed
-                && self
-                    .resize_sent_at
-                    .is_some_and(|at| at.elapsed() < RESIZE_ECHO_GRACE)
-            {
-                return;
-            }
-            // A late replay/Size may have replaced geometry after our request.
-            // This inspection never waits. The publication wakeup causes the
-            // next render to reassert the same request without user input.
-            match self.term.try_lock_unfair() {
-                Some(term) if !grid_holds(&term, size) => {}
-                _ => return,
+            if self.resize_deferred {
+                // The echo's wakeup renders, and that frame's layout lands here
+                // to send what the drag asked for in the meantime.
+                if self.echo_in_flight() {
+                    return;
+                }
+            } else {
+                if echoed
+                    && self
+                        .resize_sent_at
+                        .is_some_and(|at| at.elapsed() < RESIZE_ECHO_GRACE)
+                {
+                    return;
+                }
+                // A late replay/Size may have replaced geometry after our request.
+                // This inspection never waits. The publication wakeup causes the
+                // next render to reassert the same request without user input.
+                match self.term.try_lock_unfair() {
+                    Some(term) if !grid_holds(&term, size) => {}
+                    _ => return,
+                }
             }
         }
         self.synced_size = true;
@@ -2728,6 +2788,12 @@ impl RemoteTerminal {
         self.synced_cell = cell;
         let win = win_size(size, cell_w, cell_h);
         if echoed {
+            // One geometry on the wire at a time, see `resize_echoed`. `size`
+            // keeps the latest demand; widths passed over never reach the pty.
+            if self.echo_in_flight() {
+                self.resize_deferred = true;
+                return;
+            }
             // Committed Size boundaries belong to the reader's stream; never
             // combine echoes or move their old-width Output to a newer grid.
             if self.link.try_send(ClientMsg::Resize(win)).is_err() {
@@ -2736,9 +2802,14 @@ impl RemoteTerminal {
                 self.synced_size = false;
                 return;
             }
+            self.awaited_echo = Some(self.resize_echoes.load(Ordering::Acquire) + 1);
         } else {
             *self.legacy_resize.pending.lock().unwrap() = Some(win);
             self.advance_legacy_resize();
+        }
+        self.resize_deferred = false;
+        if let Some(trace) = &self.interaction_trace {
+            trace.resize_sent(size.cols);
         }
         self.resize_sent_at = Some(std::time::Instant::now());
     }
@@ -2759,6 +2830,7 @@ impl RemoteTerminal {
             let quit = self.reader_quit.clone();
             let shell = self.shell_state.clone();
             let conpty = self.local_conpty.clone();
+            let trace = self.interaction_trace.as_ref().map(Arc::downgrade);
             Box::new(move |term: &mut Term<EventProxy>| {
                 if quit.load(Ordering::SeqCst) {
                     pending.lock().unwrap().take();
@@ -2780,11 +2852,18 @@ impl RemoteTerminal {
                 drop(latest);
                 let shell_redraws = !conpty.load(Ordering::Relaxed)
                     && shell.lock().is_ok_and(|s| s.active && s.at_prompt);
+                let reflow_start = std::time::Instant::now();
                 super::prompt_reflow::resize(
                     term,
                     TermSize::new(win.cols as usize, win.rows as usize),
                     shell_redraws,
                 );
+                if let Some(trace) = trace.as_ref().and_then(std::sync::Weak::upgrade) {
+                    trace.record(
+                        super::interaction_trace::Metric::Reflow,
+                        reflow_start.elapsed(),
+                    );
+                }
                 // Reserved admission cannot wait for writer progress. Publish
                 // the wire boundary only after reflow, still under Term.
                 if !quit.load(Ordering::SeqCst)
@@ -4760,6 +4839,130 @@ mod owner_lifecycle_tests {
             120,
             "late geometry must retry"
         );
+    }
+
+    fn echo(peer: &mut Stream, cols: usize, rows: usize) {
+        DaemonMsg::Size(win_size(TermSize::new(cols, rows), 8, 17))
+            .encode(peer)
+            .unwrap();
+    }
+
+    /// Makes the last resize old enough that an echo for it is no longer
+    /// expected, without the test sitting out the grace for real.
+    fn outlive_the_echo_grace(terminal: &mut RemoteTerminal) {
+        terminal.resize_sent_at =
+            Instant::now().checked_sub(RESIZE_ECHO_GRACE + Duration::from_millis(1));
+    }
+
+    /// A drag asks for a new width every frame, and each one that reaches the
+    /// wire comes back as a reflow of the whole history. One goes out at a
+    /// time; the widths passed over in the meantime are never sent at all.
+    #[test]
+    fn a_drag_keeps_one_resize_on_the_wire_and_sends_only_the_latest() {
+        let (mut terminal, mut peer) = pair(true);
+        terminal.resize(TermSize::new(119, 24), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 119);
+
+        for cols in [118, 117, 116] {
+            terminal.resize(TermSize::new(cols, 24), 8, 17);
+        }
+        assert!(
+            ClientMsg::read(&mut peer).is_err(),
+            "a width must wait for the echo of the one before it"
+        );
+        assert_eq!(
+            terminal.size(),
+            TermSize::new(116, 24),
+            "the layout's latest demand is what the pane holds"
+        );
+
+        // The echo's wakeup renders, and layout asks for the same size again.
+        echo(&mut peer, 119, 24);
+        wait(&terminal, |term| term.columns() == 119);
+        terminal.resize(TermSize::new(116, 24), 8, 17);
+        assert_eq!(
+            resize_frame(&mut peer).cols,
+            116,
+            "the width the drag reached goes out once the wire is free"
+        );
+
+        // Settled again: the next frames have nothing left to say.
+        echo(&mut peer, 116, 24);
+        wait(&terminal, |term| term.columns() == 116);
+        terminal.resize(TermSize::new(116, 24), 8, 17);
+        assert!(ClientMsg::read(&mut peer).is_err());
+    }
+
+    /// The count, not the geometry: a drag that comes back to the width it
+    /// started from still has a reflow in flight, and still owes the pty the
+    /// width it ended on.
+    #[test]
+    fn a_drag_back_to_the_width_it_left_still_goes_out_after_the_echo() {
+        let (mut terminal, mut peer) = pair(true);
+        terminal.resize(TermSize::new(100, 24), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 100);
+        echo(&mut peer, 100, 24);
+        wait(&terminal, |term| term.columns() == 100);
+
+        terminal.resize(TermSize::new(90, 24), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 90);
+        terminal.resize(TermSize::new(100, 24), 8, 17);
+        assert!(ClientMsg::read(&mut peer).is_err());
+
+        echo(&mut peer, 90, 24);
+        wait(&terminal, |term| term.columns() == 90);
+        terminal.resize(TermSize::new(100, 24), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 100);
+    }
+
+    /// An echo that went missing must not hold the layout's geometry back for
+    /// good, the same way it must not strand a size already asked for (#893).
+    #[test]
+    fn a_deferred_resize_goes_out_when_the_echo_it_waits_for_never_comes() {
+        let (mut terminal, mut peer) = pair(true);
+        terminal.resize(TermSize::new(120, 30), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 120);
+        terminal.resize(TermSize::new(100, 30), 8, 17);
+        assert!(ClientMsg::read(&mut peer).is_err());
+
+        outlive_the_echo_grace(&mut terminal);
+        terminal.resize(TermSize::new(100, 30), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 100);
+    }
+
+    /// A display-scale change is geometry too, and waits its turn the same way.
+    #[test]
+    fn a_cell_size_change_during_a_drag_goes_out_after_the_echo() {
+        let (mut terminal, mut peer) = pair(true);
+        terminal.resize(TermSize::new(120, 30), 8, 17);
+        assert_eq!(resize_frame(&mut peer).cols, 120);
+        terminal.resize(TermSize::new(120, 30), 16, 34);
+        assert!(ClientMsg::read(&mut peer).is_err());
+
+        echo(&mut peer, 120, 30);
+        wait(&terminal, |term| term.columns() == 120);
+        terminal.resize(TermSize::new(120, 30), 16, 34);
+        let win = resize_frame(&mut peer);
+        assert_eq!((win.cell_w, win.cell_h), (16, 34));
+    }
+
+    /// The echo the old link owed died with it. Waiting for it on the new link
+    /// would leave the relinked daemon at a stale size for the whole grace.
+    #[test]
+    fn a_relink_does_not_wait_for_an_echo_the_old_link_owed() {
+        let (mut terminal, mut old_peer) = pair(true);
+        terminal.resize(TermSize::new(100, 40), 8, 17);
+        assert_eq!(resize_frame(&mut old_peer).cols, 100);
+        terminal.resize(TermSize::new(120, 30), 8, 17);
+        assert!(ClientMsg::read(&mut old_peer).is_err());
+
+        let (new_client, mut new_peer) = crate::terminal::view::test_stream_pair();
+        let route = terminal.route.clone();
+        let size = terminal.size();
+        terminal
+            .adopt_relink(new_client, Vec::new(), &route, size, 8, 17)
+            .unwrap();
+        assert_eq!(resize_frame(&mut new_peer).cols, 120);
     }
 
     #[cfg(windows)]
