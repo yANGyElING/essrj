@@ -761,6 +761,28 @@ fn regional_indicator_at(row: &[RenderCell], col: usize) -> Option<&RenderCell> 
         .filter(|cell| !cell.spacer && is_regional_indicator(cell.c))
 }
 
+/// Characters that stand in exactly their own two cells in every face that
+/// carries them: Han, kana, hangul, and the CJK and fullwidth punctuation set
+/// beside them. A line of these is shaped once and pinned glyph by glyph (see
+/// [`pinned_glyph_offsets`]). Emoji and symbols, which can ink past their
+/// cells and are measured and fitted one at a time, are not among them.
+fn batchable_wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA960..=0xA97F
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF01..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x20000..=0x2FFFD
+        | 0x30000..=0x3FFFD)
+}
+
 fn segment_row(row: &[RenderCell]) -> Vec<RowSeg> {
     let mut segs = Vec::new();
     let mut col = 0;
@@ -833,12 +855,35 @@ fn segment_row(row: &[RenderCell]) -> Vec<RowSeg> {
         }
         if !cell.c.is_ascii_graphic() {
             if col + 1 < row.len() && row[col + 1].spacer {
+                // A line of CJK in one style is one segment, not one per glyph:
+                // a screen of it is otherwise thousands of shapings, masks and
+                // paints a frame. Decorated cells keep to themselves, since the
+                // batch is painted glyph by glyph and draws no strokes.
+                let style = GlyphStyle::of(cell);
+                let mut end = col + 2;
+                if batchable_wide(cell.c) && !style.draws_on_blanks() {
+                    while end + 1 < row.len()
+                        && row[end + 1].spacer
+                        && !row[end].spacer
+                        && row[end].marks.is_none()
+                        && batchable_wide(row[end].c)
+                        && row[end].c.len_utf8() == cell.c.len_utf8()
+                        && GlyphStyle::of(&row[end]) == style
+                    {
+                        end += 2;
+                    }
+                }
+                let text = if end == col + 2 {
+                    char_string(cell.c)
+                } else {
+                    SharedString::from((col..end).step_by(2).map(|c| row[c].c).collect::<String>())
+                };
                 segs.push(RowSeg::Wide {
                     start: col,
-                    cells: 2,
-                    text: char_string(cell.c),
+                    cells: end - col,
+                    text,
                 });
-                col += 2;
+                col = end;
             } else if !is_sara_am(cell.c)
                 && let Some(am) = sara_am_at(row, col + 1)
             {
@@ -1456,6 +1501,47 @@ fn shape_piece(
         .shape_line(piece, font_size, run_buf, force_width)
 }
 
+/// Where each glyph of a batched wide line belongs, as an offset from the
+/// segment's origin: the cell its character sits in, plus whatever the shaper
+/// moved it by within its own cluster.
+///
+/// `force_width` cannot do this. It places glyphs by counting them, and tells
+/// a glyph from a combining mark by how far the shaper advanced it, which a
+/// narrow fullwidth `（` fails: the glyph after it was then taken for a mark
+/// and the rest of the line slid a column early (#250). Here every glyph is
+/// tied to the character it came from by its byte index, so a narrow advance
+/// moves nothing. The batch only holds two-column characters of one byte
+/// length, so the column is the byte index over that length.
+fn pinned_glyph_offsets(
+    runs: &[gpui::ShapedRun],
+    char_bytes: usize,
+    cell_width: Pixels,
+) -> Vec<(gpui::FontId, gpui::GlyphId, bool, Point<Pixels>)> {
+    let char_bytes = char_bytes.max(1);
+    let mut out = Vec::new();
+    let mut cluster: Option<(usize, Pixels)> = None;
+    for run in runs {
+        for glyph in run.glyphs.iter() {
+            let slot = glyph.index / char_bytes;
+            let first_x = match cluster {
+                Some((at, x)) if at == slot => x,
+                _ => {
+                    cluster = Some((slot, glyph.position.x));
+                    glyph.position.x
+                }
+            };
+            let x = cell_width * (2 * slot) as f32 + (glyph.position.x - first_x);
+            out.push((
+                run.font_id,
+                glyph.id,
+                glyph.is_emoji,
+                point(x, glyph.position.y),
+            ));
+        }
+    }
+    out
+}
+
 /// Whether [`ink_bounds`]'s answer speaks for the whole segment.
 ///
 /// It measures the segment's first character in the run's first face. That is
@@ -1579,6 +1665,7 @@ fn paint_glyphs_in_rows(
             // byte, one character, one column. That is what lets `run_drift`
             // read a glyph's byte index as the column it came from.
             let run = matches!(seg, RowSeg::Run { .. });
+            let wide = matches!(seg, RowSeg::Wide { .. });
             let (start, cells, text, force_width, solo) = match seg {
                 RowSeg::Run { start, cells, text } => (
                     start,
@@ -1661,6 +1748,37 @@ fn paint_glyphs_in_rows(
             };
 
             let x = geom.origin.x + geom.cell_width * (start as f32);
+
+            // A line of CJK: one shaping, every glyph pinned to its own cells.
+            // Only plain glyphs reach here (see `segment_row`), so there is no
+            // stroke to draw and nothing to fit: each glyph is its face's own
+            // two-cell character. A row's text never leaves the row's height.
+            if wide && cells > 2 {
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(text.clone(), font_size, run_buf, None);
+                let char_bytes = text.chars().next().map_or(3, char::len_utf8);
+                let padding_top = (geom.line_height - shaped.ascent - shaped.descent) / 2.;
+                let baseline = point(x, y + padding_top + shaped.ascent);
+                let clip = Bounds::new(
+                    point(x, y),
+                    size(geom.cell_width * cells as f32, geom.line_height),
+                );
+                window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                    for (font_id, glyph_id, emoji, offset) in
+                        pinned_glyph_offsets(&shaped.runs, char_bytes, geom.cell_width)
+                    {
+                        let origin = baseline + offset;
+                        let _ = if emoji {
+                            window.paint_emoji(origin, font_id, glyph_id, font_size)
+                        } else {
+                            window.paint_glyph(origin, font_id, glyph_id, font_size, style.fg)
+                        };
+                    }
+                });
+                continue;
+            }
 
             // A run is walked in the pieces that stand over their own cells;
             // every other segment is one shaping and one paint.
@@ -4320,26 +4438,76 @@ mod tests {
     }
 
     #[test]
-    fn segment_row_gives_each_wide_glyph_its_own_segment() {
+    fn segment_row_batches_a_line_of_cjk_into_one_wide_segment() {
         let row = wide_cells("你好世界");
-        assert_eq!(
-            segment_row(&row),
-            [
-                wide(0, 2, "你"),
-                wide(2, 2, "好"),
-                wide(4, 2, "世"),
-                wide(6, 2, "界")
-            ]
-        );
+        assert_eq!(segment_row(&row), [wide(0, 8, "你好世界")]);
     }
 
     #[test]
-    fn segment_row_isolates_narrow_fullwidth_punctuation() {
-        let row = wide_cells("（这样");
+    fn segment_row_keeps_emoji_and_decorated_wide_cells_on_their_own() {
+        let row = wide_cells("你😀好");
         assert_eq!(
             segment_row(&row),
-            [wide(0, 2, "（"), wide(2, 2, "这"), wide(4, 2, "样")]
+            [wide(0, 2, "你"), wide(2, 2, "😀"), wide(4, 2, "好")]
         );
+
+        let mut row = wide_cells("你好");
+        row[0].underline = UnderlineKind::Single;
+        row[2].underline = UnderlineKind::Single;
+        assert_eq!(segment_row(&row), [wide(0, 2, "你"), wide(2, 2, "好")]);
+    }
+
+    fn shaped_glyph(index: usize, x: f32) -> gpui::ShapedGlyph {
+        gpui::ShapedGlyph {
+            id: gpui::GlyphId(index as u32),
+            position: point(px(x), px(0.)),
+            index,
+            is_emoji: false,
+        }
+    }
+
+    fn pinned_xs(glyphs: Vec<gpui::ShapedGlyph>) -> Vec<Pixels> {
+        let runs = [gpui::ShapedRun {
+            font_id: gpui::FontId(0),
+            glyphs,
+        }];
+        pinned_glyph_offsets(&runs, 3, px(6.))
+            .into_iter()
+            .map(|(_, _, _, offset)| offset.x)
+            .collect()
+    }
+
+    /// #250: `（` advances 0.47 em where the next character's cells start at
+    /// 1.2 em, so `force_width` took the glyph after it for a combining mark
+    /// and drew it on top of the bracket. Pinned by character instead, every
+    /// glyph lands two cells after the one before it.
+    #[test]
+    fn a_cjk_batch_pins_the_glyph_after_narrow_punctuation_to_its_own_cells() {
+        let xs = pinned_xs(vec![
+            shaped_glyph(0, 0.),
+            shaped_glyph(3, 4.7),
+            shaped_glyph(6, 14.7),
+        ]);
+        assert_eq!(xs, [px(0.), px(12.), px(24.)]);
+    }
+
+    #[test]
+    fn a_second_glyph_for_one_character_keeps_its_shaped_offset() {
+        let xs = pinned_xs(vec![
+            shaped_glyph(0, 0.),
+            shaped_glyph(0, 2.),
+            shaped_glyph(3, 11.),
+        ]);
+        assert_eq!(xs, [px(0.), px(2.), px(12.)]);
+    }
+
+    #[test]
+    fn segment_row_batches_fullwidth_punctuation_with_its_neighbours() {
+        // Safe only because a batch is pinned glyph by glyph rather than by
+        // gpui's `force_width`, which mistook the glyph after a narrow `（`
+        // for a combining mark (#250); see `pinned_glyph_offsets`.
+        let row = wide_cells("（这样");
+        assert_eq!(segment_row(&row), [wide(0, 6, "（这样")]);
     }
 
     #[test]
@@ -4347,15 +4515,7 @@ mod tests {
         let mut row = wide_cells("你好世界");
         row[4].fg = gpui::red();
         row[6].fg = gpui::red();
-        assert_eq!(
-            segment_row(&row),
-            [
-                wide(0, 2, "你"),
-                wide(2, 2, "好"),
-                wide(4, 2, "世"),
-                wide(6, 2, "界")
-            ]
-        );
+        assert_eq!(segment_row(&row), [wide(0, 4, "你好"), wide(4, 4, "世界")]);
 
         let mut row = wide_cells("你好");
         row.insert(2, cell(' '));
