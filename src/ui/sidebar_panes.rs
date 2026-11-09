@@ -24,18 +24,6 @@ pub(crate) struct PanePicker {
     scroll: ScrollHandle,
 }
 
-pub(crate) fn trigger_width(count: usize, scale: f32) -> f32 {
-    if count <= 1 {
-        return 0.;
-    }
-    // The count is the only visible affordance now. Keep horizontal breathing
-    // room around the widest digit run so the text never touches the trigger's
-    // edge; wider counts get the extra width they need without shifting it.
-    // A fixed slot (wide enough for two digits) keeps every row's count on the
-    // same column; only absurd 3+ digit counts grow it.
-    (count.to_string().len() as f32 * 7. + 8.).max(22.) * scale
-}
-
 struct Trigger {
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     focus: FocusHandle,
@@ -46,8 +34,6 @@ impl Tty7App {
         &self,
         tab: TabId,
         count: usize,
-        scale: f32,
-        content_height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -67,17 +53,22 @@ impl Tty7App {
             })
             .track_focus(&focus)
             .tab_index(0)
+            // Inline on the row's second line, after the directory: a split
+            // glyph and the count, the same size as the text around it, so
+            // the trailing end of the row keeps only the status mark.
             .relative()
             .flex_none()
             .flex_shrink_0()
-            .w(px(trigger_width(count, scale)))
-            .h(px((22. * scale).min(content_height)))
+            // The second line's own size: it is `text_xs` on a 15px line,
+            // which the sidebar's text scale does not reach.
+            .h(px(15.))
+            .px(px(3.))
+            .gap(px(2.))
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded(px(3.))
             .cursor_pointer()
             .text_color(cx.theme().muted_foreground)
-            .text_size(px(10. * scale))
             .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
                 "tnum".to_string(),
                 1,
@@ -93,6 +84,13 @@ impl Tty7App {
                 )
                 .absolute()
                 .size_full(),
+            )
+            .child(
+                gpui::svg()
+                    .path("icons/split-right.svg")
+                    .flex_shrink_0()
+                    .size(px(10.))
+                    .text_color(cx.theme().muted_foreground),
             )
             .child(
                 div()
@@ -831,18 +829,5 @@ mod tests {
                 "close: {close:?}, row: {row:?}"
             );
         }
-    }
-
-    #[test]
-    fn trigger_has_no_budget_for_single_pane_and_grows_for_counts() {
-        assert_eq!(trigger_width(1, 1.), 0.);
-        assert_eq!(trigger_width(2, 1.), 22.);
-        assert!(trigger_width(100, 1.) > trigger_width(2, 1.));
-        assert_eq!(trigger_width(2, 1.5), 33.);
-        // One and two digits share a slot, so counts line up across rows.
-        assert_eq!(trigger_width(2, 1.), trigger_width(12, 1.));
-        // The compact number cell has breathing room, and extra digits widen
-        // it without changing its right-edge alignment.
-        assert!(trigger_width(2, 1.) >= 7. + 8.);
     }
 }

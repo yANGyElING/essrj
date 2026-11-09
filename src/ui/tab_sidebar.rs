@@ -33,7 +33,10 @@ pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
 
 const GRAB_HANDLE_W: f32 = 48.;
 
-pub(crate) const ROW_GAP: f32 = 0.;
+/// Air between two session rows, so a hovered row never fuses with the
+/// selected one into a single block. The row gives the same 2px back
+/// ([`ROW_HEIGHT_TWO_LINE`]), so the list keeps its 48px rhythm.
+pub(crate) const ROW_GAP: f32 = 2.;
 
 /// What marks a kept group, and what the header button that keeps one reads.
 ///
@@ -49,8 +52,9 @@ const PIN_MARK_SIZE: f32 = 11.;
 /// A single-line tab row: one line of `text_sm` and a little air.
 const ROW_HEIGHT: f32 = 48.;
 
-/// Every session row has a path line and a task-title line.
-const ROW_HEIGHT_TWO_LINE: f32 = 48.;
+/// Every session row has a path line and a task-title line. 46 plus the
+/// 2px [`ROW_GAP`] keeps the old 48px pitch.
+const ROW_HEIGHT_TWO_LINE: f32 = 46.;
 
 /// A small, deliberate separation between group blocks.
 const GROUP_GAP: f32 = 4.;
@@ -72,6 +76,81 @@ const HEAD_CONTROL_RADIUS: f32 = 7.;
 const META_SEP_TRIMMED: &str = "·";
 
 /// Tabular numerals, so a column of diff counts lines up digit for digit.
+/// A session row's second line: the directory (or what runs there), then the
+/// pane count when the session is split.
+fn second_line(text: String, panes: Option<gpui::AnyElement>, cx: &gpui::App) -> gpui::Div {
+    let muted = cx.theme().muted_foreground;
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(px(3.))
+        .text_xs()
+        .line_height(px(15.))
+        .text_color(muted)
+        .child(div().min_w_0().truncate().child(text))
+        .children(panes.map(|trigger| {
+            h_flex()
+                .flex_none()
+                .items_center()
+                .gap(px(1.))
+                .child(div().child("·"))
+                .child(trigger)
+        }))
+}
+
+/// What a session row's second line says when its title is already its
+/// directory: the agent, else the title the terminal stated for itself (an SSH
+/// host, a program) when it is not just a path, else the configured shell.
+fn session_hint(view: &tty7_core::core::tab_view::TabView, title: &str, cx: &gpui::App) -> String {
+    if let Some(agent) = view.agent {
+        return agent.display_name().to_string();
+    }
+    let stated = view
+        .osc_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && *t != title)
+        .and_then(|t| {
+            // A remote shell's `user@host:~/dir` names the machine before
+            // the path; the local shell's name would be wrong there.
+            if let Some((host, _)) = t.split_once(':')
+                && host.contains('@')
+                && !host.contains(['/', '\\'])
+            {
+                return Some(host.trim().to_string());
+            }
+            (!t.contains(['/', '\\'])).then(|| t.to_string())
+        });
+    if let Some(stated) = stated {
+        return stated;
+    }
+    shell_display_name(
+        cx.global::<Config>()
+            .shell
+            .as_ref()
+            .map(|s| s.program.as_str()),
+    )
+}
+
+/// A shell program as people call it: `pwsh.exe` is PowerShell.
+fn shell_display_name(program: Option<&str>) -> String {
+    let stem = program
+        .map(|p| {
+            std::path::Path::new(p)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    match stem.to_ascii_lowercase().as_str() {
+        "pwsh" | "powershell" => "PowerShell".to_string(),
+        "" if cfg!(windows) => "PowerShell".to_string(),
+        "" => "shell".to_string(),
+        _ => stem,
+    }
+}
+
 fn tabular() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)]))
 }
@@ -275,15 +354,29 @@ impl Tty7App {
                     .filter(|path| !path.is_empty())
                     .unwrap_or(&fallback)
                     .to_string();
-                let title = views[i]
+                let task = views[i]
                     .task_title
                     .clone()
-                    .filter(|title| !title.trim().is_empty())
-                    .or_else(|| views[i].name.clone().filter(|name| !name.trim().is_empty()))
+                    .filter(|title| !title.trim().is_empty());
+                let name = views[i].name.clone().filter(|name| !name.trim().is_empty());
+                let has_dir = short_paths[i].is_some();
+                let title = task
+                    .clone()
+                    .or_else(|| name.clone())
+                    // Nothing said about the session: it is named after the
+                    // last segment of its directory, like the pane header.
+                    .or_else(|| has_dir.then(|| path.clone()))
                     .or_else(|| self.full_tab_label(tab, Some(window), cx))
                     .unwrap_or_else(|| fallback.clone());
+                // The second line never repeats the first. A titled session
+                // shows where it runs; one named after its directory shows
+                // what is running there instead.
+                let second = match title == path {
+                    false => path,
+                    true => session_hint(&views[i], &title, cx),
+                };
                 let tooltip = paths[i].clone().or_else(|| Some(title.clone()));
-                (path, title, tooltip)
+                (second, title, tooltip)
             })
             .collect()
     }
@@ -323,6 +416,22 @@ impl Tty7App {
         let show_badges = self.mod_hint_badges;
         let width = self.sidebar_px(window, cx);
         let query = self.sidebar_search.read(cx).value().trim().to_lowercase();
+        // Row motion reads last frame's rectangles too, before the blanking:
+        // a closed row's neighbours slide up from where they were drawn.
+        let motion_on = badge_motion_enabled();
+        if motion_on {
+            let ids: Vec<_> = self.tabs.iter().map(|t| t.tree_id.get()).collect();
+            let statuses: Vec<_> = self.tabs.iter().map(|t| t.agent_status(cx)).collect();
+            self.sidebar_row_motion.observe(
+                &ids,
+                &statuses,
+                &self.sidebar_slots.borrow(),
+                ROW_HEIGHT_TWO_LINE + ROW_GAP,
+            );
+            if self.sidebar_row_motion.running() {
+                window.request_animation_frame();
+            }
+        }
         // Blanked here, written again from paint: a row filtered out by the
         // search — or hidden with its collapsed group — must leave no rectangle
         // behind for a pane to be dropped between.
@@ -722,15 +831,9 @@ impl Tty7App {
                     .filter(|confirm| confirm.tab == tab.tree_id.get());
                 let git_cwd = git_click(tab, window, cx);
                 // A row standing for more than one pane carries the control
-                // that says so and reopens the picker. Its width comes off the
-                // label's budget, so the title elides before the two collide.
+                // that says so and reopens the picker. It rides the second
+                // line, after the directory, so the title keeps the width.
                 let pane_count = tab.pane.leaves().len();
-                let split_w = crate::ui::sidebar_panes::trigger_width(pane_count, sidebar_scale);
-                let split_extra = if split_w > 0. {
-                    split_w + row_metrics::GAP
-                } else {
-                    0.
-                };
                 let badge_extra = if show_badges && badge_pos < 9 {
                     row_metrics::BADGE + row_metrics::GAP
                 } else {
@@ -744,22 +847,37 @@ impl Tty7App {
                 };
                 // Status rides at the row's trailing end, where the badge
                 // would be; the badge wins while the modifier is held.
+                let row_id = tab.tree_id.get();
+                let motion = self.sidebar_row_motion.clone();
                 let status_dot = match show_badges && badge_pos < 9 || close_confirm.is_some() {
                     true => None,
                     false => self.row_status_dot(agent_status, agent_unread, rail_fill, cx),
+                }
+                // A changed status fades in rather than snapping over the last.
+                .map(|dot| {
+                    match motion_on.then(|| motion.status(row_id)).flatten() {
+                        Some(p) => div().flex_none().opacity(p).child(dot).into_any_element(),
+                        None => dot,
+                    }
+                });
+                let hover_wash = (motion_on && !is_active)
+                    .then(|| motion.hover(row_id))
+                    .flatten();
+                let close_reveal = match motion_on {
+                    true => motion.close(row_id),
+                    false => 0.,
                 };
+                let entering = motion_on.then(|| motion.enter(row_id)).flatten();
+                let sliding = motion_on.then(|| motion.slide(row_id)).flatten();
                 let status_extra = match status_dot.is_some() {
                     true => row_metrics::STATUS + row_metrics::GAP,
                     false => 0.,
                 };
                 // Elision is measured against this budget so the label and
                 // branch never wrap or overflow into CSS truncation.
-                let label_avail = (row_metrics::text_budget(width)
-                    - badge_extra
-                    - zoom_extra
-                    - status_extra
-                    - split_extra)
-                    .max(48.);
+                let label_avail =
+                    (row_metrics::text_budget(width) - badge_extra - zoom_extra - status_extra)
+                        .max(48.);
                 let title_size = 0.78125 * rem;
                 let meta_size = META_REM * rem;
                 let title_font = if is_active { &title_font_active } else { &font };
@@ -849,16 +967,8 @@ impl Tty7App {
                     &title_text,
                     label_avail,
                 );
-                let pane_trigger = (pane_count > 1).then(|| {
-                    self.pane_picker_trigger(
-                        tab.tree_id.get(),
-                        pane_count,
-                        sidebar_scale,
-                        22. * sidebar_scale,
-                        window,
-                        cx,
-                    )
-                });
+                let pane_trigger = (pane_count > 1)
+                    .then(|| self.pane_picker_trigger(tab.tree_id.get(), pane_count, window, cx));
                 let rename_input = self
                     .renaming
                     .as_ref()
@@ -879,6 +989,12 @@ impl Tty7App {
                 // Session rows always reserve two lines: the shortened cwd
                 // followed by the running task title.
                 let row_h = ROW_HEIGHT_TWO_LINE;
+                let waiting = agent_status == Some(crate::core::cli_agent::AgentStatus::Waiting);
+                let waiting_ink: gpui::Hsla = gpui::rgb(
+                    cx.global::<crate::ui::presets::ActiveFills>()
+                        .sidebar_waiting,
+                )
+                .into();
                 let label_region = match rename_input {
                     Some(input) => div()
                         .id(("sidebar-rename", i))
@@ -911,14 +1027,7 @@ impl Tty7App {
                                             .min_w_0(),
                                     ),
                                 )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(path.clone()),
-                                ),
+                                .child(second_line(path.clone(), pane_trigger, cx)),
                         )
                         .into_any_element(),
                     None => v_flex()
@@ -1021,15 +1130,7 @@ impl Tty7App {
                                             .child(shown_title),
                                     ),
                                 )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .line_height(px(15.))
-                                        .child(path.clone()),
-                                ),
+                                .child(second_line(path.clone(), pane_trigger, cx)),
                         )
                         // Git metadata remains available to the hover card, but the
                         // row itself is reserved for cwd and the running task title.
@@ -1071,30 +1172,38 @@ impl Tty7App {
                     })
                     .w_full()
                     .h(px(row_h))
+                    // A new row unfolds; rows below a closed one slide up into
+                    // its place instead of jumping there.
+                    .when_some(entering, |s, p| {
+                        s.h(px(row_h * p)).opacity(p).overflow_hidden()
+                    })
+                    .when_some(sliding, |s, dy| s.top(px(dy)))
+                    .on_hover({
+                        let motion = motion.clone();
+                        move |hovered, window, _cx| {
+                            motion.set_hover(row_id, *hovered);
+                            window.refresh();
+                        }
+                    })
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
                     .gap(px(row_metrics::GAP))
                     .px_1p5()
                     .rounded(crate::ui::rounding::ROW_RADIUS)
-                    // Waiting veil is inserted before the selected pill and
-                    // content, matching the reference layer order.
-                    .when(
-                        agent_status == Some(crate::core::cli_agent::AgentStatus::Waiting),
-                        |s| {
-                            let phase = self.sidebar_activity_phase.get();
-                            let breath = 0.5625
-                                + 0.4375 * (0.5 + 0.5 * (std::f32::consts::TAU * phase).cos());
-                            s.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(crate::ui::rounding::ROW_RADIUS)
-                                    .bg(cx.theme().warning.opacity(0.32 * breath))
-                                    .into_any_element(),
-                            )
-                        },
-                    )
+                    // A row waiting on the user wears a still, faint wash under
+                    // the selected pill. It used to breathe the whole row at up
+                    // to 32%, and two or three waiting agents made the rail
+                    // flash; the accent bar and the dot's ring carry the alert.
+                    .when(waiting && !is_active, |s| {
+                        s.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(crate::ui::rounding::ROW_RADIUS)
+                                .bg(waiting_ink.opacity(0.07)),
+                        )
+                    })
                     // The selected surface is a single absolute pill child,
                     // rather than the row's own background. This keeps the
                     // row geometry stable while the selection can transition
@@ -1130,7 +1239,41 @@ impl Tty7App {
                     })
                     .when(!is_active, |s| {
                         s.text_color(gpui::rgb(sf.text_resting))
-                            .hover(|s| s.bg(gpui::rgb(sf.hover)))
+                            // With motion on the wash fades in and out (below);
+                            // without it the plain hover style stands in.
+                            .when(!motion_on, |s| s.hover(|s| s.bg(gpui::rgb(sf.hover))))
+                            // Pressing answers before the release switches tabs.
+                            .active(|s| s.bg(gpui::rgb(sf.pressed)))
+                    })
+                    .when_some(hover_wash, |s, a| {
+                        s.child(
+                            div()
+                                .id(("sidebar-hover-wash", i))
+                                .absolute()
+                                .inset_0()
+                                .rounded(crate::ui::rounding::ROW_RADIUS)
+                                .bg(gpui::rgb(sf.hover))
+                                .opacity(a)
+                                // The wash paints over the row's own background,
+                                // so the pressed shade has to live here too.
+                                .group_active(SharedString::from(format!("tab-row-{i}")), |s| {
+                                    s.bg(gpui::rgb(sf.pressed)).opacity(1.)
+                                }),
+                        )
+                    })
+                    // The waiting accent: a short bar on the leading edge, above
+                    // the pill so a selected waiting row still shows it.
+                    .when(waiting, |s| {
+                        s.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px((row_h - 18.) / 2.))
+                                .w(px(3.))
+                                .h(px(18.))
+                                .rounded_r(px(2.))
+                                .bg(waiting_ink),
+                        )
                     })
                     .when(row_preview.as_ref().is_some_and(|p| p.from == slot), |s| {
                         s.opacity(0.75)
@@ -1204,13 +1347,9 @@ impl Tty7App {
                         row.child(self.zoom_mark(("sidebar-zoom", i), cx))
                     })
                     .child(label_region)
-                    // Keep the count in the row's trailing slot, but align its
-                    // 22px trigger with the first line of the two-line label.
-                    // Status first, count last: the count then lands on the same
-                    // trailing column in every row, vertically centred like the
-                    // dot, instead of drifting with whether a dot is shown.
+                    // The trailing end holds only the status mark; the pane
+                    // count moved onto the second line.
                     .children(status_dot)
-                    .children(pane_trigger)
                     .when(
                         show_badges && badge_pos < 9 && close_confirm.is_none(),
                         |row| {
@@ -1254,10 +1393,15 @@ impl Tty7App {
                                     .absolute()
                                     .top_0()
                                     .bottom_0()
-                                    .right(px(2.))
-                                    .opacity(0.)
-                                    .group_hover(SharedString::from(format!("tab-row-{i}")), |s| {
-                                        s.opacity(1.)
+                                    .map(|d| match motion_on {
+                                        // Fades in while sliding 4px leftward.
+                                        true => d
+                                            .right(px(2. - 4. * (1. - close_reveal)))
+                                            .opacity(close_reveal),
+                                        false => d.right(px(2.)).opacity(0.).group_hover(
+                                            SharedString::from(format!("tab-row-{i}")),
+                                            |s| s.opacity(1.),
+                                        ),
                                     })
                                     .child(div().w(px(10.)).h_full().bg(linear_gradient(
                                         90.,
@@ -1840,13 +1984,20 @@ impl Tty7App {
                     // space for a grow to take. The box is clipped from the
                     // bottom, so the rows slide up under the header as it
                     // shuts.
-                    let rows_height = visible_tabs.len() as f32 * ROW_HEIGHT;
+                    let n = visible_tabs.len() as f32;
+                    let rows_height = n * ROW_HEIGHT_TWO_LINE + (n - 1.).max(0.) * ROW_GAP;
                     let area = v_flex()
                         .w_full()
                         .flex_shrink(0.)
                         .h(px(rows_height))
                         .overflow_hidden()
-                        .child(v_flex().w_full().flex_shrink(0.).children(rows));
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .flex_shrink(0.)
+                                .gap(px(ROW_GAP))
+                                .children(rows),
+                        );
                     match (&fold_progress, group_key.clone()) {
                         (Some(_), Some(key)) if badge_motion_enabled() && !cfg!(test) => {
                             let from = fold_from;
@@ -3631,7 +3782,8 @@ mod fold_tests {
             vcx.run_until_parked();
             if app.update_in(&mut vcx, |app, window, cx| {
                 let titles = app.sidebar_titles(window, cx);
-                titles[0].0 == "xxx" && titles[1].0 == "xxx"
+                // No task title yet: each row is named after its directory.
+                titles[0].1 == "xxx" && titles[1].1 == "xxx"
             }) {
                 break;
             }
@@ -3648,12 +3800,16 @@ mod fold_tests {
             );
             app.tabs[1].name = Some("manual".into());
             let titles = app.sidebar_titles(window, cx);
-            assert_eq!(titles[0].0, "xxx");
-            assert_eq!(titles[1].0, "manual");
+            assert_eq!(titles[0].1, "xxx");
+            // A named row keeps its name and moves the directory down a line.
+            assert_eq!(titles[1].1, "manual");
+            assert_eq!(titles[1].0, "xxx");
+            // A row named after its directory never repeats it below.
+            assert_ne!(titles[0].0, "xxx");
             app.tabs[1].name = None;
-            assert_eq!(app.sidebar_titles(window, cx)[0].0, "xxx");
+            assert_eq!(app.sidebar_titles(window, cx)[0].1, "xxx");
             app.tabs.pop();
-            assert_eq!(app.sidebar_titles(window, cx)[0].0, "xxx");
+            assert_eq!(app.sidebar_titles(window, cx)[0].1, "xxx");
         });
     }
 

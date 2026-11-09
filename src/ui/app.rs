@@ -1094,6 +1094,8 @@ pub struct Tty7App {
     pub(crate) sidebar_running_phase: Cell<f32>,
     #[cfg(test)]
     pub(crate) sidebar_motion_for_test: Cell<Option<bool>>,
+    /// Hover, unfold, slide and status-fade timing for the session rows.
+    pub(crate) sidebar_row_motion: Rc<crate::ui::sidebar_motion::RowMotion>,
     pub(crate) sidebar_activity_timer_armed: Cell<bool>,
     pub(crate) pane_target_phase: Cell<f32>,
     pub(crate) shells: ShellInventory,
@@ -1796,6 +1798,7 @@ impl Tty7App {
             sidebar_running_phase: Cell::new(0.),
             #[cfg(test)]
             sidebar_motion_for_test: Cell::new(None),
+            sidebar_row_motion: Rc::new(Default::default()),
             sidebar_activity_timer_armed: Cell::new(false),
             pane_target_phase: Cell::new(0.),
             shells: ShellInventory::default(),

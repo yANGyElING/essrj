@@ -1714,12 +1714,35 @@ impl Tty7App {
                             loader.into_any_element()
                         }
                     } else {
-                        div()
+                        let dot = div()
                             .size(px(ROW_STATUS_DOT))
                             .rounded_full()
                             .when(!hollow, |d| d.bg(fill))
-                            .when(hollow, |d| d.border_1().border_color(fill))
-                            .into_any_element()
+                            .when(hollow, |d| d.border_1().border_color(fill));
+                        if hollow && badge_motion_enabled() && !cfg!(test) {
+                            // Waiting on the user: a ring swells off the hollow
+                            // dot and fades, once per badge breath.
+                            let p = self.sidebar_badge_phase.get();
+                            let ring = ROW_STATUS_DOT + 10. * p;
+                            let inset = (ROW_STATUS_DOT - ring) / 2.;
+                            div()
+                                .relative()
+                                .size(px(ROW_STATUS_DOT))
+                                .child(dot)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(inset))
+                                        .top(px(inset))
+                                        .size(px(ring))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(fill.opacity(0.5 * (1. - p))),
+                                )
+                                .into_any_element()
+                        } else {
+                            dot.into_any_element()
+                        }
                     };
                     slot().child(content).into_any_element()
                 }
