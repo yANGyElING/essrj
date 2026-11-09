@@ -20,6 +20,7 @@ pub mod path_spelling;
 pub mod proc;
 pub mod program_status;
 pub mod session;
+pub mod session_titles;
 pub mod shells;
 #[allow(dead_code)]
 pub mod ssh_profile;
@@ -27,6 +28,7 @@ pub mod subagents;
 pub mod tab_view;
 pub mod term_modes;
 pub mod threads;
+pub mod title_generator;
 pub mod window_state;
 pub mod worktree;
 

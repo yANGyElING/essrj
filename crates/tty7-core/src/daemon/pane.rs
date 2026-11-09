@@ -741,6 +741,7 @@ struct PaneState {
     agent: Option<crate::core::cli_agent::CLIAgent>,
     agent_argv: Option<Vec<String>>,
     agent_session: Option<crate::core::cli_agent::AgentSessionState>,
+    title_job: TitleJobState,
     program_status: crate::core::program_status::Runtime,
     subagents: crate::core::subagents::Store,
     alive: bool,
@@ -1636,6 +1637,7 @@ impl DaemonPane {
                 remote: spawn.remote.clone(),
                 agent: None,
                 agent_session: None,
+                title_job: Default::default(),
                 program_status: Default::default(),
                 subagents: Default::default(),
                 agent_argv: None,
@@ -1869,6 +1871,7 @@ impl DaemonPane {
                 remote: carried.remote,
                 agent: carried.agent,
                 agent_session: carried.agent_session,
+                title_job: Default::default(),
                 program_status: carried.program_status,
                 subagents: Default::default(),
                 agent_argv: carried.agent_argv,
@@ -1925,6 +1928,7 @@ impl DaemonPane {
             remote: Some(remote),
             agent: None,
             agent_session: None,
+            title_job: Default::default(),
             program_status: Default::default(),
             subagents: Default::default(),
             agent_argv: None,
@@ -2196,6 +2200,7 @@ impl DaemonPane {
                             let alive = st.alive;
                             let facts_after = may_change_facts.then(|| observed_facts(&st));
                             drop(st);
+                            schedule_title_job(&state);
                             if !shutting_down.load(Ordering::SeqCst)
                                 && let (Some(before), Some(after)) = (facts_before, facts_after)
                                 && facts_changed(&before, &after)
@@ -3285,6 +3290,169 @@ fn agent_from_shell_mark(
     Some((agent, crate::core::cli_agent::command_argv(cmd)))
 }
 
+/// Ephemeral state; source prompts never enter pane snapshots or sidecars.
+#[derive(Default)]
+struct TitleJobState {
+    identity: Option<(crate::core::cli_agent::CLIAgent, String)>,
+    token: Option<uuid::Uuid>,
+    restored: bool,
+    busy: bool,
+    attempted: bool,
+    dirty: bool,
+    prompt: Option<String>,
+}
+
+fn note_title_event(st: &mut PaneState, event: &crate::core::cli_agent::AgentEvent) {
+    use crate::core::cli_agent::{AgentEventKind as Kind, CLIAgent};
+    if event.kind == Kind::SessionEnd {
+        st.title_job = Default::default();
+        return;
+    }
+    let Some(agent @ (CLIAgent::Pi | CLIAgent::Claude)) = st.agent else {
+        return;
+    };
+    let Some(id) = st.agent_session.as_ref().and_then(|s| s.session_id.clone()) else {
+        return;
+    };
+    let identity = (agent, id);
+    if st.title_job.identity.as_ref() != Some(&identity) {
+        st.title_job = TitleJobState {
+            identity: Some(identity),
+            token: Some(uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+    }
+    if event.kind == Kind::TaskTitle {
+        st.title_job.dirty = true;
+    }
+    if event.kind == Kind::PromptSubmit && !st.title_job.attempted && st.title_job.prompt.is_none()
+    {
+        st.title_job.prompt = event.title_prompt.clone();
+    }
+}
+
+/// Start only after releasing the PTY reader lock. Slow SDK discovery and model
+/// requests must never stall terminal output. Every completion is session-guarded.
+fn schedule_title_job(state: &Arc<Mutex<PaneState>>) {
+    let work = {
+        let mut st = state.lock().unwrap();
+        if !st.alive || st.remote.is_some() || st.title_job.busy {
+            return;
+        }
+        let Some((agent, id)) = st.title_job.identity.clone() else {
+            return;
+        };
+        if st.title_job.restored && !st.title_job.dirty && st.title_job.prompt.is_none() {
+            return;
+        }
+        let token = st.title_job.token.unwrap();
+        let title = st.agent_session.as_ref().and_then(|s| s.title.clone());
+        let prompt = st.title_job.prompt.take();
+        if prompt.is_some() {
+            st.title_job.attempted = true;
+        }
+        st.title_job.restored = true;
+        st.title_job.dirty = false;
+        st.title_job.busy = true;
+        (agent, id, token, title, prompt)
+    };
+    let weak = Arc::downgrade(state);
+    let spawn = std::thread::Builder::new()
+        .name("session-title".into())
+        .spawn(move || {
+            let (agent, id, token, existing, prompt) = work;
+            let current = || {
+                weak.upgrade().is_some_and(|state| {
+                    let st = state.lock().unwrap();
+                    st.alive
+                        && st.remote.is_none()
+                        && st.agent == Some(agent)
+                        && st.title_job.token == Some(token)
+                        && st
+                            .agent_session
+                            .as_ref()
+                            .and_then(|s| s.session_id.as_deref())
+                            == Some(id.as_str())
+                })
+            };
+            let directory = crate::core::session_titles::directory();
+            let mut title = existing.or_else(|| {
+                directory
+                    .as_ref()
+                    .and_then(|dir| crate::core::session_titles::load_at(dir, agent, &id))
+            });
+            if title.is_none()
+                && let Some(prompt) = prompt
+                && current()
+            {
+                let config = crate::core::config::Config::load();
+                let mut options = config.session_titles.clone();
+                // Reuse an explicitly selected tty7 route, otherwise Pi's native
+                // authenticated default. Never choose an arbitrary provider/model.
+                if options.provider_uuid.is_none() && options.model.is_none() {
+                    options.provider_uuid = config.agent_provider;
+                    options.model = config.agent_model.clone();
+                }
+                let cancelled = || {
+                    !current()
+                        || weak.upgrade().is_none_or(|state| {
+                            state
+                                .lock()
+                                .unwrap()
+                                .agent_session
+                                .as_ref()
+                                .is_some_and(|s| s.title.is_some())
+                        })
+                };
+                match crate::core::title_generator::generate(
+                    &options,
+                    &config.agent_providers,
+                    &prompt,
+                    cancelled,
+                ) {
+                    Ok(value) => title = Some(value),
+                    Err(reason) => log::debug!("session title not generated: {reason}"),
+                }
+            }
+            if let Some(state) = weak.upgrade() {
+                let mut st = state.lock().unwrap();
+                if st.title_job.token != Some(token) {
+                    return;
+                }
+                st.title_job.busy = false;
+                if st.alive
+                    && st.remote.is_none()
+                    && st.agent == Some(agent)
+                    && st
+                        .agent_session
+                        .as_ref()
+                        .and_then(|s| s.session_id.as_deref())
+                        == Some(id.as_str())
+                {
+                    let before = effective_agent_session(&st);
+                    if let Some(session) = st.agent_session.as_mut() {
+                        // An Emma/native title received while generating wins.
+                        if session.title.is_none() {
+                            session.title = title;
+                        }
+                        if let (Some(dir), Some(title)) = (&directory, &session.title) {
+                            if crate::core::session_titles::save_at(dir, agent, &id, title).is_err()
+                            {
+                                log::debug!("session title could not be persisted");
+                            }
+                        }
+                    }
+                    notify_effective_change(&mut st, before);
+                }
+                drop(st);
+                schedule_title_job(&state);
+            }
+        });
+    if spawn.is_err() {
+        state.lock().unwrap().title_job.busy = false;
+    }
+}
+
 fn apply_agent_signals(
     st: &mut PaneState,
     events: Vec<crate::core::cli_agent::AgentEvent>,
@@ -3350,6 +3518,7 @@ fn apply_agent_signals(
             sess.apply_event(event);
         }
         sess.note_transition(Some(was), now_ms);
+        note_title_event(st, event);
         // A subagent cannot outlive its turn: the stop event is ground truth
         // that every run has ended. One the snapshot still calls Running is a
         // completion the push channel lost — the emitter never re-sends
@@ -3497,6 +3666,7 @@ fn apply_agent(
     }
     // The session belongs to whoever was in the foreground. Switching from
     // Claude to omp (or back to the shell) must not keep the previous id.
+    st.title_job = Default::default();
     if st.agent_session.is_some() {
         st.agent_session = None;
         notify(st, DaemonMsg::AgentStatus(effective_agent_session(st)));
@@ -5735,6 +5905,7 @@ mod tests {
             remote: None,
             agent: None,
             agent_session: None,
+            title_job: Default::default(),
             program_status: Default::default(),
             subagents: Default::default(),
             agent_argv: None,
@@ -8413,6 +8584,7 @@ mod tests {
             message: message.map(str::to_owned),
             cwd: None,
             prompt: None,
+            title_prompt: None,
             model: None,
             provider: None,
             thinking_level: None,
@@ -8496,6 +8668,59 @@ mod tests {
     }
 
     #[test]
+    fn title_jobs_keep_first_prompt_and_invalidate_on_session_boundaries() {
+        use crate::core::cli_agent::{AgentEventKind, CLIAgent, parse_agent_event};
+        let mut st = test_state(true);
+        let event = |kind: &str, id: &str, prompt: Option<&str>| {
+            let body = serde_json::json!({"agent":"claude", "event":kind, "session_id":id, "title_prompt":prompt});
+            parse_agent_event(format!("777;notify;tty7://cli-agent;{body}").as_bytes()).unwrap()
+        };
+        apply_agent_signals(&mut st, vec![event("session-start", "a", None)], None);
+        let token = st.title_job.token;
+        apply_agent_signals(
+            &mut st,
+            vec![event("prompt-submit", "a", Some("first\nfull request"))],
+            None,
+        );
+        apply_agent_signals(
+            &mut st,
+            vec![event("prompt-submit", "a", Some("second"))],
+            None,
+        );
+        assert_eq!(st.title_job.prompt.as_deref(), Some("first\nfull request"));
+        assert_eq!(st.title_job.token, token);
+        st.title_job.attempted = true;
+        st.title_job.prompt = None;
+        apply_agent_signals(
+            &mut st,
+            vec![event("prompt-submit", "a", Some("retry"))],
+            None,
+        );
+        assert!(
+            st.title_job.prompt.is_none(),
+            "failed jobs do not retry each turn"
+        );
+        apply_agent_signals(&mut st, vec![event("session-start", "b", None)], None);
+        assert_ne!(st.title_job.token, token);
+        assert!(!st.title_job.attempted);
+        let mut title = event("state-changed", "b", None);
+        title.kind = AgentEventKind::TaskTitle;
+        title.message = Some("Emma title".into());
+        apply_agent_signals(&mut st, vec![title], None);
+        assert!(st.title_job.dirty);
+        apply_agent_signals(&mut st, vec![event("session-end", "b", None)], None);
+        assert!(st.title_job.token.is_none());
+        apply_agent_signals(&mut st, vec![event("session-start", "b", None)], None);
+        let before = st.title_job.token;
+        apply_agent(&mut st, Some((CLIAgent::Pi, vec!["pi".into()])));
+        assert!(before.is_some());
+        assert!(
+            st.title_job.token.is_none(),
+            "foreground replacement invalidates old jobs"
+        );
+    }
+
+    #[test]
     fn a_status_that_leaves_and_returns_in_one_batch_is_restamped() {
         use crate::core::cli_agent::{AgentEvent, AgentEventKind, AgentSessionState, AgentStatus};
         let event = |kind| AgentEvent {
@@ -8505,6 +8730,7 @@ mod tests {
             message: None,
             cwd: None,
             prompt: None,
+            title_prompt: None,
             model: None,
             provider: None,
             thinking_level: None,

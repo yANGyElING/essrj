@@ -848,14 +848,16 @@ impl AgentSessionState {
     pub fn apply_metadata(&mut self, ev: &AgentEvent) {
         self.rich = true;
         if let Some(id) = &ev.session_id {
-            // A task title belongs to one session; a native Pi pane never
-            // runs the status arm that clears it on session-start.
+            // Titles belong to one session; re-announcing a restored session
+            // must preserve its title, including on native metadata-only paths.
             if self.session_id.as_ref() != Some(id) {
                 self.title = None;
             }
             self.session_id = Some(id.clone());
         }
-        if ev.kind == AgentEventKind::TaskTitle && ev.message.is_some() {
+        if ev.kind == AgentEventKind::SessionEnd {
+            self.title = None;
+        } else if ev.kind == AgentEventKind::TaskTitle && ev.message.is_some() {
             self.title = ev.message.clone();
         }
         if let Some(cwd) = &ev.cwd {
@@ -886,7 +888,6 @@ impl AgentSessionState {
             AgentEventKind::SessionStart => {
                 self.status = AgentStatus::Idle;
                 self.message = None;
-                self.title = None;
             }
             AgentEventKind::PromptSubmit => {
                 self.status = AgentStatus::Working;
@@ -966,9 +967,40 @@ pub struct AgentEvent {
     /// Separate from `message`, which carries what the *agent* said and is
     /// deliberately cleared when a turn starts.
     pub prompt: Option<String>,
+    /// Bounded multiline user text for daemon title summarization, only on prompt submit.
+    pub title_prompt: Option<String>,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub thinking_level: Option<String>,
+}
+
+pub(crate) const TITLE_PROMPT_MAX_BYTES: usize = 3000;
+
+/// Sanitize multiline title input and fit both its UTF-8 limit and the caller's
+/// JSON-string budget. Unicode line/paragraph separators become plain newlines.
+pub(crate) fn bounded_title_prompt(text: &str, escaped_budget: usize) -> String {
+    let mut out = String::new();
+    let mut escaped_len = 0;
+    for ch in text
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '\u{2028}' | '\u{2029}') {
+                '\n'
+            } else {
+                ch
+            }
+        })
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+    {
+        let cost = serde_json::to_string(&ch).unwrap().len() - 2;
+        if out.len() + ch.len_utf8() > TITLE_PROMPT_MAX_BYTES || escaped_len + cost > escaped_budget
+        {
+            break;
+        }
+        out.push(ch);
+        escaped_len += cost;
+    }
+    out
 }
 
 pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
@@ -993,6 +1025,8 @@ pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
         #[serde(default)]
         prompt: Option<String>,
         #[serde(default)]
+        title_prompt: Option<String>,
+        #[serde(default)]
         model: Option<String>,
         #[serde(default)]
         provider: Option<String>,
@@ -1003,11 +1037,14 @@ pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
     let w: Wire = serde_json::from_slice(json).ok()?;
     let kind = serde_json::from_value::<AgentEventKind>(serde_json::Value::String(w.event)).ok()?;
     let nonempty = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
-    // The title rides `message`. Emma already caps it at 15 characters; a
-    // longer or multi-line one is not a label.
+    // Task titles from workflows or daemon summaries are single-line labels.
     if kind == AgentEventKind::TaskTitle
-        && !nonempty(w.message.clone())
-            .is_some_and(|t| t.chars().count() <= 15 && !t.chars().any(char::is_control))
+        && !nonempty(w.message.clone()).is_some_and(|t| {
+            t.chars().count() <= 15
+                && !t
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        })
     {
         return None;
     }
@@ -1018,6 +1055,14 @@ pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
         message: nonempty(w.message),
         cwd: nonempty(w.cwd).map(std::path::PathBuf::from),
         prompt: nonempty(w.prompt),
+        title_prompt: if kind == AgentEventKind::PromptSubmit {
+            nonempty(
+                w.title_prompt
+                    .map(|text| bounded_title_prompt(&text, usize::MAX)),
+            )
+        } else {
+            None
+        },
         model: nonempty(w.model),
         provider: nonempty(w.provider),
         thinking_level: nonempty(w.thinking_level),
@@ -1538,6 +1583,80 @@ mod tests {
     }
 
     #[test]
+    fn session_start_preserves_restored_title_only_for_same_session() {
+        let event = |kind: &str, id: Option<&str>| {
+            let json = serde_json::json!({"event": kind, "agent": "pi", "session_id": id});
+            parse_agent_event(format!("777;notify;{AGENT_EVENT_SENTINEL};{json}").as_bytes())
+                .unwrap()
+        };
+        let mut state = AgentSessionState {
+            title: Some("Restored task".into()),
+            session_id: Some("restored".into()),
+            ..Default::default()
+        };
+        state.apply_event(&event("session-start", Some("restored")));
+        assert_eq!(state.title.as_deref(), Some("Restored task"));
+        state.apply_event(&event("session-start", None));
+        assert_eq!(state.title.as_deref(), Some("Restored task"));
+        state.apply_event(&event("session-start", Some("new")));
+        assert_eq!(state.title, None);
+        state.title = Some("New task".into());
+        state.apply_event(&event("session-end", Some("new")));
+        assert_eq!(state.title, None);
+        state.title = Some("Native task".into());
+        state.apply_metadata(&event("session-start", Some("new")));
+        assert_eq!(state.title.as_deref(), Some("Native task"));
+        state.apply_metadata(&event("session-end", Some("new")));
+        assert_eq!(state.title, None);
+    }
+
+    #[test]
+    fn title_prompt_wire_is_optional_and_submit_only() {
+        let event = |kind: &str| {
+            let json = serde_json::json!({"event": kind, "title_prompt": "first\nsecond"});
+            parse_agent_event(format!("777;notify;{AGENT_EVENT_SENTINEL};{json}").as_bytes())
+                .unwrap()
+        };
+        assert_eq!(
+            event("prompt-submit").title_prompt.as_deref(),
+            Some("first\nsecond")
+        );
+        assert_eq!(event("session-start").title_prompt, None);
+        assert_eq!(
+            parse_agent_event(b"777;notify;tty7://cli-agent;{\"event\":\"prompt-submit\"}")
+                .unwrap()
+                .title_prompt,
+            None
+        );
+    }
+
+    #[test]
+    fn incoming_title_prompt_is_sanitized_and_byte_bounded() {
+        let event = |prompt: &str| {
+            let json = serde_json::json!({"event": "prompt-submit", "title_prompt": prompt});
+            parse_agent_event(format!("777;notify;{AGENT_EVENT_SENTINEL};{json}").as_bytes())
+                .unwrap()
+        };
+        let text = "first\u{1b}\u{7}\u{85}\n\tsecond\u{2028}third\u{2029}last";
+        assert_eq!(
+            event(text).title_prompt.as_deref(),
+            Some("first\n\tsecond\nthird\nlast")
+        );
+        let large = "界🙂".repeat(2000);
+        let title_prompt = event(&large).title_prompt.unwrap();
+        assert!(title_prompt.len() <= TITLE_PROMPT_MAX_BYTES);
+        assert!(large.starts_with(&title_prompt));
+        assert_eq!(event("\u{1b}\u{7} \n\t").title_prompt, None);
+        for title in ["bad\u{2028}title", "bad\u{2029}title"] {
+            let json = serde_json::json!({"event": "task-title", "message": title});
+            assert!(
+                parse_agent_event(format!("777;notify;{AGENT_EVENT_SENTINEL};{json}").as_bytes())
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn session_state_machine_follows_the_turn() {
         let mut s = AgentSessionState::default();
         assert_eq!(s.status, AgentStatus::Idle);
@@ -1549,6 +1668,7 @@ mod tests {
             message: msg.map(String::from),
             cwd: None,
             prompt: None,
+            title_prompt: None,
             model: None,
             provider: None,
             thinking_level: None,
@@ -1608,6 +1728,7 @@ mod tests {
             message: None,
             cwd: None,
             prompt: None,
+            title_prompt: None,
             model: None,
             provider: None,
             thinking_level: None,
@@ -1645,6 +1766,7 @@ mod tests {
             message: None,
             cwd: None,
             prompt: None,
+            title_prompt: None,
             model: None,
             provider: None,
             thinking_level: None,
@@ -1680,6 +1802,7 @@ mod tests {
             message: None,
             cwd: cwd.map(PathBuf::from),
             prompt: None,
+            title_prompt: None,
             model: None,
             provider: None,
             thinking_level: None,

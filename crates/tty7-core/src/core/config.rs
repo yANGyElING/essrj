@@ -422,6 +422,11 @@ pub struct Config {
     /// Provider endpoints and the models offered by the sidebar footer.
     #[serde(default)]
     pub agent_providers: Vec<crate::core::agent_provider::AgentProvider>,
+    /// Background session naming through an isolated Pi helper. Without a
+    /// title-specific route, inherit agent_provider/agent_model; when neither
+    /// is configured, use Pi's own authenticated default model.
+    #[serde(default)]
+    pub session_titles: crate::core::title_generator::TitleGenerationConfig,
     /// Give each pane its own shell history instead of one file every pane
     /// appends to and reads back.
     ///
@@ -773,6 +778,7 @@ impl Default for Config {
             agent_provider: None,
             agent_effort: None,
             agent_providers: Vec::new(),
+            session_titles: Default::default(),
             per_pane_history: false,
             quarantined: false,
         }
