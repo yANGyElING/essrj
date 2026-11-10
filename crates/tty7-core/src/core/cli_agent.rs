@@ -586,6 +586,35 @@ impl CLIAgent {
         }
     }
 
+    /// How much of a square slot the mark's *visible* ink should fill, and the
+    /// nudge that centres ink the asset does not draw centred.
+    ///
+    /// Assets are normalised to a 24x24 box, but that only fixes the box:
+    /// several leave it partly empty, so at one px they read smaller than
+    /// their neighbours, and two draw their ink off-centre. A sidebar column
+    /// is read down its left edge, which is where uneven sizes and drifting
+    /// centres show first. Values are fractions of the slot and are optical,
+    /// set against the sidebar's avatar.
+    pub fn mark_geometry(self) -> (f32, f32, f32) {
+        match self {
+            // A full-bleed blocky field reads heavier than a line mark at the
+            // same width, so it gets less of it.
+            CLIAgent::Pi => (0.72, 0., 0.),
+            // Fine radial strokes: the ink is thin, the extent is not.
+            CLIAgent::Claude => (0.78, 0., 0.),
+            // Ink lies in x=2..21.2 of 24; centre the ink, not its canvas.
+            CLIAgent::OpenCode => (0.78, 0.013, 0.),
+            // A 25-unit box whose ink stops at 24.03, drifting up and left.
+            CLIAgent::Gemini => (0.81, 0.0154, 0.0154),
+            // Compensate the largest measured internal margins.
+            CLIAgent::Copilot => (1.04, 0., 0.),
+            CLIAgent::OhMyPi => (0.94, 0., 0.),
+            // Other silhouettes keep their aspect ratio and use the longest
+            // edge as the size reference; do not stretch wide marks taller.
+            _ => (0.78, 0., 0.),
+        }
+    }
+
     pub fn brand_key(self) -> Option<&'static str> {
         self.icon_path()
             .strip_prefix("icons/agents/")

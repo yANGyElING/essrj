@@ -168,7 +168,7 @@ mod row_metrics {
     pub(super) const ROW_PAD: f32 = 6.;
     /// The avatar handed to `tab_avatar_plain`.
     /// Keep the session mark subordinate to the two-line label block.
-    pub(super) const AVATAR: f32 = 24.;
+    pub(super) const AVATAR: f32 = 22.;
     /// The fixed gap between the icon tile and the label.
     pub(super) const GAP: f32 = 8.;
     /// The trailing status mark, when the row has one.

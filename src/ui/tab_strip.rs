@@ -1525,17 +1525,14 @@ impl Tty7App {
     ) -> gpui::AnyElement {
         use crate::core::cli_agent::CLIAgent;
 
-        if matches!(agent, Some(a) if !matches!(a, CLIAgent::Pi | CLIAgent::Claude)) {
-            return self.avatar_inner(id, agent, status, 0, ssh, size, false, cx);
-        }
-
-        // Optical sizing within a fixed slot: dense Pi needs less ink than
-        // Claude's fine rays. The terminal keeps the brand's foreground tile.
-        let glyph_size = size * match agent {
-            Some(CLIAgent::Pi) => 17. / 24.,
-            Some(CLIAgent::Claude) => 19. / 24.,
-            _ => 19. / 24.,
-        };
+        // The slot is fixed so every label starts at the same x; what changes
+        // per brand is the ink inside it. Pi answers with the brand's own mark
+        // inside a hairline ring — the ring is the plate, so it is measured
+        // against the terminal's tile, and the mark inside against its own
+        // ring. Every other brand is the bare mark, sized from
+        // [`CLIAgent::mark_geometry`] so no one agent reads heavier than the
+        // column beside it.
+        let ring = size * 0.84;
         let mut avatar = div()
             .id(id)
             .flex_shrink_0()
@@ -1545,16 +1542,43 @@ impl Tty7App {
             .items_center()
             .justify_center();
         avatar = match agent {
-            Some(agent) => avatar.child(
-                gpui::svg()
-                    .path(agent.icon_path())
-                    .size(px(glyph_size))
-                    .text_color(if agent == CLIAgent::Pi {
-                        cx.theme().foreground
-                    } else {
-                        gpui::rgb(agent.accent_rgb()).into()
-                    }),
+            Some(CLIAgent::Pi) => avatar.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(ring))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().foreground.opacity(0.35))
+                    .child(
+                        gpui::svg()
+                            .path(CLIAgent::Pi.icon_path())
+                            .size(px(ring * 0.56))
+                            .text_color(cx.theme().foreground),
+                    ),
             ),
+            Some(agent) => {
+                let (scale, dx, dy) = agent.mark_geometry();
+                avatar.child(
+                    gpui::svg()
+                        .path(agent.icon_path())
+                        .size(px(size * scale))
+                        .absolute()
+                        .left(px((size - size * scale) / 2. + size * dx))
+                        .top(px((size - size * scale) / 2. + size * dy))
+                        .text_color(if matches!(agent.accent_rgb(), 0x000000 | 0xFFFFFF | 0x1F1F1F) {
+                            // Neutral marks must remain visible on both themes.
+                            if agent == CLIAgent::TraeCode {
+                                gpui::Hsla::from(gpui::rgb(agent.icon_rgb()))
+                            } else {
+                                cx.theme().foreground
+                            }
+                        } else {
+                            gpui::Hsla::from(gpui::rgb(agent.accent_rgb()))
+                        }),
+                )
+            }
             None => avatar.child(
                 div()
                     .w(px(size * 58. / 64.))
