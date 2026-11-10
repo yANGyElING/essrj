@@ -1523,7 +1523,71 @@ impl Tty7App {
         size: f32,
         cx: &App,
     ) -> gpui::AnyElement {
-        self.avatar_inner(id, agent, status, 0, ssh, size, false, cx)
+        use crate::core::cli_agent::CLIAgent;
+
+        if matches!(agent, Some(a) if !matches!(a, CLIAgent::Pi | CLIAgent::Claude)) {
+            return self.avatar_inner(id, agent, status, 0, ssh, size, false, cx);
+        }
+
+        // Optical sizing within a fixed slot: dense Pi needs less ink than
+        // Claude's fine rays. The terminal keeps the brand's foreground tile.
+        let glyph_size = size * match agent {
+            Some(CLIAgent::Pi) => 17. / 24.,
+            Some(CLIAgent::Claude) => 19. / 24.,
+            _ => 19. / 24.,
+        };
+        let mut avatar = div()
+            .id(id)
+            .flex_shrink_0()
+            .relative()
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center();
+        avatar = match agent {
+            Some(agent) => avatar.child(
+                gpui::svg()
+                    .path(agent.icon_path())
+                    .size(px(glyph_size))
+                    .text_color(if agent == CLIAgent::Pi {
+                        cx.theme().foreground
+                    } else {
+                        gpui::rgb(agent.accent_rgb()).into()
+                    }),
+            ),
+            None => avatar.child(
+                div()
+                    .w(px(size * 58. / 64.))
+                    .h(px(size * 46. / 64.))
+                    .rounded(px(size * 12. / 64.))
+                    .bg(gpui::rgb(0x17171A))
+                    .child(
+                        gpui::svg()
+                            .path("icons/tty7-terminal-mark.svg")
+                            .w(px(size * 58. / 64.))
+                            .h(px(size * 46. / 64.))
+                            .text_color(gpui::rgb(0xECEAE4)),
+                    ),
+            ),
+        };
+        if agent.is_none() {
+            if let Some(rgb) = ssh {
+                avatar = avatar.child(
+                    div().absolute().right(px(-2.)).bottom(px(-2.))
+                        .size(px(6.)).rounded_full().bg(gpui::rgb(rgb))
+                        .border_1().border_color(cx.theme().background),
+                );
+            }
+        }
+        let tip = agent.map(|agent| match agent_status_label(status) {
+            Some(state) => format!("{} — {state}", agent.display_name()),
+            None => agent.display_name().to_string(),
+        });
+        avatar.when_some(tip, |avatar, tip| {
+            avatar.tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+        }).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]

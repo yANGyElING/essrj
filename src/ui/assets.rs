@@ -32,6 +32,7 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/status-running-spinner.svg" => {
             include_bytes!("../../assets/icons/status-running-spinner.svg")
         }
+        "icons/tty7-terminal-mark.svg" => include_bytes!("../../assets/icons/tty7-terminal-mark.svg"),
         "icons/terminal.svg" => include_bytes!("../../assets/icons/terminal.svg"),
         "icons/clock.svg" => include_bytes!("../../assets/icons/clock.svg"),
         "icons/compass.svg" => include_bytes!("../../assets/icons/compass.svg"),
