@@ -743,6 +743,16 @@ pub(crate) fn caret_ink(caret: Hsla, background: Hsla, foreground: Hsla) -> Hsla
 /// Whether a filled shape needs a hairline to stay a shape. A brand colour is a
 /// fixed value; a theme background is not, and pure black on a dark window is
 /// no shape at all.
+/// The plate and the ink every agent mark is drawn with. Pi's mark is a dense
+/// block: filled edge to edge on its brand blue it reads heavier than every
+/// line mark beside it, so it takes the light plate Codex already uses.
+pub(crate) fn agent_plate(agent: crate::core::cli_agent::CLIAgent) -> (u32, u32) {
+    match agent {
+        crate::core::cli_agent::CLIAgent::Pi => (0xF4F4F2, 0x111214),
+        agent => (agent.accent_rgb(), agent.icon_rgb()),
+    }
+}
+
 pub(crate) fn needs_edge(fill: u32, surface: Hsla) -> bool {
     let rgb = crate::terminal::palette::hsla_to_rgb(surface);
     let packed = (rgb.r as u32) << 16 | (rgb.g as u32) << 8 | rgb.b as u32;

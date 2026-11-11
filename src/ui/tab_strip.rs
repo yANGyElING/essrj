@@ -1567,7 +1567,16 @@ impl Tty7App {
                 // row, lit or not: a tint reads as a disabled tab, and the
                 // colour is how the eye tells one agent from another down a
                 // column of twenty.
-                let accent = agent.accent_rgb();
+                // Pi's mark is a dense block: on its brand blue it reads
+                // heavier than every line mark beside it, so it takes the same
+                // light plate — and the same lighter ink — as its sidebar
+                // card. The disc's own geometry stays whatever every other
+                // agent's is.
+                let (accent, ink) = crate::ui::presets::agent_plate(agent);
+                let glyph = match agent {
+                    crate::core::cli_agent::CLIAgent::Pi => 0.55,
+                    _ => 0.69,
+                };
                 let surface = cx.theme().background;
                 base.child(
                     disc()
@@ -1582,12 +1591,12 @@ impl Tty7App {
                         .child(
                             gpui::svg()
                                 .path(agent.icon_path())
-                                .size(px(size * 0.69))
+                                .size(px(size * glyph))
                                 // SVG assets render as a single-colour mask, so
                                 // the mark's colour comes from the agent rather
                                 // than from the file. The tray icon reads the
                                 // same answer.
-                                .text_color(gpui::rgb(agent.icon_rgb())),
+                                .text_color(gpui::rgb(ink)),
                         ),
                 )
                 .when_some(dot, |b, dot| b.child(dot))

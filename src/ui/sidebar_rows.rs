@@ -58,8 +58,9 @@ pub(crate) fn session_icon_shaded(
             // Inactive panes keep the brand hue, just washed out, so a split
             // still reads at a glance without competing with the focused one.
             let wash = if shaded { 0.5 } else { 1. };
-            let field = gpui::Hsla::from(gpui::rgb(agent.accent_rgb())).opacity(wash);
-            let glyph_ink = gpui::Hsla::from(gpui::rgb(agent.icon_rgb())).opacity(wash.max(0.7));
+            let (plate, ink) = crate::ui::presets::agent_plate(agent);
+            let field = gpui::Hsla::from(gpui::rgb(plate)).opacity(wash);
+            let glyph_ink = gpui::Hsla::from(gpui::rgb(ink)).opacity(wash.max(0.7));
             disc.bg(field).child(
                 gpui::svg()
                     .path(agent.icon_path())

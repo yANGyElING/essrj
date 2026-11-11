@@ -150,15 +150,20 @@ struct CardPaint {
 fn card_paint(agent: Option<CLIAgent>) -> CardPaint {
     let Some(agent) = agent else {
         // A shell, or a pane still connecting: the terminal's own dark tile.
+        // Its mark is the brand chevron, whose ink is 29 of the asset's 46
+        // units tall, so the box has to be 0.60 / (29/46) of the card for the
+        // chevron itself to be 0.60 of it.
         return CardPaint {
             field: 0x17171A,
             ink: 0xECEAE4,
-            mark: 0.56,
-            nudge: (0., 0.),
+            mark: 0.60 * 46. / 29.,
+            // The brand puts the chevron's centre at 34% of its plate; at
+            // card size it keeps most of that bias without crowding the edge.
+            nudge: (0.40, 0.),
         };
     };
     let (scale, dx, dy) = agent.mark_geometry();
-    let (field, ink) = match (agent.accent_rgb(), agent.icon_rgb()) {
+    let (field, ink) = match crate::ui::presets::agent_plate(agent) {
         // White on pure black is the terminal's card again. These brands
         // (Codex, Grok) take the light card instead, so a sliver of one
         // behind a shell still says which is which.
@@ -220,14 +225,15 @@ fn stack_card(
                 .size(px(side))
         }
         None => {
-            // The asset is the whole 58×46 tile with the chevron left of
-            // centre; place it so the chevron, not the tile, is centred.
+            // The asset is the chevron on its 58×46 brand tile. Place it by
+            // the ink, not by the box: the chevron's centre is 19.5 of 58
+            // across, and `nudge` says where that centre belongs on the card.
             let h = size * paint.mark;
             let w = h * 58. / 46.;
             gpui::svg()
                 .path("icons/tty7-terminal-mark.svg")
                 .absolute()
-                .left(px(size / 2. - w * 19.5 / 58.))
+                .left(px(size * paint.nudge.0 - w * 19.5 / 58.))
                 .top(px((size - h) / 2.))
                 .w(px(w))
                 .h(px(h))
