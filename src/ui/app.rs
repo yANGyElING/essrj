@@ -8409,8 +8409,13 @@ impl Tty7App {
     }
 
     pub(crate) fn tab_ssh_dot(&self, tab: &Tab, cx: &App) -> Option<u32> {
+        self.pane_ssh_dot(&tab.pane.first_leaf()?, cx)
+    }
+
+    /// The colour of one pane's connection dot: its SSH phase, or grey for a
+    /// remote that is not SSH. `None` for a local pane.
+    pub(crate) fn pane_ssh_dot(&self, leaf: &crate::ui::pane::PaneSlot, cx: &App) -> Option<u32> {
         use crate::daemon::protocol::SshPhase;
-        let leaf = tab.pane.first_leaf()?;
         let v = leaf.terminal()?.read(cx);
         if let Some(phase) = v.ssh_phase() {
             let rgb = if v.ssh_disconnected() {
