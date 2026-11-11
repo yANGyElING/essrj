@@ -4203,6 +4203,11 @@ impl TerminalView {
         self.terminal.subagents()
     }
 
+    /// Whether any subagent run is present, without copying the snapshot.
+    pub fn has_subagents(&self) -> bool {
+        self.terminal.has_subagents()
+    }
+
     /// The freeze point for running runs this view has stopped hearing from,
     /// as unix ms. The emitter pushes a metadata heartbeat while its runs are
     /// genuinely alive, so a snapshot that still claims running runs but has
@@ -4211,6 +4216,16 @@ impl TerminalView {
     /// store is untouched, so a late real batch still corrects them.
     pub fn subagents_stale_cutoff(&self) -> Option<u64> {
         let snapshot = self.terminal.subagents()?;
+        self.subagents_stale_cutoff_for(&snapshot)
+    }
+
+    /// The same cutoff for a snapshot the caller already holds — copies are
+    /// the expensive part, and a renderer that needs the runs themselves has
+    /// no reason to take a second one.
+    pub fn subagents_stale_cutoff_for(
+        &self,
+        snapshot: &crate::core::subagents::Snapshot,
+    ) -> Option<u64> {
         if !snapshot.runs.iter().any(|r| r.status.running()) {
             return None;
         }

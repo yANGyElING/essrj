@@ -2062,6 +2062,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SubagentFileMode => "按轮更新",
         L10nKey::SubagentUnavailable => "输出不可用",
         L10nKey::SubagentTruncated => "较早输出已截断",
+        L10nKey::SubagentDoneCount => "{n} 个已完成",
         L10nKey::SidebarStageShape => "方案与计划",
         L10nKey::SidebarStagePlan => "实现规划（旧版）",
         L10nKey::SidebarStageBuild => "实施与验证",

@@ -2291,6 +2291,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SubagentFileMode => "ターンごとの更新",
         L10nKey::SubagentUnavailable => "出力は利用できません",
         L10nKey::SubagentTruncated => "以前の出力は省略されました",
+        L10nKey::SubagentDoneCount => "{n} 件完了",
         L10nKey::SidebarStageShape => "設計・計画",
         L10nKey::SidebarStagePlan => "実装計画（旧版）",
         L10nKey::SidebarStageBuild => "実装・検証",

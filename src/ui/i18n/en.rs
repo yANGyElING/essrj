@@ -2201,6 +2201,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SubagentFileMode => "Per-turn updates",
         L10nKey::SubagentUnavailable => "Output unavailable",
         L10nKey::SubagentTruncated => "Earlier output truncated",
+        L10nKey::SubagentDoneCount => "{n} done",
         L10nKey::SidebarStageShape => "Design & planning",
         L10nKey::SidebarStagePlan => "Planning (legacy)",
         L10nKey::SidebarStageBuild => "Implementation & verification",

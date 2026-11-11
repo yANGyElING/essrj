@@ -2974,6 +2974,16 @@ impl RemoteTerminal {
             .and_then(|g| g.subagents.clone())
     }
 
+    /// Whether a snapshot with runs is present, without cloning it. The live
+    /// strip asks this every frame just to decide whether to reserve width;
+    /// only a frame that draws pays for the snapshot itself.
+    pub fn has_subagents(&self) -> bool {
+        self.agent_session
+            .lock()
+            .ok()
+            .is_some_and(|g| g.subagents.as_ref().is_some_and(|s| !s.runs.is_empty()))
+    }
+
     pub fn agent_session(&self) -> Option<AgentSessionState> {
         self.agent_session.lock().ok().and_then(|g| g.state.clone())
     }

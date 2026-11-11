@@ -29,7 +29,7 @@ pub(crate) struct RunTarget {
 /// Display elapsed for a run. `stale_cut` is the display-layer freeze point
 /// for a run the pane has stopped hearing from while its snapshot still
 /// claims it is running; without it a lost completion would count forever.
-fn elapsed_at(run: &Run, stale_cut: Option<u64>) -> SharedString {
+pub(crate) fn elapsed_at(run: &Run, stale_cut: Option<u64>) -> SharedString {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

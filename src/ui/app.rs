@@ -9624,6 +9624,11 @@ impl Render for Tty7App {
                     0.
                 };
                 let document_w = self.document_dock_px(window, cx).unwrap_or(0.);
+                // The subagent live strip sits between the grid and the
+                // document column. It is drawn only while the pane has
+                // subagent snapshots, and its width is reserved here so the
+                // grid's column count is honest about what it does not have.
+                let subagent_w = self.subagent_side_px(window, cx);
                 let viewport = window.viewport_size();
                 let visible_tree = maximized.map(|leaf| Pane::leaf(PaneSlot::Ready(leaf.clone())));
                 let render_tree = visible_tree.as_ref().unwrap_or(&active_tab.pane);
@@ -9641,6 +9646,7 @@ impl Render for Tty7App {
                     - sidebar_w
                     - panel_w
                     - document_w
+                    - subagent_w
                     - crate::ui::pane_header::INSET)
                     .max(0.);
                 let tree_width = if local_chrome {
@@ -9975,6 +9981,11 @@ impl Render for Tty7App {
         let right_panel = (!self.todo_open)
             .then(|| self.render_right_panel(window, cx))
             .flatten();
+        // These surfaces belong to the terminal; preserve their state while
+        // Todo occupies the workspace.
+        let subagent_side = (!self.todo_open)
+            .then(|| self.render_subagent_side(window, cx))
+            .flatten();
         // A docked document takes the same fork the right panel does: on
         // Windows and Linux the window controls live at the right end of the
         // title bar, so the bar has to span the workspace rather than sit
@@ -10018,6 +10029,7 @@ impl Render for Tty7App {
             .flex()
             .flex_row()
             .child(terminal_column)
+            .when_some(subagent_side, |this, side| this.child(side))
             .when_some(document_column, |this, column| this.child(column))
             .when_some(right_panel, |this, panel| this.child(panel));
         let main_layout = div()

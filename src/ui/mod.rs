@@ -56,6 +56,7 @@ pub mod sidebar_rows;
 pub mod ssh_connect;
 pub mod ssh_prompt;
 pub mod subagent_runtime;
+pub mod subagent_side;
 pub mod subagent_view;
 pub mod tab_sidebar;
 pub mod tab_strip;

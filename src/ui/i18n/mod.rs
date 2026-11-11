@@ -1218,6 +1218,8 @@ l10n_keys! {
     SubagentFileMode,
     SubagentUnavailable,
     SubagentTruncated,
+    // `{n}` finished runs folded into one row of the live strip.
+    SubagentDoneCount,
     SidebarStageShape,
     SidebarStagePlan,
     SidebarStageBuild,
