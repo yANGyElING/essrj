@@ -2226,6 +2226,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppMenuZoomPane => "ペインを拡大",
         L10nKey::PaneRestore => "分割レイアウトに戻す",
         L10nKey::PanePickerTitle => "ペイン",
+        L10nKey::PanePickerCurrent => "現在",
         L10nKey::AppMenuClearScrollback => "スクロールバックをクリア",
         L10nKey::AppMenuOpenLink => "開く",
         L10nKey::AppMenuRevealInFinder => "Finder に表示",

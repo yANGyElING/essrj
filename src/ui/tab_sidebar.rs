@@ -75,10 +75,9 @@ const HEAD_CONTROL_RADIUS: f32 = 7.;
 /// What sits between a group's branch and its diff counts.
 const META_SEP_TRIMMED: &str = "·";
 
-/// Tabular numerals, so a column of diff counts lines up digit for digit.
-/// A session row's second line: the directory (or what runs there), then the
-/// pane count when the session is split.
-fn second_line(text: String, panes: Option<gpui::AnyElement>, cx: &gpui::App) -> gpui::Div {
+/// A session row's second line: the directory, or what runs there. The panes
+/// of a split session are carried by the stack in the icon slot instead.
+fn second_line(text: String, cx: &gpui::App) -> gpui::Div {
     let muted = cx.theme().muted_foreground;
     h_flex()
         .w_full()
@@ -89,14 +88,6 @@ fn second_line(text: String, panes: Option<gpui::AnyElement>, cx: &gpui::App) ->
         .line_height(px(15.))
         .text_color(muted)
         .child(div().min_w_0().truncate().child(text))
-        .children(panes.map(|trigger| {
-            h_flex()
-                .flex_none()
-                .items_center()
-                .gap(px(1.))
-                .child(div().child("·"))
-                .child(trigger)
-        }))
 }
 
 /// What a session row's second line says when its title is already its
@@ -166,11 +157,12 @@ mod row_metrics {
     pub(super) const LIST_PAD: f32 = 6.;
     /// `px_1p5` on the row.
     pub(super) const ROW_PAD: f32 = 6.;
-    /// The avatar handed to `tab_avatar_plain`.
-    /// Keep the session mark subordinate to the two-line label block.
-    pub(super) const AVATAR: f32 = 22.;
-    /// The fixed gap between the icon tile and the label.
-    pub(super) const GAP: f32 = 8.;
+    /// The slot the session's card stack sits in: a front card and the two
+    /// slivers behind it fill it exactly, so a label starts at the same x
+    /// however many panes the session has.
+    pub(super) const AVATAR: f32 = crate::ui::sidebar_panes::STACK_SLOT;
+    /// The fixed gap between the icon slot and the label.
+    pub(super) const GAP: f32 = 6.;
     /// The trailing status mark, when the row has one.
     pub(super) const STATUS: f32 = crate::ui::tab_strip::ROW_STATUS_SLOT;
     /// The ⌘N badge, when one is shown.
@@ -560,8 +552,8 @@ impl Tty7App {
             ..font.clone()
         };
         // The sidebar's own text scale, read here rather than at the bottom of
-        // the render: the rows need it too, for the pane-count trigger they
-        // carry and for the width it takes off their label.
+        // the render: the rows need it too, for the width the text takes off
+        // their label.
         let sidebar_scale = cx.global::<Config>().sidebar_font_size
             / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT;
         let rem = window.rem_size().as_f32();
@@ -818,8 +810,6 @@ impl Tty7App {
                 let tab = &self.tabs[i];
                 reveal_drawn |= reveal == Some(tab.tree_id.get());
                 let is_active = i == active;
-                let ssh_dot = self.tab_ssh_dot(tab, cx);
-                let agent = tab.agent(cx);
                 let agent_status = tab.agent_status(cx);
                 let agent_unread = tab.agent_unread_count(cx);
                 // The inline close confirmation belongs to this row only, so it
@@ -830,10 +820,9 @@ impl Tty7App {
                     .as_ref()
                     .filter(|confirm| confirm.tab == tab.tree_id.get());
                 let git_cwd = git_click(tab, window, cx);
-                // A row standing for more than one pane carries the control
-                // that says so and reopens the picker. It rides the second
-                // line, after the directory, so the title keeps the width.
-                let pane_count = tab.pane.leaves().len();
+                // The leading slot draws the session's panes as a card stack;
+                // the front card is the pane in hand.
+                let pane_faces = self.tab_pane_faces(i, window, cx);
                 let badge_extra = if show_badges && badge_pos < 9 {
                     row_metrics::BADGE + row_metrics::GAP
                 } else {
@@ -869,6 +858,62 @@ impl Tty7App {
                 };
                 let entering = motion_on.then(|| motion.enter(row_id)).flatten();
                 let sliding = motion_on.then(|| motion.slide(row_id)).flatten();
+                let waiting = agent_status == Some(crate::core::cli_agent::AgentStatus::Waiting);
+                let waiting_ink: gpui::Hsla = gpui::rgb(
+                    cx.global::<crate::ui::presets::ActiveFills>()
+                        .sidebar_waiting,
+                )
+                .into();
+                // The row surface as it is drawn this frame: the stack's
+                // cards wear it as a ring, so they are cut out of the row
+                // rather than faded over it. With motion on the wash is an
+                // overlay at partial opacity, so the ring is blended to match
+                // and the row's own group states are left to carry hover;
+                // without it the row's static styles do.
+                let dark_rail = crate::ui::presets::surface_is_dark(rail_fill);
+                let waiting_rgb = crate::terminal::palette::hsla_to_rgb(waiting_ink);
+                let waiting_fill = (u32::from(waiting_rgb.r) << 16)
+                    | (u32::from(waiting_rgb.g) << 8)
+                    | u32::from(waiting_rgb.b);
+                let waiting_base = if waiting && !is_active {
+                    crate::ui::presets::mix(sf.base, waiting_fill, 0.07)
+                } else {
+                    sf.base
+                };
+                let stack_fill = if is_active {
+                    crate::ui::presets::mix(sf.base, sf.selected, 0.92)
+                } else {
+                    // With motion on, the wash is a solid hover colour laid
+                    // over the waiting tint at `a`; without it the row's own
+                    // hover background sits under the waiting wash.
+                    match hover_wash {
+                        Some(a) => crate::ui::presets::mix(waiting_base, sf.hover, a),
+                        None => waiting_base,
+                    }
+                };
+                let stack_surface = crate::ui::sidebar_panes::StackSurface {
+                    fill: stack_fill,
+                    group: SharedString::from(format!("tab-row-{i}")),
+                    hover: (!motion_on && !is_active).then_some(if waiting && !is_active {
+                        crate::ui::presets::mix(sf.hover, waiting_fill, 0.07)
+                    } else {
+                        sf.hover
+                    }),
+                    // With motion on, the wash's own pressed state paints over
+                    // the waiting tint at full opacity; without it the tint
+                    // sits under the row's pressed background.
+                    pressed: (!is_active).then_some(if !motion_on && waiting {
+                        crate::ui::presets::mix(sf.pressed, waiting_fill, 0.07)
+                    } else {
+                        sf.pressed
+                    }),
+                    chip: match dark_rail {
+                        true => crate::ui::presets::mix(sf.base, 0xFFFFFF, 0.10),
+                        false => crate::ui::presets::mix(sf.base, 0x000000, 0.07),
+                    },
+                    badge_ink: sf.text_selected,
+                    dark: dark_rail,
+                };
                 let status_extra = match status_dot.is_some() {
                     true => row_metrics::STATUS + row_metrics::GAP,
                     false => 0.,
@@ -967,8 +1012,6 @@ impl Tty7App {
                     &title_text,
                     label_avail,
                 );
-                let pane_trigger = (pane_count > 1)
-                    .then(|| self.pane_picker_trigger(tab.tree_id.get(), pane_count, window, cx));
                 let rename_input = self
                     .renaming
                     .as_ref()
@@ -989,12 +1032,6 @@ impl Tty7App {
                 // Session rows always reserve two lines: the shortened cwd
                 // followed by the running task title.
                 let row_h = ROW_HEIGHT_TWO_LINE;
-                let waiting = agent_status == Some(crate::core::cli_agent::AgentStatus::Waiting);
-                let waiting_ink: gpui::Hsla = gpui::rgb(
-                    cx.global::<crate::ui::presets::ActiveFills>()
-                        .sidebar_waiting,
-                )
-                .into();
                 let label_region = match rename_input {
                     Some(input) => div()
                         .id(("sidebar-rename", i))
@@ -1009,9 +1046,7 @@ impl Tty7App {
                         .on_click(|_, _, cx| cx.stop_propagation())
                         // No inset of its own: the label it replaces starts
                         // flush, and the field's 12px padding jumped the name
-                        // sideways the moment rename began. Keep the pane
-                        // count in the same first-line trailing slot while
-                        // renaming, so the picker does not disappear.
+                        // sideways the moment rename began.
                         .child(
                             v_flex()
                                 .w_full()
@@ -1027,7 +1062,7 @@ impl Tty7App {
                                             .min_w_0(),
                                     ),
                                 )
-                                .child(second_line(path.clone(), pane_trigger, cx)),
+                                .child(second_line(path.clone(), cx)),
                         )
                         .into_any_element(),
                     None => v_flex()
@@ -1130,7 +1165,7 @@ impl Tty7App {
                                             .child(shown_title),
                                     ),
                                 )
-                                .child(second_line(path.clone(), pane_trigger, cx)),
+                                .child(second_line(path.clone(), cx)),
                         )
                         // Git metadata remains available to the hover card, but the
                         // row itself is reserved for cwd and the running task title.
@@ -1138,6 +1173,9 @@ impl Tty7App {
                 };
 
                 let row = h_flex()
+                    // Anchor the pill, hover wash and measurement canvas to
+                    // this row, not the containing session group.
+                    .relative()
                     .id(("tab-row", i))
                     .when(cfg!(test), |row| {
                         row.debug_selector(move || format!("sidebar-row-{i}").into())
@@ -1333,12 +1371,12 @@ impl Tty7App {
                         cx.stop_propagation();
                         this.activate(i, window, cx);
                     }))
-                    .child(self.tab_avatar_plain(
-                        ("sidebar-avatar", i),
-                        agent,
-                        agent_status,
-                        ssh_dot,
-                        row_metrics::AVATAR,
+                    .child(self.pane_stack(
+                        tab.tree_id.get(),
+                        &pane_faces,
+                        &stack_surface,
+                        motion_on,
+                        window,
                         cx,
                     ))
                     // Leading, like the chip's: the trailing end of a row is
@@ -1347,8 +1385,8 @@ impl Tty7App {
                         row.child(self.zoom_mark(("sidebar-zoom", i), cx))
                     })
                     .child(label_region)
-                    // The trailing end holds only the status mark; the pane
-                    // count moved onto the second line.
+                    // The trailing end holds only the status mark; the panes
+                    // are drawn as the card stack in the leading slot.
                     .children(status_dot)
                     .when(
                         show_badges && badge_pos < 9 && close_confirm.is_none(),
@@ -4931,6 +4969,8 @@ mod fold_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::app::test_window::harness_with_tabs;
+    use gpui::TestAppContext;
 
     #[test]
     fn reveal_shift_moves_only_rows_out_of_view() {
@@ -4954,6 +4994,57 @@ mod tests {
         assert_eq!(reveal_shift((px(110.), px(140.)), px(23.), view), px(0.));
         // Below: the header is already above the row, only the bottom counts.
         assert_eq!(reveal_shift((px(500.), px(530.)), px(23.), view), px(-130.));
+    }
+
+    /// Switching tabs leaves a row that is already on screen where it is. The
+    /// list's direct children are group blocks, not rows, so asking the scroll
+    /// container for child `tab index` names the wrong block — and a block
+    /// below the fold drags the whole list up to it, which is the jump a click
+    /// on a visible row used to make.
+    #[gpui::test]
+    fn activating_a_visible_row_does_not_move_the_list(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 8);
+        let (a, b) = (
+            AutoKey::Repo(PathBuf::from("/w/a")),
+            AutoKey::Repo(PathBuf::from("/w/b")),
+        );
+        app.update(&mut vcx, |app, cx| {
+            for i in 0..4 {
+                *app.tabs[i].auto_group.borrow_mut() = Some(a.clone());
+            }
+            for i in 4..8 {
+                *app.tabs[i].auto_group.borrow_mut() = Some(b.clone());
+            }
+            app.active = 0;
+            cx.notify();
+        });
+        vcx.simulate_resize(gpui::size(px(360.), px(900.)));
+        vcx.run_until_parked();
+
+        let (view, row) = app.update(&mut vcx, |app, _| {
+            (app.sidebar_scroll.bounds(), app.sidebar_slots.borrow()[3])
+        });
+        assert!(
+            row.top() >= view.top() && row.bottom() <= view.bottom(),
+            "the row this clicks is on screen: {row:?} in {view:?}"
+        );
+        let before = app.update(&mut vcx, |app, _| app.sidebar_scroll.offset().y);
+
+        app.update_in(&mut vcx, |app, window, cx| app.activate(3, window, cx));
+        vcx.run_until_parked();
+
+        app.update(&mut vcx, |app, _| {
+            assert_eq!(
+                app.sidebar_scroll.offset().y,
+                before,
+                "a click on a row already in view scrolls nothing"
+            );
+            assert_eq!(
+                app.sidebar_slots.borrow()[3].top(),
+                row.top(),
+                "and the row the click landed on stays under the pointer"
+            );
+        });
     }
 
     fn p(s: &str) -> PathBuf {

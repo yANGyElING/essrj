@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session · Rex 式分屏图标叠放</title>
+<link rel="stylesheet" href="stack.css">
+<style>
+.ref{display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap;margin:6px 0 4px}
+.ref figure{margin:0}
+.crop{position:relative;overflow:hidden;border-radius:8px;outline:1px solid var(--border);background:#eee}
+.crop img{position:absolute;width:4228px;top:-36px}
+.ref figcaption{font-size:11px;color:var(--muted);margin-top:6px}
+.ref-note{font-size:12px;color:var(--muted);max-width:330px;margin-left:8px}
+</style>
+<body>
+<header>
+  <h1>分屏 = 叠在前卡后面的卡片</h1>
+  <p>照 Rex 标签栏的做法：前卡是当前焦点分屏的程序图标，其余分屏缩小一点压在后面，只从右侧露出一条边。第二行不再有分屏图标和数字。</p>
+</header>
+
+<section>
+  <h2>REX 参考 · 官方截图标签栏（放大 2×）</h2>
+  <div class="ref">
+    <figure><div class="crop" style="width:192px;height:108px"><img src="https://www.superlogical.com/rex-screenshot@2x.webp" style="left:-836px" alt=""></div><figcaption>Codex 前卡 + 2 层露边（3 个分屏）</figcaption></figure>
+    <figure><div class="crop" style="width:168px;height:108px"><img src="https://www.superlogical.com/rex-screenshot@2x.webp" style="left:-1716px" alt=""></div><figcaption>Bun 前卡 + 1 层</figcaption></figure>
+    <figure><div class="crop" style="width:164px;height:108px"><img src="https://www.superlogical.com/rex-screenshot@2x.webp" style="left:-2600px" alt=""></div><figcaption>终端前卡 + 1 层</figcaption></figure>
+    <p class="ref-note">要点：图标都是不透明的方块，所以叠起来只剩干净的竖边；颜色就能说明后面是什么程序。来源 superlogical.com，需联网显示。</p>
+  </div>
+</section>
+
+<div class="toolbar">
+  <div class="seg"><button data-theme="dark">深色</button><button data-theme="light">浅色</button></div>
+  <div class="seg"><button data-preset="rex">Rex 原样 · 28px</button><button data-preset="compact">紧凑 · 24px</button></div>
+  <button class="btn" id="add">选中会话：增加分屏</button>
+  <button class="btn" id="reset">重置</button>
+</div>
+
+<div class="layout">
+  <section><h2>BEFORE · 第二行分屏计数</h2><div class="rail" id="before"></div></section>
+  <section><h2>AFTER · REX 式叠放</h2><div class="rail" id="after"></div></section>
+  <section class="mag">
+    <h2>放大检查 · <span id="lens-cap"></span></h2>
+    <div class="lens" id="lens"></div>
+    <div class="toolbar" style="margin:10px 0 0"><button class="btn" id="grid">像素网格</button></div>
+    <ul class="specs" id="specs"></ul>
+  </section>
+  <aside class="notes">
+    <h3>前卡永远是焦点分屏</h3>
+    <p>单分屏和多分屏的前卡完全一样；加一个分屏只是后面多一条边，不会让图标跳变。</p>
+    <h3>颜色即身份</h3>
+    <p>Claude 是珊瑚色边，终端是深色边，Codex 是浅色边。两个 Claude 就是一张卡后面一条珊瑚色边。</p>
+    <h3>用行底色切开，不用透明度</h3>
+    <p>每张卡外圈 1px 行底色，悬停、选中时跟着行背景变，叠层边界始终清楚。</p>
+    <h3>3 层封顶</h3>
+    <p>超过 3 个分屏只画 3 层，右下角标总数。</p>
+    <h3>点击叠放图标 = 原来的分屏选择器</h3>
+    <p>悬停时后卡微微展开；点击列出全部分屏，选一个即切到前面。</p>
+    <p style="margin-top:18px">已按「Rex 原样 · 28px」这套数值实现在原生侧栏（src/ui/sidebar_panes.rs 的 pane_stack）。</p>
+  </aside>
+</div>
+
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

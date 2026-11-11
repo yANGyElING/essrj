@@ -1,0 +1,81 @@
+*{box-sizing:border-box}
+:root{--ease:cubic-bezier(.22,1,.36,1)}
+body{--page:#111214;--base:#191b20;--hover:#26292e;--sel:#2d3035;--text:#c0c3c8;--text-sel:#e2e5eb;--muted:#81848a;--border:#2f3238;--chip:#2a2d33;--done:#43E6A0;--waiting:#FFD23F;--hair:rgba(255,255,255,.07);--hair-dark:rgba(255,255,255,.11);
+  margin:0;background:var(--page);color:var(--text-sel);font:14px/1.5 system-ui,'Microsoft YaHei',sans-serif;padding:40px 48px 64px}
+body.light{--page:#f3f3f5;--base:#ffffff;--hover:#ececed;--sel:#e1e1e2;--text:#2c3134;--text-sel:#0f1419;--muted:#737678;--border:#e3e5e8;--chip:#eceef1;--done:#16A36B;--waiting:#D08F00;--hair:rgba(0,0,0,.09);--hair-dark:rgba(0,0,0,0)}
+header{max-width:860px;margin-bottom:28px}
+h1{font-size:24px;font-weight:600;margin:0 0 8px}
+header p{color:var(--muted);margin:0}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0 26px}
+.seg{display:inline-flex;background:var(--chip);border-radius:7px;padding:2px}
+.seg button,.btn{font:12px system-ui,'Microsoft YaHei',sans-serif;color:var(--text);background:none;border:0;border-radius:5px;padding:5px 10px;cursor:pointer}
+.seg button.on{background:var(--base);color:var(--text-sel);box-shadow:0 1px 2px rgba(0,0,0,.18)}
+.btn{background:var(--chip)}.btn:hover{color:var(--text-sel)}
+.layout{display:flex;gap:40px;align-items:flex-start;flex-wrap:wrap}
+h2{font-size:11px;color:var(--muted);font-weight:500;letter-spacing:.08em;margin:0 0 10px}
+
+/* ---------- sidebar rail (native metrics: list pad 6, row pad 6, gap 8) ---------- */
+.rail{width:265px;background:var(--base);border:1px solid var(--border);border-radius:10px;padding:6px}
+.rail .label{display:flex;justify-content:space-between;padding:8px 8px 10px;color:var(--muted);font-size:11px;letter-spacing:.06em}
+.row{--surface:var(--base);position:relative;display:flex;align-items:center;gap:var(--gap,8px);height:46px;padding:0 6px;margin-bottom:2px;border-radius:6px;cursor:pointer;background:var(--surface);transition:background .12s}
+.row:hover{--surface:var(--hover)}
+.row.sel{--surface:var(--sel)}
+.text{min-width:0;flex:1}
+.title{font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.sel .title{color:var(--text-sel)}
+.sub{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);margin-top:2px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--done);flex:none}
+.dot.wait{background:var(--waiting)}
+.slot{position:relative;flex:none;width:var(--slot,24px);height:24px;display:flex;align-items:center}
+
+/* before: today's look — bare Claude glyph, dark terminal tile, split chip on line 2 */
+.plain{width:24px;height:24px;display:grid;place-items:center}
+.plain.claude{color:#D97757}.plain.claude svg{width:19px;height:19px}
+.plain.codex svg,.plain.pi svg{width:17px;height:17px;color:var(--text-sel)}
+.plain.terminal span{width:21.75px;height:17.25px;border-radius:4.5px;background:#17171A;color:#ECEAE4;display:grid;place-items:center;box-shadow:inset 0 0 0 1px var(--hair-dark)}
+.plain.terminal svg{height:11px}
+.pane-chip{display:inline-flex;align-items:center;gap:2px;height:15px;padding:0 3px;border-radius:3px;color:var(--muted)}
+.row:hover .pane-chip{background:var(--chip)}
+.pane-chip svg{width:10px;height:10px}
+
+/* ---------- after: Rex-style card stack ----------
+   Front card = focused pane. Each card behind is shrunk by --shrink and pushed so
+   its right edge sits --step further right; only that edge (a sliver) shows.
+   A --ring of row colour cuts every card out of the one behind it. */
+.stack{--tile:20px;--step:4px;--shrink:2px;--ring:1px;--radius:.27;--fan:0px;position:relative;height:24px;width:100%}
+.stack:not(.still):hover{--fan:3px}
+.card{--size:calc(var(--tile) - var(--k) * var(--shrink));position:absolute;top:50%;left:calc(var(--k) * (var(--step) + var(--fan) + var(--shrink)));
+  width:var(--size);height:var(--size);margin-top:calc(var(--size) / -2);border-radius:calc(var(--size) * var(--radius));
+  z-index:calc(10 - var(--k));display:grid;place-items:center;background:var(--bg);color:var(--fg);
+  box-shadow:0 0 0 var(--ring) var(--surface);transition:left .22s var(--ease),width .22s var(--ease),height .22s var(--ease),margin .22s var(--ease)}
+.card::after{content:'';position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px var(--edge,var(--hair));pointer-events:none}
+.card svg{width:calc(var(--size) * var(--glyph,.62));height:calc(var(--size) * var(--glyph,.62))}
+.card.claude{--bg:#D97757;--fg:#FFF4EC;--edge:rgba(0,0,0,0)}
+.card.codex{--bg:#F4F4F2;--fg:#111214;--glyph:.6}
+.card.pi{--bg:#0EA5E9;--fg:#fff;--glyph:.5;--edge:rgba(0,0,0,0)}
+.card.terminal{--bg:#17171A;--fg:#ECEAE4;--glyph:.56;--edge:var(--hair-dark)}
+body.light .card.claude,body.light .card.pi{--edge:rgba(0,0,0,.06)}
+.more{position:absolute;z-index:20;right:-5px;bottom:-3px;min-width:13px;height:13px;padding:0 3px;border-radius:7px;background:var(--chip);color:var(--text-sel);
+  font:600 9px/13px system-ui,sans-serif;text-align:center;box-shadow:0 0 0 1.5px var(--surface)}
+
+/* pane list (replaces the old split chip's picker) */
+.pop{position:absolute;z-index:50;left:6px;top:42px;width:200px;padding:4px;border-radius:8px;background:var(--base);border:1px solid var(--border);box-shadow:0 8px 24px rgba(0,0,0,.28)}
+.pop .it{--surface:var(--base);display:flex;align-items:center;gap:8px;height:28px;padding:0 6px;border-radius:5px;font-size:12px;color:var(--text)}
+.pop .it:hover{--surface:var(--hover);background:var(--hover)}
+.pop .it .stack{width:18px;--tile:16px}
+.pop .it b{margin-left:auto;font-weight:500;font-size:10px;color:var(--muted)}
+
+/* magnifier */
+.mag{width:360px}
+.lens{position:relative;height:200px;border-radius:10px;border:1px solid var(--border);background:var(--surface);--surface:var(--sel);display:grid;place-items:center;overflow:hidden}
+.lens.grid{background-image:linear-gradient(var(--hair) 1px,transparent 1px),linear-gradient(90deg,var(--hair) 1px,transparent 1px);background-size:6px 6px}
+/* origin on a multiple of 6 so every grid cell is exactly one 1x pixel */
+.lens .slot{position:absolute;left:96px;top:30px;transform:scale(6);transform-origin:0 0}
+.specs{margin:12px 0 0;padding:0;list-style:none;font-size:12px;color:var(--muted)}
+.specs li{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px dashed var(--border)}
+.specs code{color:var(--text-sel);font:12px ui-monospace,Consolas,monospace}
+.notes{max-width:300px;font-size:13px;color:var(--muted)}
+.notes h3{font-size:14px;color:var(--text-sel);font-weight:600;margin:18px 0 4px}
+.notes h3:first-child{margin-top:0}
+.notes p{margin:0}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}

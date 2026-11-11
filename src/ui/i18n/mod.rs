@@ -1152,6 +1152,7 @@ l10n_keys! {
     AppMenuZoomPane,
     PaneRestore,
     PanePickerTitle,
+    PanePickerCurrent,
     AppMenuClearScrollback,
     AppMenuOpenLink,
     AppMenuRevealInFinder,
