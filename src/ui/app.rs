@@ -5661,8 +5661,11 @@ impl Tty7App {
             outgoing.zoomed = self.maximized.take();
         }
         self.active = index;
-        // The sidebar scrolls the row it just activated into view; the flag is
-        // cleared by the frame that drew it.
+        // The sidebar scrolls the row it just activated into view, and the row
+        // does it, through this flag: the list's direct children are group
+        // blocks rather than rows, so a tab index handed to `scroll_to_item`
+        // would name a block and jump the list to it. The flag is cleared by
+        // the frame that drew the row.
         self.sidebar_reveal
             .set(Some(self.tabs[index].tree_id.get()));
         self.maximized = self.tabs[index].zoomed.take().filter(|leaf| {
@@ -5674,7 +5677,6 @@ impl Tty7App {
         });
         self.maybe_refresh_diff_overlay(cx);
         self.refresh_recent_sessions(cx);
-        self.sidebar_scroll.scroll_to_item(index);
         if self.code_panel_visible() && !returning_from_todo {
             self.file_tree_refresh_roots(window, cx);
             self.file_tree.focus_handle.focus(window, cx);
