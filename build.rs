@@ -1,4 +1,12 @@
 fn main() {
+    // Unoptimized GPUI builders keep large by-value temporaries on the main
+    // thread. Rendering the sidebar with idea filters exceeds MSVC's 1 MiB
+    // default; reserve space without committing it all up front.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo:rustc-link-arg-bin=tty7-app=/STACK:8388608");
+    }
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=assets/favicon.ico");

@@ -60,6 +60,7 @@ pub mod subagent_view;
 pub mod tab_sidebar;
 pub mod tab_strip;
 pub mod theme;
+pub mod todo;
 pub mod tray;
 pub mod tree_sync;
 pub mod windows;

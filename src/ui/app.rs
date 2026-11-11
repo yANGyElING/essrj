@@ -1078,6 +1078,15 @@ pub struct Tty7App {
     pub(crate) mod_hint_gen: u64,
     pub(crate) record_gen: u64,
     pub(crate) home_focus: gpui::FocusHandle,
+    pub(crate) todo_open: bool,
+    pub(crate) todo_focus: gpui::FocusHandle,
+    pub(crate) todo_search: Entity<InputState>,
+    _todo_search_sub: Subscription,
+    /// The board's project filter; `None` shows every project.
+    pub(crate) todo_project: Option<String>,
+    /// The board's kind filter; `None` shows every kind.
+    pub(crate) todo_kind: Option<crate::ui::ideas::IdeaKind>,
+    pub(crate) todo_ideas: Vec<crate::ui::ideas::IdeaEntry>,
     pub(crate) pane_picker: Option<crate::ui::sidebar_panes::PanePicker>,
     /// Whether the home page's cursor block is on this half-second.
     ///
@@ -1736,6 +1745,14 @@ impl Tty7App {
                     cx.notify();
                 }
             });
+        let todo_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索任务、编号…")
+        });
+        let todo_search_sub = cx.subscribe_in(&todo_search, window, |_this, _i, ev, _w, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let file_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t(crate::ui::i18n::L10nKey::SearchFiles))
         });
@@ -1791,6 +1808,13 @@ impl Tty7App {
             mod_hint_gen: 0,
             record_gen: 0,
             home_focus: cx.focus_handle(),
+            todo_open: false,
+            todo_focus: cx.focus_handle(),
+            todo_search,
+            _todo_search_sub: todo_search_sub,
+            todo_project: None,
+            todo_kind: None,
+            todo_ideas: Vec::new(),
             pane_picker: None,
             home_cursor_on: true,
             sidebar_activity_phase: Cell::new(0.),
@@ -2075,10 +2099,15 @@ impl Tty7App {
         let workspace = self.recent_workspace_key(cx);
         cx.spawn(async move |this, cx| {
             let ideas = cx
-                .background_spawn(async move { crate::ui::ideas::scan_ideas(workspace.as_deref()) })
+                .background_spawn(async move {
+                    let all = crate::ui::ideas::scan_ideas(None);
+                    let recent = crate::ui::ideas::scan_ideas(workspace.as_deref());
+                    (all, recent)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.recent_ideas = ideas;
+                app.todo_ideas = ideas.0;
+                app.recent_ideas = ideas.1;
                 cx.notify();
             });
         })
@@ -2192,6 +2221,7 @@ impl Tty7App {
         *new_tab.auto_group.borrow_mut() = auto;
         self.tabs.insert(insert_at, new_tab);
         self.active = insert_at;
+        self.todo_open = false;
         let slot = self.tabs[insert_at]
             .pane
             .leaves()
@@ -2398,6 +2428,7 @@ impl Tty7App {
             },
         );
         self.active = insert_at;
+        self.todo_open = false;
         self.focus_active(window, cx);
         self.save_session(cx);
         cx.notify();
@@ -4291,6 +4322,10 @@ impl Tty7App {
             window.focus(&settings.focus_handle, cx);
             return;
         }
+        if self.todo_open {
+            window.focus(&self.todo_focus, cx);
+            return;
+        }
         let Some(tab) = self.tabs.get(self.active) else {
             window.focus(&self.home_focus, cx);
             return;
@@ -4659,6 +4694,7 @@ impl Tty7App {
         group.seat(&new_tab);
         self.tabs.insert(insert_at, new_tab);
         self.active = insert_at;
+        self.todo_open = false;
         self.focus_active(window, cx);
         self.save_session(cx);
         cx.notify();
@@ -4695,6 +4731,7 @@ impl Tty7App {
         self.tabs
             .insert(insert_at, Tab::new(Pane::leaf(PaneSlot::Ready(view))));
         self.active = insert_at;
+        self.todo_open = false;
         self.focus_active(window, cx);
         self.save_session(cx);
         cx.notify();
@@ -4745,6 +4782,9 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.todo_open {
+            return;
+        }
         let Some(target) = self
             .tabs
             .get(self.active)
@@ -4976,6 +5016,9 @@ impl Tty7App {
     }
 
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.todo_open {
+            return;
+        }
         self.close_pane_inner(window, cx);
     }
 
@@ -5071,6 +5114,9 @@ impl Tty7App {
     }
 
     fn cycle_pane(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.todo_open {
+            return;
+        }
         let leaves = match self.tabs.get(self.active) {
             Some(tab) => tab.pane.leaves(),
             None => return,
@@ -5095,6 +5141,9 @@ impl Tty7App {
     }
 
     fn focus_pane_dir(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        if self.todo_open {
+            return;
+        }
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
@@ -5118,6 +5167,9 @@ impl Tty7App {
     }
 
     fn resize_pane(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        if self.todo_open {
+            return;
+        }
         let changed = self
             .tabs
             .get(self.active)
@@ -5129,6 +5181,9 @@ impl Tty7App {
     }
 
     fn swap_pane(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.todo_open {
+            return;
+        }
         let (from, len) = match self.tabs.get(self.active) {
             Some(tab) => (tab.pane.focused_index(window, cx), tab.pane.leaves().len()),
             None => return,
@@ -5542,13 +5597,16 @@ impl Tty7App {
     /// around.
     fn declare_displayed_panes(&self, cx: &App) {
         let active = self.active;
+        let terminals_visible = !self.todo_open;
         crate::terminal::view::declare_displayed(
             cx,
             self.tabs.iter().enumerate().flat_map(|(i, tab)| {
-                tab.pane
-                    .leaves()
-                    .into_iter()
-                    .filter_map(move |slot| Some((slot.terminal()?.entity_id(), i == active)))
+                tab.pane.leaves().into_iter().filter_map(move |slot| {
+                    Some((
+                        slot.terminal()?.entity_id(),
+                        terminals_visible && i == active,
+                    ))
+                })
             }),
         );
     }
@@ -5590,8 +5648,13 @@ impl Tty7App {
             cx.notify();
         }
         if index == self.active {
+            if std::mem::take(&mut self.todo_open) {
+                self.focus_active(window, cx);
+                cx.notify();
+            }
             return;
         }
+        let returning_from_todo = std::mem::take(&mut self.todo_open);
         self.remember_active_pane(window, cx);
         self.invalidate_zoom_motion();
         if let Some(outgoing) = self.tabs.get_mut(self.active) {
@@ -5612,7 +5675,7 @@ impl Tty7App {
         self.maybe_refresh_diff_overlay(cx);
         self.refresh_recent_sessions(cx);
         self.sidebar_scroll.scroll_to_item(index);
-        if self.code_panel_visible() {
+        if self.code_panel_visible() && !returning_from_todo {
             self.file_tree_refresh_roots(window, cx);
             self.file_tree.focus_handle.focus(window, cx);
         } else {
@@ -5695,6 +5758,9 @@ impl Tty7App {
     /// the pane the tab remembers, the one switching back to it would focus,
     /// and not whichever leaf the layout happens to list first.
     fn toggle_maximize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.todo_open {
+            return;
+        }
         if let Some(leaf) = self.maximized.take() {
             let pane_id = leaf.entity_id();
             remember_leaf_in(&mut self.tabs, pane_id);
@@ -6209,6 +6275,7 @@ impl Tty7App {
                 group.seat(&tab);
                 self.tabs.insert(insert_at, tab);
                 self.active = insert_at;
+                self.todo_open = false;
                 self.focus_active(window, cx);
             }
             ForkPlacement::Split { axis, before } => {
@@ -6233,11 +6300,7 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(source) = self
-            .tabs
-            .get(self.active)
-            .and_then(|t| t.pane.focused_or_first(window, cx))
-        else {
+        let Some(source) = self.focused_leaf(window, cx) else {
             return;
         };
         self.fork_agent_session(self.active, source, placement, window, cx);
@@ -6387,6 +6450,7 @@ impl Tty7App {
         tab.name = Some(wt.branch);
         self.tabs.insert(insert_at, tab);
         self.active = insert_at;
+        self.todo_open = false;
         self.focus_active(window, cx);
         self.save_session(cx);
         cx.notify();
@@ -6607,6 +6671,9 @@ impl Tty7App {
     }
 
     fn focused_leaf(&self, window: &Window, cx: &App) -> Option<Entity<TerminalView>> {
+        if self.todo_open {
+            return None;
+        }
         self.tabs
             .get(self.active)
             .and_then(|t| t.pane.focused_or_first(window, cx))
@@ -6802,10 +6869,7 @@ impl Tty7App {
     }
 
     fn send_selection_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let source = self
-            .tabs
-            .get(self.active)
-            .and_then(|t| t.pane.focused_or_first(window, cx));
+        let source = self.focused_leaf(window, cx);
         let (selection, cwd) = match &source {
             Some(view) => (view.read(cx).selection_text(), view.read(cx).cwd()),
             None => (None, None),
@@ -9461,8 +9525,9 @@ impl Render for Tty7App {
         let local_chrome = self.local_window_chrome(cx);
         let strip = self.tab_strip(!vertical, window, cx);
         let terminal_chrome = local_chrome
-            && !self.right_panel_open(cx)
-            && self.document_dock_px(window, cx).is_none();
+            && (self.todo_open
+                || (!self.right_panel_open(cx)
+                    && self.document_dock_px(window, cx).is_none()));
         let local_leading_controls = (local_chrome && !rail).then(|| {
             let controls = self.collapsed_window_chrome(cx);
             title_bar_drag(
@@ -9512,12 +9577,16 @@ impl Render for Tty7App {
                         .into_any_element()
                 })
         });
-        let ssh_status = self
-            .tabs
-            .get(self.active)
-            .and_then(|t| t.pane.focused_or_first(window, cx))
-            .and_then(|leaf| self.render_ssh_status_strip(&leaf, cx));
+        let ssh_status = (!self.todo_open)
+            .then(|| {
+                self.tabs
+                    .get(self.active)
+                    .and_then(|t| t.pane.focused_or_first(window, cx))
+                    .and_then(|leaf| self.render_ssh_status_strip(&leaf, cx))
+            })
+            .flatten();
         let body = match self.tabs.get(self.active) {
+            _ if self.todo_open => self.render_todo(cx).into_any_element(),
             None => self.render_home(cx).into_any_element(),
             Some(active_tab) => {
                 let maximized = self.maximized.as_ref().filter(|leaf| {
@@ -9840,7 +9909,9 @@ impl Render for Tty7App {
         // pair and starts choosing between them. Filling, nothing changes: both
         // are rendered, ordered by `overlay_top`, and the front one wins on
         // paint order as it always has.
-        let document_dock_px = self.document_dock_px(window, cx);
+        let document_dock_px = (!self.todo_open)
+            .then(|| self.document_dock_px(window, cx))
+            .flatten();
         // Where the docked header sits. Everywhere but macOS the title bar
         // spans the workspace and leaves the strip above the column empty, so
         // the header goes up into it; on macOS the column already reaches the
@@ -9855,6 +9926,7 @@ impl Render for Tty7App {
             .then(|| self.render_document_header(document_chrome, window, cx))
             .flatten();
         let (overlays, document_column) = match document_dock_px {
+            _ if self.todo_open => (Vec::new(), None),
             Some(w) => (
                 Vec::new(),
                 self.render_document_column(w, document_chrome, window, cx),
@@ -9893,7 +9965,9 @@ impl Render for Tty7App {
             .as_ref()
             .map_or(0., |_| document_dock_px.unwrap_or_default());
 
-        let right_panel = self.render_right_panel(window, cx);
+        let right_panel = (!self.todo_open)
+            .then(|| self.render_right_panel(window, cx))
+            .flatten();
         // A docked document takes the same fork the right panel does: on
         // Windows and Linux the window controls live at the right end of the
         // title bar, so the bar has to span the workspace rather than sit
@@ -14678,6 +14752,75 @@ mod tab_focus_memory_tests {
                 "the zoom lands on the pane the reader was last in"
             );
             assert!(right.read(cx).focus_handle.is_focused(window));
+        });
+    }
+}
+
+#[cfg(test)]
+mod todo_navigation_gpui_tests {
+    use super::test_window::harness_with_tabs;
+    use super::*;
+    use crate::terminal::view::displayed_for_test;
+
+    #[gpui::test]
+    fn todo_preserves_panes_and_returns_to_the_selected_terminal(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.focus_active(window, cx);
+            let pane = app.tabs[0].pane.terminals()[0].clone();
+            let id = pane.entity_id();
+            app.open_todo(window, cx);
+            assert!(app.todo_focus.is_focused(window));
+            assert!(app.focused_leaf(window, cx).is_none());
+            app.declare_displayed_panes(cx);
+            assert_eq!(displayed_for_test(cx, id), Some(false));
+            app.activate(0, window, cx);
+            assert!(!app.todo_open);
+            assert!(pane.read(cx).focus_handle.is_focused(window));
+            assert_eq!(app.tabs[0].pane.terminals()[0].entity_id(), id);
+            app.declare_displayed_panes(cx);
+            assert_eq!(displayed_for_test(cx, id), Some(true));
+
+            app.open_todo(window, cx);
+            app.activate(1, window, cx);
+            assert!(!app.todo_open);
+            assert!(
+                app.tabs[1].pane.terminals()[0]
+                    .read(cx)
+                    .focus_handle
+                    .is_focused(window)
+            );
+            assert_eq!(app.tabs.len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn todo_ignores_hidden_terminal_commands(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.open_todo(window, cx);
+            let id = app.tabs[0].pane.terminals()[0].entity_id();
+            for command in [
+                CommandKind::ClosePane,
+                CommandKind::SplitRight,
+                CommandKind::SplitDown,
+                CommandKind::NextPane,
+                CommandKind::PrevPane,
+                CommandKind::FocusPaneLeft,
+                CommandKind::ResizePaneRight,
+                CommandKind::SwapPaneNext,
+                CommandKind::ToggleMaximizePane,
+                CommandKind::FindInTerminal,
+                CommandKind::ClearTerminal,
+            ] {
+                app.run_command(command, window, cx);
+            }
+            assert!(app.todo_open);
+            assert!(app.todo_focus.is_focused(window));
+            assert!(app.maximized.is_none());
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].pane.leaves().len(), 1);
+            assert_eq!(app.tabs[0].pane.terminals()[0].entity_id(), id);
         });
     }
 }

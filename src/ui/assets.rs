@@ -54,6 +54,8 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
             include_bytes!("../../assets/icons/sidebar-group-inbox.svg")
         }
         "icons/circle-check.svg" => include_bytes!("../../assets/icons/circle-check.svg"),
+        "icons/todo-board.svg" => include_bytes!("../../assets/icons/todo-board.svg"),
+        "icons/todo-calendar.svg" => include_bytes!("../../assets/icons/todo-calendar.svg"),
         "icons/pencil.svg" => include_bytes!("../../assets/icons/pencil.svg"),
         "icons/settings.svg" => include_bytes!("../../assets/icons/settings.svg"),
         "icons/git-branch.svg" => include_bytes!("../../assets/icons/git-branch.svg"),

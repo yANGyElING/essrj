@@ -2233,6 +2233,17 @@ impl Tty7App {
             .clone()
             .map(gpui::SharedString::from)
             .unwrap_or_else(|| crate::ui::theme::stock_ui_font(cx));
+        let todo_open_count = self
+            .todo_ideas
+            .iter()
+            .filter(|idea| {
+                !matches!(
+                    idea.status,
+                    crate::ui::ideas::IdeaStatus::Implemented
+                        | crate::ui::ideas::IdeaStatus::Discarded
+                )
+            })
+            .count();
         let workspace_head = v_flex()
             .w(px(width - 1.))
             .flex_shrink_0()
@@ -2240,6 +2251,63 @@ impl Tty7App {
             .px(px(RAIL_INSET))
             .pt(px(4.))
             .pb(px(8.))
+            .child(
+                // The nav row: board glyph, label, and the count of ideas that
+                // have not left the runway. Same 30px row and 6px radius as the
+                // session rows below it, so the two read as one list.
+                h_flex()
+                    .id("sidebar-todo")
+                    .w_full()
+                    .h(px(30. * sidebar_scale))
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(self.todo_open, |row| row.bg(cx.theme().muted))
+                    .hover(|row| row.bg(cx.theme().muted))
+                    .child(
+                        Icon::empty()
+                            .path("icons/todo-board.svg")
+                            .size(px(14. * sidebar_scale))
+                            .flex_shrink_0()
+                            .text_color(if self.todo_open {
+                                cx.theme().foreground
+                            } else {
+                                cx.theme().muted_foreground
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(sidebar_family.clone())
+                            .text_size(px(12.5 * sidebar_scale))
+                            .text_color(cx.theme().foreground)
+                            .child("Todo"),
+                    )
+                    .when(todo_open_count > 0, |row| {
+                        row.child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .justify_center()
+                                .min_w(px(22.))
+                                .px(px(7.))
+                                .py(px(1.))
+                                .rounded(px(9.))
+                                .bg(cx.theme().secondary)
+                                .text_size(px(11. * sidebar_scale))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(todo_open_count.to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.open_todo(window, cx))),
+            )
             .child(search);
 
         let recent_area =
