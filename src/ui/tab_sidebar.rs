@@ -1,7 +1,7 @@
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Axis, Bounds, Context, Div, ExternalPaths,
     FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString,
-    Stateful, Window, canvas, deferred, div, ease_out_quint, linear_color_stop, linear_gradient,
+    Stateful, Window, canvas, deferred, div, linear_color_stop, linear_gradient,
     prelude::*, px, radians,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -24,9 +24,10 @@ use crate::ui::hints::tab_badge_label;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::reorder::{self, Reorder, Surface};
 use crate::ui::right_panel::RESIZE_HANDLE_WIDTH;
+use crate::ui::sidebar_motion::{MOVE, MOVE_MS, STATE, STATE_MS, TRAVEL, sticky};
 use crate::ui::tab_strip::{
-    DragTab, REORDER_SLIDE_MS, TRANSITION_MS, attention_badge_rgb, badge_motion_enabled,
-    elide_keep_edges, elide_label, measure_text, trailing_slot,
+    DragTab, attention_badge_rgb, badge_motion_enabled, elide_keep_edges, elide_label,
+    measure_text, trailing_slot,
 };
 
 pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
@@ -49,11 +50,17 @@ const PIN_MARK: &str = "icons/pin.svg";
 /// The mark's size: the header's 11px text, like a row's branch icon.
 const PIN_MARK_SIZE: f32 = 11.;
 
-/// A single-line tab row: one line of `text_sm` and a little air.
+/// A single-line tab row: one line of `text_sm` and a little air. Other
+/// sections of the rail still use it, not the session rows.
 const ROW_HEIGHT: f32 = 48.;
 
-/// Every session row has a path line and a task-title line. 46 plus the
-/// 2px [`ROW_GAP`] keeps the old 48px pitch.
+/// A session row with nothing to say but where it runs: one line of title,
+/// centred on the icon. 34 is exactly the two-line content, so a row that
+/// gains a second line has somewhere to put it before it starts to grow.
+const ROW_HEIGHT_ONE_LINE: f32 = 34.;
+
+/// A session row named above its directory. 46 plus the 2px [`ROW_GAP`]
+/// keeps the old 48px pitch.
 const ROW_HEIGHT_TWO_LINE: f32 = 46.;
 
 /// A small, deliberate separation between group blocks.
@@ -75,8 +82,9 @@ const HEAD_CONTROL_RADIUS: f32 = 7.;
 /// What sits between a group's branch and its diff counts.
 const META_SEP_TRIMMED: &str = "·";
 
-/// A session row's second line: the directory, or what runs there. The panes
-/// of a split session are carried by the stack in the icon slot instead.
+/// A session row's second line: always the directory. The panes of a split
+/// session are carried by the stack in the icon slot instead, and a row named
+/// after its directory has no second line at all.
 fn second_line(text: String, cx: &gpui::App) -> gpui::Div {
     let muted = cx.theme().muted_foreground;
     h_flex()
@@ -90,56 +98,27 @@ fn second_line(text: String, cx: &gpui::App) -> gpui::Div {
         .child(div().min_w_0().truncate().child(text))
 }
 
-/// What a session row's second line says when its title is already its
-/// directory: the agent, else the title the terminal stated for itself (an SSH
-/// host, a program) when it is not just a path, else the configured shell.
-fn session_hint(view: &tty7_core::core::tab_view::TabView, title: &str, cx: &gpui::App) -> String {
-    if let Some(agent) = view.agent {
-        return agent.display_name().to_string();
-    }
-    let stated = view
-        .osc_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty() && *t != title)
-        .and_then(|t| {
-            // A remote shell's `user@host:~/dir` names the machine before
-            // the path; the local shell's name would be wrong there.
-            if let Some((host, _)) = t.split_once(':')
-                && host.contains('@')
-                && !host.contains(['/', '\\'])
-            {
-                return Some(host.trim().to_string());
-            }
-            (!t.contains(['/', '\\'])).then(|| t.to_string())
-        });
-    if let Some(stated) = stated {
-        return stated;
-    }
-    shell_display_name(
-        cx.global::<Config>()
-            .shell
-            .as_ref()
-            .map(|s| s.program.as_str()),
-    )
-}
+/// The title a session states for itself, when that is a name rather than a
+/// restatement of its directory: a program's own title (`vim`, `npm run dev`),
+/// or — for a remote pane — the machine its `user@host:~/dir` title leads with.
+///
+/// A title that is only a path says what the second line already says, so it
+/// is not worth the row above it. The machine is the exception: a remote title
+/// carries it and nothing else in the row can.
+fn stated_title(view: &tty7_core::core::tab_view::TabView, remote: bool) -> Option<String> {
+    use tty7_core::core::tab_view::{TabLabel, strip_host_prefix};
 
-/// A shell program as people call it: `pwsh.exe` is PowerShell.
-fn shell_display_name(program: Option<&str>) -> String {
-    let stem = program
-        .map(|p| {
-            std::path::Path::new(p)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    match stem.to_ascii_lowercase().as_str() {
-        "pwsh" | "powershell" => "PowerShell".to_string(),
-        "" if cfg!(windows) => "PowerShell".to_string(),
-        "" => "shell".to_string(),
-        _ => stem,
+    let raw = match view.label() {
+        TabLabel::Osc(title) => title.trim(),
+        _ => return None,
+    };
+    let tail = strip_host_prefix(raw).trim();
+    if !tail.is_empty() && !tail.contains(['/', '\\']) {
+        return Some(tail.to_string());
     }
+    let (head, _) = raw.split_once(':')?;
+    let head = head.trim();
+    (remote && head.contains('@') && !head.contains(['/', '\\'])).then(|| head.to_string())
 }
 
 fn tabular() -> gpui::FontFeatures {
@@ -320,11 +299,14 @@ impl Tty7App {
             .clamp(MIN_SIDEBAR_WIDTH, self.sidebar_max_px(window, cx))
     }
 
+    /// Each row's `(second line, title, tooltip)`. The second line is the
+    /// directory, and `None` when the title already is it — the caller draws a
+    /// one-line row for `None` and a two-line row otherwise.
     fn sidebar_titles(
         &self,
         window: &Window,
         cx: &gpui::App,
-    ) -> Vec<(String, String, Option<String>)> {
+    ) -> Vec<(Option<String>, String, Option<String>)> {
         let views: Vec<_> = self
             .tabs
             .iter()
@@ -335,38 +317,43 @@ impl Tty7App {
             .map(|view| view.cwd.clone().filter(|cwd| !cwd.trim().is_empty()))
             .collect();
         let short_paths = sidebar_path_labels(&paths);
+        // A remote pane's stated title names its machine before the path; a
+        // local one's names the machine the window is already on, which a row
+        // has no business repeating.
+        let remote = crate::core::session::WorkspaceStore::all(cx)
+            .get(self.workspace)
+            .is_some_and(|workspace| workspace.is_remote());
         self.tabs
             .iter()
             .enumerate()
             .map(|(i, tab)| {
                 let fallback = t_fmt(L10nKey::TabUnnamedShell, &[("n", &((i + 1).to_string()))]);
-                let path = short_paths[i]
+                let dir = short_paths[i]
                     .as_deref()
                     .and_then(|path| path.rsplit('/').next())
                     .filter(|path| !path.is_empty())
-                    .unwrap_or(&fallback)
-                    .to_string();
+                    .map(str::to_string);
                 let task = views[i]
                     .task_title
                     .clone()
                     .filter(|title| !title.trim().is_empty());
                 let name = views[i].name.clone().filter(|name| !name.trim().is_empty());
-                let has_dir = short_paths[i].is_some();
-                let title = task
+                // Someone's own name for the session, then what the agent says
+                // it is doing, then what the program in it calls itself. The
+                // directory is the floor: it is where the session runs, which
+                // is true of every session and names none of them.
+                let title = name
                     .clone()
-                    .or_else(|| name.clone())
-                    // Nothing said about the session: it is named after the
-                    // last segment of its directory, like the pane header.
-                    .or_else(|| has_dir.then(|| path.clone()))
+                    .or(task)
+                    .or_else(|| stated_title(&views[i], remote))
+                    .or_else(|| dir.clone())
                     .or_else(|| self.full_tab_label(tab, Some(window), cx))
                     .unwrap_or_else(|| fallback.clone());
-                // The second line never repeats the first. A titled session
-                // shows where it runs; one named after its directory shows
-                // what is running there instead.
-                let second = match title == path {
-                    false => path,
-                    true => session_hint(&views[i], &title, cx),
-                };
+                // The second line is the directory, and only when the first
+                // line is something else. A row named after its directory has
+                // nothing to put under it, and a row with no directory at all
+                // has nothing to put there either.
+                let second = dir.filter(|dir| *dir != title);
                 let tooltip = paths[i].clone().or_else(|| Some(title.clone()));
                 (second, title, tooltip)
             })
@@ -414,11 +401,15 @@ impl Tty7App {
         if motion_on {
             let ids: Vec<_> = self.tabs.iter().map(|t| t.tree_id.get()).collect();
             let statuses: Vec<_> = self.tabs.iter().map(|t| t.agent_status(cx)).collect();
+            // Whether the row draws a second line, which is what decides its
+            // height: a change here is the row growing or losing it.
+            let lines: Vec<_> = titles.iter().map(|title| title.0.is_some()).collect();
             self.sidebar_row_motion.observe(
                 &ids,
                 &statuses,
+                &lines,
                 &self.sidebar_slots.borrow(),
-                ROW_HEIGHT_TWO_LINE + ROW_GAP,
+                ROW_GAP,
             );
             if self.sidebar_row_motion.running() {
                 window.request_animation_frame();
@@ -927,7 +918,7 @@ impl Tty7App {
                 let meta_size = META_REM * rem;
                 let title_font = if is_active { &title_font_active } else { &font };
                 // Resolve against every tab before folding/filtering; hover retains the full path.
-                let (path, task_title, full) = &titles[i];
+                let (second, task_title, full) = &titles[i];
                 let title_text = SharedString::from(task_title.clone());
                 let full_title = full.clone().map(SharedString::from);
                 let mut branch_shown: Option<(SharedString, SharedString, u32, u32)> = None;
@@ -1029,9 +1020,30 @@ impl Tty7App {
                 let success = added_ink;
                 let danger = removed_ink;
 
-                // Session rows always reserve two lines: the shortened cwd
-                // followed by the running task title.
-                let row_h = ROW_HEIGHT_TWO_LINE;
+                // One line when the row has only its directory to state, two
+                // when something names it above that. The row that gains a
+                // name grows into the second height on the rail's spring, and
+                // the rows below are pushed frame by frame rather than jumping.
+                let row_h = match second.is_some() {
+                    true => ROW_HEIGHT_TWO_LINE,
+                    false => ROW_HEIGHT_ONE_LINE,
+                };
+                let lines = motion_on
+                    .then(|| motion.lines(tab.tree_id.get()))
+                    .flatten();
+                let drawn_h = match lines {
+                    Some(p) => {
+                        let from = match second.is_some() {
+                            true => ROW_HEIGHT_ONE_LINE,
+                            false => ROW_HEIGHT_TWO_LINE,
+                        };
+                        from + (row_h - from) * p
+                    }
+                    None => row_h,
+                };
+                // The second line fades in behind the growth: it is already
+                // laid out (34 is exactly two lines), so it only needs its ink.
+                let second_ink = lines.map_or(1., |p| p);
                 let label_region = match rename_input {
                     Some(input) => div()
                         .id(("sidebar-rename", i))
@@ -1062,7 +1074,9 @@ impl Tty7App {
                                             .min_w_0(),
                                     ),
                                 )
-                                .child(second_line(path.clone(), cx)),
+                                .when_some(second.clone(), |col, dir| {
+                                    col.child(second_line(dir, cx))
+                                }),
                         )
                         .into_any_element(),
                     None => v_flex()
@@ -1165,10 +1179,12 @@ impl Tty7App {
                                             .child(shown_title),
                                     ),
                                 )
-                                .child(second_line(path.clone(), cx)),
+                                .when_some(second.clone(), |col, dir| {
+                                    col.child(second_line(dir, cx).opacity(second_ink))
+                                }),
                         )
                         // Git metadata remains available to the hover card, but the
-                        // row itself is reserved for cwd and the running task title.
+                        // row itself is reserved for the title and its directory.
                         .into_any_element(),
                 };
 
@@ -1209,12 +1225,15 @@ impl Tty7App {
                         }
                     })
                     .w_full()
-                    .h(px(row_h))
+                    .h(px(drawn_h))
                     // A new row unfolds; rows below a closed one slide up into
                     // its place instead of jumping there.
                     .when_some(entering, |s, p| {
                         s.h(px(row_h * p)).opacity(p).overflow_hidden()
                     })
+                    // Growing a row clips the second line to the height it has
+                    // so far, so the entry rises out from under the title.
+                    .when(lines.is_some(), |s| s.overflow_hidden())
                     .when_some(sliding, |s, dy| s.top(px(dy)))
                     .on_hover({
                         let motion = motion.clone();
@@ -1262,8 +1281,10 @@ impl Tty7App {
                                     )),
                                     selection_generation,
                                 ),
-                                Animation::new(std::time::Duration::from_millis(280))
-                                    .with_easing(gpui::ease_out_quint()),
+                                // The pill crosses the list: the travel beat,
+                                // not the structure beat. It is the one thing
+                                // here that gets the spring's light overshoot.
+                                Animation::new(TRAVEL).with_easing(sticky),
                                 move |el, delta| {
                                     let travel = selection_offset * (1. - delta);
                                     el.top(px(travel)).bottom(px(-travel))
@@ -1526,8 +1547,7 @@ impl Tty7App {
                                     SharedString::from(format!("row-slide-{}", p.generation)),
                                     slot,
                                 ),
-                                Animation::new(std::time::Duration::from_millis(REORDER_SLIDE_MS))
-                                    .with_easing(ease_out_quint()),
+                                Animation::new(MOVE).with_easing(sticky),
                                 move |el, delta| el.top(px(offset * (1. - delta))),
                             )
                             .into_any_element()
@@ -1639,6 +1659,17 @@ impl Tty7App {
                 let label = elide_label(&ts, &header_font, header_size, &name, name_avail);
                 let name_w = measure_text(&ts, &header_font, header_size, &label);
                 let hover_group = SharedString::from(format!("sidebar-group-{group_ix}"));
+                // The pin / add buttons are chrome for the header's own
+                // hover, so they ride the keyed hover beat rather than
+                // appearing between two frames. Without motion they keep the
+                // static group-hover fallback.
+                let header_hover_key =
+                    SharedString::from(format!("sidebar-group-hover-{group_ix}"));
+                let header_reveal = motion_on.then(|| {
+                    self.sidebar_row_motion
+                        .hover_key(&header_hover_key)
+                        .unwrap_or(0.)
+                });
                 let bar = h_flex()
                     .id(("sidebar-group", group_ix))
                     .group(hover_group.clone())
@@ -1655,6 +1686,14 @@ impl Tty7App {
                     .text_color(cx.theme().muted_foreground)
                     .font_features(tabular())
                     .hover(|s| s.text_color(cx.theme().foreground))
+                    .on_hover({
+                        let motion = self.sidebar_row_motion.clone();
+                        let key = header_hover_key.clone();
+                        move |hovered, window, _cx| {
+                            motion.set_hover_key(key.clone(), *hovered);
+                            window.refresh();
+                        }
+                    })
                     .on_click(cx.listener({
                         let key = group_key.clone();
                         move |this, _, _window, cx| this.toggle_sidebar_group(key.as_ref(), cx)
@@ -1701,6 +1740,9 @@ impl Tty7App {
                             (Some(_), Some(key)) if badge_motion_enabled() && !cfg!(test) => {
                                 let from = fold_from;
                                 let target = fold_target;
+                                // Opening is MOVE, closing is STATE: the exit
+                                // is one step quicker than the entrance.
+                                let fold_duration = if target > 0. { MOVE } else { STATE };
                                 chevron
                                     .with_animation(
                                         (
@@ -1709,10 +1751,7 @@ impl Tty7App {
                                             )),
                                             fold_gen as usize,
                                         ),
-                                        Animation::new(std::time::Duration::from_millis(
-                                            TRANSITION_MS,
-                                        ))
-                                        .with_easing(ease_out_quint()),
+                                        Animation::new(fold_duration).with_easing(sticky),
                                         move |icon, delta| {
                                             let share = from + (target - from) * delta;
                                             icon.rotate(radians(
@@ -1914,6 +1953,7 @@ impl Tty7App {
                         group_ix,
                         group_key.clone(),
                         hover_group,
+                        header_reveal,
                         rail_fill,
                         cx,
                     ));
@@ -2023,7 +2063,17 @@ impl Tty7App {
                     // bottom, so the rows slide up under the header as it
                     // shuts.
                     let n = visible_tabs.len() as f32;
-                    let rows_height = n * ROW_HEIGHT_TWO_LINE + (n - 1.).max(0.) * ROW_GAP;
+                    // Rows are not all one height: a group's folded box is the
+                    // sum of the rows it holds, so a group of bare directories
+                    // closes to what it actually covers.
+                    let rows_height = visible_tabs
+                        .iter()
+                        .map(|&i| match titles[i].0.is_some() {
+                            true => ROW_HEIGHT_TWO_LINE,
+                            false => ROW_HEIGHT_ONE_LINE,
+                        })
+                        .sum::<f32>()
+                        + (n - 1.).max(0.) * ROW_GAP;
                     let area = v_flex()
                         .w_full()
                         .flex_shrink(0.)
@@ -2040,18 +2090,20 @@ impl Tty7App {
                         (Some(_), Some(key)) if badge_motion_enabled() && !cfg!(test) => {
                             let from = fold_from;
                             let target = fold_target;
+                            // Matches the chevron above: MOVE to open,
+                            // STATE to shut.
+                            let fold_duration = if target > 0. { MOVE } else { STATE };
                             let progress = fold_progress.clone().expect("checked");
                             area.with_animation(
                                 (
                                     SharedString::from(format!("sidebar-group-rows-{key:?}")),
                                     fold_gen as usize,
                                 ),
-                                Animation::new(std::time::Duration::from_millis(TRANSITION_MS))
-                                    .with_easing(ease_out_quint()),
+                                Animation::new(fold_duration).with_easing(sticky),
                                 move |area, delta| {
                                     let share = from + (target - from) * delta;
                                     progress.set(share);
-                                    area.h(px(rows_height * share))
+                                    area.h(px(rows_height * share)).opacity(share)
                                 },
                             )
                             .into_any_element()
@@ -2106,8 +2158,7 @@ impl Tty7App {
                                 SharedString::from(format!("group-slide-{}", p.generation)),
                                 slot,
                             ),
-                            Animation::new(std::time::Duration::from_millis(REORDER_SLIDE_MS))
-                                .with_easing(ease_out_quint()),
+                            Animation::new(MOVE).with_easing(sticky),
                             move |el, delta| el.top(px(offset * (1. - delta))),
                         )
                         .into_any_element()
@@ -2559,6 +2610,9 @@ impl Tty7App {
         group_ix: usize,
         key: Option<GroupKey>,
         hover: SharedString,
+        // How far the header's hover has revealed the buttons. `None` means
+        // motion is off and the static group-hover takes over.
+        reveal: Option<f32>,
         // The rail's own fill, so the buttons cover what they sit over
         // without a patch of another grey around them.
         backing: gpui::Hsla,
@@ -2621,22 +2675,24 @@ impl Tty7App {
                 ),
             );
         }
-        Some(
-            h_flex()
-                .absolute()
-                .right(px(4.))
-                // Centred on the heading's line: 16px of buttons in `HEADER_HEIGHT`.
-                .top(px((HEADER_HEIGHT - 16.) / 2.))
+        let actions = h_flex()
+            .absolute()
+            .right(px(4.))
+            // Centred on the heading's line: 16px of buttons in `HEADER_HEIGHT`.
+            .top(px((HEADER_HEIGHT - 16.) / 2.))
+            .child(div().w(px(10.)).h(px(16.)).bg(linear_gradient(
+                90.,
+                linear_color_stop(fade, 0.),
+                linear_color_stop(backing, 1.),
+            )))
+            .child(buttons);
+        Some(match reveal {
+            Some(opacity) => actions.opacity(opacity).into_any_element(),
+            None => actions
                 .opacity(0.)
                 .group_hover(hover, |s| s.opacity(1.))
-                .child(div().w(px(10.)).h(px(16.)).bg(linear_gradient(
-                    90.,
-                    linear_color_stop(fade, 0.),
-                    linear_color_stop(backing, 1.),
-                )))
-                .child(buttons)
                 .into_any_element(),
-        )
+        })
     }
 
     /// What the sidebar row hid: the full title, the full branch and diff
@@ -3186,8 +3242,8 @@ impl Tty7App {
         // where the fold stands is read before the state flips: a toggle
         // part-way through a fold turns the group around from where it is
         // drawn, not from the end it was heading for.
+        let folded_now = self.sidebar_groups.is_folded(key);
         if let Some(key) = key.cloned() {
-            let folded_now = self.sidebar_groups.is_folded(Some(&key));
             let (generation, progress) = match self.sidebar_group_fold.get(&key) {
                 Some((generation, _, progress)) => (*generation + 1, progress.clone()),
                 None => (
@@ -3208,9 +3264,10 @@ impl Tty7App {
         // the value the build started with, so ask for one more frame once the
         // turn is over — otherwise a shut group keeps its rows until something
         // else happens to redraw the sidebar.
+        let fold_ms = if folded_now { MOVE_MS } else { STATE_MS };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(TRANSITION_MS + 16))
+                .timer(std::time::Duration::from_millis(fold_ms + 16))
                 .await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
@@ -3851,6 +3908,15 @@ mod fold_tests {
     use crate::ui::app::test_window::harness_with_tabs;
     use gpui::TestAppContext;
 
+    /// Runs a fold animation out before the test asserts on its end state.
+    /// A plain `run_until_parked` can return while the animation clock is
+    /// still mid-turn, and the turn now takes MOVE (260ms) to open.
+    fn settle_fold(vcx: &mut gpui::VisualTestContext) {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(MOVE_MS + 32));
+        vcx.run_until_parked();
+    }
+
     #[test]
     fn sidebar_directories_use_the_shortest_distinct_suffix() {
         let check = |paths: &[&str], expected: &[&str]| {
@@ -3904,16 +3970,19 @@ mod fold_tests {
                 app.sidebar_titles(window, cx)[0].2.as_deref(),
                 Some("d:/ddd/xxx")
             );
+            // A row named after its directory is one line: the second line
+            // would only repeat it.
+            assert_eq!(app.sidebar_titles(window, cx)[0].0, None);
             app.tabs[1].name = Some("manual".into());
             let titles = app.sidebar_titles(window, cx);
             assert_eq!(titles[0].1, "xxx");
             // A named row keeps its name and moves the directory down a line.
             assert_eq!(titles[1].1, "manual");
-            assert_eq!(titles[1].0, "xxx");
-            // A row named after its directory never repeats it below.
-            assert_ne!(titles[0].0, "xxx");
+            assert_eq!(titles[1].0.as_deref(), Some("xxx"));
+            assert_eq!(titles[0].0, None);
             app.tabs[1].name = None;
             assert_eq!(app.sidebar_titles(window, cx)[0].1, "xxx");
+            assert_eq!(app.sidebar_titles(window, cx)[0].0, None);
             app.tabs.pop();
             assert_eq!(app.sidebar_titles(window, cx)[0].1, "xxx");
         });
@@ -3924,10 +3993,73 @@ mod fold_tests {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
         app.update_in(&mut vcx, |app, window, cx| {
             app.tabs[0].name = Some("build".into());
-            assert_eq!(app.sidebar_titles(window, cx)[0].1, "build");
+            let titles = app.sidebar_titles(window, cx);
+            assert_eq!(titles[0].1, "build");
+            // No directory: nothing to put under the name.
+            assert_eq!(titles[0].0, None);
             app.tabs[0].name = None;
             let old = app.full_tab_label(&app.tabs[0], Some(window), cx).unwrap();
-            assert_eq!(app.sidebar_titles(window, cx)[0].1, old);
+            let titles = app.sidebar_titles(window, cx);
+            assert_eq!(titles[0].1, old);
+            assert_eq!(titles[0].0, None);
+        });
+    }
+
+    /// The drawn height of every session row, in tab order.
+    fn row_heights(app: &Tty7App) -> Vec<f32> {
+        app.sidebar_slots
+            .borrow()
+            .iter()
+            .map(|bounds| bounds.size.height.as_f32())
+            .collect()
+    }
+
+    /// A row that only says where it runs is one line; naming it gives it a
+    /// second line, and the row it is drawn in grows to hold both.
+    #[gpui::test]
+    fn a_row_is_one_line_until_something_names_it(cx: &mut TestAppContext) {
+        use crate::daemon::protocol::DaemonMsg;
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
+        for (stream, path) in streams.iter_mut().zip(["d:/ddd/xxx", "d:/eee/xxx"]) {
+            DaemonMsg::Cwd(PathBuf::from(path)).encode(stream).unwrap();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            // Wait for the directory itself, not just for a row without a
+            // second line: a tab with no cwd yet has neither.
+            if app.update_in(&mut vcx, |app, window, cx| {
+                let titles = app.sidebar_titles(window, cx);
+                titles[0].1 == "xxx" && titles[1].1 == "xxx"
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cwd did not reach the sidebar"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.update(&mut vcx, |_, cx| cx.notify());
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| {
+            assert_eq!(row_heights(app), vec![ROW_HEIGHT_ONE_LINE; 2]);
+        });
+
+        // A name sits above the directory: two lines, and a taller row.
+        app.update(&mut vcx, |app, cx| {
+            app.tabs[0].name = Some("api".into());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, window, cx| {
+            assert_eq!(app.sidebar_titles(window, cx)[0].0.as_deref(), Some("xxx"));
+        });
+        app.update(&mut vcx, |app, _| {
+            assert_eq!(
+                row_heights(app),
+                vec![ROW_HEIGHT_TWO_LINE, ROW_HEIGHT_ONE_LINE]
+            );
         });
     }
 
@@ -4647,7 +4779,7 @@ mod fold_tests {
         app.update(&mut vcx, |app, cx| {
             app.toggle_sidebar_group(Some(&alpha_key), cx)
         });
-        vcx.run_until_parked();
+        settle_fold(&mut vcx);
 
         app.update(&mut vcx, |app, _| {
             assert!(
@@ -4665,7 +4797,7 @@ mod fold_tests {
         app.update(&mut vcx, |app, cx| {
             app.toggle_sidebar_group(Some(&alpha_key), cx)
         });
-        vcx.run_until_parked();
+        settle_fold(&mut vcx);
 
         app.update(&mut vcx, |app, _| {
             assert!((0..3).all(|i| drawn(app, i)), "unfolding brings them back");
@@ -4687,7 +4819,7 @@ mod fold_tests {
             }
             app.toggle_sidebar_group(Some(&GroupKey::Auto(alpha.clone())), cx);
         });
-        vcx.run_until_parked();
+        settle_fold(&mut vcx);
         app.update(&mut vcx, |app, _| {
             assert!(!drawn(app, 1), "folded, so the row is not drawn");
         });
@@ -4727,7 +4859,7 @@ mod fold_tests {
             app.active = 0;
             app.toggle_sidebar_group(Some(&alpha), cx);
         });
-        vcx.run_until_parked();
+        settle_fold(&mut vcx);
 
         app.update(&mut vcx, |app, _| {
             assert!(!drawn(app, 0), "the active row folds away with the rest");
@@ -4737,7 +4869,7 @@ mod fold_tests {
         app.update(&mut vcx, |app, cx| {
             app.toggle_sidebar_group(Some(&alpha), cx)
         });
-        vcx.run_until_parked();
+        settle_fold(&mut vcx);
 
         app.update(&mut vcx, |app, _| {
             assert!((0..2).all(|i| drawn(app, i)), "unfolding brings both back");
@@ -4971,6 +5103,39 @@ mod tests {
     use super::*;
     use crate::ui::app::test_window::harness_with_tabs;
     use gpui::TestAppContext;
+
+    /// A terminal states where it is (`user@host:~/dir`) far more often than it
+    /// names itself, so only a title that is not a path earns the first line.
+    #[test]
+    fn a_stated_title_rides_above_the_directory_unless_it_is_only_a_path() {
+        let view = |osc: &str| tty7_core::core::tab_view::TabView {
+            id: tty7_core::core::machine::TabId::new(),
+            name: None,
+            title: String::new(),
+            osc_title: Some(osc.to_string()),
+            task_title: None,
+            cwd: None,
+            agent: None,
+            status: None,
+            live: true,
+            panes: 1,
+        };
+        // What the program calls itself.
+        assert_eq!(stated_title(&view("vim"), false).as_deref(), Some("vim"));
+        assert_eq!(
+            stated_title(&view("npm run dev"), false).as_deref(),
+            Some("npm run dev")
+        );
+        // Where the shell is: the directory line's job, not the first line's.
+        assert_eq!(stated_title(&view("user@host:~/essrj"), false), None);
+        assert_eq!(stated_title(&view("C:/Users/dev/app"), true), None);
+        // A remote title names the machine, and only a remote pane has one.
+        assert_eq!(
+            stated_title(&view("deploy@prod-01:/srv/app"), true).as_deref(),
+            Some("deploy@prod-01")
+        );
+        assert_eq!(stated_title(&view("deploy@prod-01:/srv/app"), false), None);
+    }
 
     #[test]
     fn reveal_shift_moves_only_rows_out_of_view() {
