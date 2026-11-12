@@ -5,9 +5,11 @@
 //! | Token | ms | What it is for |
 //! |---|---|---|
 //! | [`HOVER`] | 120 | the smallest feedback: a wash, a chrome reveal, a header action |
+//! | [`PRESS`] | 90 | the squish under the pointer, before the release acts |
 //! | [`STATE`] | 200 | a state or ink change: status marks, bucket ink, a closing panel |
 //! | [`MOVE`] | 300 | structure inside the rail: rows entering, gaps closing, a fold, a pill |
 //! | [`TRAVEL`] | 380 | a piece moving across the list: the selection pill, a promoted card |
+//! | [`POP_MS`] | 420 | a confirmation glyph or a port's dot popping into place |
 //!
 //! Everything above the hover beat uses [`sticky`] — a critically damped
 //! spring with a long tail and no overshoot. It front-loads less than a
@@ -40,14 +42,22 @@ use crate::core::cli_agent::AgentStatus;
 
 /// Immediate feedback: a hover wash, a close button, a header action.
 pub(crate) const HOVER_MS: u64 = 120;
+/// The press answer: a row squishes under the pointer before the release
+/// switches tabs. Short enough to be felt as feedback, not as a wait.
+pub(crate) const PRESS_MS: u64 = 90;
 /// A state or ink change. Also the duration a leaving thing gets.
 pub(crate) const STATE_MS: u64 = 200;
 /// Structure inside the rail: a row unfolding, a gap closing, a fold, a pill.
 pub(crate) const MOVE_MS: u64 = 300;
 /// A piece travelling across the list: the selection pill, a promoted card.
 pub(crate) const TRAVEL_MS: u64 = 380;
+/// A mark landing outside a session row: the confirmation glyph, the port
+/// badge. The reference notification badge pops over 500ms; this is one step
+/// shorter and still gets its overshoot and its slide in that time.
+pub(crate) const POP_MS: u64 = 420;
 
 pub(crate) const HOVER: Duration = Duration::from_millis(HOVER_MS);
+pub(crate) const PRESS: Duration = Duration::from_millis(PRESS_MS);
 pub(crate) const STATE: Duration = Duration::from_millis(STATE_MS);
 pub(crate) const MOVE: Duration = Duration::from_millis(MOVE_MS);
 pub(crate) const TRAVEL: Duration = Duration::from_millis(TRAVEL_MS);
@@ -61,8 +71,7 @@ fn spring_raw(t: f32, zeta: f32, omega: f32) -> f32 {
         return 1. - (-omega * t).exp() * (1. + omega * t);
     }
     let wd = omega * (1. - zeta * zeta).sqrt();
-    1. - (-zeta * omega * t).exp()
-        * ((wd * t).cos() + (zeta * omega / wd) * (wd * t).sin())
+    1. - (-zeta * omega * t).exp() * ((wd * t).cos() + (zeta * omega / wd) * (wd * t).sin())
 }
 
 fn spring(t: f32, zeta: f32, omega: f32) -> f32 {
@@ -93,6 +102,10 @@ struct Inner {
     status: HashMap<TabId, Option<AgentStatus>>,
     hovered: Option<(TabId, Instant)>,
     unhovered: Option<(TabId, Instant)>,
+    /// The row under the pointer while the button is down, and the row that
+    /// was just released: the press squishes in and back out on [`PRESS`].
+    pressed: Option<(TabId, Instant)>,
+    released: Option<(TabId, Instant)>,
     /// The same two slots for rows that are not tabs — Recent rows and group
     /// headers — keyed by the id they already carry.
     keyed_hovered: Option<(SharedString, Instant)>,
@@ -100,6 +113,11 @@ struct Inner {
     entered: HashMap<TabId, Instant>,
     slides: HashMap<TabId, (f32, Instant)>,
     status_changed: HashMap<TabId, Instant>,
+    /// The unread count each row showed last frame, so the count pill's
+    /// arrival can be told from the dot simply staying there.
+    unread: HashMap<TabId, usize>,
+    /// When each row's status mark last arrived, for the dot's entrance.
+    appeared: HashMap<TabId, Instant>,
     /// Whether each row drew a second line last frame, and when that flipped:
     /// the directory under a titled row fades in instead of appearing.
     second: HashMap<TabId, bool>,
@@ -121,12 +139,14 @@ fn spring_progress(start: Instant, length: Duration, now: Instant) -> Option<f32
 impl RowMotion {
     /// Called once per sidebar render, before last frame's row rectangles are
     /// blanked. `slots` are those rectangles, indexed like the previous
-    /// frame's tabs; `second` is whether each tab's row draws its directory
-    /// line now; `pitch` is how far one row moves when another leaves.
+    /// frame's tabs; `unread` is each row's unread count now; `second` is
+    /// whether each tab's row draws its directory line now; `pitch` is how far
+    /// one row moves when another leaves.
     pub(crate) fn observe(
         &self,
         ids: &[TabId],
         statuses: &[Option<AgentStatus>],
+        unread: &[usize],
         second: &[bool],
         slots: &[Bounds<Pixels>],
         pitch: f32,
@@ -167,20 +187,42 @@ impl RowMotion {
                     m.entered.insert(*id, now);
                 }
             }
-            for (id, status) in ids.iter().zip(statuses) {
+            for ((id, status), unread) in ids.iter().zip(statuses).zip(unread) {
+                let before = m.status.get(id).copied().flatten();
+                let shown = m.unread.get(id).copied().unwrap_or(0);
+                // The mark arrives — a session gains a status, or a running
+                // one gains unseen attention. Only then does it slide in;
+                // a mere change of state is the ink fade.
+                if (status.is_some() && before.is_none()) || (*unread > 0 && shown == 0) {
+                    m.appeared.insert(*id, now);
+                }
                 if status.is_some() && m.status.get(id).is_some_and(|prev| prev != status) {
                     m.status_changed.insert(*id, now);
                 }
             }
             for (id, has_line) in ids.iter().zip(second) {
-                if m.second.get(id).is_some_and(|prev| prev != has_line) {
+                // Only gaining the line is animated: a row that loses it
+                // stops drawing it outright, so stamping a removal here would
+                // keep asking for frames with nothing left to fade.
+                if *has_line && m.second.get(id).is_some_and(|prev| !prev) {
                     m.second_added.insert(*id, now);
                 }
             }
         }
+        // Which rows were actually on screen last frame: `slots` is indexed
+        // like the old order, which is about to be replaced.
+        let drawn: HashSet<TabId> = m
+            .order
+            .iter()
+            .copied()
+            .zip(slots)
+            .filter(|(_, bounds)| bounds.size.height.as_f32() > 0.)
+            .map(|(id, _)| id)
+            .collect();
         m.primed = true;
         m.order = ids.to_vec();
         m.status = ids.iter().copied().zip(statuses.iter().copied()).collect();
+        m.unread = ids.iter().copied().zip(unread.iter().copied()).collect();
         m.second = ids.iter().copied().zip(second.iter().copied()).collect();
         m.entered
             .retain(|id, at| current.contains(id) && now - *at < MOVE);
@@ -188,10 +230,22 @@ impl RowMotion {
             .retain(|id, (_, at)| current.contains(id) && now - *at < STATE);
         m.status_changed
             .retain(|id, at| current.contains(id) && now - *at < STATE);
+        m.appeared
+            .retain(|id, at| current.contains(id) && now - *at < MOVE);
         m.second_added
             .retain(|id, at| current.contains(id) && now - *at < STATE);
         if m.hovered.is_some_and(|(id, _)| !current.contains(&id)) {
             m.hovered = None;
+        }
+        // A press is released by the mouse-up, but the row can be gone before
+        // that arrives: filtered away, folded with its group, or the list
+        // closed. An undrawn row has no rectangle, so it lets go here instead
+        // of staying squished until it next appears.
+        if m.pressed.is_some_and(|(id, _)| !drawn.contains(&id)) {
+            m.pressed = None;
+        }
+        if m.released.is_some_and(|(id, _)| !drawn.contains(&id)) {
+            m.released = None;
         }
     }
 
@@ -231,25 +285,14 @@ impl RowMotion {
         let now = Instant::now();
         let mut m = self.inner.borrow_mut();
         if hovered {
-            if let Some((prev, _)) = m
-                .keyed_hovered
-                .as_ref()
-                .filter(|(prev, _)| *prev != key)
-            {
+            if let Some((prev, _)) = m.keyed_hovered.as_ref().filter(|(prev, _)| *prev != key) {
                 m.keyed_unhovered = Some((prev.clone(), now));
             }
             m.keyed_hovered = Some((key.clone(), now));
-            if m.keyed_unhovered
-                .as_ref()
-                .is_some_and(|(u, _)| *u == key)
-            {
+            if m.keyed_unhovered.as_ref().is_some_and(|(u, _)| *u == key) {
                 m.keyed_unhovered = None;
             }
-        } else if m
-            .keyed_hovered
-            .as_ref()
-            .is_some_and(|(h, _)| *h == key)
-        {
+        } else if m.keyed_hovered.as_ref().is_some_and(|(h, _)| *h == key) {
             m.keyed_hovered = None;
             m.keyed_unhovered = Some((key, now));
         }
@@ -269,6 +312,69 @@ impl RowMotion {
     /// The hover wash's opacity, `None` when the row is not hovered at all.
     pub(crate) fn hover(&self, id: TabId) -> Option<f32> {
         self.reveal(id, HOVER)
+    }
+
+    /// Whether the pointer is on the row right now, whatever the motion
+    /// setting: reduced motion draws hover as a plain style, and the stack's
+    /// painted ring needs the same answer the wash reads.
+    pub(crate) fn is_hovered(&self, id: TabId) -> bool {
+        self.inner.borrow().hovered.is_some_and(|(h, _)| h == id)
+    }
+
+    /// Whether the button is down on the row right now.
+    pub(crate) fn is_pressed(&self, id: TabId) -> bool {
+        self.inner.borrow().pressed.is_some_and(|(p, _)| p == id)
+    }
+
+    /// Drops the keyed hover slots: the rows they name are not drawn any
+    /// more, so no pointer-leave will ever clear them.
+    pub(crate) fn clear_keyed_hover(&self) {
+        let mut m = self.inner.borrow_mut();
+        m.keyed_hovered = None;
+        m.keyed_unhovered = None;
+    }
+
+    /// The row's press: the button went down on it, or came up a moment ago.
+    pub(crate) fn set_pressed(&self, id: TabId, pressed: bool) {
+        let now = Instant::now();
+        let mut m = self.inner.borrow_mut();
+        if pressed {
+            if m.pressed.is_some_and(|(prev, _)| prev == id) {
+                return;
+            }
+            // One pointer can only press one row; a press that arrives on a
+            // new row releases the one it left.
+            if let Some((prev, _)) = m.pressed {
+                m.released = Some((prev, now));
+            }
+            m.pressed = Some((id, now));
+            if m.released.is_some_and(|(prev, _)| prev == id) {
+                m.released = None;
+            }
+        } else if m.pressed.is_some_and(|(prev, _)| prev == id) {
+            m.pressed = None;
+            m.released = Some((id, now));
+        }
+    }
+
+    /// Drops any press. Called when the sidebar leaves the screen: its rows
+    /// will not be there to hear the mouse-up.
+    pub(crate) fn release_pressed(&self) {
+        let mut m = self.inner.borrow_mut();
+        m.pressed = None;
+        m.released = None;
+    }
+
+    /// How far the press is in, `None` when the row is not being pressed and
+    /// has finished springing back.
+    pub(crate) fn press(&self, id: TabId) -> Option<f32> {
+        let now = Instant::now();
+        let m = self.inner.borrow();
+        match (m.pressed, m.released) {
+            (Some((p, at)), _) if p == id => Some(progress(at, PRESS, now).unwrap_or(1.)),
+            (_, Some((r, at))) if r == id => progress(at, PRESS, now).map(|p| 1. - p),
+            _ => None,
+        }
     }
 
     /// The close button's reveal, 0 to 1. It shares the hover beat: the
@@ -296,6 +402,16 @@ impl RowMotion {
         spring_progress(at, STATE, Instant::now())
     }
 
+    /// Linear progress of the mark's arrival on the row, `None` once it has
+    /// landed. The caller shapes it with [`sticky`]: one clock drives the
+    /// slide, the scale and the fade, so the mark settles like every other
+    /// piece of structure in the rail.
+    pub(crate) fn appearing(&self, id: TabId) -> Option<f32> {
+        let at = *self.inner.borrow().appeared.get(&id)?;
+        let t = Instant::now().saturating_duration_since(at).as_secs_f32() / MOVE.as_secs_f32();
+        (t < 1.).then_some(t)
+    }
+
     /// The directory line's ink while it fades in under a row that just got
     /// its name. A row does not change height when that happens, so this is
     /// the whole of the motion: the line arrives, the list stays still.
@@ -317,11 +433,15 @@ impl RowMotion {
             || m.keyed_unhovered
                 .as_ref()
                 .is_some_and(|(_, at)| now - *at < HOVER);
+        let press = m.pressed.is_some_and(|(_, at)| now - at < PRESS)
+            || m.released.is_some_and(|(_, at)| now - at < PRESS);
         tab_hover
             || keyed_hover
+            || press
             || !m.entered.is_empty()
             || !m.slides.is_empty()
             || !m.status_changed.is_empty()
+            || !m.appeared.is_empty()
             || !m.second_added.is_empty()
     }
 }
@@ -343,7 +463,7 @@ mod tests {
     fn the_first_frame_animates_nothing() {
         let m = RowMotion::default();
         let (a, b) = (TabId::new(), TabId::new());
-        m.observe(&[a, b], &[None, None], &[false, false], &[], 40.);
+        m.observe(&[a, b], &[None, None], &[0, 0], &[false, false], &[], 40.);
         assert!(m.enter(a).is_none() && m.enter(b).is_none());
         assert!(!m.running());
     }
@@ -355,6 +475,7 @@ mod tests {
         m.observe(
             &[a, b, c],
             &[None, None, None],
+            &[0, 0, 0],
             &[false, false, false],
             &[],
             40.,
@@ -363,6 +484,7 @@ mod tests {
         m.observe(
             &[a, c],
             &[None, None],
+            &[0, 0],
             &[false, false],
             &[slot(0.), slot(40.), slot(80.)],
             40.,
@@ -373,6 +495,7 @@ mod tests {
         m.observe(
             &[a, c, d],
             &[None, None, None],
+            &[0, 0, 0],
             &[false, false, false],
             &[slot(0.), slot(40.)],
             40.,
@@ -385,10 +508,65 @@ mod tests {
     fn a_status_change_fades_in_but_the_first_status_does_not() {
         let m = RowMotion::default();
         let a = TabId::new();
-        m.observe(&[a], &[Some(AgentStatus::Working)], &[false], &[], 40.);
+        m.observe(
+            &[a],
+            &[Some(AgentStatus::Working)],
+            &[0],
+            &[false],
+            &[],
+            40.,
+        );
         assert!(m.status(a).is_none());
-        m.observe(&[a], &[Some(AgentStatus::Done)], &[false], &[], 40.);
+        m.observe(&[a], &[Some(AgentStatus::Done)], &[0], &[false], &[], 40.);
         assert!(m.status(a).is_some());
+    }
+
+    /// The dot settles in when the mark arrives — a status appears, or unseen
+    /// attention lands under an existing one — not on every state change.
+    #[test]
+    fn a_mark_arriving_settles_once() {
+        let m = RowMotion::default();
+        let a = TabId::new();
+        m.observe(&[a], &[None], &[0], &[false], &[], 40.);
+        assert!(m.appearing(a).is_none());
+        m.observe(
+            &[a],
+            &[Some(AgentStatus::Working)],
+            &[0],
+            &[false],
+            &[],
+            40.,
+        );
+        assert!(m.appearing(a).is_some(), "the mark arrived");
+        assert!(m.running());
+        // Working to done is the ink fade; the arrival clock must stand.
+        let stamp = m.inner.borrow().appeared[&a];
+        m.observe(&[a], &[Some(AgentStatus::Done)], &[0], &[false], &[], 40.);
+        assert_eq!(
+            m.inner.borrow().appeared[&a],
+            stamp,
+            "a state change popped"
+        );
+        // Let the first pop land, then unseen attention arrives: that is a
+        // badge appearing too, and it settles on its own clock.
+        m.inner
+            .borrow_mut()
+            .appeared
+            .insert(a, Instant::now() - MOVE);
+        assert!(m.appearing(a).is_none());
+        m.observe(&[a], &[Some(AgentStatus::Done)], &[2], &[false], &[], 40.);
+        assert!(m.appearing(a).is_some(), "the count badge arrived");
+    }
+
+    #[test]
+    fn the_badge_pop_overshoots_then_lands() {
+        use crate::ui::tab_strip::badge_pop_scale;
+        assert!(badge_pop_scale(0.) < 0.6);
+        assert_eq!(badge_pop_scale(1.), 1.);
+        let peak = (0..=100)
+            .map(|i| badge_pop_scale(i as f32 / 100.))
+            .fold(0., f32::max);
+        assert!((1.1..1.25).contains(&peak), "the pop crested at {peak}");
     }
 
     /// A row that only had its directory gains a name above it: the directory
@@ -397,15 +575,15 @@ mod tests {
     fn a_row_that_gains_its_second_line_fades_it_in_once() {
         let m = RowMotion::default();
         let a = TabId::new();
-        m.observe(&[a], &[None], &[false], &[], 40.);
+        m.observe(&[a], &[None], &[0], &[false], &[], 40.);
         assert!(m.second_line(a).is_none());
-        m.observe(&[a], &[None], &[true], &[], 40.);
+        m.observe(&[a], &[None], &[0], &[true], &[], 40.);
         assert!(m.second_line(a).is_some_and(|p| p < 1.));
         assert!(m.running());
         // The same state next frame is not a second fade.
         let m = RowMotion::default();
-        m.observe(&[a], &[None], &[true], &[], 40.);
-        m.observe(&[a], &[None], &[true], &[], 40.);
+        m.observe(&[a], &[None], &[0], &[true], &[], 40.);
+        m.observe(&[a], &[None], &[0], &[true], &[], 40.);
         assert!(m.second_line(a).is_none());
     }
 
@@ -418,6 +596,60 @@ mod tests {
         assert!(m.hover(a).is_some());
         m.set_hover(a, false);
         assert!(m.hover(a).is_some_and(|p| p <= 1.));
+    }
+
+    #[test]
+    fn a_press_squishes_in_and_springs_back_on_release() {
+        let m = RowMotion::default();
+        let a = TabId::new();
+        assert!(m.press(a).is_none());
+        m.set_pressed(a, true);
+        assert!(m.press(a).is_some_and(|p| p > 0.));
+        assert!(m.running(), "the press asks for frames");
+        m.set_pressed(a, false);
+        assert!(m.press(a).is_some_and(|p| p <= 1.), "the release fades out");
+        // A press on another row releases the first.
+        m.set_pressed(a, true);
+        let b = TabId::new();
+        m.set_pressed(b, true);
+        assert!(m.press(b).is_some());
+        assert!(m.press(a).is_some_and(|p| p <= 1.));
+        // A row that leaves the list is forgotten.
+        m.observe(&[b], &[None], &[0], &[false], &[], 40.);
+        assert!(m.press(a).is_none());
+    }
+
+    /// A row filtered away or folded while the button is down never hears the
+    /// mouse-up, so its press has to be dropped when it stops being drawn —
+    /// otherwise the next time it appears it is already squished.
+    #[test]
+    fn a_press_is_dropped_when_its_row_stops_being_drawn() {
+        let m = RowMotion::default();
+        let (a, b) = (TabId::new(), TabId::new());
+        m.observe(&[a, b], &[None, None], &[0, 0], &[false, false], &[], 40.);
+        m.set_pressed(a, true);
+        m.observe(
+            &[a, b],
+            &[None, None],
+            &[0, 0],
+            &[false, false],
+            &[slot(0.), slot(40.)],
+            40.,
+        );
+        assert!(m.press(a).is_some(), "a drawn row keeps its press");
+        m.observe(
+            &[a, b],
+            &[None, None],
+            &[0, 0],
+            &[false, false],
+            &[gpui::Bounds::default(), slot(40.)],
+            40.,
+        );
+        assert!(m.press(a).is_none(), "an undrawn row kept its press");
+        // The same when the whole rail leaves the screen.
+        m.set_pressed(b, true);
+        m.release_pressed();
+        assert!(m.press(b).is_none());
     }
 
     #[test]

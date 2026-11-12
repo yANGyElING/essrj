@@ -1195,6 +1195,13 @@ pub struct Tty7App {
     /// the sidebar — and takes no part in the reading.
     pub(crate) strip_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     pub(crate) sidebar_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// Where each tab's sidebar row sits in the list's own content
+    /// coordinates, written from paint by the row canvases. The selection
+    /// pill is positioned from this, so scrolling carries it with the rows.
+    /// Keyed by tab, not by index: a reorder changes which tab an index names,
+    /// and the pill would spend a frame reading another row's y.
+    pub(crate) sidebar_stable_tops:
+        Rc<RefCell<std::collections::HashMap<tty7_core::core::machine::TabId, f32>>>,
     /// Where each pinned group's block was drawn last frame, so a tab held
     /// over one can be told which group it is over.
     pub(crate) sidebar_group_slots:
@@ -1231,9 +1238,22 @@ pub struct Tty7App {
     pub(crate) model_open_providers: RefCell<std::collections::HashSet<uuid::Uuid>>,
     pub(crate) model_open_gens: RefCell<std::collections::HashMap<uuid::Uuid, u64>>,
     pub(crate) sidebar_motion: Option<crate::ui::tab_strip::PanelMotion>,
-    pub(crate) sidebar_selection: Cell<Option<(crate::core::machine::TabId, f32, f32, usize)>>,
+    pub(crate) sidebar_selection: Cell<crate::ui::tab_sidebar::PillTravel>,
     sidebar_motion_gen: u64,
     pub(crate) panel_anim_gen: u64,
+    /// The right panel's last open/close, kept so the surface can finish its
+    /// fade after `right_panel_visible` has already gone false.
+    pub(crate) right_panel_motion: Option<crate::ui::tab_strip::PanelMotion>,
+    right_panel_motion_gen: u64,
+    /// The subagent strip's last open/close, with the snapshot and width it
+    /// held, so the strip can fade out after its runs have already left.
+    pub(crate) subagent_side_motion: Option<crate::ui::tab_strip::PanelMotion>,
+    subagent_side_motion_gen: u64,
+    pub(crate) subagent_side_last: Option<(tty7_core::core::subagents::Snapshot, Option<u64>)>,
+    pub(crate) subagent_side_last_px: f32,
+    pub(crate) subagent_side_open_last: bool,
+    #[cfg(test)]
+    pub(crate) aside_motion_for_test: Cell<bool>,
     pub(crate) split_confirmation: Option<(gpui::EntityId, u64)>,
     split_confirmation_gen: u64,
     /// The tab the sidebar should bring into view on the next frame.
@@ -1884,6 +1904,7 @@ impl Tty7App {
             pane_detach: Cell::new(None),
             strip_slots: Rc::new(RefCell::new(Vec::new())),
             sidebar_slots: Rc::new(RefCell::new(Vec::new())),
+            sidebar_stable_tops: Rc::new(RefCell::new(std::collections::HashMap::new())),
             sidebar_group_slots: Rc::new(RefCell::new(Vec::new())),
             sidebar_divider: Rc::new(Cell::new(None)),
             sidebar_groups: Default::default(),
@@ -1905,9 +1926,18 @@ impl Tty7App {
             model_open_providers: RefCell::new(std::collections::HashSet::new()),
             model_open_gens: RefCell::new(std::collections::HashMap::new()),
             sidebar_motion: None,
-            sidebar_selection: Cell::new(None),
+            sidebar_selection: Cell::new(Default::default()),
             sidebar_motion_gen: 0,
             panel_anim_gen: 0,
+            right_panel_motion: None,
+            right_panel_motion_gen: 0,
+            subagent_side_motion: None,
+            subagent_side_motion_gen: 0,
+            subagent_side_last: None,
+            subagent_side_last_px: 0.,
+            subagent_side_open_last: false,
+            #[cfg(test)]
+            aside_motion_for_test: Cell::new(false),
             split_confirmation: None,
             split_confirmation_gen: 0,
             sidebar_reveal: Rc::new(Cell::new(None)),
@@ -4128,23 +4158,55 @@ impl Tty7App {
         cx.notify();
     }
 
+    /// Whether the rail may animate. Tests can force it through the same
+    /// cell-based switch the asides use; outside tests it follows the OS
+    /// animation setting.
+    pub(crate) fn sidebar_motion_enabled(&self) -> bool {
+        #[cfg(test)]
+        if let Some(on) = self.sidebar_motion_for_test.get() {
+            return on;
+        }
+        crate::ui::tab_strip::badge_motion_enabled()
+    }
+
     fn start_sidebar_motion(&mut self, closing: bool, cx: &mut Context<Self>) {
-        self.sidebar_selection.set(None);
-        if !crate::ui::tab_strip::badge_motion_enabled() {
+        self.sidebar_selection.set(Default::default());
+        // A rail that is leaving the screen will not hear the mouse-up on the
+        // row it was pressed on, so nothing may stay squished for next time.
+        self.sidebar_row_motion.release_pressed();
+        self.sidebar_row_motion.clear_keyed_hover();
+        // Where the rows were drawn is about to stop meaning anything: the
+        // next render must not place the pill from a layout that is gone.
+        self.sidebar_stable_tops.borrow_mut().clear();
+        if !self.sidebar_motion_enabled() {
             self.sidebar_motion = None;
             return;
         }
         self.sidebar_motion_gen = self.sidebar_motion_gen.wrapping_add(1);
         let generation = self.sidebar_motion_gen;
+        // A reversal starts from the share already on screen, so the rail
+        // does not flash back to nothing before it turns around.
+        let from = self
+            .sidebar_motion
+            .map(|motion| motion.visible())
+            .unwrap_or(if closing { 1. } else { 0. });
         self.sidebar_motion = Some(crate::ui::tab_strip::PanelMotion {
             closing,
             generation,
+            started: std::time::Instant::now(),
+            from,
+            to: if closing { 0. } else { 1. },
         });
+        // The rail opens on MOVE and leaves on STATE: the timer must outlive
+        // the animation it is clearing, or the last frames paint nothing.
+        let duration = if closing {
+            crate::ui::sidebar_motion::STATE_MS
+        } else {
+            crate::ui::sidebar_motion::MOVE_MS
+        };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(
-                    crate::ui::tab_strip::TRANSITION_MS,
-                ))
+                .timer(std::time::Duration::from_millis(duration))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this
@@ -4152,7 +4214,118 @@ impl Tty7App {
                     .is_some_and(|motion| motion.generation == generation)
                 {
                     this.sidebar_motion = None;
-                    this.sidebar_selection.set(None);
+                    // Only a closing rail loses its interaction state. An
+                    // opening one may have been clicked while it slid in:
+                    // that press and the pill's crossing are still on
+                    // screen, and wiping them here kills both mid-click.
+                    if closing {
+                        this.sidebar_selection
+                            .set(crate::ui::tab_sidebar::PillTravel::default());
+                        this.sidebar_row_motion.release_pressed();
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether the right panel may animate. Tests opt in through the same
+    /// cell-based switch the sidebar uses, because `cfg!(test)` otherwise
+    /// turns OS motion off.
+    pub(crate) fn aside_motion_enabled(&self) -> bool {
+        #[cfg(test)]
+        if self.aside_motion_for_test.get() {
+            return true;
+        }
+        crate::ui::tab_strip::badge_motion_enabled()
+    }
+
+    /// Opens the right panel on MOVE and closes it on STATE, the same beats
+    /// the left rail uses, so the two asides leave and arrive together.
+    pub(crate) fn start_right_panel_motion(&mut self, closing: bool, cx: &mut Context<Self>) {
+        if !self.aside_motion_enabled() {
+            self.right_panel_motion = None;
+            return;
+        }
+        self.right_panel_motion_gen = self.right_panel_motion_gen.wrapping_add(1);
+        let generation = self.right_panel_motion_gen;
+        let from = self
+            .right_panel_motion
+            .map(|motion| motion.visible())
+            .unwrap_or(if closing { 1. } else { 0. });
+        self.right_panel_motion = Some(crate::ui::tab_strip::PanelMotion {
+            closing,
+            generation,
+            started: std::time::Instant::now(),
+            from,
+            to: if closing { 0. } else { 1. },
+        });
+        let duration = if closing {
+            crate::ui::sidebar_motion::STATE_MS
+        } else {
+            crate::ui::sidebar_motion::MOVE_MS
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(duration))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .right_panel_motion
+                    .is_some_and(|motion| motion.generation == generation)
+                {
+                    this.right_panel_motion = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The subagent strip arrives and leaves on the same MOVE/STATE pair as
+    /// the rail, and on the same sticky spring.
+    pub(crate) fn start_subagent_side_motion(&mut self, closing: bool, cx: &mut Context<Self>) {
+        if !self.aside_motion_enabled() {
+            self.subagent_side_motion = None;
+            if closing {
+                self.subagent_side_last = None;
+                self.subagent_side_last_px = 0.;
+            }
+            return;
+        }
+        self.subagent_side_motion_gen = self.subagent_side_motion_gen.wrapping_add(1);
+        let generation = self.subagent_side_motion_gen;
+        let from = self
+            .subagent_side_motion
+            .map(|motion| motion.visible())
+            .unwrap_or(if closing { 1. } else { 0. });
+        self.subagent_side_motion = Some(crate::ui::tab_strip::PanelMotion {
+            closing,
+            generation,
+            started: std::time::Instant::now(),
+            from,
+            to: if closing { 0. } else { 1. },
+        });
+        let duration = if closing {
+            crate::ui::sidebar_motion::STATE_MS
+        } else {
+            crate::ui::sidebar_motion::MOVE_MS
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(duration))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .subagent_side_motion
+                    .is_some_and(|motion| motion.generation == generation)
+                {
+                    this.subagent_side_motion = None;
+                    if closing {
+                        this.subagent_side_last = None;
+                        this.subagent_side_last_px = 0.;
+                    }
                     cx.notify();
                 }
             });
@@ -9665,6 +9838,9 @@ impl Render for Tty7App {
         // open or not — a port that appears while the panel is shut is exactly
         // the one worth forwarding unasked.
         self.sync_port_watch(window, cx);
+        // Before any width is handed out: the strip's arrival or exit beat
+        // decides whether the grid may reclaim its columns this frame.
+        self.sync_subagent_side_motion(window, cx);
         if cx.has_active_drag() {
             crate::ui::reorder::clear_pending(&self.reorder);
             crate::ui::pane_drag::clear_landing(&self.pane_drag);
@@ -9737,36 +9913,60 @@ impl Render for Tty7App {
             )
             .into_any_element()
         });
-        let sidebar_fading = self.sidebar_motion.is_some_and(|motion| motion.closing);
-        let sidebar = (rail || sidebar_fading).then(|| {
+        let sidebar_motion = self.sidebar_motion.filter(|_| self.sidebar_motion_enabled());
+        let sidebar = self.sidebar_present(cx).then(|| {
+            let full_w = self.sidebar_px(window, cx);
+            // One number drives the width, the fade and the 6px slide, so
+            // they cannot disagree about where the spring is this frame.
+            // If the OS animation switch turns off mid-exit the filtered
+            // motion is gone; fall back to the same open/closed answer
+            // `sidebar_drawn_px` gives, so the surface cannot flash at full
+            // width over a grid that has already taken the columns back.
+            let visible = sidebar_motion
+                .map(|motion| motion.visible())
+                .unwrap_or(if self.sidebar_open(cx) { 1. } else { 0. });
+            let drawn_w = full_w * visible;
+            // The rail's content keeps its settled width; the wrapper takes
+            // the spring's width and clips, so opening reveals it and closing
+            // returns columns to the terminal without re-eliding every row.
+            let panel = div()
+                .flex_none()
+                .h_full()
+                .w(px(full_w))
+                .child(self.tab_sidebar(window, cx));
             div()
                 .flex_shrink_0()
                 .h_full()
-                .child(self.tab_sidebar(window, cx))
-                .map(|panel| {
-                    let Some(motion) = self
-                        .sidebar_motion
-                        .filter(|_| crate::ui::tab_strip::badge_motion_enabled())
-                    else {
-                        return panel.into_any_element();
-                    };
-                    let generation = motion.generation;
-                    let closing = motion.closing;
-                    panel
-                        .with_animation(
-                            ("tab-sidebar-motion", generation as usize),
-                            Animation::new(std::time::Duration::from_millis(
-                                crate::ui::tab_strip::TRANSITION_MS,
-                            ))
-                            .with_easing(ease_out_quint()),
-                            move |panel, delta| {
-                                let progress = if closing { 1. - delta } else { delta };
-                                panel.opacity(progress)
-                            },
-                        )
-                        .into_any_element()
+                // Relative, so the panel can slide the 6px the recent rows do
+                // without borrowing width from the terminal beside it.
+                .relative()
+                .when(cfg!(test), |this| {
+                    this.debug_selector(|| "tab-sidebar-surface".into())
                 })
+                .w(px(drawn_w))
+                .opacity(visible)
+                .left(px(-6. * (1. - visible)))
+                // At rest there is nothing to clip, which keeps the resize
+                // handle on the right edge whole; while the spring runs the
+                // full-width rail is trimmed to the width it is giving back.
+                .when(drawn_w < full_w - 0.5, |this| this.overflow_hidden())
+                .child(panel)
+                .into_any_element()
         });
+        // Re-render while any aside spring runs: the widths the grid is handed
+        // are read during render, so the terminal must see every frame of the
+        // spring, not only the toggle's first frame.
+        let aside_motion = self
+            .right_panel_motion
+            .filter(|_| self.aside_motion_enabled())
+            .is_some()
+            || self
+                .subagent_side_motion
+                .filter(|_| self.aside_motion_enabled())
+                .is_some();
+        if sidebar_motion.is_some() || aside_motion {
+            window.request_animation_frame();
+        }
         let ssh_status = (!self.todo_open)
             .then(|| {
                 self.tabs
@@ -9796,22 +9996,17 @@ impl Render for Tty7App {
                         .or_else(|| active_tab.focus_target())
                         .map(|slot| slot.entity_id())
                 });
-                let sidebar_w = if rail {
-                    self.sidebar_px(window, cx)
-                } else {
-                    0.
-                };
-                let panel_w = if self.right_panel_open(cx) {
-                    self.right_panel_px(window, cx)
-                } else {
-                    0.
-                };
+                // The drawn width, not the settled width: while the rail is
+                // opening or closing the grid takes or gives columns on every
+                // frame of the spring.
+                let sidebar_w = self.sidebar_drawn_px(window, cx);
+                let panel_w = self.right_panel_drawn_px(window, cx);
                 let document_w = self.document_dock_px(window, cx).unwrap_or(0.);
                 // The subagent live strip sits between the grid and the
                 // document column. It is drawn only while the pane has
                 // subagent snapshots, and its width is reserved here so the
                 // grid's column count is honest about what it does not have.
-                let subagent_w = self.subagent_side_px(window, cx);
+                let subagent_w = self.subagent_side_drawn_px(window, cx);
                 let viewport = window.viewport_size();
                 let visible_tree = maximized.map(|leaf| Pane::leaf(PaneSlot::Ready(leaf.clone())));
                 let render_tree = visible_tree.as_ref().unwrap_or(&active_tab.pane);
@@ -10188,11 +10383,7 @@ impl Render for Tty7App {
         } else {
             (overlays, Vec::new())
         };
-        let panel_px = if right_panel.is_some() {
-            self.right_panel_px(window, cx)
-        } else {
-            0.
-        };
+        let panel_px = self.right_panel_drawn_px(window, cx);
         let terminal_column = div()
             .flex_1()
             .min_w_0()
@@ -15288,5 +15479,108 @@ mod attention_navigation_gpui_tests {
             );
         });
         first.update_in(&mut first_cx, |app, _, _| assert_eq!(app.active, 0));
+    }
+}
+
+#[cfg(test)]
+mod sidebar_width_gpui_tests {
+    use super::test_window::harness_with_pane;
+    use crate::core::config::{Config, TabBarPosition};
+    use crate::ui::sidebar_motion::{MOVE_MS, STATE_MS};
+    use gpui::{TestAppContext, px};
+    use std::time::{Duration, Instant};
+
+    /// The rail's width is a live value: while it closes the terminal takes
+    /// the columns back frame by frame instead of waiting for the fade.
+    #[gpui::test]
+    fn the_grid_takes_columns_back_while_the_rail_closes(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_motion_for_test.set(Some(true));
+            app.start_sidebar_motion(false, cx);
+            if let Some(motion) = app.sidebar_motion.as_mut() {
+                motion.started = Instant::now() - Duration::from_millis(MOVE_MS);
+            }
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let open = vcx
+            .debug_bounds("terminal-workspace")
+            .expect("the terminal is drawn")
+            .size
+            .width;
+
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_collapsed = true;
+            app.start_sidebar_motion(true, cx);
+            if let Some(motion) = app.sidebar_motion.as_mut() {
+                motion.started = Instant::now() - Duration::from_millis(STATE_MS / 2);
+            }
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let mid = vcx
+            .debug_bounds("terminal-workspace")
+            .expect("the terminal is still drawn")
+            .size
+            .width;
+        assert!(
+            mid > open + px(40.),
+            "the grid should already have the rail's width back mid-close: {open} -> {mid}"
+        );
+    }
+
+    /// Motion turning off mid-exit must settle the surface with the layout,
+    /// not repaint the full-width rail over a grid that already took the
+    /// columns back.
+    #[gpui::test]
+    fn turning_motion_off_mid_close_settles_the_surface(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_motion_for_test.set(Some(true));
+            app.start_sidebar_motion(false, cx);
+            if let Some(motion) = app.sidebar_motion.as_mut() {
+                motion.started = Instant::now() - Duration::from_millis(MOVE_MS);
+            }
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let open = vcx
+            .debug_bounds("tab-sidebar-surface")
+            .expect("the rail is drawn")
+            .size
+            .width;
+        assert!(open > px(100.), "the rail started at its settled width");
+
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_collapsed = true;
+            app.start_sidebar_motion(true, cx);
+            if let Some(motion) = app.sidebar_motion.as_mut() {
+                motion.started = Instant::now() - Duration::from_millis(STATE_MS / 2);
+            }
+            // The OS switch flips off while the exit is still running.
+            app.sidebar_motion_for_test.set(Some(false));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let settled = vcx
+            .debug_bounds("tab-sidebar-surface")
+            .map(|bounds| bounds.size.width);
+        assert!(
+            settled.map_or(true, |width| width < px(1.)),
+            "the surface must not repaint at full width: {settled:?}"
+        );
     }
 }

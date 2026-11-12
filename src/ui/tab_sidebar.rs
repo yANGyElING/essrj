@@ -1,8 +1,8 @@
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Axis, Bounds, Context, Div, ExternalPaths,
     FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString,
-    Stateful, Window, canvas, deferred, div, linear_color_stop, linear_gradient,
-    prelude::*, px, radians,
+    Stateful, Window, canvas, deferred, div, linear_color_stop, linear_gradient, prelude::*, px,
+    radians,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent};
@@ -10,6 +10,7 @@ use gpui_component::menu::{ContextMenu, ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
 use std::path::{Path, PathBuf};
 
@@ -24,7 +25,7 @@ use crate::ui::hints::tab_badge_label;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::reorder::{self, Reorder, Surface};
 use crate::ui::right_panel::RESIZE_HANDLE_WIDTH;
-use crate::ui::sidebar_motion::{MOVE, MOVE_MS, STATE, STATE_MS, TRAVEL, sticky};
+use crate::ui::sidebar_motion::{MOVE, MOVE_MS, STATE, STATE_MS, TRAVEL_MS, sticky};
 use crate::ui::tab_strip::{
     DragTab, attention_badge_rgb, badge_motion_enabled, elide_keep_edges, elide_label,
     measure_text, trailing_slot,
@@ -59,6 +60,110 @@ const ROW_HEIGHT: f32 = 48.;
 /// rows never change height needs no interpolation, no group-fold sum and no
 /// selection pill of a second size.
 const ROW_HEIGHT_SESSION: f32 = 38.;
+
+/// The selected row's surface as it crosses the list.
+///
+/// It is one element for the whole list, not a child of the selected row: a
+/// row's pill paints inside that row, so going down the list and coming back
+/// up put the outgoing and incoming pills in a different order. Here `from`
+/// and `to` are the list's content coordinates — the space an absolutely
+/// positioned child is laid out in — so scrolling carries the pill with the
+/// rows and only a row actually moving changes them.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PillTravel {
+    /// The tab the selection is on.
+    tab: Option<tty7_core::core::machine::TabId>,
+    /// Where the pill is drawn and where it is heading, in the list's content
+    /// coordinates.
+    from: f32,
+    to: f32,
+    /// When the current crossing began; `None` once it has landed.
+    at: Option<Instant>,
+}
+
+impl PillTravel {
+    /// Follow a selection on `tab`, whose row starts at `top`. With motion
+    /// off, or with nowhere to come from, the pill simply appears.
+    pub(crate) fn advance(
+        mut self,
+        tab: Option<tty7_core::core::machine::TabId>,
+        top: Option<f32>,
+        motion: bool,
+    ) -> Self {
+        let Some(top) = top else {
+            // The row is not drawn this frame (filtered away, folded, or the
+            // tab is gone). Draw nothing and land the crossing: leaving the
+            // clock running would ask for a frame every frame while the row
+            // stays hidden. When the row comes back it snaps into place — and
+            // it remembers which tab was selected meanwhile, or the selection
+            // made under the filter would look like a fresh crossing.
+            self.tab = tab;
+            self.from = self.to;
+            self.at = None;
+            return self;
+        };
+        let now = Instant::now();
+        if !motion {
+            return Self {
+                tab,
+                from: top,
+                to: top,
+                at: None,
+            };
+        }
+        if self.tab != tab {
+            // A new selection: cross from wherever the old pill was drawn, so
+            // a selection switched again mid-crossing continues from the
+            // frame the user saw rather than from the old row.
+            let from = match self.tab {
+                Some(_) => self.drawn(now),
+                None => top,
+            };
+            self = Self {
+                tab,
+                from,
+                to: top,
+                at: ((from - top).abs() > 0.5).then_some(now),
+            };
+        } else if (self.to - top).abs() > 0.01 {
+            // The same row was laid out somewhere else (a row above it
+            // unfolded, a group folded, a reorder landed). Retarget without
+            // touching the clock: restarting it here would reset the crossing
+            // on every frame a row is still moving.
+            if self.at.is_none() {
+                self.from = top;
+            }
+            self.to = top;
+        }
+        if self
+            .at
+            .is_some_and(|at| now.duration_since(at).as_secs_f32() * 1000. >= TRAVEL_MS as f32)
+        {
+            self.from = self.to;
+            self.at = None;
+        }
+        self
+    }
+
+    /// Whether the pill still needs frames. A landed travel returns false, so
+    /// the rail stops asking for them.
+    pub(crate) fn moving(&self) -> bool {
+        self.at.is_some()
+    }
+
+    /// Where the pill is drawn this frame, in the list's content coordinates.
+    pub(crate) fn y(&self) -> f32 {
+        self.drawn(Instant::now())
+    }
+
+    fn drawn(&self, now: Instant) -> f32 {
+        let t = self
+            .at
+            .map(|at| now.duration_since(at).as_secs_f32() * 1000. / TRAVEL_MS as f32)
+            .unwrap_or(1.);
+        self.from + (self.to - self.from) * sticky(t.min(1.))
+    }
+}
 
 /// A small, deliberate separation between group blocks.
 const GROUP_GAP: f32 = 4.;
@@ -269,9 +374,31 @@ impl Tty7App {
             && !self.sidebar_collapsed
     }
 
+    /// Whether the rail still owns space this frame: open, or finishing its
+    /// exit. The layout keeps reserving the shrinking width while the surface
+    /// fades, so the terminal reclaims columns gradually instead of at once.
+    pub(crate) fn sidebar_present(&self, cx: &gpui::App) -> bool {
+        self.sidebar_open(cx)
+            || self
+                .sidebar_motion
+                .filter(|_| self.sidebar_motion_enabled())
+                .is_some_and(|motion| motion.closing)
+    }
+
+    /// The width the rail occupies in the layout right now. The wrapper takes
+    /// this; the content keeps `sidebar_px` (full width) and is clipped, so
+    /// text does not re-elide on every frame of the spring.
+    pub(crate) fn sidebar_drawn_px(&self, window: &Window, cx: &gpui::App) -> f32 {
+        let full = self.sidebar_px(window, cx);
+        let Some(motion) = self.sidebar_motion.filter(|_| self.sidebar_motion_enabled()) else {
+            return if self.sidebar_open(cx) { full } else { 0. };
+        };
+        full * motion.visible()
+    }
+
     /// What the right panel has reserved, from the sidebar's point of view.
     pub(crate) fn right_panel_floor(&self, window: &Window, cx: &gpui::App) -> f32 {
-        if self.right_panel_open(cx) {
+        if self.right_panel_present(cx) {
             self.right_panel_min_px(window, cx)
         } else {
             0.
@@ -351,40 +478,62 @@ impl Tty7App {
     ) -> impl IntoElement + use<> {
         let active = self.active;
         let titles = self.sidebar_titles(window, cx);
-        let (selection_offset, selection_generation) = self
-            .tabs
-            .get(active)
-            .and_then(|tab| {
-                let bounds = self.sidebar_slots.borrow().get(active).copied()?;
-                if bounds.size.height <= px(0.) {
-                    return None;
-                }
-                let id = tab.tree_id.get();
-                let top = bounds.top().as_f32();
-                let (offset, generation) = match self.sidebar_selection.get() {
-                    Some((previous, _, offset, generation)) if previous == id => {
-                        (offset, generation)
-                    }
-                    Some((_, previous_top, _, generation)) => {
-                        (previous_top - top, generation.wrapping_add(1))
-                    }
-                    None => (0., 0),
-                };
-                self.sidebar_selection
-                    .set(Some((id, top, offset, generation)));
-                Some((offset, generation))
-            })
-            .unwrap_or((0., 0));
+        // Where the active row was drawn last frame, in the list's own content
+        // coordinates. The row canvases below write this map every frame;
+        // reading it before they clear and rewrite it gives the pill its
+        // target without asking where anything is halfway through a layout.
+        let active_row = self.tabs.get(active).map(|tab| (active, tab.tree_id.get()));
+        let query = self.sidebar_search.read(cx).value().trim().to_lowercase();
+        // One predicate for the search: the rows it keeps, and whether the
+        // selected row is one of them.
+        let matches_query = |i: usize| {
+            query.is_empty()
+                || self
+                    .tab_label(&self.tabs[i], i, Some(window), cx)
+                    .to_lowercase()
+                    .contains(&query)
+                || self.tabs[i]
+                    .leaf_title(Some(window), cx)
+                    .to_lowercase()
+                    .contains(&query)
+                || titles[i]
+                    .2
+                    .as_deref()
+                    .is_some_and(|path| path.to_lowercase().contains(&query))
+                || self.tabs[i]
+                    .git_status(Some(window), cx)
+                    .is_some_and(|g| g.branch.to_lowercase().contains(&query))
+        };
+        // A row the search filters away is not drawn, so last frame's
+        // rectangle in the map would leave the pill sitting over whichever
+        // row moved up into its place.
+        let active_top = active_row
+            .filter(|(i, _)| matches_query(*i))
+            .and_then(|(_, id)| self.sidebar_stable_tops.borrow().get(&id).copied());
+        // The first frame the rail is drawn has no row rectangles yet, so no
+        // pill. Once its row canvas has painted, it asks for the one more
+        // frame that draws the pill — with motion off, nothing else would.
+        let pill_wanted = active_row.is_some() && active_top.is_none();
         let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
         let show_badges = self.mod_hint_badges;
         let width = self.sidebar_px(window, cx);
-        let query = self.sidebar_search.read(cx).value().trim().to_lowercase();
         // Row motion reads last frame's rectangles too, before the blanking:
         // a closed row's neighbours slide up from where they were drawn.
         let motion_on = badge_motion_enabled();
+        // One pill for the whole list, crossing toward the selected row.
+        let selection_pill = self.sidebar_selection.get().advance(
+            active_row.map(|(_, id)| id),
+            active_top,
+            motion_on,
+        );
+        if selection_pill.moving() {
+            window.request_animation_frame();
+        }
+        self.sidebar_selection.set(selection_pill);
         if motion_on {
             let ids: Vec<_> = self.tabs.iter().map(|t| t.tree_id.get()).collect();
             let statuses: Vec<_> = self.tabs.iter().map(|t| t.agent_status(cx)).collect();
+            let unread: Vec<_> = self.tabs.iter().map(|t| t.agent_unread_count(cx)).collect();
             // Whether the row draws a second line: a change here is the one
             // thing on the rail that fades on the motion clock rather than on
             // a rebuild.
@@ -392,6 +541,7 @@ impl Tty7App {
             self.sidebar_row_motion.observe(
                 &ids,
                 &statuses,
+                &unread,
                 &second,
                 &self.sidebar_slots.borrow(),
                 ROW_HEIGHT_SESSION + ROW_GAP,
@@ -400,10 +550,33 @@ impl Tty7App {
                 window.request_animation_frame();
             }
         }
+        // Read here rather than at the group loop: the selection pill is
+        // built before the groups, and a pill on a row that is unfolding or
+        // whose group is folding has to fade and shrink with it. The group
+        // area clips and fades the row; the pill sits outside it.
+        let keys: Rc<Vec<Option<GroupKey>>> = Rc::new(self.sidebar_group_keys(cx));
+        let active_enter = motion_on
+            .then(|| active_row.and_then(|(_, id)| self.sidebar_row_motion.enter(id)))
+            .flatten()
+            .unwrap_or(1.);
+        let active_fold = match query.is_empty() {
+            true => active_row
+                .and_then(|(i, _)| keys.get(i).cloned().flatten())
+                .and_then(|key| {
+                    self.sidebar_group_fold
+                        .get(&key)
+                        .map(|(_, _, progress)| progress.get())
+                })
+                .unwrap_or(1.),
+            // A search outranks a fold: the rows are drawn at full height.
+            false => 1.,
+        };
+        let pill_share = (active_enter * active_fold).clamp(0., 1.);
         // Blanked here, written again from paint: a row filtered out by the
         // search — or hidden with its collapsed group — must leave no rectangle
         // behind for a pane to be dropped between.
         *self.sidebar_slots.borrow_mut() = vec![Bounds::default(); self.tabs.len()];
+        self.sidebar_stable_tops.borrow_mut().clear();
         // Read before it is blanked: the rectangles a tab held over the
         // sidebar is measured against are the ones drawn last frame, the
         // same way a pane dropped here is. Blanked and written again below
@@ -426,6 +599,9 @@ impl Tty7App {
 
         let mut list = v_flex()
             .id("tab-sidebar-list")
+            // The selection pill is positioned against this list, in the
+            // list's content coordinates, and scrolls with the rows.
+            .relative()
             // A folder dragged in from Finder is pinned as a group of its own.
             .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().drag_border.opacity(0.06)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
@@ -458,7 +634,27 @@ impl Tty7App {
                 .child("EMMA"),
         );
 
-        let keys: Rc<Vec<Option<GroupKey>>> = Rc::new(self.sidebar_group_keys(cx));
+        // The selected surface, drawn once for the whole list. Absolute in
+        // the list's content coordinates, so it scrolls with the rows and the
+        // list clips it; painting under every row means the outgoing and
+        // incoming halves of a crossing always stack the same way.
+        if active_top.is_some() {
+            list = list.child(
+                div()
+                    .absolute()
+                    .left(px(row_metrics::LIST_PAD))
+                    .right(px(row_metrics::LIST_PAD))
+                    .top(px(selection_pill.y()))
+                    .h(px(ROW_HEIGHT_SESSION * pill_share))
+                    .rounded(crate::ui::rounding::ROW_RADIUS)
+                    .bg(gpui::rgb(sf.selected))
+                    .opacity(0.92 * pill_share)
+                    .when(cfg!(test), |d| {
+                        d.debug_selector(|| "sidebar-selection-pill".into())
+                    }),
+            );
+        }
+
         let groups = &self.sidebar_groups;
         let sections = sidebar_sections(&keys, groups);
         // A search outranks a fold. Typing something that matches a row inside
@@ -484,34 +680,16 @@ impl Tty7App {
         // of the path the row dropped, matched nothing. The label is built
         // here only when there is a query to match it against — the rows
         // themselves elide against measured width and no longer need it.
+        // The directory is on the row — as its second line when something
+        // names it, and in its tooltip either way — so typing where the
+        // session runs finds it even when its title is a program's.
         let visible_by_section: Vec<Vec<usize>> = sections
             .iter()
             .map(|s| {
                 s.tabs
                     .iter()
                     .copied()
-                    .filter(|&i| {
-                        query.is_empty()
-                            || self
-                                .tab_label(&self.tabs[i], i, Some(window), cx)
-                                .to_lowercase()
-                                .contains(&query)
-                            || self.tabs[i]
-                                .leaf_title(Some(window), cx)
-                                .to_lowercase()
-                                .contains(&query)
-                            // The directory is on the row — as its second line when
-                            // something names it, and in its tooltip either way —
-                            // so typing where the session runs finds it even when
-                            // its title is a program's.
-                            || titles[i]
-                                .2
-                                .as_deref()
-                                .is_some_and(|path| path.to_lowercase().contains(&query))
-                            || self.tabs[i]
-                                .git_status(Some(window), cx)
-                                .is_some_and(|g| g.branch.to_lowercase().contains(&query))
-                    })
+                    .filter(|&i| matches_query(i))
                     .collect()
             })
             .collect();
@@ -822,20 +1000,54 @@ impl Tty7App {
                 // would be; the badge wins while the modifier is held.
                 let row_id = tab.tree_id.get();
                 let motion = self.sidebar_row_motion.clone();
+                // The mark's arrival rides the rail's one spring: it slides the
+                // last few pixels out of the row and grows from 0.55 to full on
+                // the same sticky clock. `None` once it has landed.
+                let arriving = motion_on.then(|| motion.appearing(row_id)).flatten();
+                let dot_scale = arriving.map(|t| 0.55 + 0.45 * sticky(t)).unwrap_or(1.);
                 let status_dot = match show_badges && badge_pos < 9 || close_confirm.is_some() {
                     true => None,
-                    false => self.row_status_dot(agent_status, agent_unread, rail_fill, cx),
+                    false => {
+                        self.row_status_dot(agent_status, agent_unread, rail_fill, dot_scale, cx)
+                    }
                 }
                 // A changed status fades in rather than snapping over the last.
                 .map(|dot| {
-                    match motion_on.then(|| motion.status(row_id)).flatten() {
-                        Some(p) => div().flex_none().opacity(p).child(dot).into_any_element(),
-                        None => dot,
+                    let fade = motion_on.then(|| motion.status(row_id)).flatten();
+                    let (opacity, slide) = match arriving {
+                        // The spring front-loads the fade, so the mark is
+                        // readable while its size is still settling.
+                        Some(t) => {
+                            let s = sticky(t);
+                            ((s * 1.2).min(1.), 1. - s)
+                        }
+                        None => (fade.unwrap_or(1.), 0.),
+                    };
+                    match (arriving, fade) {
+                        (None, None) => dot,
+                        _ => div()
+                            .flex_none()
+                            .relative()
+                            // From inside the row, as the reference badge comes
+                            // out of its trigger.
+                            .left(px(-3. * slide))
+                            .top(px(5. * slide))
+                            .opacity(opacity)
+                            .child(dot)
+                            .into_any_element(),
                     }
                 });
                 let hover_wash = (motion_on && !is_active)
                     .then(|| motion.hover(row_id))
                     .flatten();
+                // Reduced motion draws hover and press as plain styles on the
+                // row; the stack's ring is painted, so it has to be told the
+                // same state or it stays cut out of the resting surface.
+                let static_hover = !motion_on && !is_active && motion.is_hovered(row_id);
+                let static_press = !motion_on && motion.is_pressed(row_id);
+                // The button is down on this row: the row squishes before the
+                // release acts, on every row including the selected one.
+                let press = motion_on.then(|| motion.press(row_id)).flatten();
                 let close_reveal = match motion_on {
                     true => motion.close(row_id),
                     false => 0.,
@@ -850,10 +1062,11 @@ impl Tty7App {
                 .into();
                 // The row surface as it is drawn this frame: the stack's
                 // cards wear it as a ring, so they are cut out of the row
-                // rather than faded over it. With motion on the wash is an
-                // overlay at partial opacity, so the ring is blended to match
-                // and the row's own group states are left to carry hover;
-                // without it the row's static styles do.
+                // rather than faded over it. The wash is an overlay at partial
+                // opacity, so the ring is blended to match. The ring turns
+                // with the cards and so cannot read the row's group state;
+                // without motion the resting surface stands in, close enough
+                // that the hairline disappears.
                 let dark_rail = crate::ui::presets::surface_is_dark(rail_fill);
                 let waiting_rgb = crate::terminal::palette::hsla_to_rgb(waiting_ink);
                 let waiting_fill = (u32::from(waiting_rgb.r) << 16)
@@ -872,8 +1085,24 @@ impl Tty7App {
                     // hover background sits under the waiting wash.
                     match hover_wash {
                         Some(a) => crate::ui::presets::mix(waiting_base, sf.hover, a),
+                        None if static_hover => match waiting {
+                            true => crate::ui::presets::mix(sf.hover, waiting_fill, 0.07),
+                            false => sf.hover,
+                        },
                         None => waiting_base,
                     }
+                };
+                // The cards wear the pressed surface too, so the ring does not
+                // stay on the resting colour while the row under it squishes.
+                let pressed_ink = if waiting && !is_active {
+                    crate::ui::presets::mix(sf.pressed, waiting_fill, 0.07)
+                } else {
+                    sf.pressed
+                };
+                let stack_fill = match press {
+                    Some(p) => crate::ui::presets::mix(stack_fill, pressed_ink, p),
+                    None if static_press => pressed_ink,
+                    None => stack_fill,
                 };
                 let stack_surface = crate::ui::sidebar_panes::StackSurface {
                     fill: stack_fill,
@@ -1184,8 +1413,12 @@ impl Tty7App {
                         let state = self.reorder.clone();
                         let slots = row_slots.clone();
                         let group_key = group_key.clone();
+                        let motion = motion.clone();
                         let id = tab.tree_id.get();
                         move |_drag, grab, _window, cx| {
+                            // Picking the row up ends the press; the drag is
+                            // the gesture now.
+                            motion.set_pressed(id, false);
                             cx.stop_propagation();
                             *state.borrow_mut() = Some(
                                 Reorder::new(
@@ -1235,49 +1468,18 @@ impl Tty7App {
                                 .bg(waiting_ink.opacity(0.07)),
                         )
                     })
-                    // The selected surface is a single absolute pill child,
-                    // rather than the row's own background. This keeps the
-                    // row geometry stable while the selection can transition
-                    // independently on the next frame.
-                    .when(is_active, |s| {
-                        let pill = div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(crate::ui::rounding::ROW_RADIUS)
-                            .bg(gpui::rgb(sf.selected))
-                            .opacity(0.92);
-                        let pill: AnyElement = if crate::ui::tab_strip::badge_motion_enabled() {
-                            pill.with_animation(
-                                (
-                                    SharedString::from(format!(
-                                        "sidebar-session-pill-{}",
-                                        tab.tree_id.get()
-                                    )),
-                                    selection_generation,
-                                ),
-                                // The pill crosses the list: the travel beat,
-                                // not the structure beat. It is the one thing
-                                // here that gets the spring's light overshoot.
-                                Animation::new(TRAVEL).with_easing(sticky),
-                                move |el, delta| {
-                                    let travel = selection_offset * (1. - delta);
-                                    el.top(px(travel)).bottom(px(-travel))
-                                },
-                            )
-                            .into_any_element()
-                        } else {
-                            pill.into_any_element()
-                        };
-                        s.text_color(gpui::rgb(sf.text_selected)).child(pill)
-                    })
+                    // The selected surface is drawn once for the whole list,
+                    // above; a row only wears its selected ink.
+                    .when(is_active, |s| s.text_color(gpui::rgb(sf.text_selected)))
                     .when(!is_active, |s| {
                         s.text_color(gpui::rgb(sf.text_resting))
                             // With motion on the wash fades in and out (below);
                             // without it the plain hover style stands in.
                             .when(!motion_on, |s| s.hover(|s| s.bg(gpui::rgb(sf.hover))))
-                            // Pressing answers before the release switches tabs.
-                            .active(|s| s.bg(gpui::rgb(sf.pressed)))
                     })
+                    // Without motion the press is a style, on any row; with it
+                    // the press layer below owns the whole gesture.
+                    .when(!motion_on, |s| s.active(|s| s.bg(gpui::rgb(sf.pressed))))
                     .when_some(hover_wash, |s, a| {
                         s.child(
                             div()
@@ -1286,12 +1488,21 @@ impl Tty7App {
                                 .inset_0()
                                 .rounded(crate::ui::rounding::ROW_RADIUS)
                                 .bg(gpui::rgb(sf.hover))
-                                .opacity(a)
-                                // The wash paints over the row's own background,
-                                // so the pressed shade has to live here too.
-                                .group_active(SharedString::from(format!("tab-row-{i}")), |s| {
-                                    s.bg(gpui::rgb(sf.pressed)).opacity(1.)
-                                }),
+                                .opacity(a),
+                        )
+                    })
+                    // The press: a surface inset by a pixel at full press, so
+                    // the row answers under the finger instead of waiting for
+                    // the release. A layout element cannot be scaled, so the
+                    // squish is the inset; the fade is the press clock.
+                    .when_some(press, |s, p| {
+                        s.child(
+                            div()
+                                .absolute()
+                                .inset(px(p))
+                                .rounded(crate::ui::rounding::ROW_RADIUS)
+                                .bg(gpui::rgb(pressed_ink))
+                                .opacity(p),
                         )
                     })
                     // The waiting accent: a short bar on the leading edge, above
@@ -1319,9 +1530,18 @@ impl Tty7App {
                                 // reads the slots of one group, a pane dropped
                                 // on the sidebar reads every row there is.
                                 let by_tab = self.sidebar_slots.clone();
+                                // Where this row sits in the list's content
+                                // coordinates — the space the selection pill
+                                // is positioned in. The scroll offset is
+                                // removed here, with the view top read in the
+                                // same frame, so a scrolled list keeps the
+                                // pill on its row.
+                                let stable = self.sidebar_stable_tops.clone();
                                 let reveal = self.sidebar_reveal.clone();
                                 let scroll = self.sidebar_scroll.clone();
                                 let id = tab.tree_id.get();
+                                let pill_wanted = pill_wanted
+                                    && active_row.is_some_and(|(_, active_id)| active_id == id);
                                 // The header sits directly above a group's
                                 // first row, one gap away.
                                 let lead = match slot == 0 && section.name.is_some() {
@@ -1335,9 +1555,22 @@ impl Tty7App {
                                     if let Some(s) = by_tab.borrow_mut().get_mut(i) {
                                         *s = bounds;
                                     }
+                                    let view = scroll.bounds();
+                                    stable.borrow_mut().insert(
+                                        id,
+                                        (bounds.top() - scroll.offset().y - view.top()).as_f32(),
+                                    );
+                                    // The very first frame has no rectangle yet,
+                                    // so no pill; the map it just filled is read
+                                    // by the next render. Nothing else would ask
+                                    // for that frame when motion is off.
+                                    // `refresh` is a no-op while drawing, so ask
+                                    // for the frame explicitly.
+                                    if pill_wanted {
+                                        window.request_animation_frame();
+                                    }
                                     if reveal.get() == Some(id) {
                                         reveal.set(None);
-                                        let view = scroll.bounds();
                                         let shift = reveal_shift(
                                             (bounds.top(), bounds.bottom()),
                                             lead,
@@ -1361,10 +1594,43 @@ impl Tty7App {
                     // into a drag is the tab being picked up, and a tab on its
                     // way into another tab's layout must not put itself on
                     // screen on the way there.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.activate(i, window, cx);
+                    // The press answers here, under the finger; the release is
+                    // what switches tabs.
+                    .on_mouse_down(MouseButton::Left, {
+                        let motion = motion.clone();
+                        move |_, window, cx| {
+                            motion.set_pressed(row_id, true);
+                            window.refresh();
+                            cx.stop_propagation();
+                        }
+                    })
+                    .on_mouse_up(MouseButton::Left, {
+                        let motion = motion.clone();
+                        move |_, window, _cx| {
+                            motion.set_pressed(row_id, false);
+                            window.refresh();
+                        }
+                    })
+                    // A press that slides off the row has ended too, or the
+                    // row would sit squished until something else repainted.
+                    .on_mouse_up_out(MouseButton::Left, {
+                        let motion = motion.clone();
+                        move |_, window, _cx| {
+                            motion.set_pressed(row_id, false);
+                            window.refresh();
+                        }
+                    })
+                    .on_click(cx.listener({
+                        let motion = motion.clone();
+                        move |this, _, window, cx| {
+                            // The click stops the event before the row's own
+                            // mouse-up listener runs, so the press has to be
+                            // let go here or the row stays squished.
+                            motion.set_pressed(row_id, false);
+                            window.refresh();
+                            cx.stop_propagation();
+                            this.activate(i, window, cx);
+                        }
                     }))
                     .child(self.pane_stack(
                         tab.tree_id.get(),
@@ -3805,8 +4071,9 @@ fn git_click(
     })
 }
 
-/// The last segment of a directory: what a row's second line shows. A root has
-/// no segment to name, so it names nothing and the row says only its title.
+/// The last segment of a directory: what a row's second line shows. A drive
+/// root names itself (`d:`); only `/` has no segment and names nothing, so the
+/// row says only its title.
 fn last_segment(cwd: &str) -> Option<String> {
     cwd.split(['/', '\\'])
         .filter(|part| !part.is_empty())
@@ -3822,7 +4089,7 @@ mod fold_tests {
 
     /// Runs a fold animation out before the test asserts on its end state.
     /// A plain `run_until_parked` can return while the animation clock is
-    /// still mid-turn, and the turn now takes MOVE (260ms) to open.
+    /// still mid-turn, and the turn now takes MOVE to open.
     fn settle_fold(vcx: &mut gpui::VisualTestContext) {
         vcx.executor()
             .advance_clock(std::time::Duration::from_millis(MOVE_MS + 32));
@@ -5747,5 +6014,157 @@ impl Tty7App {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod pill_travel_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn tab() -> tty7_core::core::machine::TabId {
+        tty7_core::core::machine::TabId::new()
+    }
+
+    #[test]
+    fn the_first_selection_appears_without_a_crossing() {
+        let a = tab();
+        let pill = PillTravel::default().advance(Some(a), Some(40.), true);
+        assert!(!pill.moving());
+        assert_eq!(pill.y(), 40.);
+    }
+
+    #[test]
+    fn the_pill_clock_is_set_once_per_crossing() {
+        let (a, b) = (tab(), tab());
+        let mut pill = PillTravel::default().advance(Some(a), Some(40.), true);
+        pill = pill.advance(Some(b), Some(200.), true);
+        assert!(pill.moving(), "changing rows crosses the list");
+        let clock = pill.at.expect("the crossing is clocked");
+        // Every frame of the crossing asks with the same row: the clock must
+        // stand. Restarting it here made the pill crawl and run at the frame
+        // rate instead of TRAVEL.
+        pill = pill.advance(Some(b), Some(200.), true);
+        assert_eq!(pill.at, Some(clock), "the crossing clock restarted");
+        pill.at = Some(Instant::now() - Duration::from_millis(TRAVEL_MS / 2));
+        let mid = pill.y();
+        assert!(mid > 40. && mid < 200., "mid-crossing: {mid}");
+        // A row re-laid out under a moving pill retargets it without
+        // restarting the clock — a fold animates rows above it every frame.
+        let clock = pill.at;
+        pill = pill.advance(Some(b), Some(230.), true);
+        assert_eq!(pill.at, clock, "a moving target restarted the crossing");
+        assert_eq!(pill.to, 230.);
+    }
+
+    #[test]
+    fn a_landed_pill_snaps_when_its_row_moves() {
+        let a = tab();
+        let mut pill = PillTravel::default().advance(Some(a), Some(200.), true);
+        assert!(!pill.moving());
+        pill = pill.advance(Some(a), Some(260.), true);
+        assert!(!pill.moving(), "a landed pill does not animate a re-layout");
+        assert_eq!(pill.y(), 260.);
+    }
+
+    #[test]
+    fn a_second_selection_starts_from_where_the_pill_was_drawn() {
+        let (a, b, c) = (tab(), tab(), tab());
+        let mut pill = PillTravel::default().advance(Some(a), Some(40.), true);
+        pill = pill.advance(Some(b), Some(200.), true);
+        pill.at = Some(Instant::now() - Duration::from_millis(TRAVEL_MS / 2));
+        let drawn = pill.y();
+        pill = pill.advance(Some(c), Some(320.), true);
+        assert!(pill.moving());
+        assert!(
+            (pill.from - drawn).abs() < 0.5,
+            "crossing continued from {} instead of the drawn {drawn}",
+            pill.from
+        );
+    }
+
+    /// A selection the search filters out stops the crossing: leaving its
+    /// clock running would ask for a frame every frame, and when the row comes
+    /// back it must be where the pill already is rather than cross to it.
+    #[test]
+    fn a_hidden_row_lands_the_crossing_and_reappears_in_place() {
+        let (a, b, c) = (tab(), tab(), tab());
+        let mut pill = PillTravel::default().advance(Some(a), Some(40.), true);
+        pill = pill.advance(Some(b), Some(200.), true);
+        assert!(pill.moving());
+        pill = pill.advance(Some(b), None, true);
+        assert!(!pill.moving(), "a hidden pill kept asking for frames");
+        assert_eq!(pill.y(), 200.);
+        pill = pill.advance(Some(b), Some(200.), true);
+        assert!(!pill.moving(), "the pill crossed back into view");
+        assert_eq!(pill.y(), 200.);
+        // A selection switched while no row was drawn is already in place
+        // when the rows return; it must not cross from the last drawn row.
+        pill = pill.advance(Some(c), None, true);
+        assert!(!pill.moving());
+        pill = pill.advance(Some(c), Some(300.), true);
+        assert!(!pill.moving(), "a hidden selection crossed into view");
+        assert_eq!(pill.y(), 300.);
+    }
+
+    #[gpui::test]
+    fn the_pill_sits_exactly_on_the_selected_row(cx: &mut gpui::TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 3);
+        app.update_in(&mut vcx, |_, _, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+        });
+        vcx.run_until_parked();
+        let row = vcx.debug_bounds("sidebar-row-0").expect("row 0 is drawn");
+        let pill = vcx
+            .debug_bounds("sidebar-selection-pill")
+            .expect("the selected row wears the pill");
+        // Same box, not merely the same centre: the pill is positioned in the
+        // list's content coordinates, which have to line up with the row the
+        // list laid out — padding, scroll translation and all.
+        assert_eq!(pill.left(), row.left(), "pill {pill:?} row {row:?}");
+        assert_eq!(pill.right(), row.right(), "pill {pill:?} row {row:?}");
+        assert_eq!(pill.top(), row.top(), "pill {pill:?} row {row:?}");
+        assert_eq!(
+            pill.size.height, row.size.height,
+            "pill {pill:?} row {row:?}"
+        );
+    }
+
+    /// The pill lives in the list's content coordinates, so a scrolled list
+    /// must carry it with its row rather than leave it behind at the viewport.
+    #[gpui::test]
+    fn the_pill_keeps_its_row_when_the_list_scrolls(cx: &mut gpui::TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 14);
+        app.update_in(&mut vcx, |_, _, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_scroll
+                .set_offset(gpui::point(px(0.), px(-120.)));
+            app.active = 5;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let row = vcx.debug_bounds("sidebar-row-5").expect("row 5 is drawn");
+        let pill = vcx
+            .debug_bounds("sidebar-selection-pill")
+            .expect("the selected row wears the pill");
+        assert_eq!(pill.top(), row.top(), "pill {pill:?} row {row:?}");
+        assert_eq!(
+            pill.size.height, row.size.height,
+            "pill {pill:?} row {row:?}"
+        );
+    }
+
+    #[test]
+    fn without_motion_the_pill_snaps() {
+        let (a, b) = (tab(), tab());
+        let mut pill = PillTravel::default().advance(Some(a), Some(40.), true);
+        pill = pill.advance(Some(b), Some(200.), false);
+        assert!(!pill.moving());
+        assert_eq!(pill.y(), 200.);
     }
 }

@@ -31,8 +31,9 @@ use crate::ui::reorder::{self, Reorder, Surface};
 /// enough that nobody waits on it.
 pub(crate) const TRANSITION_MS: u64 = 140;
 pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
-/// One-shot confirmation duration.
-pub(crate) const POP_MS: u64 = 420;
+/// One-shot confirmation duration, and the port badge's arrival — both live
+/// on the rail's timing scale. Session rows arrive on the move beat instead.
+pub(crate) use crate::ui::sidebar_motion::POP_MS;
 const CHIP_GAP: f32 = 6.;
 
 /// A sidebar row's trailing status dot, and the slot it centres in.
@@ -43,6 +44,34 @@ pub(crate) const ROW_STATUS_SLOT: f32 = 14.;
 pub(crate) struct PanelMotion {
     pub(crate) closing: bool,
     pub(crate) generation: u64,
+    /// When the open/close started, so the width the layout reserves can be
+    /// read on the same clock as the surface animation. A panel that is
+    /// leaving keeps giving its columns back as it fades.
+    pub(crate) started: std::time::Instant,
+    /// The share on screen when this beat began, and the share it is heading
+    /// for. Reversing mid-flight starts from where the panel already is, so
+    /// neither the width nor the opacity snaps back to zero first.
+    pub(crate) from: f32,
+    pub(crate) to: f32,
+}
+
+impl PanelMotion {
+    /// The share of the panel that is on screen at `now`, on the same sticky
+    /// spring the surface uses. Callers multiply the panel's full width by
+    /// this to keep the terminal's columns honest every frame.
+    pub(crate) fn visible_at(&self, now: std::time::Instant) -> f32 {
+        let length = if self.closing {
+            crate::ui::sidebar_motion::STATE
+        } else {
+            crate::ui::sidebar_motion::MOVE
+        };
+        let t = now.saturating_duration_since(self.started).as_secs_f32() / length.as_secs_f32();
+        self.from + (self.to - self.from) * crate::ui::sidebar_motion::sticky(t.clamp(0., 1.))
+    }
+
+    pub(crate) fn visible(&self) -> f32 {
+        self.visible_at(std::time::Instant::now())
+    }
 }
 
 pub(crate) const GRAB_HANDLE_W: f32 = 80.;
@@ -1638,11 +1667,15 @@ impl Tty7App {
     /// while the agent waits on the user, breathing with a matching glow while
     /// it works — or the unread count in a small pill once there is something
     /// to read. `None` for a row with nothing to report.
+    /// `scale` grows the mark while it arrives — 1 at rest. It shapes the dot
+    /// or the count pill, not the slot around it, so the row never reflows
+    /// under a badge that is still growing.
     pub(crate) fn row_status_dot(
         &self,
         status: Option<crate::core::cli_agent::AgentStatus>,
         unread: usize,
         _surface: gpui::Hsla,
+        scale: f32,
         cx: &App,
     ) -> Option<gpui::AnyElement> {
         let status = status?;
@@ -1671,23 +1704,29 @@ impl Tty7App {
         };
         Some(
             match unread > 0 {
-                true => slot()
-                    .child(
-                        div()
-                            .h(px(14.))
-                            .min_w(px(14.))
-                            .px(px(3.))
-                            .rounded_full()
-                            .bg(fill)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(9.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(gpui::white())
-                            .child(unread.min(9).to_string()),
-                    )
-                    .into_any_element(),
+                true => {
+                    // The count pill arrives as one piece: box, inset and type
+                    // ride the same scale, so it grows out of the slot instead
+                    // of swallowing its own label on the way in.
+                    let h = (14. * scale).round().max(1.);
+                    slot()
+                        .child(
+                            div()
+                                .h(px(h))
+                                .min_w(px(h))
+                                .px(px((3. * scale).round()))
+                                .rounded_full()
+                                .bg(fill)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px((9. * scale).round().max(1.)))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(gpui::white())
+                                .child(unread.min(9).to_string()),
+                        )
+                        .into_any_element()
+                }
                 false => {
                     let working = status == crate::core::cli_agent::AgentStatus::Working;
                     let content = if working {
@@ -1706,11 +1745,13 @@ impl Tty7App {
                         }
                     } else {
                         let dot = div()
-                            .size(px(ROW_STATUS_DOT))
+                            .size(px((ROW_STATUS_DOT * scale).round().max(1.)))
                             .rounded_full()
                             .when(!hollow, |d| d.bg(fill))
                             .when(hollow, |d| d.border_1().border_color(fill));
-                        if hollow && badge_motion_enabled() && !cfg!(test) {
+                        // The waiting ring is at its drawn size; let the dot
+                        // finish arriving before breathing around it.
+                        if hollow && badge_motion_enabled() && !cfg!(test) && scale >= 1. {
                             // Waiting on the user: a ring swells off the hollow
                             // dot and fades, once per badge breath.
                             let p = self.sidebar_badge_phase.get();
@@ -2805,7 +2846,53 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use std::path::Path;
+    use std::time::{Duration, Instant};
     use unicode_segmentation::UnicodeSegmentation;
+
+    /// The width a panel hands to the grid is read from the same spring as
+    /// its surface, and a toggle that reverses mid-flight picks up from the
+    /// share already on screen instead of flashing back to zero.
+    #[test]
+    fn panel_width_follows_the_spring_and_reverses_in_place() {
+        let start = Instant::now();
+        let opening = PanelMotion {
+            closing: false,
+            generation: 1,
+            started: start,
+            from: 0.,
+            to: 1.,
+        };
+        assert_eq!(opening.visible_at(start), 0.);
+        assert_eq!(opening.visible_at(start + crate::ui::sidebar_motion::MOVE), 1.);
+        let mid = opening.visible_at(start + Duration::from_millis(130));
+        assert!(mid > 0. && mid < 1., "mid-open share was {mid}");
+
+        let closing = PanelMotion {
+            closing: true,
+            generation: 2,
+            started: start + Duration::from_millis(130),
+            from: mid,
+            to: 0.,
+        };
+        let at = closing.visible_at(start + Duration::from_millis(130));
+        assert!((at - mid).abs() < 1e-4, "reversal jumped from {mid} to {at}");
+        assert_eq!(
+            closing.visible_at(start + Duration::from_millis(130) + crate::ui::sidebar_motion::STATE),
+            0.
+        );
+        // A fresh close starts from fully open, a fresh open from fully shut.
+        assert_eq!(
+            PanelMotion {
+                closing: true,
+                generation: 3,
+                started: start,
+                from: 1.,
+                to: 0.,
+            }
+            .visible_at(start),
+            1.
+        );
+    }
 
     /// Most of these tests are about where a title is *cut*, not about what
     /// `~` means: the paths they pass either already start with `~` or are

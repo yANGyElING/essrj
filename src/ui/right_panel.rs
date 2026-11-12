@@ -1,7 +1,4 @@
-use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, Window, div, ease_out_quint, prelude::*, px,
-    rems,
-};
+use gpui::{Animation, AnimationExt as _, AnyElement, Context, Window, div, prelude::*, px, rems};
 use gpui_component::button::Button;
 use gpui_component::input::Input;
 use gpui_component::{
@@ -18,6 +15,7 @@ use crate::ui::app::{
 };
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::scrollbar::with_vertical_scrollbar;
+use crate::ui::sidebar_motion::{STATE, sticky};
 
 /// The tab a stored choice shows. Search was a tab of its own until the
 /// Files tab took over searching file contents; a config that still says
@@ -480,9 +478,36 @@ impl Tty7App {
         self.right_panel_visible && !self.tabs.is_empty()
     }
 
+    /// Whether the panel still owns space this frame: open, or finishing its
+    /// exit. Keeps the width it is giving back in the layout until the spring
+    /// has actually let go.
+    pub(crate) fn right_panel_present(&self, cx: &gpui::App) -> bool {
+        !self.tabs.is_empty()
+            && (self.right_panel_open(cx)
+                || self
+                    .right_panel_motion
+                    .is_some_and(|motion| motion.closing))
+    }
+
+    /// The width the panel occupies in the layout right now. The content keeps
+    /// its settled width and is clipped, so the terminal takes the columns on
+    /// the same frame the surface gives them up.
+    pub(crate) fn right_panel_drawn_px(&self, window: &Window, cx: &gpui::App) -> f32 {
+        if self.tabs.is_empty() {
+            return 0.;
+        }
+        let full = self.right_panel_px(window, cx);
+        let Some(motion) = self.right_panel_motion.filter(|_| self.aside_motion_enabled()) else {
+            return if self.right_panel_open(cx) { full } else { 0. };
+        };
+        full * motion.visible()
+    }
+
     /// What the sidebar has reserved, from this panel's point of view.
     pub(crate) fn sidebar_floor(&self, cx: &gpui::App) -> f32 {
-        if self.sidebar_open(cx) {
+        // Keep the floor until the exit finishes, so a panel already at its
+        // cap does not snap wider mid-fade.
+        if self.sidebar_present(cx) {
             crate::ui::tab_sidebar::MIN_SIDEBAR_WIDTH
         } else {
             0.
@@ -512,18 +537,30 @@ impl Tty7App {
     }
 
     pub(crate) fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
-        let next = !self.right_panel_visible;
-        self.right_panel_visible = next;
-        self.panel_anim_gen = self.panel_anim_gen.wrapping_add(1);
-        self.update_config(cx, |cfg| cfg.right_panel_visible = next);
+        let opening = !self.right_panel_visible;
+        self.right_panel_visible = opening;
+        self.start_right_panel_motion(!opening, cx);
+        self.update_config(cx, |cfg| cfg.right_panel_visible = opening);
         cx.notify();
     }
 
     pub(crate) fn set_right_panel_tab(&mut self, tab: RightPanelTab, cx: &mut Context<Self>) {
+        // The exit beat leaves the panel on screen; a click on one of its
+        // fading tabs must not turn that click into a reopen.
+        if self
+            .right_panel_motion
+            .is_some_and(|motion| motion.closing)
+        {
+            return;
+        }
         let tab = shown_tab(tab);
+        let was_open = self.right_panel_visible;
         self.right_panel_tab = tab;
         self.right_panel_visible = true;
         self.panel_anim_gen = self.panel_anim_gen.wrapping_add(1);
+        if !was_open {
+            self.start_right_panel_motion(false, cx);
+        }
         self.update_config(cx, |cfg| {
             cfg.right_panel_tab = tab;
             cfg.right_panel_visible = true;
@@ -558,16 +595,33 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let panel_open = self.right_panel_open(cx);
+        let motion = self
+            .right_panel_motion
+            .filter(|_| self.aside_motion_enabled());
+        let closing = motion.is_some_and(|motion| motion.closing);
+        let surface_busy = motion.is_some();
+        // A closing panel keeps its width and content for the exit beat, so it
+        // leaves the same way the left rail does instead of vanishing.
+        let showing = panel_open || (closing && !self.tabs.is_empty());
+        // Defer the teardown while the panel is still on screen for its exit:
+        // the fading surface must keep the browser it was showing, not swap to
+        // the local tree in the last frame. `showing` is false on the frame
+        // after the spring clears, which is when the reset belongs.
         if let Some(open) = self.sftp_panel.open_pane_id
-            && (!panel_open || self.remote_files_pane(window, cx).map(|(id, _)| id) != Some(open))
+            && (!showing || self.remote_files_pane(window, cx).map(|(id, _)| id) != Some(open))
         {
             self.sftp_close_browser(cx);
         }
-        if !panel_open {
+        if !showing {
             self.sftp_panel.panel_was_closed = true;
             return None;
         }
-        let width = self.right_panel_px(window, cx);
+        let full_width = self.right_panel_px(window, cx);
+        // The surface, the width the grid sees, and the 6px slide all read
+        // the same spring frame, so the terminal takes the columns back as
+        // the panel fades instead of after it.
+        let visible = motion.map(|motion| motion.visible()).unwrap_or(1.);
+        let drawn_width = full_width * visible;
         let tab = self.right_panel_tab;
 
         let body = v_flex()
@@ -581,18 +635,30 @@ impl Tty7App {
                 RightPanelTab::GitHub => self.render_panel_github(window, cx),
             })
             .map(|body| {
-                if !crate::ui::tab_strip::badge_motion_enabled() {
+                if !self.aside_motion_enabled() {
                     return body.into_any_element();
                 }
+                // The surface's own open/close carries the reveal; keep the
+                // keyed body animation in the tree as a no-op so it does not
+                // replay once the surface settles. A tab switch, which happens
+                // with no surface motion, is what this beat is for.
+                let (duration, shift) = if surface_busy {
+                    (std::time::Duration::from_millis(1), 0.)
+                } else {
+                    (STATE, 6.)
+                };
                 body.with_animation(
                     ("right-panel-content", self.panel_anim_gen as usize),
-                    Animation::new(std::time::Duration::from_millis(220))
-                        .with_easing(ease_out_quint()),
-                    |element, delta| {
-                        element
-                            .opacity(delta)
-                            .relative()
-                            .left(px(10. * (1. - delta)))
+                    Animation::new(duration).with_easing(sticky),
+                    move |element, delta| {
+                        if shift == 0. {
+                            element
+                        } else {
+                            element
+                                .opacity(delta)
+                                .relative()
+                                .left(px(shift * (1. - delta)))
+                        }
                     },
                 )
                 .into_any_element()
@@ -636,21 +702,44 @@ impl Tty7App {
                     .child(body),
             )
             .children(self.sftp_transfers_footer(cx));
+        // The content keeps its settled width; the animated wrapper clips it
+        // from the left, so a right-hand drawer reveals toward its fixed right
+        // edge without squeezing every tab and label on the way.
+        let inner = div()
+            .relative()
+            .flex_none()
+            .w(px(full_width))
+            .h_full()
+            .when(local, |d| {
+                d.py(px(crate::ui::pane_header::INSET))
+                    .pr(px(crate::ui::pane_header::INSET))
+            })
+            .child(backing)
+            .child(content)
+            .when(local, |d| d.child(self.local_chrome_band(window, cx)))
+            .child(handle);
+        let panel = div()
+            .id("right-panel")
+            .relative()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .flex_none()
+            .w(px(drawn_width))
+            .h_full()
+            .when(drawn_width < full_width - 0.5, |d| d.overflow_hidden())
+            .when(cfg!(test), |d| d.debug_selector(|| "right-panel".into()))
+            .child(inner);
+        if motion.is_none() {
+            return Some(panel.into_any_element());
+        }
         Some(
-            div()
-                .id("right-panel")
-                .relative()
-                .flex_none()
-                .w(px(width))
-                .h_full()
-                .when(local, |d| {
-                    d.py(px(crate::ui::pane_header::INSET))
-                        .pr(px(crate::ui::pane_header::INSET))
-                })
-                .child(backing)
-                .child(content)
-                .when(local, |d| d.child(self.local_chrome_band(window, cx)))
-                .child(handle)
+            panel
+                // The render is already ticking every frame of the spring, so
+                // the surface reads the same `visible` as its width instead of
+                // running a second animation clock beside it.
+                .opacity(visible)
+                .left(px(6. * (1. - visible)))
                 .into_any_element(),
         )
     }
@@ -2302,6 +2391,108 @@ mod tests {
             diff(3, 1, true).copyable().copy,
             None,
             "there is no sensible clipboard form of two coloured numbers"
+        );
+    }
+
+    /// A click on a tab of the panel that is fading out must not turn the
+    /// exit into an opening.
+    #[gpui::test]
+    fn clicking_a_fading_tab_does_not_reopen_the_panel(cx: &mut gpui::TestAppContext) {
+        use crate::core::config::RightPanelTab;
+        use crate::ui::app::test_window::harness_with_pane;
+
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.aside_motion_for_test.set(true);
+            app.right_panel_visible = true;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.right_panel_visible = false;
+            app.start_right_panel_motion(true, cx);
+            app.set_right_panel_tab(RightPanelTab::Info, cx);
+            assert!(
+                !app.right_panel_visible,
+                "a click on the fading panel reopened it"
+            );
+            assert!(app.right_panel_motion.is_some_and(|motion| motion.closing));
+        });
+    }
+
+    /// The panel's width is a live value: the grid on its left takes the
+    /// columns back while the surface is still fading, not after.
+    #[gpui::test]
+    fn the_grid_takes_columns_back_while_the_panel_closes(cx: &mut gpui::TestAppContext) {
+        use crate::ui::app::test_window::harness_with_pane;
+        use crate::ui::sidebar_motion::STATE_MS;
+        use gpui::px;
+        use std::time::{Duration, Instant};
+
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.aside_motion_for_test.set(true);
+            app.right_panel_visible = true;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let open = vcx
+            .debug_bounds("terminal-workspace")
+            .expect("the terminal is drawn")
+            .size
+            .width;
+
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.right_panel_visible = false;
+            app.start_right_panel_motion(true, cx);
+            if let Some(motion) = app.right_panel_motion.as_mut() {
+                motion.started = Instant::now() - Duration::from_millis(STATE_MS / 2);
+            }
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let mid = vcx
+            .debug_bounds("terminal-workspace")
+            .expect("the terminal is still drawn")
+            .size
+            .width;
+        assert!(
+            mid > open + px(40.),
+            "the grid should already have the panel's width back mid-close: {open} -> {mid}"
+        );
+    }
+
+    #[gpui::test]
+    fn closing_the_panel_keeps_it_on_screen_for_the_exit_beat(cx: &mut gpui::TestAppContext) {
+        use crate::ui::app::test_window::harness_with_pane;
+        use crate::ui::sidebar_motion::STATE_MS;
+        use std::time::Duration;
+
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.aside_motion_for_test.set(true);
+            app.right_panel_visible = true;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("right-panel").is_some(),
+            "the panel starts drawn"
+        );
+
+        app.update_in(&mut vcx, |app, _, cx| app.toggle_right_panel(cx));
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("right-panel").is_some(),
+            "a closing panel keeps its width until the fade finishes"
+        );
+
+        vcx.executor()
+            .advance_clock(Duration::from_millis(STATE_MS + 32));
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("right-panel").is_none(),
+            "once the exit beat is over the terminal takes the width back"
         );
     }
 }
