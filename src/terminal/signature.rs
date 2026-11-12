@@ -28,8 +28,6 @@ pub struct Subcommand {
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
-    pub icon: Option<String>,
-    #[serde(default)]
     pub options: Vec<Opt>,
     #[serde(default)]
     pub args: Vec<Arg>,
@@ -47,8 +45,6 @@ pub struct Opt {
     pub args: Vec<Arg>,
     #[serde(default)]
     pub hidden: bool,
-    #[serde(default)]
-    pub icon: Option<String>,
 }
 
 impl Opt {
@@ -86,8 +82,6 @@ pub struct Suggestion {
     pub names: Vec<String>,
     #[serde(default)]
     pub description: Option<String>,
-    #[serde(default)]
-    pub icon: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

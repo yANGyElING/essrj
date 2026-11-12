@@ -21,6 +21,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until an editing key such as `Backspace` or `Left` authorizes them, so typing
   at a shell prompt does not flicker. Off by default.
 
+### Changed
+
+- **The completion menu's rows breathe, and its descriptions line up.** A row
+  was exactly one terminal line tall, and every row carried the same square
+  terminal icon — the same box in front of every command, saying nothing — so
+  the menu read as one block of text. The description then sat 8px after its
+  own name, which put `checkout`'s at x=438 and `cherry-pick`'s at x=469 in the
+  same menu. Rows are now a line plus 12px, the icon column is gone, and the
+  names share one column — the longest name among the rows on screen — so every
+  description starts at the same x and the truncation budget is measured
+  against that column rather than against each name separately. Names paint in
+  the theme's foreground and descriptions in `muted_foreground`, two roles
+  instead of the one grey the menu used for both. The selected row is an inset
+  pill, and the menu decides where it fits in pixels rather than in terminal
+  rows, which is what a row taller than a line needs. It also sizes itself to
+  its content up to 560px (was 480), so `Switch branches or restore working
+  tree files` fits instead of ending in an ellipsis. The ⌃R history menu takes
+  the same row geometry.
+
+- **The fig completion specs' per-candidate `icon` is no longer read.** With no
+  icon column left to paint it, the field is not declared in the spec structs
+  either, which is what `signature.rs` asks of keys nothing uses.
+
 ### Fixed
 
 - **Volta shims, and anything else that reads its own argv[0], work again in

@@ -15,7 +15,7 @@ use gpui::{
 use gpui_component::kbd::Kbd;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
-use gpui_component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_flex};
+use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex};
 
 use super::TermSize;
 use super::cmd_editor::CmdEditor;
@@ -8894,7 +8894,6 @@ impl TerminalView {
                 start: word_start,
                 end,
                 description: p.description,
-                icon: None,
             })
             .collect();
         let spent = match self.completion.as_mut() {
@@ -10733,7 +10732,6 @@ impl TerminalView {
         }
         let (srow, scol) = self.frame_cursor?;
 
-        const MAX_ROWS: usize = 10;
         let (total_rows, total_cols, _) = self.frame_grid;
         // Anchored to where the input starts, which is a row below the prompt
         // when the prompt left it too little room.
@@ -10747,50 +10745,64 @@ impl TerminalView {
         // itself to the grid this way.
         let grid_w = self.cell_width * (total_cols as f32);
         let menu_w = px(COMPLETION_MENU_MAX_W).min(grid_w);
+        let lh = self.line_height;
+        let row_h = menu_row_height(lh);
         let (place_above, visible, first) = menu_layout(
             total_rows,
             srow,
             items.len(),
             s.index.unwrap_or(0),
-            MAX_ROWS,
+            menu_fit(lh),
         );
         let hidden_above = first;
         let hidden_below = items.len() - first - visible;
 
         let theme = cx.theme();
-        let lh = self.line_height;
         let cell = self.cell_width.as_f32();
+        // One name column for every row on screen, so each description starts
+        // at the same x instead of trailing its own name at its own offset.
+        let longest_name = (first..first + visible)
+            .map(|i| candidate_label(items[i]).chars().count())
+            .max()
+            .unwrap_or(0);
+        // A description beside the names is what the column has to leave room
+        // for; a menu of bare paths may spend the whole row on the names.
+        let row_room = menu_w.as_f32() - MENU_SIDE_CHROME;
+        let described = (first..first + visible).any(|i| items[i].description.is_some());
+        let label_room = if described {
+            (row_room - MENU_COLUMN_GAP) / 2.
+        } else {
+            row_room
+        };
+        let label_cells = label_column_cells(longest_name, label_room, cell);
+        let budget = description_budget(cell, label_cells, menu_w.as_f32());
         let row = |i: usize| {
             let cand = items[i];
             let selected = s.index == Some(i);
-            let icon_color = if selected {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            };
-            let icon = completion_row_icon(cand.icon.as_deref(), cand.kind, icon_color);
-            let label = if cand.is_dir() && !cand.text.ends_with('/') {
-                format!("{}/", cand.text)
-            } else {
-                cand.text.clone()
-            };
-            let budget = description_budget(cell, label.chars().count(), menu_w.as_f32());
             div()
-                .h(lh)
+                .h(row_h)
                 .flex()
                 .items_center()
-                .gap_1p5()
-                .px_2()
+                .px(px(MENU_ROW_PAD_H))
+                .rounded(px(MENU_ROW_RADIUS))
                 .whitespace_nowrap()
-                .when(selected, |d| {
-                    d.bg(theme.list_active).text_color(theme.foreground)
-                })
-                .child(icon)
-                .child(div().flex_shrink_0().child(label))
+                // The name is the menu's text, at the theme's own foreground;
+                // the description is the caption beside it. Painting both
+                // muted — what the menu did before — made a list of choices
+                // read as one grey block, and a hand-drawn step between them
+                // would be a colour the theme's contrast ladder never vetted.
+                .text_color(theme.foreground)
+                .when(selected, |d| d.bg(theme.list_active))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(label_cells as f32 * cell))
+                        .child(elide(&candidate_label(cand), label_cells)),
+                )
                 .when_some(cand.description.clone(), |d, desc| {
                     d.child(
                         div()
-                            .ml_2()
+                            .ml(px(MENU_COLUMN_GAP))
                             .text_color(theme.muted_foreground)
                             .child(elide(&desc, budget)),
                     )
@@ -10805,15 +10817,14 @@ impl TerminalView {
                     .h(lh)
                     .flex()
                     .items_center()
-                    .px_2()
+                    .px(px(MENU_ROW_PAD_H))
                     .text_color(theme.muted_foreground)
                     .child(label)
                     .into_any_element()
             })
         };
         let footer_lines = (hidden_above > 0) as usize + (hidden_below > 0) as usize;
-        let line_count = visible + footer_lines;
-        let menu_h = self.line_height * (line_count as f32) + px(10.);
+        let menu_h = menu_height(row_h, lh, visible, footer_lines);
 
         let gap = px(6.);
         // Anchored under the word being completed, then pulled back inside the
@@ -10823,9 +10834,9 @@ impl TerminalView {
             .min(px(GRID_PAD_X) + grid_w - menu_w)
             .max(px(GRID_PAD_X));
         let y = if place_above {
-            px(GRID_PAD_Y) + self.line_height * (srow as f32) - menu_h - gap
+            px(GRID_PAD_Y) + lh * (srow as f32) - menu_h - gap
         } else {
-            px(GRID_PAD_Y) + self.line_height * ((srow + 1) as f32) + gap
+            px(GRID_PAD_Y) + lh * ((srow + 1) as f32) + gap
         };
 
         Some(
@@ -10840,19 +10851,19 @@ impl TerminalView {
                 .occlude()
                 .flex()
                 .flex_col()
-                .py_1()
+                .py(px(MENU_PAD_V))
+                .px(px(MENU_PAD_H))
                 .min_w(px(120.).min(menu_w))
                 .max_w(menu_w)
                 .overflow_hidden()
                 .bg(theme.popover)
                 .border_1()
                 .border_color(theme.border)
-                .rounded(px(6.))
+                .rounded(px(MENU_RADIUS))
                 .font_family(self.font.family.clone())
                 .text_size(self.font_size)
-                // Resting rows sit back so the selected row, which paints
-                // itself in the full foreground, is the brightest line in
-                // the menu — matching what the row icons already do.
+                // Rows paint their own ink; this is what the footers and any
+                // candidate without a row of its own inherit.
                 .text_color(theme.muted_foreground)
                 .children(footer(hidden_above, format!("↑ {hidden_above} more")))
                 .children(rows)
@@ -10871,20 +10882,25 @@ impl TerminalView {
         }
         let (srow, _) = self.frame_cursor?;
 
-        const MAX_ROWS: usize = 10;
         let (total_rows, total_cols, _) = self.frame_grid;
+        let lh = self.line_height;
+        let row_h = menu_row_height(lh);
         let (place_above, visible, first) =
-            menu_layout(total_rows, srow, matches.len(), rs.selected(), MAX_ROWS);
+            menu_layout(total_rows, srow, matches.len(), rs.selected(), menu_fit(lh));
         let hidden_above = first;
         let hidden_below = matches.len() - first - visible;
 
         let theme = cx.theme();
-        let lh = self.line_height;
         let now = unix_now();
         let row = |i: usize| {
             let m = &matches[i];
             let line = self.history[m.index].as_str();
             let selected = rs.selected() == i;
+            // A resting line stays at caption weight so the accent that marks
+            // the matched characters stays the brightest thing in the row; the
+            // selected row lifts to the foreground instead. The completion
+            // menu's rows carry no in-row emphasis, which is why its names can
+            // sit at the foreground and these cannot.
             let base = if selected {
                 theme.foreground
             } else {
@@ -10910,11 +10926,12 @@ impl TerminalView {
                 .map(|ts| super::history::format_ago(now, ts));
 
             div()
-                .h(lh)
+                .h(row_h)
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .px_2()
+                .px(px(MENU_ROW_PAD_H))
+                .rounded(px(MENU_ROW_RADIUS))
                 .whitespace_nowrap()
                 .when(selected, |d| d.bg(theme.list_active))
                 .child(div().flex_1().flex().overflow_hidden().children(spans))
@@ -10944,15 +10961,14 @@ impl TerminalView {
                     .h(lh)
                     .flex()
                     .items_center()
-                    .px_2()
+                    .px(px(MENU_ROW_PAD_H))
                     .text_color(theme.muted_foreground)
                     .child(label)
                     .into_any_element()
             })
         };
         let footer_lines = (hidden_above > 0) as usize + (hidden_below > 0) as usize;
-        let line_count = visible + footer_lines;
-        let menu_h = lh * (line_count as f32) + px(10.);
+        let menu_h = menu_height(row_h, lh, visible, footer_lines);
 
         let gap = px(6.);
         let grid_w = self.cell_width * (total_cols as f32);
@@ -10974,13 +10990,14 @@ impl TerminalView {
                 .occlude()
                 .flex()
                 .flex_col()
-                .py_1()
+                .py(px(MENU_PAD_V))
+                .px(px(MENU_PAD_H))
                 .w(menu_w)
                 .overflow_hidden()
                 .bg(theme.popover)
                 .border_1()
                 .border_color(theme.border)
-                .rounded(px(6.))
+                .rounded(px(MENU_RADIUS))
                 .font_family(self.font.family.clone())
                 .text_size(self.font_size)
                 .text_color(theme.muted_foreground)
@@ -11831,107 +11848,127 @@ fn color_scheme_report(mode: TermMode, dark: bool) -> Option<&'static [u8]> {
     })
 }
 
-fn completion_row_icon(
-    raw: Option<&str>,
-    kind: CandidateKind,
-    color: gpui::Hsla,
-) -> gpui::AnyElement {
-    let slot = |child: gpui::AnyElement| {
-        div()
-            .w(px(16.))
-            .flex()
-            .justify_center()
-            .items_center()
-            .child(child)
-            .into_any_element()
-    };
-
-    if let Some(raw) = raw {
-        if let Some(emoji) = fig_icon_emoji(raw) {
-            return slot(
-                div()
-                    .text_size(px(13.))
-                    .child(emoji.to_string())
-                    .into_any_element(),
-            );
-        }
-        if let Some(name) = fig_icon_glyph(raw) {
-            return slot(
-                Icon::new(name)
-                    .size(px(15.))
-                    .text_color(color)
-                    .into_any_element(),
-            );
-        }
-    }
-
-    let name = match kind {
-        CandidateKind::Command | CandidateKind::Value => IconName::SquareTerminal,
-        CandidateKind::Flag => IconName::Dash,
-        CandidateKind::Dir => IconName::Folder,
-        CandidateKind::File => IconName::File,
-    };
-    slot(
-        Icon::new(name)
-            .size(px(15.))
-            .text_color(color)
-            .into_any_element(),
-    )
-}
-
-fn fig_icon_emoji(raw: &str) -> Option<&str> {
-    if raw.is_empty() {
-        None
-    } else if !raw.starts_with("fig://") {
-        Some(raw)
-    } else if raw.starts_with("fig://template") {
-        fig_query_param(raw, "badge")
-    } else {
-        None
-    }
-}
-
-fn fig_icon_glyph(raw: &str) -> Option<IconName> {
-    let ty = raw
-        .strip_prefix("fig://icon")
-        .and_then(|r| fig_query_param(r, "type"))?;
-    match ty {
-        "folder" => Some(IconName::Folder),
-        "file" => Some(IconName::File),
-        "git" => Some(IconName::Github),
-        "asterisk" => Some(IconName::Asterisk),
-        _ => None,
-    }
-}
-
-fn fig_query_param<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
-    raw.split_once('?')?.1.split('&').find_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
-        (k == key).then_some(v)
-    })
-}
-
 /// Where the completion menu stops growing.
-const COMPLETION_MENU_MAX_W: f32 = 480.;
+///
+/// The menu sizes itself to its content — the name column plus the longest
+/// description beside it — so this is only the point past which a description
+/// gets an ellipsis. At 480 the row's chrome and a name column left a
+/// 45-character description like `Switch branches or restore working tree
+/// files` one ellipsis short, which is the cut the aligned column was meant to
+/// end.
+const COMPLETION_MENU_MAX_W: f32 = 560.;
 
-/// How many characters of a candidate's description fit beside its name.
+/// Most rows either menu shows before the "N more" footers take over.
+///
+/// Unchanged from the one-line rows' ten: a redesign of the rows has no reason
+/// to hide candidates, and the menu's own height is a poor substitute for the
+/// pane — [`rows_that_fit`] already shows fewer when there is less room, and
+/// ten padded rows still come to about 310px.
+const MENU_MAX_ROWS: usize = 10;
+
+/// A row's vertical padding, above and below its line of text. Without it
+/// consecutive rows sat flush and the menu read as a block of lines.
+const MENU_ROW_PAD_V: f32 = 6.;
+
+/// A row's horizontal padding, inside the menu's own. Styled from this constant
+/// so the description budget below, which is measured from it, cannot drift away
+/// from the padding it is describing.
+const MENU_ROW_PAD_H: f32 = 12.;
+
+/// The menu's padding, above and below the rows.
+const MENU_PAD_V: f32 = 6.;
+
+/// The menu's padding, left and right of the rows. It insets them too: that
+/// inset is what makes a selected row paint as a pill with the card's edge
+/// showing around it.
+const MENU_PAD_H: f32 = 4.;
+
+/// The gap between a row's name column and its description. At the 8px the
+/// description used to sit from the name it read as more of the same text rather
+/// than a column of its own.
+const MENU_COLUMN_GAP: f32 = 16.;
+
+/// The menu card's corner, and a selected row's.
+const MENU_RADIUS: f32 = 8.;
+const MENU_ROW_RADIUS: f32 = 5.;
+
+/// What the menu's padding and a row's padding spend across the width. The
+/// name and description columns divide whatever is left.
+const MENU_SIDE_CHROME: f32 = MENU_PAD_H * 2. + MENU_ROW_PAD_H * 2.;
+
+/// What the card adds above and below its rows: its own padding either side and
+/// the two hairlines.
+const MENU_CARD_CHROME: f32 = MENU_PAD_V * 2. + 2.;
+
+/// One menu row: its line of text plus the padding that keeps consecutive rows
+/// from reading as one block of lines.
+fn menu_row_height(lh: Pixels) -> Pixels {
+    lh + px(MENU_ROW_PAD_V * 2.)
+}
+
+/// The vertical budget both menus lay themselves out in. One function so the
+/// completion menu and the history menu cannot drift apart.
+fn menu_fit(lh: Pixels) -> MenuFit {
+    MenuFit {
+        row_h: menu_row_height(lh).as_f32(),
+        line_h: lh.as_f32(),
+        max_rows: MENU_MAX_ROWS,
+    }
+}
+
+/// How tall the menu card is for `visible` rows and `footer_lines` of "N more".
+///
+/// Rows stand at their own height; the footers keep the terminal line height, so
+/// a squeezed menu still has room for them.
+fn menu_height(row_h: Pixels, lh: Pixels, visible: usize, footer_lines: usize) -> Pixels {
+    row_h * (visible as f32) + lh * (footer_lines as f32) + px(MENU_CARD_CHROME)
+}
+
+/// The text a candidate shows in the menu's name column. A directory keeps the
+/// trailing slash that tells it from a file of the same name.
+fn candidate_label(cand: &completion::Candidate) -> String {
+    if cand.is_dir() && !cand.text.ends_with('/') {
+        format!("{}/", cand.text)
+    } else {
+        cand.text.clone()
+    }
+}
+
+/// The width of the menu's name column, in cells.
+///
+/// One width for the whole menu — the longest name among the rows on screen —
+/// so every description starts at the same x. With each row sized to its own
+/// name instead, `checkout`'s description began 31px before `cherry-pick`'s and
+/// the two columns read as ragged text.
+///
+/// `room` is how much of the row the column may use; the caller decides that,
+/// because it depends on whether anything sits beside it. A name past the room
+/// elides into it.
+fn label_column_cells(longest_name: usize, room: f32, cell_width: f32) -> usize {
+    if cell_width <= 0. {
+        return 0;
+    }
+    let fits = (room / cell_width).floor().max(1.) as usize;
+    longest_name.min(fits)
+}
+
+/// How many characters of a candidate's description fit beside the name column.
 ///
 /// The menu is monospaced and clips whatever runs past its edge, so a long
 /// description used to end mid-word — "…or a symli" — with nothing to say it
-/// had been cut. The row spends its width on `px_2` either side, the kind
-/// icon, the gap after it and the margin before the description; whatever is
-/// left, in cells, is the description's.
+/// had been cut. The row spends its width on the menu's padding, its own, and
+/// the gap before the description; whatever is left, in cells, is the
+/// description's.
 ///
 /// `menu_w` is the width the menu actually got, not the width it would like:
 /// in a pane narrower than [`COMPLETION_MENU_MAX_W`] the menu is capped to the
 /// grid, and a budget measured against the larger number puts the ellipsis
 /// past the edge — which is the same mid-word cut, only harder to see.
 fn description_budget(cell_width: f32, label_cells: usize, menu_w: f32) -> usize {
-    const ROW_CHROME: f32 = 8. + 8. + 16. + 6. + 8.;
     if cell_width <= 0. {
         return 0;
     }
-    let free = menu_w - ROW_CHROME - label_cells as f32 * cell_width;
+    let free = menu_w - (MENU_SIDE_CHROME + MENU_COLUMN_GAP) - label_cells as f32 * cell_width;
     (free / cell_width).floor().max(0.) as usize
 }
 
@@ -11950,29 +11987,56 @@ fn elide(text: &str, budget: usize) -> String {
     out
 }
 
+/// The vertical budget a menu lays itself out in.
+#[derive(Debug, Clone, Copy)]
+struct MenuFit {
+    /// Height of one menu row, its padding included.
+    row_h: f32,
+    /// Height of one terminal row, which is what the pane measures room in.
+    line_h: f32,
+    /// Most rows the menu shows before the footers take over.
+    max_rows: usize,
+}
+
+/// How many menu rows fit in `rows` terminal rows of room.
+///
+/// A menu row is taller than a terminal row, and the menu spends its padding
+/// and any "N more" footers out of the same room. Counting menu rows
+/// one-for-one against the grid was right only while a row was exactly a line:
+/// once the rows got their padding, the count said ten fit where eight did, and
+/// the menu hung off the bottom of the pane.
+fn rows_that_fit(rows: usize, fit: MenuFit, footers: usize) -> usize {
+    if fit.row_h <= 0. {
+        return 0;
+    }
+    let avail = rows as f32 * fit.line_h - MENU_CARD_CHROME - footers as f32 * fit.line_h;
+    (avail / fit.row_h).floor().max(0.) as usize
+}
+
+/// Where the menu goes and how many rows it shows: `(above, visible, first)`.
+///
+/// A footer keeps the terminal line height — only the rows themselves grew — so
+/// [`rows_that_fit`] pays for them at `line_h` while counting the rows at
+/// `row_h`.
 fn menu_layout(
     total_rows: usize,
     srow: usize,
     count: usize,
     sel: usize,
-    max_rows: usize,
+    fit: MenuFit,
 ) -> (bool, usize, usize) {
-    let want = count.min(max_rows);
-    let below = total_rows.saturating_sub(srow + 1);
-    let above = srow;
+    let want = count.min(fit.max_rows);
     let footers = if count > want { 2 } else { 0 };
-    let need = want + footers;
-    let (place_above, visible) = if below >= need {
+    let below = rows_that_fit(total_rows.saturating_sub(srow + 1), fit, footers);
+    let above = rows_that_fit(srow, fit, footers);
+    let (place_above, visible) = if below >= want {
         (false, want)
-    } else if above >= need {
+    } else if above >= want {
         (true, want)
+    } else if above > below {
+        (true, above.max(1))
     } else {
-        let squeeze = |room: usize| room.saturating_sub(2).max(1);
-        if above > below {
-            (true, squeeze(above))
-        } else {
-            (false, squeeze(below))
-        }
+        (false, below.max(1))
     };
     let visible = visible.min(count);
     let first = sel
@@ -12310,23 +12374,23 @@ mod tests {
         display_width, link_path_style, loopback_plan, observe_typeahead_for_owner,
         typeahead_boundary,
     };
+    use super::{
+        MENU_COLUMN_GAP, MENU_SIDE_CHROME, MenuFit, before_input, candidate_label,
+        color_scheme_report, description_budget, drag_scroll_step, elide, encode_mouse,
+        expand_file_command_template, fallback_chain, focus_report_bytes, highlight_runs,
+        input_cells, input_char_positions, input_overflow_shift, input_overlay_rows, input_start,
+        label_column_cells, menu_layout, menu_row_height, paste_bytes, rows_that_fit,
+        select_end_copy, should_show_context_menu, smooth_scroll_step, submit_bytes,
+        trim_trailing_spaces, wheel_route, wrapped_click_index,
+    };
     use super::{SCROLL_ANIM_FRAME, scroll_anim_step};
     use super::{
         TitleSettle, files_cwd, remote_paste_spec, settle_title, staged_path_for_pane,
         stages_clipboard_image, staging_cache, staging_dir_is_safe, wsl_path, wsl_share_distro,
         wsl_share_path,
     };
-    use super::{
-        before_input, color_scheme_report, description_budget, drag_scroll_step, elide,
-        encode_mouse, expand_file_command_template, fallback_chain, fig_icon_emoji, fig_icon_glyph,
-        focus_report_bytes, highlight_runs, input_cells, input_char_positions,
-        input_overflow_shift, input_overlay_rows, input_start, menu_layout, paste_bytes,
-        select_end_copy, should_show_context_menu, smooth_scroll_step, submit_bytes,
-        trim_trailing_spaces, wheel_route, wrapped_click_index,
-    };
     use alacritty_terminal::term::TermMode;
     use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths, Modifiers};
-    use gpui_component::IconName;
     use std::path::{Path, PathBuf};
 
     use crate::core::session::{RemoteTarget, WorkspaceId};
@@ -13376,36 +13440,6 @@ mod tests {
     }
 
     #[test]
-    fn fig_icon_emoji_takes_bare_emoji_and_template_badge_only() {
-        assert_eq!(fig_icon_emoji("⚙️"), Some("⚙️"));
-        assert_eq!(
-            fig_icon_emoji("fig://template?color=2ecc71&badge=🔥"),
-            Some("🔥")
-        );
-        assert_eq!(fig_icon_emoji("fig://icon?type=git"), None);
-        assert_eq!(fig_icon_emoji("fig://template?color=2ecc71"), None);
-        assert_eq!(fig_icon_emoji(""), None);
-    }
-
-    #[test]
-    fn fig_icon_glyph_maps_known_types_and_falls_back_otherwise() {
-        assert!(matches!(
-            fig_icon_glyph("fig://icon?type=folder"),
-            Some(IconName::Folder)
-        ));
-        assert!(matches!(
-            fig_icon_glyph("fig://icon?type=file"),
-            Some(IconName::File)
-        ));
-        assert!(matches!(
-            fig_icon_glyph("fig://icon?type=git"),
-            Some(IconName::Github)
-        ));
-        assert!(fig_icon_glyph("fig://icon?type=docker").is_none());
-        assert!(fig_icon_glyph("⚙️").is_none());
-    }
-
-    #[test]
     fn focus_reports_only_when_the_app_opted_in() {
         assert_eq!(focus_report_bytes(TermMode::empty(), true), None);
         assert_eq!(focus_report_bytes(TermMode::empty(), false), None);
@@ -14093,14 +14127,26 @@ mod tests {
         assert_eq!(elide("Show commit logs", 0), "");
     }
 
+    /// A menu whose rows are exactly as tall as a line: the placement
+    /// arithmetic on its own, without the row-height conversion in the way.
+    /// [`rows_that_fit`] covers the conversion separately.
+    fn flat_fit(max_rows: usize) -> MenuFit {
+        MenuFit {
+            row_h: 20.,
+            line_h: 20.,
+            max_rows,
+        }
+    }
+
     #[test]
     fn the_description_budget_is_what_the_name_leaves_of_the_menu() {
         const W: f32 = COMPLETION_MENU_MAX_W;
-        // A 9px cell: 46px of row chrome, so a bare row leaves (480-46)/9 cells.
-        assert_eq!(description_budget(9., 0, W), 48);
-        // Every cell the name takes is one the description does not get.
-        assert_eq!(description_budget(9., 10, W), 38);
-        // A name that fills the menu on its own leaves nothing, and never
+        // A 9px cell and 48px of chrome (the menu's and the row's padding plus
+        // the column gap), so a bare row leaves (560-48)/9 cells.
+        assert_eq!(description_budget(9., 0, W), 56);
+        // Every cell the name column takes is one the description does not get.
+        assert_eq!(description_budget(9., 10, W), 46);
+        // A column that fills the menu on its own leaves nothing, and never
         // underflows into a huge budget.
         assert_eq!(description_budget(9., 200, W), 0);
         assert_eq!(description_budget(0., 10, W), 0);
@@ -14111,21 +14157,71 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_row_is_a_line_with_room_above_and_below_it() {
+        use gpui::px;
+        // Six px either side of a 17.6px terminal line: the rows that used to
+        // sit flush at exactly one line tall.
+        assert_eq!(menu_row_height(px(17.6)), px(29.6));
+    }
+
+    #[test]
+    fn one_name_column_serves_every_row() {
+        const W: f32 = COMPLETION_MENU_MAX_W;
+        // What a row has left for its text: the card and the gap before any
+        // description.
+        let row_room = W - MENU_SIDE_CHROME;
+        // The longest name on screen decides the column, so all the
+        // descriptions beside it start at one x.
+        assert_eq!(label_column_cells(11, row_room / 2., 9.), 11);
+        assert_eq!(label_column_cells(0, row_room / 2., 9.), 0);
+        // Half the row is the ceiling while something sits beside the names:
+        // one long path cannot take the column and every description with it.
+        let half = (row_room - MENU_COLUMN_GAP) / 2.;
+        assert_eq!(label_column_cells(80, half, 9.), 28);
+        assert!(description_budget(9., label_column_cells(80, half, 9.), W) > 0);
+        // With nothing beside them, names may spend the whole row instead of
+        // eliding to make room for a description column nothing fills.
+        assert_eq!(label_column_cells(40, row_room, 9.), 40);
+        assert_eq!(label_column_cells(3, row_room, 0.), 0);
+    }
+
+    #[test]
+    fn a_row_taller_than_a_line_means_fewer_rows_fit() {
+        // Rows stand 25px in a 20px-line grid: ten lines of room hold seven
+        // rows once the card's 14px of padding and hairlines are paid for, not
+        // ten.
+        let fit = MenuFit {
+            row_h: 25.,
+            line_h: 20.,
+            max_rows: 10,
+        };
+        assert_eq!(rows_that_fit(10, fit, 0), 7);
+        // The two overflow footers are paid for at the line height.
+        assert_eq!(rows_that_fit(10, fit, 2), 5);
+        // No room is no rows — never a negative count that wraps.
+        assert_eq!(rows_that_fit(0, fit, 0), 0);
+        assert_eq!(rows_that_fit(10, MenuFit { row_h: 0., ..fit }, 0), 0);
+    }
+
+    #[test]
     fn menu_layout_prefers_below_and_flips_above_when_cramped() {
-        assert_eq!(menu_layout(24, 3, 5, 0, 10), (false, 5, 0));
-        assert_eq!(menu_layout(24, 22, 5, 0, 10), (true, 5, 0));
-        assert_eq!(menu_layout(6, 4, 10, 0, 10), (true, 2, 0));
-        assert_eq!(menu_layout(6, 1, 10, 0, 10), (false, 2, 0));
-        let (_, visible, _) = menu_layout(1, 0, 8, 0, 10);
+        assert_eq!(menu_layout(24, 3, 5, 0, flat_fit(10)), (false, 5, 0));
+        assert_eq!(menu_layout(24, 22, 5, 0, flat_fit(10)), (true, 5, 0));
+        // Cramped both ways with no footers to pay for: the roomier side wins
+        // and shows what it can — three rows in four lines of room, once the
+        // card's own padding and hairlines have taken fourteen pixels of it.
+        assert_eq!(menu_layout(6, 4, 10, 0, flat_fit(10)), (true, 3, 0));
+        assert_eq!(menu_layout(6, 1, 10, 0, flat_fit(10)), (false, 3, 0));
+        let (_, visible, _) = menu_layout(1, 0, 8, 0, flat_fit(10));
         assert_eq!(visible, 1);
     }
 
     #[test]
     fn menu_layout_budgets_the_overflow_footers() {
-        let (place_above, visible, first) = menu_layout(24, 13, 30, 17, 10);
+        let (place_above, visible, first) = menu_layout(24, 13, 30, 17, flat_fit(10));
         assert!(
             place_above,
-            "12 needed lines don't fit in the 10 rows below"
+            "the ten rows below lose two of them to the footers, so 30 candidates go above"
         );
         assert_eq!(visible, 10);
         assert!((first..first + visible).contains(&17));
@@ -14133,14 +14229,29 @@ mod tests {
 
     #[test]
     fn menu_layout_caps_rows_and_windows_around_the_selection() {
-        let (_, visible, first) = menu_layout(40, 0, 30, 17, 10);
+        let (_, visible, first) = menu_layout(40, 0, 30, 17, flat_fit(10));
         assert_eq!(visible, 10);
         assert!((first..first + visible).contains(&17));
         assert_eq!(first, 8);
-        let (_, visible, first) = menu_layout(40, 0, 30, 29, 10);
+        let (_, visible, first) = menu_layout(40, 0, 30, 29, flat_fit(10));
         assert_eq!(first, 20);
         assert_eq!(first + visible, 30);
-        assert_eq!(menu_layout(40, 0, 30, 3, 10).2, 0);
+        assert_eq!(menu_layout(40, 0, 30, 3, flat_fit(10)).2, 0);
+    }
+
+    #[test]
+    fn a_name_column_elides_the_labels_that_overrun_it() {
+        use crate::terminal::completion::{Candidate, CandidateKind};
+        let dir = Candidate {
+            text: "src".into(),
+            kind: CandidateKind::Dir,
+            start: 0,
+            end: 0,
+            description: None,
+        };
+        // A directory keeps the slash that distinguishes it from a file.
+        assert_eq!(candidate_label(&dir), "src/");
+        assert_eq!(elide(&candidate_label(&dir), 2), "s…");
     }
 
     #[test]
@@ -20372,7 +20483,6 @@ mod gpui_tests {
             start,
             end,
             description: None,
-            icon: None,
         }
     }
 
@@ -20406,7 +20516,6 @@ mod gpui_tests {
                         start: 11,
                         end: 17,
                         description: None,
-                        icon: None,
                     },
                     11,
                 );
@@ -20779,7 +20888,6 @@ mod gpui_tests {
             start: 4,
             end: 4,
             description: None,
-            icon: None,
         };
 
         window

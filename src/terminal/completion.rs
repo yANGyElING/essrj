@@ -9,7 +9,6 @@ struct WordCand {
     text: String,
     kind: CandidateKind,
     description: Option<String>,
-    icon: Option<String>,
 }
 
 impl WordCand {
@@ -18,7 +17,6 @@ impl WordCand {
             text,
             kind,
             description: None,
-            icon: None,
         }
     }
 }
@@ -39,7 +37,6 @@ pub struct Candidate {
     pub start: usize,
     pub end: usize,
     pub description: Option<String>,
-    pub icon: Option<String>,
 }
 
 impl Candidate {
@@ -199,7 +196,6 @@ fn complete_inner(
             start: word_start,
             end: cursor,
             description: wc.description,
-            icon: wc.icon,
         })
         .collect();
     if candidates.is_empty() && pending.is_empty() {
@@ -387,7 +383,6 @@ pub fn remote_path_candidates(req: &RemotePathRequest, entries: &[RemoteEntry]) 
             start: req.word_start,
             end: req.cursor,
             description: None,
-            icon: None,
         });
         if out.len() >= MAX_CANDIDATES {
             break;
@@ -479,7 +474,6 @@ fn complete_signature(
                         text: name.clone(),
                         kind: CandidateKind::Flag,
                         description: opt.description.clone(),
-                        icon: opt.icon.clone(),
                     });
                 }
             }
@@ -522,7 +516,6 @@ fn complete_signature(
                     text: name.clone(),
                     kind: CandidateKind::Value,
                     description: sub.description.clone(),
-                    icon: sub.icon.clone(),
                 });
             }
         }
@@ -598,7 +591,6 @@ fn push_arg_suggestions(out: &mut Vec<WordCand>, arg: &Arg, word: &str) {
                     text: name.clone(),
                     kind: CandidateKind::Value,
                     description: sug.description.clone(),
-                    icon: sug.icon.clone(),
                 });
             }
         }
@@ -785,7 +777,6 @@ mod tests {
             start,
             end,
             description: None,
-            icon: None,
         }
     }
 
