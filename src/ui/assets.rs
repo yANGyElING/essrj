@@ -32,7 +32,18 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/status-running-spinner.svg" => {
             include_bytes!("../../assets/icons/status-running-spinner.svg")
         }
-        "icons/tty7-terminal-mark.svg" => include_bytes!("../../assets/icons/tty7-terminal-mark.svg"),
+        "icons/tty7-terminal-mark.svg" => {
+            include_bytes!("../../assets/icons/tty7-terminal-mark.svg")
+        }
+        // The sidebar card stack: the plate and hairline every card is drawn
+        // from, and the terminal card's chevron on its own square.
+        "icons/agent-plate.svg" => include_bytes!("../../assets/icons/agent-plate.svg"),
+        "icons/agent-plate-edge.svg" => {
+            include_bytes!("../../assets/icons/agent-plate-edge.svg")
+        }
+        "icons/tty7-terminal-card.svg" => {
+            include_bytes!("../../assets/icons/tty7-terminal-card.svg")
+        }
         "icons/terminal.svg" => include_bytes!("../../assets/icons/terminal.svg"),
         "icons/clock.svg" => include_bytes!("../../assets/icons/clock.svg"),
         "icons/compass.svg" => include_bytes!("../../assets/icons/compass.svg"),
@@ -194,6 +205,10 @@ mod tests {
             "icons/sidebar-group-folder.svg",
             "icons/sidebar-group-inbox.svg",
             "icons/terminal.svg",
+            "icons/tty7-terminal-mark.svg",
+            "icons/tty7-terminal-card.svg",
+            "icons/agent-plate.svg",
+            "icons/agent-plate-edge.svg",
             "icons/circle-check.svg",
             "icons/pencil.svg",
             "icons/settings.svg",
@@ -237,6 +252,46 @@ mod tests {
                 "blank {name} at 14px"
             );
         }
+    }
+
+    /// The terminal card's chevron is the brand mark on its own square: 60%
+    /// of the card tall, centred at 40% across, ink starting 21.4% in. The
+    /// transform scales the stroke as well as the path, so a pre-multiplied
+    /// `stroke-width` would double-scale the mark — measure the pixels.
+    #[test]
+    fn terminal_card_chevron_keeps_the_brand_geometry() {
+        let side = 240u32;
+        let source = glyph("tty7-terminal-card");
+        let tree = resvg::usvg::Tree::from_str(&source, &Default::default()).unwrap();
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).unwrap();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(
+                side as f32 / tree.size().width(),
+                side as f32 / tree.size().height(),
+            ),
+            &mut pixmap.as_mut(),
+        );
+        let (mut x0, mut x1, mut y0, mut y1) = (side, 0, side, 0);
+        for y in 0..side {
+            for x in 0..side {
+                if pixmap.pixel(x, y).is_some_and(|p| p.alpha() > 0) {
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        let pct = |v: u32| v as f32 * 100. / side as f32;
+        let (left, top) = (pct(x0), pct(y0));
+        let (width, height) = (pct(x1 + 1) - pct(x0), pct(y1 + 1) - pct(y0));
+        let close = |got: f32, want: f32| (got - want).abs() < 1.;
+        assert!(
+            close(left, 21.38) && close(top, 20.) && close(width, 37.24) && close(height, 60.),
+            "chevron ink at {left:.1}%/{top:.1}%, {width:.1}% x {height:.1}%; \
+             the approved mark is 21.4%/20%, 37.2% x 60%"
+        );
     }
 
     #[test]

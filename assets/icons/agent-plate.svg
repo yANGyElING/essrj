@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><!-- The plate a sidebar pane's mark sits on. Drawn as an SVG so the whole
+     card can lean: this GPUI paints transforms on SVG sprites, not on layout
+     boxes. Corner radius is STACK_RADIUS (0.27) of the side. Tinted by the
+     card's field colour. --><rect width="24" height="24" rx="6.48" fill="#000"/></svg>

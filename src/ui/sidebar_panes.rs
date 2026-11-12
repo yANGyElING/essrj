@@ -56,6 +56,109 @@ impl Trigger {
     }
 }
 
+/// Where each card sits while a promotion is in flight. Cards are keyed by
+/// leaf, so the pane that was picked travels from the rank it held to the
+/// front instead of the stack simply re-dealing its marks.
+#[derive(Default)]
+struct RankTravel {
+    /// Where every card was when the current move began.
+    start: Vec<(EntityId, f32)>,
+    /// The order the move heads for, front first.
+    goal: Vec<EntityId>,
+    /// When it began; `None` once every card has landed.
+    at: Option<Instant>,
+}
+
+impl RankTravel {
+    /// The rank each pane is drawn at, and whether any card is still moving.
+    fn ranks(&mut self, leaves: &[EntityId]) -> (Vec<f32>, bool) {
+        if self.at.is_none() && self.goal == leaves {
+            return (landed(leaves.len()), false);
+        }
+        // Anything else is a new order: start from wherever the cards are
+        // drawn now. That is what makes a re-target mid-flight continue from
+        // the current position instead of jumping back to the old start.
+        let from = self.drawn(leaves);
+        self.start = leaves.iter().copied().zip(from).collect();
+        self.goal = leaves.to_vec();
+        let already = (0..leaves.len()).all(|i| (self.start[i].1 - i as f32).abs() < 0.001);
+        self.at = (!already).then(Instant::now);
+        let t = self
+            .at
+            .map(|at| at.elapsed().as_secs_f32() * 1000. / STACK_MOVE_MS)
+            .unwrap_or(1.);
+        let eased = gpui::ease_out_quint()(t.min(1.));
+        let ranks = leaves
+            .iter()
+            .enumerate()
+            .map(|(i, leaf)| {
+                let from = self.rank_of(*leaf).unwrap_or(i as f32);
+                from + (i as f32 - from) * eased
+            })
+            .collect();
+        if t >= 1. {
+            self.land(leaves);
+        }
+        (ranks, t < 1.)
+    }
+
+    /// Land every card where it belongs, without animating. Called on every
+    /// frame when motion is off, so it returns at once once it has landed.
+    fn land(&mut self, leaves: &[EntityId]) {
+        if self.at.is_none() && self.goal == leaves {
+            return;
+        }
+        self.start = leaves
+            .iter()
+            .enumerate()
+            .map(|(i, leaf)| (*leaf, i as f32))
+            .collect();
+        self.goal = leaves.to_vec();
+        self.at = None;
+    }
+
+    /// Where every card is drawn right now, in the order of `leaves`.
+    fn drawn(&self, leaves: &[EntityId]) -> Vec<f32> {
+        let eased = self
+            .at
+            .map(|at| {
+                gpui::ease_out_quint()((at.elapsed().as_secs_f32() * 1000. / STACK_MOVE_MS).min(1.))
+            });
+        leaves
+            .iter()
+            .enumerate()
+            .map(|(i, leaf)| {
+                let from = self.rank_of(*leaf).unwrap_or(i as f32);
+                match eased {
+                    // Still heading for the order that was set when the move
+                    // began, not whatever is being asked for now.
+                    Some(e) => {
+                        let to = self
+                            .goal
+                            .iter()
+                            .position(|goal| goal == leaf)
+                            .map(|at| at as f32)
+                            .unwrap_or(i as f32);
+                        from + (to - from) * e
+                    }
+                    None => from,
+                }
+            })
+            .collect()
+    }
+
+    fn rank_of(&self, leaf: EntityId) -> Option<f32> {
+        self.start
+            .iter()
+            .find(|(started, _)| *started == leaf)
+            .map(|(_, rank)| *rank)
+    }
+}
+
+fn landed(count: usize) -> Vec<f32> {
+    (0..count).map(|i| i as f32).collect()
+}
+
 /// The slot a session row's card stack sits in: a front card and the two
 /// slivers behind it, each ending [`STACK_STEP`] further right, fill it
 /// exactly.
@@ -76,6 +179,12 @@ const STACK_FAN_MS: f32 = 220.;
 const STACK_LAYERS: usize = 3;
 /// A card's corner radius, as a share of its side.
 const STACK_RADIUS: f32 = 0.27;
+/// How far the front card leans, in degrees. Only a split row leans: one card
+/// is the row's own icon and stays upright, so a session that gains a pane is
+/// the only thing that gains the tilt.
+const STACK_TILT: f32 = 4.;
+/// How long a promoted card takes to travel to the front, in milliseconds.
+const STACK_MOVE_MS: f32 = 260.;
 
 /// The row colours a stack is cut out of. Every card wears a 1px ring of the
 /// row's own surface, which is what separates it from the card behind — so
@@ -101,6 +210,8 @@ pub(crate) struct StackSurface {
 /// Everything here is cheap to read; the picker's own labels are built only
 /// when it opens, not on every frame the row is painted.
 pub(crate) struct PaneFace {
+    /// The pane this face draws, so a card can name the pane it activates.
+    pub(crate) leaf: EntityId,
     pub(crate) agent: Option<CLIAgent>,
     pub(crate) status: Option<AgentStatus>,
     pub(crate) ssh: Option<u32>,
@@ -129,13 +240,31 @@ impl PaneFace {
 
 /// Card `k`'s side and how far into the slot it starts, with the fan open by
 /// `fan` (0 to 1). The slivers behind end `STACK_STEP` further right each, so
-/// the last one's right edge lands on the slot's.
-fn card_metrics(k: usize, fan: f32) -> (f32, f32) {
-    let k = k as f32;
+/// the last one's right edge lands on the slot's. `k` is fractional while a
+/// card travels between ranks.
+fn card_metrics(k: f32, fan: f32) -> (f32, f32) {
     (
         STACK_TILE - k * STACK_SHRINK,
         k * (STACK_STEP + STACK_SHRINK + STACK_FAN * fan),
     )
+}
+
+/// How far the card at rank `k` leans, in degrees, with the fan open by `fan`.
+/// The front card leans back from the stack, the two behind it lean the other
+/// way and further, so the group reads as a hand of cards rather than a
+/// symmetric fan. Hovering deepens the lean along the same lanes.
+fn card_tilt(k: f32, fan: f32) -> f32 {
+    let lane = |still: f32, open: f32| (still + (open - still) * fan) * STACK_TILT;
+    let front = -lane(1., 1.5);
+    let second = lane(0.75, 1.6);
+    let third = lane(2., 3.1);
+    if k <= 0. {
+        front
+    } else if k <= 1. {
+        front + (second - front) * k
+    } else {
+        second + (third - second) * (k - 1.)
+    }
 }
 
 /// What one card is painted with: its field, the ink of the mark on it, the
@@ -150,16 +279,15 @@ struct CardPaint {
 fn card_paint(agent: Option<CLIAgent>) -> CardPaint {
     let Some(agent) = agent else {
         // A shell, or a pane still connecting: the terminal's own dark tile.
-        // Its mark is the brand chevron, whose ink is 29 of the asset's 46
-        // units tall, so the box has to be 0.60 / (29/46) of the card for the
-        // chevron itself to be 0.60 of it.
+        // The chevron's size and its left bias are laid out in
+        // `icons/tty7-terminal-card.svg`, in the card's own square, so `mark`
+        // and `nudge` stay neutral — `stack_card` does not read them for a
+        // shell, and changing them here would do nothing.
         return CardPaint {
             field: 0x17171A,
             ink: 0xECEAE4,
-            mark: 0.60 * 46. / 29.,
-            // The brand puts the chevron's centre at 34% of its plate; at
-            // card size it keeps most of that bias without crowding the edge.
-            nudge: (0.40, 0.),
+            mark: 1.,
+            nudge: (0., 0.),
         };
     };
     let (scale, dx, dy) = agent.mark_geometry();
@@ -204,86 +332,85 @@ fn card_edge(field: u32, dark_rail: bool) -> Option<u32> {
 }
 
 /// One card of the stack, `left` px into the stack's box and centred on its
-/// height, wearing the ring that cuts it out of whatever it overlaps.
+/// height, leaning `tilt` degrees, wearing the ring that cuts it out of
+/// whatever it overlaps.
+///
+/// Field, hairline and mark are three SVG sprites rather than three painted
+/// boxes: this GPUI applies transforms to sprites, not to layout elements, so
+/// a card only leans if what it is made of can. All three share the card's
+/// bounds, so they turn around the same centre.
 fn stack_card(
     id: SharedString,
     agent: Option<CLIAgent>,
     size: f32,
     left: f32,
+    tilt: f32,
+    opacity: f32,
     surface: &StackSurface,
 ) -> gpui::Stateful<gpui::Div> {
     let paint = card_paint(agent);
     let radius = size * STACK_RADIUS;
+    let turn = gpui::radians(tilt.to_radians());
+    let layer = |path: SharedString| {
+        Icon::empty()
+            .path(path)
+            .absolute()
+            .left(px(1.))
+            .top(px(1.))
+            .size(px(size))
+    };
+    let plate = layer("icons/agent-plate.svg".into())
+        .text_color(gpui::rgb(paint.field))
+        .transform(gpui::Transformation::rotate(turn));
+    let edge = card_edge(paint.field, surface.dark).map(|edge| {
+        layer("icons/agent-plate-edge.svg".into())
+            .text_color(gpui::rgb(edge))
+            .transform(gpui::Transformation::rotate(turn))
+    });
     let mark = match agent {
-        Some(agent) => {
-            let side = size * paint.mark;
-            gpui::svg()
-                .path(agent.icon_path())
-                .absolute()
-                .left(px((size - side) / 2. + size * paint.nudge.0))
-                .top(px((size - side) / 2. + size * paint.nudge.1))
-                .size(px(side))
-        }
-        None => {
-            // The asset is the chevron on its 58×46 brand tile. Place it by
-            // the ink, not by the box: the chevron's centre is 19.5 of 58
-            // across, and `nudge` says where that centre belongs on the card.
-            let h = size * paint.mark;
-            let w = h * 58. / 46.;
-            gpui::svg()
-                .path("icons/tty7-terminal-mark.svg")
-                .absolute()
-                .left(px(size * paint.nudge.0 - w * 19.5 / 58.))
-                .top(px((size - h) / 2.))
-                .w(px(w))
-                .h(px(h))
-        }
-    }
-    .text_color(gpui::rgb(paint.ink));
+        Some(agent) => layer(agent.icon_path().into())
+            .text_color(gpui::rgb(paint.ink))
+            // The mark keeps its own side inside the card: scale it around
+            // the card's centre, then apply the mark's optical nudge.
+            .transform(
+                gpui::Transformation::rotate(turn)
+                    .with_scaling(gpui::size(paint.mark, paint.mark))
+                    .with_translation(gpui::point(
+                        px(size * paint.nudge.0),
+                        px(size * paint.nudge.1),
+                    )),
+            ),
+        // The terminal's chevron is already drawn in the card's square.
+        None => layer("icons/tty7-terminal-card.svg".into())
+            .text_color(gpui::rgb(paint.ink))
+            .transform(gpui::Transformation::rotate(turn)),
+    };
     let hover = surface.hover;
     let pressed = surface.pressed;
     div()
         // Stateful only so the ring can answer the row's group states: a
         // plain `Div` is not an interactive element.
         .id(id.clone())
+        .when(cfg!(test), {
+            let id = id.clone();
+            move |d| d.debug_selector(move || id.to_string())
+        })
         .absolute()
         .left(px(left - 1.))
         .top(px((STACK_HEIGHT - size) / 2. - 1.))
         .size(px(size + 2.))
         .rounded(px(radius + 1.))
         .bg(gpui::rgb(surface.fill))
+        .opacity(opacity)
         .when_some(hover, |ring, fill| {
             ring.group_hover(surface.group.clone(), move |s| s.bg(gpui::rgb(fill)))
         })
         .when_some(pressed, |ring, fill| {
             ring.group_active(surface.group.clone(), move |s| s.bg(gpui::rgb(fill)))
         })
-        .child(
-            div()
-                .id(SharedString::from(format!("{id}-plate")))
-                .when(cfg!(test), {
-                    let id = id.clone();
-                    move |d| d.debug_selector(move || id.to_string())
-                })
-                .absolute()
-                .left(px(1.))
-                .top(px(1.))
-                .size(px(size))
-                .rounded(px(radius))
-                .bg(gpui::rgb(paint.field))
-                .child(mark)
-                // Over the mark rather than as the card's own border: a
-                // border takes layout space, and the mark would sit a pixel
-                // off on exactly the cards that have one.
-                .children(card_edge(paint.field, surface.dark).map(|edge| {
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(radius))
-                        .border_1()
-                        .border_color(gpui::rgb(edge))
-                })),
-        )
+        .child(plate)
+        .children(edge)
+        .child(mark)
 }
 
 /// The total-count badge past [`STACK_LAYERS`]: a chip on the stack's
@@ -330,6 +457,9 @@ fn picker_pane_icon(
             16.,
             // Centred in the 18px slot the demo gives each list icon.
             1.,
+            // One card, so it stands upright.
+            0.,
+            1.,
             &surface,
         ))
 }
@@ -340,6 +470,12 @@ fn count_badge(tab: TabId, count: usize, surface: &StackSurface) -> gpui::Statef
     let group = surface.group.clone();
     div()
         .id(SharedString::from(format!("stack-badge-{tab}")))
+        // The cards behind the front one take clicks, so the badge has to
+        // take them first: without a hitbox of its own a click on the count
+        // falls through to whichever card it covers and promotes that pane.
+        // Doing nothing here lets the click bubble to the stack, which opens
+        // the pane list — exactly what the count means.
+        .on_click(|_, _, _| {})
         .absolute()
         .right(px(-5.))
         .bottom(px(-3.))
@@ -407,6 +543,7 @@ impl Tty7App {
                 let slot = &leaves[n];
                 let terminal = slot.terminal();
                 PaneFace {
+                    leaf: slot.entity_id(),
                     agent: terminal.and_then(|t| t.read(cx).agent()),
                     status: terminal.and_then(|t| t.read(cx).agent_session().map(|s| s.status)),
                     ssh: self.pane_ssh_dot(slot, cx),
@@ -426,8 +563,11 @@ impl Tty7App {
         &self,
         tab: TabId,
         panes: &[PaneFace],
+        ranks: &[f32],
         surface: &StackSurface,
         fan: f32,
+        lean: bool,
+        cx: &mut Context<Self>,
     ) -> gpui::Div {
         let mut stack = div()
             .relative()
@@ -435,17 +575,50 @@ impl Tty7App {
             .flex_shrink_0()
             .w(px(STACK_SLOT))
             .h(px(STACK_HEIGHT));
-        let showing = panes.len().min(STACK_LAYERS);
-        // Back to front, so the pane in hand paints last and on top.
-        for k in (0..showing).rev() {
+        // Back to front, so the pane in hand paints last and on top. Every
+        // pane keeps a card of its own, keyed by its leaf: that is what lets
+        // a promoted card travel instead of two marks swapping places.
+        let mut order: Vec<usize> = (0..panes.len()).collect();
+        order.sort_by(|a, b| ranks[*b].total_cmp(&ranks[*a]));
+        for i in order {
+            let k = ranks[i];
             let (size, left) = card_metrics(k, fan);
-            stack = stack.child(stack_card(
-                SharedString::from(format!("stack-card-{tab}-{k}")),
-                panes[k].agent,
+            // Three cards are fully opaque, as the approved stack draws them;
+            // a fourth fades out as it recedes and is then not drawn at all.
+            let (tilt, opacity) = match lean {
+                true => (card_tilt(k, fan), (STACK_LAYERS as f32 - k).clamp(0., 1.)),
+                false => (0., 1.),
+            };
+            // Past the third card nothing is left to see; the badge beside
+            // the stack carries the count instead.
+            if opacity <= 0. {
+                continue;
+            }
+            let leaf = panes[i].leaf;
+            let card = stack_card(
+                SharedString::from(format!("stack-card-{tab}-{}", leaf.as_u64())),
+                panes[i].agent,
                 size,
                 left,
+                tilt,
+                opacity,
                 surface,
-            ));
+            );
+            // Only a card behind the front one can be promoted, and a card
+            // pushed past the stack is a sliver nobody can see, so neither
+            // takes a click. The front card lets the click through to the
+            // stack, which opens the pane list.
+            stack = stack.child(match opacity > 0.5 && k > 0.5 {
+                true => card
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // Picking a card in the stack picks that pane, the
+                        // way picking it in the list does.
+                        cx.stop_propagation();
+                        this.choose_picker_pane(tab, leaf, window, cx);
+                    })),
+                false => card,
+            });
         }
         let badged = panes.len() > STACK_LAYERS;
         if badged {
@@ -453,8 +626,16 @@ impl Tty7App {
         }
         // The front pane's connection dot, on the front card's corner where
         // the plain avatar kept it. The total badge owns that corner once
-        // there is one; two marks would sit on top of each other.
-        if let Some(rgb) = panes.first().and_then(|p| p.ssh).filter(|_| !badged) {
+        // there is one; two marks would sit on top of each other. While a
+        // promoted card travels, `panes` is already in the new order but the
+        // card at the front is still the old one, so take the pane whose card
+        // is drawn there rather than `panes[0]`.
+        let front = panes
+            .iter()
+            .zip(ranks)
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(pane, _)| pane);
+        if let Some(rgb) = front.and_then(|p| p.ssh).filter(|_| !badged) {
             stack = stack.child(
                 div()
                     .absolute()
@@ -484,12 +665,23 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         if panes.len() <= 1 {
+            // A row that loses its split mid-promotion must forget the move
+            // it was in: otherwise the next split interpolates the surviving
+            // card from a stale rank and it jumps before it travels.
+            let leaves: Vec<EntityId> = panes.iter().map(|pane| pane.leaf).collect();
+            window
+                .use_keyed_state(
+                    SharedString::from(format!("stack-ranks-{tab}")),
+                    cx,
+                    |_, _| RankTravel::default(),
+                )
+                .update(cx, |travel, _| travel.land(&leaves));
             let tip = panes
                 .first()
                 .map(PaneFace::tip)
                 .unwrap_or_else(|| t(L10nKey::PanePickerTitle).to_string());
             return self
-                .stack_body(tab, panes, surface, 0.)
+                .stack_body(tab, panes, &[0.], surface, 0., false, cx)
                 .id(SharedString::from(format!("pane-stack-{tab}")))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .into_any_element();
@@ -508,7 +700,24 @@ impl Tty7App {
             true => state.read(cx).fan(),
             false => (if state.read(cx).hovered { 1. } else { 0. }, false),
         };
-        if travelling {
+        // Where each card sits this frame: a pane picked in the stack travels
+        // from the rank it held to the front over `STACK_MOVE_MS`.
+        let leaves: Vec<EntityId> = panes.iter().map(|pane| pane.leaf).collect();
+        let ranks_state = window.use_keyed_state(
+            SharedString::from(format!("stack-ranks-{tab}")),
+            cx,
+            |_, _| RankTravel::default(),
+        );
+        let (ranks, moving) = match motion {
+            true => ranks_state.update(cx, |travel, _| travel.ranks(&leaves)),
+            // Without motion the cards land where they belong, and the next
+            // move starts from there rather than replaying this one.
+            false => {
+                ranks_state.update(cx, |travel, _| travel.land(&leaves));
+                ((0..leaves.len()).map(|i| i as f32).collect(), false)
+            }
+        };
+        if travelling || moving {
             window.request_animation_frame();
         }
         let anchor = state.read(cx).anchor.clone();
@@ -525,7 +734,7 @@ impl Tty7App {
                 .collect::<Vec<_>>()
                 .join(" · ")
         );
-        self.stack_body(tab, panes, surface, fan)
+        self.stack_body(tab, panes, &ranks, surface, fan, true, cx)
             .id(trigger_id)
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-trigger-{tab}").into())
@@ -1261,7 +1470,7 @@ mod tests {
         app.update_in(&mut vcx, |_, _, cx| {
             cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
         });
-        let tab = app.update_in(&mut vcx, |app, _, cx| {
+        let (tab, order) = app.update_in(&mut vcx, |app, window, cx| {
             let first = app.tabs[0].pane.first_leaf().unwrap();
             let mut tree = Pane::leaf(first);
             for n in 0..2 {
@@ -1274,30 +1483,88 @@ mod tests {
             }
             app.tabs[0].pane = tree;
             cx.notify();
-            app.tabs[0].tree_id.get()
+            // The stack draws the pane in hand first; card ids are keyed by
+            // leaf, so the test asks for the same order the stack will.
+            let order = app
+                .tab_pane_faces(0, window, cx)
+                .into_iter()
+                .map(|face| face.leaf)
+                .collect::<Vec<_>>();
+            (app.tabs[0].tree_id.get(), order)
         });
         vcx.run_until_parked();
         let slot = vcx
             .debug_bounds(format!("pane-trigger-{tab}").leak())
             .unwrap();
+        // A card's box is its plate plus the 1px ring that cuts it out.
         let mut card = |k: usize| {
-            vcx.debug_bounds(format!("stack-card-{tab}-{k}").leak())
+            vcx.debug_bounds(format!("stack-card-{tab}-{}", order[k].as_u64()).leak())
                 .unwrap()
         };
         assert_eq!(slot.size.width, px(28.));
         assert_eq!(slot.size.height, px(24.));
         let front = card(0);
-        assert_eq!(front.size, gpui::size(px(20.), px(20.)));
-        assert_eq!(front.left(), slot.left());
-        assert_eq!(front.top(), slot.top() + px(2.));
+        assert_eq!(front.size, gpui::size(px(22.), px(22.)));
+        assert_eq!(front.left(), slot.left() - px(1.));
+        assert_eq!(front.top(), slot.top() + px(1.));
         let one = card(1);
-        assert_eq!(one.size, gpui::size(px(18.), px(18.)));
-        assert_eq!(one.left(), slot.left() + px(6.));
-        assert_eq!(one.top(), slot.top() + px(3.));
+        assert_eq!(one.size, gpui::size(px(20.), px(20.)));
+        assert_eq!(one.left(), slot.left() + px(5.));
+        assert_eq!(one.top(), slot.top() + px(2.));
         let two = card(2);
-        assert_eq!(two.size, gpui::size(px(16.), px(16.)));
-        assert_eq!(two.left(), slot.left() + px(12.));
-        assert_eq!(two.right(), slot.right());
+        assert_eq!(two.size, gpui::size(px(18.), px(18.)));
+        assert_eq!(two.left(), slot.left() + px(11.));
+        assert_eq!(two.right(), slot.right() + px(1.));
+    }
+
+    /// The stack is a pane switcher: picking a sliver puts that pane in hand,
+    /// and the card it wears travels to the front.
+    #[gpui::test]
+    fn clicking_a_card_behind_the_front_promotes_that_pane(cx: &mut gpui::TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::ui::pane::Pane;
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |_, _, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+        });
+        let (tab, order) = app.update_in(&mut vcx, |app, window, cx| {
+            let first = app.tabs[0].pane.first_leaf().unwrap();
+            let mut tree = Pane::leaf(first);
+            for n in 0..2 {
+                tree = Pane::split_node(
+                    gpui::Axis::Horizontal,
+                    0.5,
+                    tree,
+                    Pane::leaf(pending_for_test(cx, format!("pick-{n}"), false)),
+                );
+            }
+            app.tabs[0].pane = tree;
+            cx.notify();
+            let order = app
+                .tab_pane_faces(0, window, cx)
+                .into_iter()
+                .map(|face| face.leaf)
+                .collect::<Vec<_>>();
+            (app.tabs[0].tree_id.get(), order)
+        });
+        vcx.run_until_parked();
+        let back = vcx
+            .debug_bounds(format!("stack-card-{tab}-{}", order[2].as_u64()).leak())
+            .unwrap();
+        // Its right edge is the part that no card in front of it covers.
+        vcx.simulate_click(
+            gpui::point(back.right() - px(2.), back.center().y),
+            gpui::Modifiers::none(),
+        );
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, window, cx| {
+            let front = app.tab_pane_faces(0, window, cx).first().map(|f| f.leaf);
+            assert_eq!(front, Some(order[2]), "the picked pane takes the screen");
+            assert!(
+                app.pane_picker.is_none(),
+                "a card behind the front promotes, it does not open the list"
+            );
+        });
     }
 
     #[gpui::test]
@@ -1430,5 +1697,38 @@ mod tests {
                 "only the pane in hand is marked current"
             );
         }
+    }
+
+    #[test]
+    fn the_front_card_leans_back_and_the_slivers_lean_out() {
+        assert_eq!(card_tilt(0., 0.), -STACK_TILT);
+        assert_eq!(card_tilt(1., 0.), 0.75 * STACK_TILT);
+        assert_eq!(card_tilt(2., 0.), 2. * STACK_TILT);
+        // Hovering deepens every lane.
+        assert!(card_tilt(0., 1.) < card_tilt(0., 0.));
+        assert!(card_tilt(1., 1.) > card_tilt(1., 0.));
+        assert!(card_tilt(2., 1.) > card_tilt(2., 0.));
+        // A card halfway between ranks reads halfway between the lanes.
+        let mid = card_tilt(0.5, 0.);
+        assert!(mid > card_tilt(0., 0.) && mid < card_tilt(1., 0.));
+    }
+
+    #[test]
+    fn a_promoted_card_travels_from_the_rank_it_held() {
+        let (a, b, c) = (EntityId::from(11), EntityId::from(12), EntityId::from(13));
+        let mut travel = RankTravel::default();
+        assert_eq!(travel.ranks(&[a, b, c]), (vec![0., 1., 2.], false));
+        // Picking the last pane starts the move from where the cards are.
+        let (ranks, moving) = travel.ranks(&[c, a, b]);
+        assert!(moving, "a promotion animates");
+        // The move starts where the cards already are, so at t≈0 every card
+        // still reads its old rank (within a hair of clock skew).
+        assert!(
+            ranks
+                .iter()
+                .zip([2., 0., 1.])
+                .all(|(rank, want)| (rank - want).abs() < 1e-3),
+            "no card jumps before it travels: {ranks:?}"
+        );
     }
 }
