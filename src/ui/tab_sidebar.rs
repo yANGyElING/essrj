@@ -35,8 +35,8 @@ pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
 const GRAB_HANDLE_W: f32 = 48.;
 
 /// Air between two session rows, so a hovered row never fuses with the
-/// selected one into a single block. The row gives the same 2px back
-/// ([`ROW_HEIGHT_TWO_LINE`]), so the list keeps its 48px rhythm.
+/// selected one into a single block. 38 for the row plus this 2px is the
+/// list's 40px pitch.
 pub(crate) const ROW_GAP: f32 = 2.;
 
 /// What marks a kept group, and what the header button that keeps one reads.
@@ -50,18 +50,15 @@ const PIN_MARK: &str = "icons/pin.svg";
 /// The mark's size: the header's 11px text, like a row's branch icon.
 const PIN_MARK_SIZE: f32 = 11.;
 
-/// A single-line tab row: one line of `text_sm` and a little air. Other
-/// sections of the rail still use it, not the session rows.
+/// A 48px block that is not a session row: the empty list's floor and the
+/// divider's drag area.
 const ROW_HEIGHT: f32 = 48.;
 
-/// A session row with nothing to say but where it runs: one line of title,
-/// centred on the icon. 34 is exactly the two-line content, so a row that
-/// gains a second line has somewhere to put it before it starts to grow.
-const ROW_HEIGHT_ONE_LINE: f32 = 34.;
-
-/// A session row named above its directory. 46 plus the 2px [`ROW_GAP`]
-/// keeps the old 48px pitch.
-const ROW_HEIGHT_TWO_LINE: f32 = 46.;
+/// One session row, named or not. Two lines of title and directory are 34, so
+/// the same box holds both with the same air around them — and a list whose
+/// rows never change height needs no interpolation, no group-fold sum and no
+/// selection pill of a second size.
+const ROW_HEIGHT_SESSION: f32 = 38.;
 
 /// A small, deliberate separation between group blocks.
 const GROUP_GAP: f32 = 4.;
@@ -299,24 +296,14 @@ impl Tty7App {
             .clamp(MIN_SIDEBAR_WIDTH, self.sidebar_max_px(window, cx))
     }
 
-    /// Each row's `(second line, title, tooltip)`. The second line is the
-    /// directory, and `None` when the title already is it — the caller draws a
-    /// one-line row for `None` and a two-line row otherwise.
+    /// Each row's `(title, second line, tooltip)`. The second line is the
+    /// directory, and `None` when the title already is it — a row named after
+    /// its directory draws nothing under it.
     fn sidebar_titles(
         &self,
         window: &Window,
         cx: &gpui::App,
-    ) -> Vec<(Option<String>, String, Option<String>)> {
-        let views: Vec<_> = self
-            .tabs
-            .iter()
-            .map(|tab| tab.label_view(Some(window), cx).0)
-            .collect();
-        let paths: Vec<_> = views
-            .iter()
-            .map(|view| view.cwd.clone().filter(|cwd| !cwd.trim().is_empty()))
-            .collect();
-        let short_paths = sidebar_path_labels(&paths);
+    ) -> Vec<(String, Option<String>, Option<String>)> {
         // A remote pane's stated title names its machine before the path; a
         // local one's names the machine the window is already on, which a row
         // has no business repeating.
@@ -327,25 +314,22 @@ impl Tty7App {
             .iter()
             .enumerate()
             .map(|(i, tab)| {
+                let view = tab.label_view(Some(window), cx).0;
                 let fallback = t_fmt(L10nKey::TabUnnamedShell, &[("n", &((i + 1).to_string()))]);
-                let dir = short_paths[i]
-                    .as_deref()
-                    .and_then(|path| path.rsplit('/').next())
-                    .filter(|path| !path.is_empty())
-                    .map(str::to_string);
-                let task = views[i]
+                let cwd = view.cwd.clone().filter(|cwd| !cwd.trim().is_empty());
+                let dir = cwd.as_deref().and_then(last_segment);
+                let task = view
                     .task_title
                     .clone()
                     .filter(|title| !title.trim().is_empty());
-                let name = views[i].name.clone().filter(|name| !name.trim().is_empty());
+                let name = view.name.clone().filter(|name| !name.trim().is_empty());
                 // Someone's own name for the session, then what the agent says
                 // it is doing, then what the program in it calls itself. The
                 // directory is the floor: it is where the session runs, which
                 // is true of every session and names none of them.
                 let title = name
-                    .clone()
                     .or(task)
-                    .or_else(|| stated_title(&views[i], remote))
+                    .or_else(|| stated_title(&view, remote))
                     .or_else(|| dir.clone())
                     .or_else(|| self.full_tab_label(tab, Some(window), cx))
                     .unwrap_or_else(|| fallback.clone());
@@ -354,8 +338,8 @@ impl Tty7App {
                 // nothing to put under it, and a row with no directory at all
                 // has nothing to put there either.
                 let second = dir.filter(|dir| *dir != title);
-                let tooltip = paths[i].clone().or_else(|| Some(title.clone()));
-                (second, title, tooltip)
+                let tooltip = cwd.or_else(|| Some(title.clone()));
+                (title, second, tooltip)
             })
             .collect()
     }
@@ -401,15 +385,16 @@ impl Tty7App {
         if motion_on {
             let ids: Vec<_> = self.tabs.iter().map(|t| t.tree_id.get()).collect();
             let statuses: Vec<_> = self.tabs.iter().map(|t| t.agent_status(cx)).collect();
-            // Whether the row draws a second line, which is what decides its
-            // height: a change here is the row growing or losing it.
-            let lines: Vec<_> = titles.iter().map(|title| title.0.is_some()).collect();
+            // Whether the row draws a second line: a change here is the one
+            // thing on the rail that fades on the motion clock rather than on
+            // a rebuild.
+            let second: Vec<_> = titles.iter().map(|row| row.1.is_some()).collect();
             self.sidebar_row_motion.observe(
                 &ids,
                 &statuses,
-                &lines,
+                &second,
                 &self.sidebar_slots.borrow(),
-                ROW_GAP,
+                ROW_HEIGHT_SESSION + ROW_GAP,
             );
             if self.sidebar_row_motion.running() {
                 window.request_animation_frame();
@@ -515,6 +500,14 @@ impl Tty7App {
                                 .leaf_title(Some(window), cx)
                                 .to_lowercase()
                                 .contains(&query)
+                            // The directory is on the row — as its second line when
+                            // something names it, and in its tooltip either way —
+                            // so typing where the session runs finds it even when
+                            // its title is a program's.
+                            || titles[i]
+                                .2
+                                .as_deref()
+                                .is_some_and(|path| path.to_lowercase().contains(&query))
                             || self.tabs[i]
                                 .git_status(Some(window), cx)
                                 .is_some_and(|g| g.branch.to_lowercase().contains(&query))
@@ -918,8 +911,8 @@ impl Tty7App {
                 let meta_size = META_REM * rem;
                 let title_font = if is_active { &title_font_active } else { &font };
                 // Resolve against every tab before folding/filtering; hover retains the full path.
-                let (second, task_title, full) = &titles[i];
-                let title_text = SharedString::from(task_title.clone());
+                let (row_title, second, full) = &titles[i];
+                let title_text = SharedString::from(row_title.clone());
                 let full_title = full.clone().map(SharedString::from);
                 let mut branch_shown: Option<(SharedString, SharedString, u32, u32)> = None;
                 let _ = match shared_git.is_some() {
@@ -1020,30 +1013,14 @@ impl Tty7App {
                 let success = added_ink;
                 let danger = removed_ink;
 
-                // One line when the row has only its directory to state, two
-                // when something names it above that. The row that gains a
-                // name grows into the second height on the rail's spring, and
-                // the rows below are pushed frame by frame rather than jumping.
-                let row_h = match second.is_some() {
-                    true => ROW_HEIGHT_TWO_LINE,
-                    false => ROW_HEIGHT_ONE_LINE,
-                };
-                let lines = motion_on
-                    .then(|| motion.lines(tab.tree_id.get()))
-                    .flatten();
-                let drawn_h = match lines {
-                    Some(p) => {
-                        let from = match second.is_some() {
-                            true => ROW_HEIGHT_ONE_LINE,
-                            false => ROW_HEIGHT_TWO_LINE,
-                        };
-                        from + (row_h - from) * p
-                    }
-                    None => row_h,
-                };
-                // The second line fades in behind the growth: it is already
-                // laid out (34 is exactly two lines), so it only needs its ink.
-                let second_ink = lines.map_or(1., |p| p);
+                // One row height, named or not. A row that gains its name
+                // draws the directory under the title and fades it in, without
+                // moving anything else in the list.
+                let row_h = ROW_HEIGHT_SESSION;
+                let second_ink = motion_on
+                    .then(|| motion.second_line(tab.tree_id.get()))
+                    .flatten()
+                    .unwrap_or(1.);
                 let label_region = match rename_input {
                     Some(input) => div()
                         .id(("sidebar-rename", i))
@@ -1225,15 +1202,12 @@ impl Tty7App {
                         }
                     })
                     .w_full()
-                    .h(px(drawn_h))
+                    .h(px(row_h))
                     // A new row unfolds; rows below a closed one slide up into
                     // its place instead of jumping there.
                     .when_some(entering, |s, p| {
                         s.h(px(row_h * p)).opacity(p).overflow_hidden()
                     })
-                    // Growing a row clips the second line to the height it has
-                    // so far, so the entry rises out from under the title.
-                    .when(lines.is_some(), |s| s.overflow_hidden())
                     .when_some(sliding, |s, dy| s.top(px(dy)))
                     .on_hover({
                         let motion = motion.clone();
@@ -2013,7 +1987,7 @@ impl Tty7App {
                     h_flex()
                         .id(("sidebar-group-empty", group_ix))
                         .w_full()
-                        .h(px(ROW_HEIGHT))
+                        .h(px(ROW_HEIGHT_SESSION))
                         .items_center()
                         .gap(px(row_metrics::GAP))
                         .pl_1p5()
@@ -2063,17 +2037,7 @@ impl Tty7App {
                     // bottom, so the rows slide up under the header as it
                     // shuts.
                     let n = visible_tabs.len() as f32;
-                    // Rows are not all one height: a group's folded box is the
-                    // sum of the rows it holds, so a group of bare directories
-                    // closes to what it actually covers.
-                    let rows_height = visible_tabs
-                        .iter()
-                        .map(|&i| match titles[i].0.is_some() {
-                            true => ROW_HEIGHT_TWO_LINE,
-                            false => ROW_HEIGHT_ONE_LINE,
-                        })
-                        .sum::<f32>()
-                        + (n - 1.).max(0.) * ROW_GAP;
+                    let rows_height = n * ROW_HEIGHT_SESSION + (n - 1.).max(0.) * ROW_GAP;
                     let area = v_flex()
                         .w_full()
                         .flex_shrink(0.)
@@ -3841,65 +3805,13 @@ fn git_click(
     })
 }
 
-/// Each directory gets the shortest suffix that distinguishes it from other directories.
-fn sidebar_path_labels(paths: &[Option<String>]) -> Vec<Option<String>> {
-    let normalized: Vec<_> = paths
-        .iter()
-        .map(|path| {
-            path.as_ref().map(|path| {
-                let path = path.replace('\\', "/");
-                if path == "/" || (path.len() == 3 && path.ends_with(":/")) {
-                    path
-                } else {
-                    path.trim_end_matches('/').to_string()
-                }
-            })
-        })
-        .collect();
-    let parts: Vec<Vec<&str>> = normalized
-        .iter()
-        .map(|path| {
-            path.as_deref()
-                .map(|path| {
-                    let mut parts: Vec<_> =
-                        path.split('/').filter(|part| !part.is_empty()).collect();
-                    if path.starts_with('/') {
-                        parts.insert(0, "/");
-                    }
-                    parts
-                })
-                .unwrap_or_default()
-        })
-        .collect();
-    let suffix = |index: usize, depth: usize| {
-        let path = normalized[index].as_deref().unwrap();
-        let parts = &parts[index];
-        if depth >= parts.len() {
-            path.to_string()
-        } else {
-            parts[parts.len() - depth..].join("/")
-        }
-    };
-    normalized
-        .iter()
-        .enumerate()
-        .map(|(i, path)| {
-            path.as_ref().map(|path| {
-                for depth in 1..=parts[i].len() {
-                    let label = suffix(i, depth);
-                    let collision = normalized.iter().enumerate().any(|(j, other)| {
-                        other
-                            .as_ref()
-                            .is_some_and(|other| other != path && suffix(j, depth) == label)
-                    });
-                    if !collision {
-                        return label;
-                    }
-                }
-                path.clone()
-            })
-        })
-        .collect()
+/// The last segment of a directory: what a row's second line shows. A root has
+/// no segment to name, so it names nothing and the row says only its title.
+fn last_segment(cwd: &str) -> Option<String> {
+    cwd.split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .next_back()
+        .map(str::to_string)
 }
 
 #[cfg(test)]
@@ -3917,28 +3829,20 @@ mod fold_tests {
         vcx.run_until_parked();
     }
 
+    /// A row's second line is the last segment of its directory: the one part
+    /// of a path that names where the session runs.
     #[test]
-    fn sidebar_directories_use_the_shortest_distinct_suffix() {
-        let check = |paths: &[&str], expected: &[&str]| {
-            let paths: Vec<_> = paths.iter().map(|path| Some((*path).to_string())).collect();
-            let actual: Vec<_> = sidebar_path_labels(&paths)
-                .into_iter()
-                .map(Option::unwrap)
-                .collect();
-            assert_eq!(actual, expected);
-        };
-        check(&["d:/c/ddd/xxx"], &["xxx"]);
-        check(&["d:/c/ddd/xxx", "d:/c/eee/xxx"], &["ddd/xxx", "eee/xxx"]);
-        check(
-            &["/a/ddd/xxx", "/b/ddd/xxx", "/other"],
-            &["a/ddd/xxx", "b/ddd/xxx", "other"],
-        );
-        check(&["/a/xxx", "/a/xxx"], &["xxx", "xxx"]);
-        check(&[r"d:\c\ddd\xxx\", "d:/c/ddd/xxx"], &["xxx", "xxx"]);
-        check(&["/", "d:/"], &["/", "d:/"]);
-        check(&["c:/ddd/xxx", "d:/ddd/xxx"], &["c:/ddd/xxx", "d:/ddd/xxx"]);
-        check(&["/xxx", "/a/xxx"], &["/xxx", "a/xxx"]);
-        assert_eq!(sidebar_path_labels(&[None]), vec![None]);
+    fn a_directory_is_named_by_its_last_segment() {
+        for (cwd, want) in [
+            ("d:/c/ddd/xxx", Some("xxx")),
+            ("d:/c/ddd/xxx/", Some("xxx")),
+            ("d:\\c\\ddd\\xxx\\", Some("xxx")),
+            ("d:/", Some("d:")),
+            ("/", None),
+            ("", None),
+        ] {
+            assert_eq!(last_segment(cwd).as_deref(), want, "{cwd:?}");
+        }
     }
 
     #[gpui::test]
@@ -3955,7 +3859,7 @@ mod fold_tests {
             if app.update_in(&mut vcx, |app, window, cx| {
                 let titles = app.sidebar_titles(window, cx);
                 // No task title yet: each row is named after its directory.
-                titles[0].1 == "xxx" && titles[1].1 == "xxx"
+                titles[0].0 == "xxx" && titles[1].0 == "xxx"
             }) {
                 break;
             }
@@ -3972,19 +3876,19 @@ mod fold_tests {
             );
             // A row named after its directory is one line: the second line
             // would only repeat it.
-            assert_eq!(app.sidebar_titles(window, cx)[0].0, None);
+            assert_eq!(app.sidebar_titles(window, cx)[0].1, None);
             app.tabs[1].name = Some("manual".into());
             let titles = app.sidebar_titles(window, cx);
-            assert_eq!(titles[0].1, "xxx");
+            assert_eq!(titles[0].0, "xxx");
             // A named row keeps its name and moves the directory down a line.
-            assert_eq!(titles[1].1, "manual");
-            assert_eq!(titles[1].0.as_deref(), Some("xxx"));
-            assert_eq!(titles[0].0, None);
+            assert_eq!(titles[1].0, "manual");
+            assert_eq!(titles[1].1.as_deref(), Some("xxx"));
+            assert_eq!(titles[0].1, None);
             app.tabs[1].name = None;
-            assert_eq!(app.sidebar_titles(window, cx)[0].1, "xxx");
-            assert_eq!(app.sidebar_titles(window, cx)[0].0, None);
+            assert_eq!(app.sidebar_titles(window, cx)[0].0, "xxx");
+            assert_eq!(app.sidebar_titles(window, cx)[0].1, None);
             app.tabs.pop();
-            assert_eq!(app.sidebar_titles(window, cx)[0].1, "xxx");
+            assert_eq!(app.sidebar_titles(window, cx)[0].0, "xxx");
         });
     }
 
@@ -3994,14 +3898,14 @@ mod fold_tests {
         app.update_in(&mut vcx, |app, window, cx| {
             app.tabs[0].name = Some("build".into());
             let titles = app.sidebar_titles(window, cx);
-            assert_eq!(titles[0].1, "build");
+            assert_eq!(titles[0].0, "build");
             // No directory: nothing to put under the name.
-            assert_eq!(titles[0].0, None);
+            assert_eq!(titles[0].1, None);
             app.tabs[0].name = None;
             let old = app.full_tab_label(&app.tabs[0], Some(window), cx).unwrap();
             let titles = app.sidebar_titles(window, cx);
-            assert_eq!(titles[0].1, old);
-            assert_eq!(titles[0].0, None);
+            assert_eq!(titles[0].0, old);
+            assert_eq!(titles[0].1, None);
         });
     }
 
@@ -4014,10 +3918,10 @@ mod fold_tests {
             .collect()
     }
 
-    /// A row that only says where it runs is one line; naming it gives it a
-    /// second line, and the row it is drawn in grows to hold both.
+    /// Naming a row adds its directory line without moving it: every session
+    /// row is one height, so the list does not shift when a title arrives.
     #[gpui::test]
-    fn a_row_is_one_line_until_something_names_it(cx: &mut TestAppContext) {
+    fn naming_a_row_does_not_move_the_list(cx: &mut TestAppContext) {
         use crate::daemon::protocol::DaemonMsg;
         let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
         for (stream, path) in streams.iter_mut().zip(["d:/ddd/xxx", "d:/eee/xxx"]) {
@@ -4030,7 +3934,7 @@ mod fold_tests {
             // second line: a tab with no cwd yet has neither.
             if app.update_in(&mut vcx, |app, window, cx| {
                 let titles = app.sidebar_titles(window, cx);
-                titles[0].1 == "xxx" && titles[1].1 == "xxx"
+                titles[0].0 == "xxx" && titles[1].0 == "xxx"
             }) {
                 break;
             }
@@ -4043,23 +3947,20 @@ mod fold_tests {
         app.update(&mut vcx, |_, cx| cx.notify());
         vcx.run_until_parked();
         app.update(&mut vcx, |app, _| {
-            assert_eq!(row_heights(app), vec![ROW_HEIGHT_ONE_LINE; 2]);
+            assert_eq!(row_heights(app), vec![ROW_HEIGHT_SESSION; 2]);
         });
 
-        // A name sits above the directory: two lines, and a taller row.
+        // A name sits above the directory, in the same box.
         app.update(&mut vcx, |app, cx| {
             app.tabs[0].name = Some("api".into());
             cx.notify();
         });
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, window, cx| {
-            assert_eq!(app.sidebar_titles(window, cx)[0].0.as_deref(), Some("xxx"));
+            assert_eq!(app.sidebar_titles(window, cx)[0].1.as_deref(), Some("xxx"));
         });
         app.update(&mut vcx, |app, _| {
-            assert_eq!(
-                row_heights(app),
-                vec![ROW_HEIGHT_TWO_LINE, ROW_HEIGHT_ONE_LINE]
-            );
+            assert_eq!(row_heights(app), vec![ROW_HEIGHT_SESSION; 2]);
         });
     }
 
@@ -4839,6 +4740,51 @@ mod fold_tests {
                 drawn(app, 1),
                 "a row a query matches has to show, fold or no fold"
             );
+        });
+    }
+
+    /// A row named by something else still answers to the directory it shows
+    /// underneath: the second line is the only place on the rail that says
+    /// where the session runs, so a query naming it has to find the row.
+    #[gpui::test]
+    fn a_search_finds_a_row_by_the_directory_it_shows(cx: &mut TestAppContext) {
+        use crate::daemon::protocol::DaemonMsg;
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
+        for (stream, path) in streams.iter_mut().zip(["d:/ddd/xxx", "d:/eee/yyy"]) {
+            DaemonMsg::Cwd(PathBuf::from(path)).encode(stream).unwrap();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if app.update_in(&mut vcx, |app, window, cx| {
+                let titles = app.sidebar_titles(window, cx);
+                titles[0].0 == "xxx" && titles[1].0 == "yyy"
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cwd did not reach the sidebar"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // The first row's title is its own name, so its title matches nothing
+        // in the query — only the directory under it does.
+        app.update(&mut vcx, |app, cx| {
+            app.tabs[0].name = Some("api".into());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.sidebar_search.update(cx, |state, cx| {
+                state.set_value("xxx", window, cx);
+            });
+        });
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| {
+            assert!(drawn(app, 0), "the directory under the name finds its row");
+            assert!(!drawn(app, 1), "and the other directory's row stays out");
         });
     }
 

@@ -20,8 +20,8 @@
 //!
 //! Small motions on the session rows — the hover wash fading in and out, the
 //! close button sliding in, a new row unfolding, the rows below a closed one
-//! sliding up into its place, a status mark fading in when it changes, and a
-//! row growing into the second line its title just earned — are driven by
+//! sliding up into its place, a status mark fading in when it changes, and the
+//! directory line arriving under a row that just got its name — are driven by
 //! timestamps rather than `with_animation`, because a row is a
 //! `Stateful<Div>` that still has a context menu and a reorder animation put on
 //! it afterwards: every motion here is a plain style value computed for this
@@ -100,12 +100,10 @@ struct Inner {
     entered: HashMap<TabId, Instant>,
     slides: HashMap<TabId, (f32, Instant)>,
     status_changed: HashMap<TabId, Instant>,
-    /// Whether each row drew a second line last frame, and when that flipped.
-    /// A row with one has a title of its own; without one it is only its
-    /// directory, and that is the difference between a one-line row and a
-    /// two-line one.
-    lines: HashMap<TabId, bool>,
-    lines_changed: HashMap<TabId, Instant>,
+    /// Whether each row drew a second line last frame, and when that flipped:
+    /// the directory under a titled row fades in instead of appearing.
+    second: HashMap<TabId, bool>,
+    second_added: HashMap<TabId, Instant>,
 }
 
 fn progress(start: Instant, length: Duration, now: Instant) -> Option<f32> {
@@ -123,40 +121,33 @@ fn spring_progress(start: Instant, length: Duration, now: Instant) -> Option<f32
 impl RowMotion {
     /// Called once per sidebar render, before last frame's row rectangles are
     /// blanked. `slots` are those rectangles, indexed like the previous
-    /// frame's tabs; `lines` is whether each tab's row draws a second line now;
-    /// `gap` is the air between two rows, which a closing row takes with it.
+    /// frame's tabs; `second` is whether each tab's row draws its directory
+    /// line now; `pitch` is how far one row moves when another leaves.
     pub(crate) fn observe(
         &self,
         ids: &[TabId],
         statuses: &[Option<AgentStatus>],
-        lines: &[bool],
+        second: &[bool],
         slots: &[Bounds<Pixels>],
-        gap: f32,
+        pitch: f32,
     ) {
         let now = Instant::now();
         let mut m = self.inner.borrow_mut();
         let current: HashSet<TabId> = ids.iter().copied().collect();
         if m.primed {
             // Rows below a closed one slide up from where they were drawn.
-            //
-            // Rows are not all one height, so the distance a row moves is not
-            // a pitch: it is the height each closed row above it was drawn at,
-            // plus the gap that closed up with it.
             let top_of = |i: usize| {
                 slots
                     .get(i)
                     .filter(|b| b.size.height.as_f32() > 0.)
                     .map(|b| b.top().as_f32())
             };
-            let gone: Vec<(f32, f32)> = m
+            let gone: Vec<f32> = m
                 .order
                 .iter()
                 .enumerate()
                 .filter(|(_, id)| !current.contains(id))
-                .filter_map(|(i, _)| {
-                    let drawn = slots.get(i).filter(|b| b.size.height.as_f32() > 0.)?;
-                    Some((drawn.top().as_f32(), drawn.size.height.as_f32()))
-                })
+                .filter_map(|(i, _)| top_of(i))
                 .collect();
             if !gone.is_empty() {
                 let order = m.order.clone();
@@ -165,13 +156,9 @@ impl RowMotion {
                         continue;
                     }
                     let Some(top) = top_of(i) else { continue };
-                    let offset: f32 = gone
-                        .iter()
-                        .filter(|(closed_top, _)| *closed_top < top)
-                        .map(|(_, height)| height + gap)
-                        .sum();
-                    if offset > 0. {
-                        m.slides.insert(*id, (offset, now));
+                    let above = gone.iter().filter(|g| **g < top).count();
+                    if above > 0 {
+                        m.slides.insert(*id, (above as f32 * pitch, now));
                     }
                 }
             }
@@ -185,24 +172,24 @@ impl RowMotion {
                     m.status_changed.insert(*id, now);
                 }
             }
-            for (id, two) in ids.iter().zip(lines) {
-                if m.lines.get(id).is_some_and(|prev| prev != two) {
-                    m.lines_changed.insert(*id, now);
+            for (id, has_line) in ids.iter().zip(second) {
+                if m.second.get(id).is_some_and(|prev| prev != has_line) {
+                    m.second_added.insert(*id, now);
                 }
             }
         }
         m.primed = true;
         m.order = ids.to_vec();
         m.status = ids.iter().copied().zip(statuses.iter().copied()).collect();
-        m.lines = ids.iter().copied().zip(lines.iter().copied()).collect();
+        m.second = ids.iter().copied().zip(second.iter().copied()).collect();
         m.entered
             .retain(|id, at| current.contains(id) && now - *at < MOVE);
         m.slides
             .retain(|id, (_, at)| current.contains(id) && now - *at < STATE);
         m.status_changed
             .retain(|id, at| current.contains(id) && now - *at < STATE);
-        m.lines_changed
-            .retain(|id, at| current.contains(id) && now - *at < MOVE);
+        m.second_added
+            .retain(|id, at| current.contains(id) && now - *at < STATE);
         if m.hovered.is_some_and(|(id, _)| !current.contains(&id)) {
             m.hovered = None;
         }
@@ -309,12 +296,12 @@ impl RowMotion {
         spring_progress(at, STATE, Instant::now())
     }
 
-    /// How far a row has grown into its second line, while it is growing.
-    /// A row that just gained its title is one line shorter than it is drawn
-    /// now; the caller interpolates the two heights with this.
-    pub(crate) fn lines(&self, id: TabId) -> Option<f32> {
-        let at = *self.inner.borrow().lines_changed.get(&id)?;
-        spring_progress(at, MOVE, Instant::now())
+    /// The directory line's ink while it fades in under a row that just got
+    /// its name. A row does not change height when that happens, so this is
+    /// the whole of the motion: the line arrives, the list stays still.
+    pub(crate) fn second_line(&self, id: TabId) -> Option<f32> {
+        let at = *self.inner.borrow().second_added.get(&id)?;
+        spring_progress(at, STATE, Instant::now())
     }
 
     /// Whether any motion still needs frames.
@@ -335,7 +322,7 @@ impl RowMotion {
             || !m.entered.is_empty()
             || !m.slides.is_empty()
             || !m.status_changed.is_empty()
-            || !m.lines_changed.is_empty()
+            || !m.second_added.is_empty()
     }
 }
 
@@ -344,10 +331,11 @@ mod tests {
     use super::*;
     use gpui::{point, px, size};
 
+    /// A session row as the rail draws it: one height for every row.
     fn slot(top: f32) -> Bounds<Pixels> {
         Bounds {
             origin: point(px(0.), px(top)),
-            size: size(px(200.), px(46.)),
+            size: size(px(200.), px(38.)),
         }
     }
 
@@ -355,7 +343,7 @@ mod tests {
     fn the_first_frame_animates_nothing() {
         let m = RowMotion::default();
         let (a, b) = (TabId::new(), TabId::new());
-        m.observe(&[a, b], &[None, None], &[false, false], &[], 2.);
+        m.observe(&[a, b], &[None, None], &[false, false], &[], 40.);
         assert!(m.enter(a).is_none() && m.enter(b).is_none());
         assert!(!m.running());
     }
@@ -369,28 +357,25 @@ mod tests {
             &[None, None, None],
             &[false, false, false],
             &[],
-            2.,
+            40.,
         );
-        // b closes: c was drawn below it and slides up by b's own 46px plus
-        // the 2px gap that closed with it; a stays.
+        // b closes: c was drawn below it and slides up by one pitch; a stays.
         m.observe(
             &[a, c],
             &[None, None],
             &[false, false],
-            &[slot(0.), slot(48.), slot(96.)],
-            2.,
+            &[slot(0.), slot(40.), slot(80.)],
+            40.,
         );
         assert!(m.slide(a).is_none());
-        // The first frame has already decayed a little, so this is the stored
-        // 48px and not exactly it.
-        assert!(m.slide(c).is_some_and(|dy| dy > 47. && dy <= 48.));
+        assert!(m.slide(c).is_some_and(|dy| dy > 0. && dy <= 40.));
         let d = TabId::new();
         m.observe(
             &[a, c, d],
             &[None, None, None],
             &[false, false, false],
-            &[slot(0.), slot(48.)],
-            2.,
+            &[slot(0.), slot(40.)],
+            40.,
         );
         assert!(m.enter(d).is_some());
         assert!(m.running());
@@ -400,28 +385,28 @@ mod tests {
     fn a_status_change_fades_in_but_the_first_status_does_not() {
         let m = RowMotion::default();
         let a = TabId::new();
-        m.observe(&[a], &[Some(AgentStatus::Working)], &[false], &[], 2.);
+        m.observe(&[a], &[Some(AgentStatus::Working)], &[false], &[], 40.);
         assert!(m.status(a).is_none());
-        m.observe(&[a], &[Some(AgentStatus::Done)], &[false], &[], 2.);
+        m.observe(&[a], &[Some(AgentStatus::Done)], &[false], &[], 40.);
         assert!(m.status(a).is_some());
     }
 
-    /// A row that only had its directory gains a name above it: it grows into
-    /// the second line once, and a later frame leaves it alone.
+    /// A row that only had its directory gains a name above it: the directory
+    /// line fades in once, and a later frame leaves it alone.
     #[test]
-    fn a_row_that_gains_its_second_line_grows_once() {
+    fn a_row_that_gains_its_second_line_fades_it_in_once() {
         let m = RowMotion::default();
         let a = TabId::new();
-        m.observe(&[a], &[None], &[false], &[], 2.);
-        assert!(m.lines(a).is_none());
-        m.observe(&[a], &[None], &[true], &[], 2.);
-        assert!(m.lines(a).is_some_and(|p| p < 1.));
+        m.observe(&[a], &[None], &[false], &[], 40.);
+        assert!(m.second_line(a).is_none());
+        m.observe(&[a], &[None], &[true], &[], 40.);
+        assert!(m.second_line(a).is_some_and(|p| p < 1.));
         assert!(m.running());
-        // The same state next frame is not a second growth.
+        // The same state next frame is not a second fade.
         let m = RowMotion::default();
-        m.observe(&[a], &[None], &[true], &[], 2.);
-        m.observe(&[a], &[None], &[true], &[], 2.);
-        assert!(m.lines(a).is_none());
+        m.observe(&[a], &[None], &[true], &[], 40.);
+        m.observe(&[a], &[None], &[true], &[], 40.);
+        assert!(m.second_line(a).is_none());
     }
 
     #[test]
