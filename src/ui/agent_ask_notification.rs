@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Global, Image, ImageFormat, Render, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, point,
-    prelude::*, px, rgb, rgba, size,
+    prelude::*, px, rgb, size,
 };
 
 use crate::terminal::notification::{Kind, Notification};
@@ -14,16 +14,132 @@ const LIFETIME: Duration = Duration::from_secs(5);
 const WIDTH: f32 = 452.;
 const HEIGHT: f32 = 105.;
 const MARGIN: f32 = 24.;
-// CSS blur radii are twice the Gaussian sigma used by GPUI. Reserve the
-// shader's complete 3-sigma tail, including the downward offset.
-const SHADOW_SIGMA: f32 = 17.;
-const SHADOW_Y: f32 = 17.;
-const SHADOW: f32 = SHADOW_Y + 3. * SHADOW_SIGMA;
+/// The card's own corner radius. Windows 11 hands the shape to DWM instead
+/// (8px, fixed by the system), so there the card is square and this is unused.
+const CORNER_RADIUS: f32 = 23.;
 static SENDER: Mutex<Option<smol::channel::Sender<(Notification, Instant)>>> = Mutex::new(None);
 
 #[derive(Default)]
 struct ActiveCard(Option<AnyWindowHandle>);
 impl Global for ActiveCard {}
+
+/// Where this card's rounded corners come from.
+///
+/// The old card floated in a window 68px larger on every side and painted a
+/// Gaussian shadow into that margin, so everything around it was see-through:
+/// 94k px², twice the card's own area. Neither shape below keeps that margin —
+/// the window *is* the card.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CardShape {
+    /// Windows 11: DWM rounds the window itself, so the window is opaque and
+    /// the card inside it is square. The 68px ring is gone; what is still
+    /// see-through is the four 8px notches DWM cuts out of the corners —
+    /// about 55 px², a tenth of a percent of the card.
+    DwmRounded,
+    /// Windows 10 has no window rounding, so the card paints its own corners
+    /// over a transparent window. Only the four corner notches show the
+    /// desktop through — 454 px², under 1% of the card.
+    SelfRounded,
+}
+
+/// Split on the OS build rather than on `cfg!`: the API arrives at 22000, and
+/// taking the build as an argument is what lets both branches be covered by
+/// the suite on whichever Windows runs it.
+fn card_shape(build: u32) -> CardShape {
+    if build >= 22_000 {
+        CardShape::DwmRounded
+    } else {
+        CardShape::SelfRounded
+    }
+}
+
+impl CardShape {
+    /// Only an opaque surface can be clipped into a rounded window; Windows 10
+    /// needs the alpha for the corners it paints itself.
+    fn background(self) -> WindowBackgroundAppearance {
+        match self {
+            Self::DwmRounded => WindowBackgroundAppearance::Opaque,
+            Self::SelfRounded => WindowBackgroundAppearance::Transparent,
+        }
+    }
+
+    fn radius(self) -> f32 {
+        match self {
+            Self::DwmRounded => 0.,
+            Self::SelfRounded => CORNER_RADIUS,
+        }
+    }
+
+    /// Only the card that draws its own corners also draws their edge. On
+    /// Windows 11 DWM's border follows the window it rounded, and a square 1px
+    /// ring inside it would be cut at the corners.
+    fn paints_hairline(self) -> bool {
+        match self {
+            Self::DwmRounded => false,
+            Self::SelfRounded => true,
+        }
+    }
+}
+
+// `dwmapi` is reached through a raw extern because neither `windows` nor
+// `windows-sys` enables the DWM module, and this is the one call tty7 makes
+// into it. It lives behind `not(test)` as a whole: a test window is not backed
+// by a real platform window, so there is no handle to hand DWM.
+#[cfg(not(test))]
+mod dwm {
+    use gpui::Window;
+
+    /// `DWMWA_WINDOW_CORNER_PREFERENCE` and its `DWMWCP_ROUND` value.
+    const WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const ROUND: u32 = 2;
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut core::ffi::c_void,
+            attribute: u32,
+            value: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    /// Hand the shape to DWM. Failing is not fatal: the window is already
+    /// square and opaque, which is the shape Windows 10 gets anyway.
+    pub(super) fn round_window_corners(window: &mut Window) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            log::warn!("agent ask card has no window handle to round");
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let result = unsafe {
+            DwmSetWindowAttribute(
+                handle.hwnd.get() as _,
+                WINDOW_CORNER_PREFERENCE,
+                &ROUND as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        if result < 0 {
+            log::warn!("agent ask card could not ask DWM for rounded corners: {result:#x}");
+        }
+    }
+}
+
+/// Test windows are not backed by a real platform window, so the shape stays
+/// whatever the card paints itself.
+#[cfg(test)]
+fn apply_shape(_shape: CardShape, _window: &mut Window) {}
+
+#[cfg(not(test))]
+fn apply_shape(shape: CardShape, window: &mut Window) {
+    if shape == CardShape::DwmRounded {
+        dwm::round_window_corners(window);
+    }
+}
 
 pub(crate) fn init(cx: &mut App) {
     let mut sender = SENDER.lock().unwrap();
@@ -117,11 +233,10 @@ fn open_with_display(
     };
     let display = display_for_owner(owner, cx);
     let Some(display) = display else { return };
+    // The window is the card: there is no margin for a shadow to live in, and
+    // nothing outside the card for the desktop to show through.
     let card = card_bounds(display.visible_bounds());
-    let bounds = Bounds::new(
-        card.origin - point(px(SHADOW), px(SHADOW)),
-        card.size + size(px(SHADOW * 2.), px(SHADOW * 2.)),
-    );
+    let shape = card_shape(crate::ui::theme::windows_build_number());
     // Latest admitted question replaces the old card. Each timer owns only its
     // own handle, so an older timeout cannot close the replacement.
     if let Some(previous) = cx.global_mut::<ActiveCard>().0.take() {
@@ -129,7 +244,7 @@ fn open_with_display(
     }
     let opened = cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(WindowBounds::Windowed(card)),
             titlebar: None,
             focus: false,
             non_activating: true,
@@ -138,17 +253,18 @@ fn open_with_display(
             is_resizable: false,
             is_minimizable: false,
             display_id: Some(display.id()),
-            window_background: WindowBackgroundAppearance::Transparent,
+            window_background: shape.background(),
             ..Default::default()
         },
-        |_, cx| {
+        |window, cx| {
+            apply_shape(shape, window);
             cx.new(|_| Card {
                 owner,
                 pane: notification.pane,
                 agent,
                 body: single_line(&notification.body),
                 context: single_line(&context),
-                width: card.size.width,
+                shape,
             })
         },
     );
@@ -177,7 +293,7 @@ struct Card {
     agent: String,
     body: String,
     context: String,
-    width: gpui::Pixels,
+    shape: CardShape,
 }
 
 impl Render for Card {
@@ -192,6 +308,7 @@ impl Render for Card {
             })
             .clone();
         let pane = self.pane;
+        let shape = self.shape;
         div().size_full().font_family("Segoe UI").child(
             div()
                 .id("agent-ask-card")
@@ -200,32 +317,13 @@ impl Render for Card {
                     "{}: {} — {}. Open source pane / 返回来源会话",
                     self.agent, self.body, self.context
                 ))
-                .absolute()
-                .left(px(SHADOW))
-                .top(px(SHADOW))
-                .w(self.width)
-                .h(px(HEIGHT))
-                .rounded(px(23.))
+                .size_full()
+                .rounded(px(shape.radius()))
                 .bg(rgb(0xffffff))
-                .border_1()
-                .border_color(rgb(0xd6d6d6))
+                .when(shape.paints_hairline(), |card| {
+                    card.border_1().border_color(rgb(0xd6d6d6))
+                })
                 .cursor_pointer()
-                .shadow(vec![
-                    gpui::BoxShadow {
-                        color: rgba(0x00000021).into(),
-                        offset: point(px(0.), px(SHADOW_Y)),
-                        blur_radius: px(SHADOW_SIGMA),
-                        spread_radius: px(0.),
-                        inset: false,
-                    },
-                    gpui::BoxShadow {
-                        color: rgba(0x00000009).into(),
-                        offset: point(px(0.), px(3.)),
-                        blur_radius: px(4.5),
-                        spread_radius: px(0.),
-                        inset: false,
-                    },
-                ])
                 .on_click(move |_, window, cx| {
                     window.remove_window();
                     if let Some(leaf_id) = pane {
@@ -376,9 +474,31 @@ mod tests {
     }
 
     #[test]
-    fn shadow_padding_contains_the_complete_gaussian_tail() {
-        assert!(SHADOW >= SHADOW_Y.abs() + 3. * SHADOW_SIGMA);
-        assert!(SHADOW >= 3. + 3. * 4.5);
+    fn windows_11_hands_the_shape_to_dwm_and_10_paints_its_own() {
+        assert_eq!(card_shape(19_044), CardShape::SelfRounded);
+        assert_eq!(card_shape(21_999), CardShape::SelfRounded);
+        assert_eq!(card_shape(22_000), CardShape::DwmRounded);
+        assert_eq!(card_shape(22_621), CardShape::DwmRounded);
+    }
+
+    #[test]
+    fn only_the_self_painted_card_draws_its_edge() {
+        // The 68px see-through ring is gone either way. Windows 11's shape is
+        // clipped out of an opaque surface, so only the notches DWM cuts are
+        // left; Windows 10's card paints its own, larger, corners and the
+        // hairline that goes with them.
+        assert_eq!(
+            CardShape::DwmRounded.background(),
+            WindowBackgroundAppearance::Opaque
+        );
+        assert_eq!(CardShape::DwmRounded.radius(), 0.);
+        assert!(!CardShape::DwmRounded.paints_hairline());
+        assert_eq!(
+            CardShape::SelfRounded.background(),
+            WindowBackgroundAppearance::Transparent
+        );
+        assert_eq!(CardShape::SelfRounded.radius(), CORNER_RADIUS);
+        assert!(CardShape::SelfRounded.paints_hairline());
     }
 
     #[test]

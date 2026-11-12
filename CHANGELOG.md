@@ -42,6 +42,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   derives it from `TITLE_BAR_HEIGHT`, and a test holds the lights to the tile
   line through the next change of bar height.
 
+- **The agent-question card no longer floats in a transparent margin.** It was
+  a 452×105 card inside a 588×241 window, and that 68px ring on every side
+  existed only to hold a Gaussian shadow: the desktop showed through it, and it
+  swallowed clicks on whatever sat behind it for the card's five seconds. The
+  window is now the card. On Windows 11 tty7 asks DWM to round the window
+  itself, so the only see-through pixels left are the four 8px notches DWM cuts
+  out of the corners — about 55px², a tenth of a percent of the card. Windows 10
+  has no window rounding, so the card keeps painting its own 23px corners, and
+  its notches come to 454px² — under 1% of the card, against the 199% the old
+  margin let through.
+
 ## [26.9.4] - 2026-09-29
 
 ### Added
