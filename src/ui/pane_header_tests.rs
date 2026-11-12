@@ -406,6 +406,58 @@ fn constrained_nested_split_matches_visible_bounds_and_chrome(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn renaming_one_split_header_leaves_its_neighbour_alone(cx: &mut TestAppContext) {
+    cx.update(crate::ui::windows::WindowRegistry::init);
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    let mut streams = Vec::new();
+    let ids = app.update_in(&mut vcx, |app, window, cx| {
+        let first = app.tabs[0].pane.first_leaf().unwrap();
+        let (other, stream) = quiet_test_pane(915, window, cx);
+        streams.push(stream);
+        let second = PaneSlot::Ready(other);
+        app.tabs[0].pane = Pane::split_node(
+            gpui::Axis::Horizontal,
+            0.5,
+            Pane::leaf(first.clone()),
+            Pane::leaf(second.clone()),
+        );
+        app.focus_leaf(&first, window, cx);
+        cx.notify();
+        (first.entity_id(), second.entity_id())
+    });
+    vcx.run_until_parked();
+
+    app.update_in(&mut vcx, |app, window, cx| {
+        app.start_pane_rename(0, ids.1, "old-name".into(), window, cx);
+        let input = app.renaming.as_ref().expect("the box is up").input.clone();
+        input.update(cx, |state, cx| state.set_value("backend", window, cx));
+        app.commit_rename(window, cx);
+    });
+    vcx.run_until_parked();
+
+    app.read_with(&vcx, |app, cx| {
+        let custom = |id: gpui::EntityId| {
+            app.tabs[0]
+                .pane
+                .terminals()
+                .into_iter()
+                .find(|view| view.entity_id() == id)
+                .and_then(|view| view.read(cx).custom_title().map(str::to_string))
+        };
+        assert_eq!(custom(ids.1).as_deref(), Some("backend"));
+        assert_eq!(
+            custom(ids.0),
+            None,
+            "renaming one split must not rename the pane beside it"
+        );
+        assert!(
+            app.tabs[0].name.is_none(),
+            "a pane's own name is not the tab's name"
+        );
+    });
+}
+
+#[gpui::test]
 fn split_header_title_focuses_and_drag_still_picks_up_that_pane(cx: &mut TestAppContext) {
     let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
     let (second, _other_stream) = app.update_in(&mut vcx, |app, window, cx| {

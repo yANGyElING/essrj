@@ -948,6 +948,11 @@ pub(crate) struct Renaming {
     /// force every unrelated tab event to throw the half-typed name away —
     /// and left a window where the commit landed on the wrong tab (#598).
     pub(crate) tab: tty7_core::core::machine::TabId,
+    /// The pane being renamed, when the box was opened from a split's header.
+    /// `None` names the whole tab — the tab strip, the sidebar row and the tab
+    /// menu all rename what the tab is called, while a double-click on a pane's
+    /// own title names only that pane.
+    pub(crate) pane: Option<gpui::EntityId>,
     pub(crate) input: Entity<InputState>,
     /// What the box was prefilled with, so a commit can tell an untouched box
     /// from a typed one. The box is seeded with the label already on screen,
@@ -4491,6 +4496,10 @@ impl Tty7App {
         if !still_there {
             return;
         }
+        // A pane that finished connecting takes (or clears) the name stored
+        // for its id, exactly as one restored synchronously at startup does.
+        let owner = view.read(cx).owner_workspace().unwrap_or(self.workspace);
+        restore_pane_title(cx, owner, &view);
         let slot = PaneSlot::Ready(view.clone());
         replace_leaf_in(&mut self.tabs, slot_id, slot.clone());
         if let Some(launch) = command {
@@ -4745,6 +4754,17 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         let cwd = dead.read(cx).cwd();
+        // A respawn dials a new process, which is issued a new pane id: the
+        // user's name for the pane has to follow it to the id it now has.
+        let (title, owner, old_host, old_pane) = {
+            let view = dead.read(cx);
+            (
+                view.custom_title().map(str::to_string),
+                view.owner_workspace().unwrap_or(self.workspace),
+                view.host_id(),
+                view.pane_id,
+            )
+        };
         let fresh = match new_terminal_native(self.font_size, cwd, spec, window, cx) {
             Ok(view) => view,
             Err(e) => {
@@ -4756,6 +4776,29 @@ impl Tty7App {
                 return;
             }
         };
+        let (new_host, new_pane) = {
+            let view = fresh.read(cx);
+            (view.host_id(), view.pane_id)
+        };
+        // A reused pane id must not inherit a dead pane's name.
+        restore_pane_title(cx, owner, &fresh);
+        if (old_host, old_pane) != (new_host, new_pane) {
+            crate::core::session::WorkspaceStore::remember_pane_title(
+                cx, owner, old_host, old_pane, None,
+            );
+        }
+        if let Some(title) = title {
+            fresh.update(cx, |view, cx| {
+                view.set_custom_title(Some(title.clone()), cx)
+            });
+            crate::core::session::WorkspaceStore::remember_pane_title(
+                cx,
+                owner,
+                new_host,
+                new_pane,
+                Some(title),
+            );
+        }
         replace_leaf_in(
             &mut self.tabs,
             dead.entity_id(),
@@ -4967,6 +5010,7 @@ impl Tty7App {
             match self.tabs[index].pane.close_leaf(id) {
                 CloseOutcome::RemoveSelf => self.close_tab_inner(index, true, window, cx),
                 CloseOutcome::Collapsed => {
+                    self.drop_dead_rename();
                     if index == self.active {
                         self.focus_active(window, cx);
                     }
@@ -5071,7 +5115,9 @@ impl Tty7App {
             CloseOutcome::Collapsed => {
                 if let Some(leaf) = &focused {
                     kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
+                    self.forget_pane_titles(cx, std::slice::from_ref(leaf));
                 }
+                self.drop_dead_rename();
                 self.focus_active(window, cx);
                 self.save_session(cx);
                 cx.notify();
@@ -5102,6 +5148,8 @@ impl Tty7App {
             CloseOutcome::NotFound => {}
             CloseOutcome::Collapsed => {
                 kill_pane_off_thread(view.read(cx).pane_route(), view.read(cx).pane_id, cx);
+                self.forget_pane_titles(cx, std::slice::from_ref(&view));
+                self.drop_dead_rename();
                 if index == self.active {
                     self.invalidate_zoom_motion();
                     self.maximized = None;
@@ -5383,13 +5431,7 @@ impl Tty7App {
         if host.diff_overlay.is_none() {
             host.diff_overlay = moved.diff_overlay;
         }
-        if self
-            .renaming
-            .as_ref()
-            .is_some_and(|r| !self.tabs.iter().any(|t| t.tree_id.get() == r.tab))
-        {
-            self.renaming = None;
-        }
+        self.drop_dead_rename();
         self.maximized = None;
         if let Some(leaf) = first {
             self.focus_leaf(&leaf, window, cx);
@@ -5903,6 +5945,8 @@ impl Tty7App {
             CloseOutcome::NotFound => {}
             CloseOutcome::Collapsed => {
                 kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
+                self.forget_pane_titles(cx, std::slice::from_ref(&leaf));
+                self.drop_dead_rename();
                 if index == self.active {
                     self.focus_active(window, cx);
                 }
@@ -5958,6 +6002,8 @@ impl Tty7App {
         for leaf in self.tabs[index].pane.terminals() {
             kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
         }
+        let leaving = self.tabs[index].pane.terminals();
+        self.forget_pane_titles(cx, &leaving);
         self.tabs.remove(index);
         if self
             .sidebar_close_confirm
@@ -5966,15 +6012,9 @@ impl Tty7App {
         {
             self.sidebar_close_confirm = None;
         }
-        // Only losing the renaming tab itself ends the rename — closing an
-        // unrelated tab must not throw the half-typed name away (#598).
-        if self
-            .renaming
-            .as_ref()
-            .is_some_and(|r| !self.tabs.iter().any(|t| t.tree_id.get() == r.tab))
-        {
-            self.renaming = None;
-        }
+        // Only losing what the box names ends the rename — closing an
+        // unrelated tab or pane must not throw the half-typed name away (#598).
+        self.drop_dead_rename();
         if self
             .group_rename
             .as_ref()
@@ -6509,6 +6549,42 @@ impl Tty7App {
         )];
         self.renaming = Some(Renaming {
             tab: self.tabs[index].tree_id.get(),
+            pane: None,
+            input,
+            prefill,
+            _subs: subs,
+        });
+        cx.notify();
+    }
+
+    /// Rename one pane rather than the tab it lives in, prefilled with the
+    /// title its header is showing. A split's headers are independent names:
+    /// the user typed this one where they read it, and the panes beside it
+    /// must keep theirs.
+    pub(crate) fn start_pane_rename(
+        &mut self,
+        tab_index: usize,
+        pane: gpui::EntityId,
+        current: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        let prefill = current;
+        let input = Self::rename_box(prefill.clone(), window, cx);
+        let subs = vec![cx.subscribe_in(
+            &input,
+            window,
+            |this, _input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(window, cx),
+                _ => {}
+            },
+        )];
+        self.renaming = Some(Renaming {
+            tab: tab.tree_id.get(),
+            pane: Some(pane),
             input,
             prefill,
             _subs: subs,
@@ -6528,15 +6604,74 @@ impl Tty7App {
                 return;
             }
             outcome => {
-                if let Some(tab) = self
-                    .tabs
-                    .iter_mut()
-                    .find(|t| t.tree_id.get() == renaming.tab)
-                {
-                    tab.name = match outcome {
-                        Rename::Named(name) => Some(name),
-                        _ => None,
-                    };
+                let name = match outcome {
+                    Rename::Named(name) => Some(name),
+                    _ => None,
+                };
+                match renaming.pane {
+                    // The box came from a split's header: name that pane, and
+                    // only that pane. Its neighbours are their own titles.
+                    Some(pane) => {
+                        if let Some(view) = self
+                            .tabs
+                            .iter_mut()
+                            .flat_map(|tab| tab.pane.terminals())
+                            .find(|view| view.entity_id() == pane)
+                        {
+                            let (host, pane_id, home) = {
+                                let view = view.read(cx);
+                                (
+                                    view.host_id(),
+                                    view.pane_id,
+                                    view.owner_workspace().unwrap_or(self.workspace),
+                                )
+                            };
+                            view.update(cx, |view, cx| view.set_custom_title(name.clone(), cx));
+                            crate::core::session::WorkspaceStore::remember_pane_title(
+                                cx, home, host, pane_id, name,
+                            );
+                        }
+                    }
+                    None => {
+                        if let Some(tab) = self
+                            .tabs
+                            .iter_mut()
+                            .find(|t| t.tree_id.get() == renaming.tab)
+                        {
+                            // A single-pane tab's header is the tab's title, so
+                            // naming the tab supersedes any name the pane had of
+                            // its own — including clearing both, which is the
+                            // only way to hand the header back to its program.
+                            let panes = tab.pane.leaves();
+                            // Only a pane that has a terminal can carry a name;
+                            // a lone pane still connecting is not the tab yet.
+                            let only = match panes.as_slice() {
+                                [only] => only.terminal().cloned(),
+                                _ => None,
+                            };
+                            if let Some(only) = only {
+                                let (host, pane_id, home) = {
+                                    let view = only.read(cx);
+                                    (
+                                        view.host_id(),
+                                        view.pane_id,
+                                        view.owner_workspace().unwrap_or(self.workspace),
+                                    )
+                                };
+                                let had_saved = crate::core::session::WorkspaceStore::pane_title(
+                                    cx, home, host, pane_id,
+                                )
+                                .is_some();
+                                only.update(cx, |view, cx| view.set_custom_title(None, cx));
+                                if had_saved {
+                                    crate::core::session::WorkspaceStore::remember_pane_title(
+                                        cx, home, host, pane_id, None,
+                                    );
+                                }
+                            }
+                            tab.name = name;
+                        }
+                    }
                 }
             }
         }
@@ -6544,6 +6679,54 @@ impl Tty7App {
         crate::ui::windows::refresh_menu(cx);
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// Give back the names the user typed over these panes. A closed pane's id
+    /// can be handed to a new pane after the daemon restarts, and a name kept
+    /// for it would then name the wrong pane.
+    fn forget_pane_titles(
+        &self,
+        cx: &mut Context<Self>,
+        views: &[Entity<crate::terminal::view::TerminalView>],
+    ) {
+        for view in views {
+            let (host, pane, home) = {
+                let view = view.read(cx);
+                (
+                    view.host_id(),
+                    view.pane_id,
+                    view.owner_workspace().unwrap_or(self.workspace),
+                )
+            };
+            if crate::core::session::WorkspaceStore::pane_title(cx, home, host, pane).is_some() {
+                crate::core::session::WorkspaceStore::remember_pane_title(
+                    cx, home, host, pane, None,
+                );
+            }
+        }
+    }
+
+    /// A rename box belongs to what it names: closing that tab or pane ends it,
+    /// while any other close leaves a half-typed name alone (#598).
+    fn drop_dead_rename(&mut self) {
+        let Some(renaming) = self.renaming.as_ref() else {
+            return;
+        };
+        let alive = match renaming.pane {
+            Some(pane) => self.tabs.iter().any(|tab| {
+                tab.pane
+                    .terminals()
+                    .iter()
+                    .any(|view| view.entity_id() == pane)
+            }),
+            None => self
+                .tabs
+                .iter()
+                .any(|tab| tab.tree_id.get() == renaming.tab),
+        };
+        if !alive {
+            self.renaming = None;
+        }
     }
 
     pub(crate) fn palette_commands(&self, window: &Window, cx: &App) -> Vec<Command> {
@@ -11097,6 +11280,60 @@ fn leaf_shares_the_window_daemon(window_is_remote: bool, leaf_is_native_ssh: boo
     !(window_is_remote && leaf_is_native_ssh)
 }
 
+/// A name the user gave this pane outlives the window that typed it, keyed by
+/// its machine and daemon pane id. Only a pane that actually came back under
+/// that id takes it; a fresh spawn may be issued an id a closed pane once had,
+/// so it clears the name instead of inheriting it.
+fn restore_pane_title(
+    cx: &mut Context<Tty7App>,
+    owner: WorkspaceId,
+    terminal: &Entity<TerminalView>,
+) {
+    let (host, pane, restored) = {
+        let view = terminal.read(cx);
+        (view.host_id(), view.pane_id, view.restored())
+    };
+    if restored {
+        if let Some(title) = crate::core::session::WorkspaceStore::pane_title(cx, owner, host, pane)
+        {
+            terminal.update(cx, |view, cx| view.set_custom_title(Some(title), cx));
+        }
+    } else if crate::core::session::WorkspaceStore::pane_title(cx, owner, host, pane).is_some() {
+        crate::core::session::WorkspaceStore::remember_pane_title(cx, owner, host, pane, None);
+    }
+}
+
+/// A pane that could not come back under its old id is a new process with a
+/// new pane id. The user's name follows the pane, not the id, so it is moved
+/// to the id the view now has.
+fn carry_pane_title(
+    cx: &mut Context<Tty7App>,
+    owner: WorkspaceId,
+    old_pane: u64,
+    terminal: &Entity<TerminalView>,
+) {
+    let host = terminal.read(cx).host_id();
+    let Some(title) = crate::core::session::WorkspaceStore::pane_title(cx, owner, host, old_pane)
+    else {
+        return;
+    };
+    let new_pane = terminal.read(cx).pane_id;
+    if new_pane == old_pane {
+        return;
+    }
+    terminal.update(cx, |view, cx| {
+        view.set_custom_title(Some(title.clone()), cx)
+    });
+    crate::core::session::WorkspaceStore::remember_pane_title(cx, owner, host, old_pane, None);
+    crate::core::session::WorkspaceStore::remember_pane_title(
+        cx,
+        owner,
+        host,
+        new_pane,
+        Some(title),
+    );
+}
+
 fn session_to_pane(
     workspace: Option<&crate::terminal::PaneWorkspace>,
     owner: WorkspaceId,
@@ -11129,7 +11366,13 @@ fn session_to_pane(
                 if let Some(spec) = ssh_spec.clone() {
                     let resolved = crate::ui::ssh_connect::resolve_persisted_ssh_spec(spec, cx);
                     match new_terminal_native(font_size, cwd.clone(), resolved, window, cx) {
-                        Ok(view) => return Some(Pane::leaf(PaneSlot::Ready(view))),
+                        Ok(view) => {
+                            restore_pane_title(cx, owner, &view);
+                            if let Some(old) = *pane_id {
+                                carry_pane_title(cx, owner, old, &view);
+                            }
+                            return Some(Pane::leaf(PaneSlot::Ready(view)));
+                        }
                         Err(e) => log::error!("restoring native SSH pane failed: {e}"),
                     }
                 }
@@ -11154,6 +11397,9 @@ fn session_to_pane(
                     return None;
                 }
             };
+            if let PaneSlot::Ready(terminal) = &view {
+                restore_pane_title(cx, owner, terminal);
+            }
             match &view {
                 PaneSlot::Ready(terminal) if !terminal.read(cx).restored() => {
                     if let Some(cmd) = agent_resume_command(
@@ -13852,6 +14098,7 @@ mod shell_menu_gpui_tests {
 mod rename_gpui_tests {
     use gpui::TestAppContext;
 
+    use crate::core::session::{WindowView, WindowViews, WorkspaceStore};
     use crate::ui::app::test_window::harness_with_tabs;
 
     #[gpui::test]
@@ -13923,6 +14170,74 @@ mod rename_gpui_tests {
             assert!(app.renaming.is_some());
             app.close_tab_inner(0, true, window, cx);
             assert!(app.renaming.is_none(), "losing its own tab closes the box");
+        });
+    }
+
+    /// In a one-pane tab the header *is* the tab's title, so a pane name left
+    /// over from a split is superseded by the tab's name — including when the
+    /// box is emptied, which has to hand the header back to its program.
+    #[gpui::test]
+    fn clearing_a_single_pane_tabs_name_also_clears_the_panes_own(cx: &mut TestAppContext) {
+        // Remembering a name saves, and a test has no business writing the
+        // real views file.
+        let _ = tty7_core::core::config::set_config_dir(
+            std::env::temp_dir().join(format!("tty7-rename-test-{}", std::process::id())),
+        );
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        let (pane, workspace, pane_id) = app.read_with(&vcx, |app, cx| {
+            let pane = app.tabs[0]
+                .pane
+                .first_leaf()
+                .and_then(|slot| slot.terminal().cloned())
+                .expect("the tab has a live pane");
+            (pane.clone(), app.workspace, pane.read(cx).pane_id)
+        });
+        app.update(&mut vcx, |app, cx| {
+            WorkspaceStore::install_for_test(
+                cx,
+                WindowViews {
+                    views: vec![WindowView {
+                        id: workspace,
+                        ..WindowView::default()
+                    }],
+                    active: Some(workspace),
+                },
+            );
+        });
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.start_pane_rename(0, pane.entity_id(), "old".into(), window, cx);
+            let input = app.renaming.as_ref().expect("the box is up").input.clone();
+            input.update(cx, |state, cx| state.set_value("backend", window, cx));
+            app.commit_rename(window, cx);
+            assert_eq!(pane.read(cx).custom_title(), Some("backend"));
+            assert_eq!(
+                WorkspaceStore::pane_title(cx, workspace, tty7_core::host::HostId::LOCAL, pane_id)
+                    .as_deref(),
+                Some("backend"),
+                "the name is remembered for the pane it was typed over"
+            );
+        });
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.start_rename(0, window, cx);
+            let input = app.renaming.as_ref().expect("the box is up").input.clone();
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+            app.commit_rename(window, cx);
+        });
+
+        app.update(&mut vcx, |app, cx| {
+            assert_eq!(
+                pane.read(cx).custom_title(),
+                None,
+                "an emptied box clears the pane name the header was showing"
+            );
+            assert!(app.tabs[0].name.is_none());
+            assert_eq!(
+                WorkspaceStore::pane_title(cx, workspace, tty7_core::host::HostId::LOCAL, pane_id),
+                None,
+                "and the remembered copy goes with it"
+            );
         });
     }
 }

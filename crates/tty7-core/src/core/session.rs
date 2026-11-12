@@ -377,6 +377,80 @@ pub struct WindowView {
     /// is another client's activity, not ours); opening one clears the mark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub synced: bool,
+    /// Names the user gave individual panes, keyed by host and then by the
+    /// daemon's pane id. A split's panes name themselves independently; the
+    /// tab's own `name` is a separate thing and must not be shared by every
+    /// header. Stored here rather than in the machine tree because it is this
+    /// window's choice of what to call a pane, not a fact about the pane (the
+    /// tree's `osc_title` keeps what the program says).
+    ///
+    /// The host is part of the key because pane ids are only unique per daemon:
+    /// a remote machine's ids start where this one's do, and one window can
+    /// hold panes from more than one workspace's machine.
+    #[serde(
+        default,
+        deserialize_with = "pane_titles_across_shapes",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub pane_titles: std::collections::BTreeMap<u64, std::collections::BTreeMap<u64, String>>,
+}
+
+/// Read both shapes this field has been written in. The host left out of the
+/// key, the names belonged to this window's own machine; a file written then
+/// must not fail the whole store into quarantine over it.
+fn pane_titles_across_shapes<'de, D>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<u64, std::collections::BTreeMap<u64, String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use std::collections::BTreeMap;
+    // Keys arrive as strings here: an untagged enum buffers through serde's
+    // `Content`, which does not coerce a string key into a `u64` the way the
+    // ordinary map deserializer does. Parsing the key ourselves keeps both
+    // shapes readable.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        /// `host -> pane -> name`: the shape from the host-scoped key on.
+        Nested(BTreeMap<String, BTreeMap<String, String>>),
+        /// `pane -> name`: before the host became part of the key.
+        Flat(BTreeMap<String, String>),
+    }
+    fn id(text: &str) -> Result<u64, String> {
+        text.parse()
+            .map_err(|_| format!("pane title key {text:?} is not a pane id"))
+    }
+    Ok(match Written::deserialize(deserializer)? {
+        Written::Nested(nested) => nested
+            .into_iter()
+            .map(|(host, panes)| {
+                Ok((
+                    id(&host).map_err(serde::de::Error::custom)?,
+                    panes
+                        .into_iter()
+                        .map(|(pane, name)| {
+                            Ok((id(&pane).map_err(serde::de::Error::custom)?, name))
+                        })
+                        .collect::<Result<_, D::Error>>()?,
+                ))
+            })
+            .collect::<Result<_, D::Error>>()?,
+        Written::Flat(flat) => {
+            let mut nested = BTreeMap::new();
+            if !flat.is_empty() {
+                nested.insert(
+                    crate::host::HostId::LOCAL.0,
+                    flat.into_iter()
+                        .map(|(pane, name)| {
+                            Ok((id(&pane).map_err(serde::de::Error::custom)?, name))
+                        })
+                        .collect::<Result<_, D::Error>>()?,
+                );
+            }
+            nested
+        }
+    })
 }
 
 impl Default for WindowView {
@@ -389,6 +463,7 @@ impl Default for WindowView {
             host: None,
             label: None,
             subject: None,
+            pane_titles: Default::default(),
             synced: false,
         }
     }
@@ -612,6 +687,48 @@ mod tests {
         let host = views.views[0].host.as_ref().unwrap();
         assert_eq!(host.target, RemoteTarget::Profile { id });
         assert_eq!(host.via, None);
+    }
+
+    #[test]
+    fn pane_titles_written_before_the_host_key_still_load() {
+        // The first shape of this field keyed by pane id alone: those names
+        // all belonged to this window's own machine.
+        let views: WindowViews =
+            serde_json::from_str(r#"{"views":[{"open":true,"pane_titles":{"3":"build"}}]}"#)
+                .expect("an older views file must not quarantine the store");
+        let titles = &views.views[0].pane_titles;
+        assert_eq!(
+            titles
+                .get(&crate::host::HostId::LOCAL.0)
+                .and_then(|panes| panes.get(&3))
+                .map(String::as_str),
+            Some("build"),
+            "a name written before the host key is this machine's"
+        );
+    }
+
+    #[test]
+    fn pane_titles_keep_their_host_when_written_again() {
+        let mut view = WindowView::default();
+        view.pane_titles
+            .entry(crate::host::HostId::LOCAL.0)
+            .or_default()
+            .insert(1, "local".into());
+        view.pane_titles
+            .entry(7)
+            .or_default()
+            .insert(1, "prod".into());
+
+        let back: WindowView =
+            serde_json::from_str(&serde_json::to_string(&view).unwrap()).unwrap();
+        assert_eq!(back.pane_titles, view.pane_titles);
+        assert_eq!(
+            back.pane_titles
+                .get(&7)
+                .and_then(|p| p.get(&1))
+                .map(String::as_str),
+            Some("prod")
+        );
     }
 
     #[test]

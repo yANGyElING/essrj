@@ -159,17 +159,23 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let id = slot.entity_id();
-        // Title priority, the same on every pane: the user's rename, then the
-        // agent's task summary, then the last segment of the working directory.
-        let title = match self.tabs[self.active]
-            .name
-            .clone()
-            .filter(|name| !name.trim().is_empty())
-        {
-            Some(name) => name,
-            None => slot
-                .terminal()
-                .and_then(|terminal| {
+        // One pane's header is the tab's own title, so the tab's name belongs
+        // there. A split is several independent names: every pane keeps its
+        // own, and the tab's name must not be read into all of them at once.
+        let tab_name = (!several)
+            .then(|| self.tabs[self.active].name.clone())
+            .flatten()
+            .filter(|name| !name.trim().is_empty());
+        // Below that: the user's name for this pane, then the agent's task
+        // summary, then the last segment of the working directory.
+        let title = tab_name
+            .or_else(|| {
+                slot.terminal()
+                    .and_then(|terminal| terminal.read(cx).custom_title().map(str::to_string))
+                    .filter(|name| !name.trim().is_empty())
+            })
+            .or_else(|| {
+                slot.terminal().and_then(|terminal| {
                     let view = terminal.read(cx);
                     // The agent's summary, else the workspace's last segment.
                     view.agent_session()
@@ -181,13 +187,22 @@ impl Tty7App {
                             })
                         })
                 })
-                .unwrap_or_else(|| self.pane_label(self.active, slot, index, cx)),
-        };
-        // The rename box lands in the focused pane's title.
+            })
+            .unwrap_or_else(|| self.pane_label(self.active, slot, index, cx));
+        // The rename box lands in the pane it names: the one it was opened
+        // from in a split. A tab rename belongs to the tab's own surfaces —
+        // the strip chip and the sidebar row — except when this header *is*
+        // the tab's title, which is the only-pane case.
         let rename_input = self
             .renaming
             .as_ref()
-            .filter(|r| current && r.tab == self.tabs[self.active].tree_id.get())
+            .filter(|r| {
+                r.tab == self.tabs[self.active].tree_id.get()
+                    && match r.pane {
+                        Some(pane) => pane == id,
+                        None => current && !several,
+                    }
+            })
             .map(|r| r.input.clone());
         let state =
             window.use_keyed_state(("pane-header-state", id.as_u64() as usize), cx, |_, cx| {
@@ -205,6 +220,8 @@ impl Tty7App {
         let terminal_focus = slot.focus_handle(cx);
         let drag = self.pane_drag.clone();
         let grip_focus = terminal_focus.clone();
+        let rename_prefill = title.clone();
+        let ready = slot.terminal().is_some();
         let title_area = div()
             .id(("pane-title", id.as_u64() as usize))
             .when(cfg!(test), |d| {
@@ -238,10 +255,24 @@ impl Tty7App {
                         window.focus(&terminal_focus, cx);
                     })
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
-                        // Double-clicking the name renames the session in place.
+                        // Double-clicking the name renames what it belongs to:
+                        // the tab when this is its only pane, otherwise this
+                        // pane alone.
                         if matches!(ev, gpui::ClickEvent::Mouse(e) if e.down.click_count >= 2) {
                             cx.stop_propagation();
-                            this.start_rename(this.active, window, cx);
+                            if several {
+                                if ready {
+                                    this.start_pane_rename(
+                                        this.active,
+                                        id,
+                                        rename_prefill.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            } else {
+                                this.start_rename(this.active, window, cx);
+                            }
                         }
                     }))
                     .child(
@@ -255,10 +286,15 @@ impl Tty7App {
                             .child(title),
                     ),
             });
-        let tab = &self.tabs[self.active];
         // The disc comes from the shared row chrome module the sidebar's
         // Agents and Recent sections also draw from: full brand colour on the
-        // active pane, a washed-out brand colour everywhere else.
+        // active pane, a washed-out brand colour everywhere else. It names the
+        // pane's own agent, not whichever leaf the tab's first agent happens to
+        // be — in a split those are different panes, and the header already
+        // carries this pane's own title.
+        let agent = slot
+            .terminal()
+            .and_then(|terminal| terminal.read(cx).agent());
         let mark = div()
             .id(("pane-mark", id.as_u64() as usize))
             .when(cfg!(test), |d| {
@@ -270,7 +306,7 @@ impl Tty7App {
             .justify_center()
             .size(px(MARK_SIZE))
             .child(crate::ui::sidebar_rows::session_icon_shaded(
-                tab.agent(cx),
+                agent,
                 slot.terminal()
                     .is_some_and(|terminal| terminal.read(cx).remote_context().is_some()),
                 MARK_SIZE,

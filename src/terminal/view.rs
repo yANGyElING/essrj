@@ -648,6 +648,12 @@ pub struct TerminalView {
     /// gesture to belong to and decides notch by notch.
     gesture_zoom: Option<bool>,
     pub title: String,
+    /// A name the user typed over this pane's title. It outranks whatever the
+    /// program in the pane says about itself, so a rename sticks instead of
+    /// being overwritten by the next prompt. Per pane, not per tab: a split's
+    /// headers are independent names, and renaming one must leave the others
+    /// alone.
+    custom_title: Option<String>,
     /// A title the pane has been told about but has not adopted yet — see
     /// `set_title_when_settled`. `None` means the tab is showing the newest
     /// title there is.
@@ -3895,6 +3901,7 @@ impl TerminalView {
             gesture_until: None,
             gesture_zoom: None,
             title: DEFAULT_TITLE.to_string(),
+            custom_title: None,
             pending_title: None,
             default_title: DEFAULT_TITLE.to_string(),
             relink_abandoned: false,
@@ -4050,13 +4057,35 @@ impl TerminalView {
     }
 
     /// The title this pane is showing, or `None` while it is still answering
-    /// to the app's own name — see [`stated_title`]. The label ladder reads
+    /// to the app's own name — see [`stated_title`]. A name the user typed
+    /// wins over the program's, and is what the pane's header and the tab
+    /// strip both read, so a rename shows everywhere the pane names itself.
+    /// The label ladder reads
     /// this where the machine tree reads
     /// [`PaneRecord::osc_title`](tty7_core::core::machine::PaneRecord::osc_title),
     /// which is what lets the tab strip and the switcher name a tab the same
     /// way.
     pub(crate) fn stated_title(&self) -> Option<&str> {
-        stated_title(&self.title)
+        self.custom_title
+            .as_deref()
+            .or_else(|| stated_title(&self.title))
+    }
+
+    /// The user's own name for this pane, if they gave it one.
+    pub(crate) fn custom_title(&self) -> Option<&str> {
+        self.custom_title.as_deref()
+    }
+
+    /// Name this pane by hand, or hand it back to its program with `None`.
+    /// Kept beside the OSC title rather than written over it, so the pane's
+    /// program can keep titling itself without undoing the rename.
+    pub(crate) fn set_custom_title(&mut self, title: Option<String>, cx: &mut Context<Self>) {
+        let title = title.filter(|title| !title.trim().is_empty());
+        if self.custom_title == title {
+            return;
+        }
+        self.custom_title = title;
+        cx.notify();
     }
 
     /// Sets how opaque the pane wants this terminal painted; the pane leaf

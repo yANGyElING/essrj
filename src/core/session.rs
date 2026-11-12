@@ -93,6 +93,47 @@ impl WorkspaceStore {
         store.views.save();
     }
 
+    /// The name this window gave a pane, if it has one. Keyed by host and pane
+    /// id, which is what survives a restart and comes back with the tree.
+    pub fn pane_title(cx: &gpui::App, id: WorkspaceId, host: HostId, pane: u64) -> Option<String> {
+        Self::all(cx)
+            .get(id)
+            .and_then(|view| view.pane_titles.get(&host.0))
+            .and_then(|panes| panes.get(&pane))
+            .cloned()
+    }
+
+    /// Remember (or forget, with `None`) a name the user typed over a pane.
+    pub fn remember_pane_title(
+        cx: &mut gpui::App,
+        id: WorkspaceId,
+        host: HostId,
+        pane: u64,
+        title: Option<String>,
+    ) {
+        let Some(store) = Self::try_store(cx) else {
+            return;
+        };
+        let Some(view) = store.views.get_mut(id) else {
+            return;
+        };
+        match title {
+            Some(title) => {
+                view.pane_titles
+                    .entry(host.0)
+                    .or_default()
+                    .insert(pane, title);
+            }
+            None => {
+                if let Some(panes) = view.pane_titles.get_mut(&host.0) {
+                    panes.remove(&pane);
+                }
+                view.pane_titles.retain(|_, panes| !panes.is_empty());
+            }
+        }
+        store.views.save();
+    }
+
     pub fn focus(cx: &mut gpui::App, id: WorkspaceId) {
         let Some(store) = Self::try_store(cx) else {
             return;
@@ -229,6 +270,41 @@ pub(crate) fn crosses_machines(previous: HostId, current: HostId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn pane_titles_are_scoped_to_the_host_and_pane(cx: &mut gpui::TestAppContext) {
+        // Remembering saves, and a test has no business writing the real views.
+        let _ = tty7_core::core::config::set_config_dir(
+            std::env::temp_dir().join(format!("tty7-session-test-{}", std::process::id())),
+        );
+        cx.update(|cx| {
+            WorkspaceStore::install_for_test(cx, WindowViews::default());
+            let workspace = WorkspaceStore::claim(cx, None);
+            let local = HostId::LOCAL;
+            let remote = HostId(7);
+
+            // Pane ids are per daemon: both machines have a pane 1.
+            WorkspaceStore::remember_pane_title(cx, workspace, local, 1, Some("local".into()));
+            WorkspaceStore::remember_pane_title(cx, workspace, remote, 1, Some("prod".into()));
+            assert_eq!(
+                WorkspaceStore::pane_title(cx, workspace, local, 1).as_deref(),
+                Some("local")
+            );
+            assert_eq!(
+                WorkspaceStore::pane_title(cx, workspace, remote, 1).as_deref(),
+                Some("prod"),
+                "one machine's pane 1 must not name another's"
+            );
+
+            WorkspaceStore::remember_pane_title(cx, workspace, local, 1, None);
+            assert_eq!(WorkspaceStore::pane_title(cx, workspace, local, 1), None);
+            assert_eq!(
+                WorkspaceStore::pane_title(cx, workspace, remote, 1).as_deref(),
+                Some("prod"),
+                "forgetting one leaves the other alone"
+            );
+        });
+    }
 
     #[test]
     fn a_window_binds_to_exactly_one_machine() {
