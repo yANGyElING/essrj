@@ -1778,9 +1778,7 @@ impl Tty7App {
                     cx.notify();
                 }
             });
-        let todo_search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索任务、编号…")
-        });
+        let todo_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务、编号…"));
         let todo_search_sub = cx.subscribe_in(&todo_search, window, |_this, _i, ev, _w, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify();
@@ -10849,6 +10847,14 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|_, _: &ReportIssue, _window, cx| cx.open_url(ISSUES_URL)))
                 .children(bg_image)
                 .child(main_layout)
+                // Opt-in (`TTY7_INPUT_LOG=1`): paints nothing and owns no
+                // hitbox, but listens at the window level for every press,
+                // drag, release and wheel. Its lines are the baseline the
+                // per-pane lines are read against, so a gesture no pane
+                // answered shows up as "window saw it, no pane did".
+                .when(crate::terminal::input_log::enabled(), |this| {
+                    this.child(crate::terminal::input_log::window_probe())
+                })
                 .children(local_leading_controls)
                 // The palette that was just closed, still fading out. Under
                 // every other overlay on purpose: a command run from the
@@ -14949,8 +14955,8 @@ mod tab_focus_memory_tests {
     use super::{Pane, PaneSlot, Tab, remember_leaf_in, replace_leaf_in};
     use crate::ui::pending_pane::{PendingPane, PendingSpawn};
     use gpui::{
-        AppContext as _, Axis, Context, Entity, IntoElement, Render, Styled as _, TestAppContext,
-        Window, div,
+        AppContext as _, Axis, BorrowAppContext as _, Context, Entity, IntoElement, Render,
+        Styled as _, TestAppContext, Window, div,
     };
 
     /// A window has to exist for focus to live in, but nothing this file asks
@@ -15325,6 +15331,274 @@ mod tab_focus_memory_tests {
             );
             assert!(right.read(cx).focus_handle.is_focused(window));
         });
+    }
+
+    fn wait_for_snapshot(
+        vcx: &mut gpui::VisualTestContext,
+        view: &Entity<crate::terminal::view::TerminalView>,
+        want: &str,
+        predicate: impl Fn(&crate::terminal::published::PublishedSnapshot) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            let seen = vcx.update(|_, app| {
+                let snapshot = view.read(app).terminal.published.snapshot();
+                (
+                    predicate(&snapshot),
+                    format!(
+                        "ready={} history={} offset={} version={} selection={}",
+                        snapshot.ready,
+                        snapshot.history_size,
+                        snapshot.display_offset,
+                        snapshot.version,
+                        snapshot.selection.is_some(),
+                    ),
+                )
+            });
+            if seen.0 {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the pane's publication did not advance ({want}): {}",
+                seen.1
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A split must route the pointer by position: the wheel belongs to the
+    /// pane under it, and a drag in that pane starts a selection there.
+    #[gpui::test]
+    fn a_wheel_and_a_drag_reach_the_pane_under_the_pointer(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, point};
+
+        let (_app, mut vcx, left, right, _elsewhere, _held) = watched_split(cx);
+        vcx.update(|_, cx| {
+            cx.update_global::<crate::core::config::Config, _>(|cfg, _| cfg.smooth_scroll = false)
+        });
+        vcx.update(|_, cx| {
+            right.update(cx, |view, _| {
+                let mut parser: Processor = Processor::new();
+                let mut term = view.terminal.term.lock();
+                parser.advance(&mut *term, &b"history row\r\n".repeat(400));
+                view.terminal.published.request_refresh();
+            });
+        });
+        wait_for_snapshot(&mut vcx, &right, "history", |snapshot| snapshot.history_size > 100);
+
+        let selector: &'static str = format!("terminal-surface-{}", right.entity_id().as_u64())
+            .leak();
+        let bounds = vcx
+            .debug_bounds(selector)
+            .expect("the right pane is on screen");
+        let center = bounds.center();
+        vcx.simulate_mouse_move(center, None, Modifiers::none());
+        vcx.simulate_event(ScrollWheelEvent {
+            position: center,
+            // Positive is wheel-up: into history, the direction that has
+            // somewhere to go from the bottom.
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        });
+        wait_for_snapshot(&mut vcx, &right, "offset", |snapshot| snapshot.display_offset > 0);
+        assert_eq!(
+            vcx.update(|_, app| left.read(app).terminal.published.snapshot().display_offset),
+            0,
+            "only the pane under the pointer scrolls"
+        );
+
+        vcx.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(
+            point(center.x + gpui::px(40.), center.y),
+            Some(gpui::MouseButton::Left),
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_up(
+            point(center.x + gpui::px(40.), center.y),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        wait_for_snapshot(&mut vcx, &right, "selection", |snapshot| snapshot.selection.is_some());
+        assert!(
+            vcx.update(|_, app| left.read(app).terminal.published.snapshot().selection.is_none()),
+            "the drag selects in the right pane only"
+        );
+    }
+
+    /// Feed the pane's grid one line and wait for a publication past it, so an
+    /// assertion made afterwards sees every mouse job queued before it.
+    fn tick(vcx: &mut gpui::VisualTestContext, view: &Entity<crate::terminal::view::TerminalView>) {
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let before = vcx.update(|_, app| view.read(app).terminal.published.snapshot().version);
+        vcx.update(|_, app| {
+            view.update(app, |view, _| {
+                let mut parser: Processor = Processor::new();
+                let mut term = view.terminal.term.lock();
+                parser.advance(&mut *term, b"tick\r\n");
+                drop(term);
+                view.terminal.published.request_refresh();
+            });
+        });
+        wait_for_snapshot(vcx, view, "tick", move |snapshot| snapshot.version != before);
+    }
+
+    /// A program that turns mouse reporting on owns the mouse exactly like
+    /// xterm: the wheel goes to it and a drag is its own, with tty7 painting
+    /// no selection underneath. Shift is the escape hatch back to the pane's
+    /// scrollback and its own selection.
+    ///
+    /// This is the shape of "the pane stopped scrolling while an agent TUI was
+    /// running": Claude Code and Pi both ask for drag tracking, so without
+    /// Shift the wheel and the drag are theirs.
+    #[gpui::test]
+    fn shift_is_the_way_back_when_the_program_reports_the_mouse(cx: &mut TestAppContext) {
+        use alacritty_terminal::term::TermMode;
+        use alacritty_terminal::vte::ansi::Processor;
+        use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, point};
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            cx.update_global::<crate::core::config::Config, _>(|cfg, _| {
+                cfg.smooth_scroll = false;
+                cfg.mouse_reporting = true;
+            })
+        });
+        let view = app.update(&mut vcx, |app, cx| {
+            let view = app.tabs[0].pane.terminals().remove(0);
+            view.update(cx, |view, _| {
+                view.report_mouse = true;
+                let mut parser: Processor = Processor::new();
+                let mut term = view.terminal.term.lock();
+                parser.advance(&mut *term, &b"history row\r\n".repeat(400));
+                // Drag tracking and SGR encoding: what an agent TUI asks for.
+                parser.advance(&mut *term, b"\x1b[?1002h\x1b[?1006h");
+                drop(term);
+                view.terminal.published.request_refresh();
+            });
+            view
+        });
+        wait_for_snapshot(&mut vcx, &view, "mouse mode", |snapshot| {
+            snapshot.history_size > 100 && snapshot.mode.intersects(TermMode::MOUSE_MODE)
+        });
+
+        let selector: &'static str = format!("terminal-surface-{}", view.entity_id().as_u64())
+            .leak();
+        let bounds = vcx.debug_bounds(selector).expect("the pane is on screen");
+        let center = bounds.center();
+        vcx.simulate_mouse_move(center, None, Modifiers::none());
+
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let wheel = |position, modifiers| ScrollWheelEvent {
+            position,
+            // Positive is wheel-up: into history, the direction with somewhere
+            // to go from the bottom.
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            modifiers,
+            ..Default::default()
+        };
+        vcx.simulate_event(wheel(center, Modifiers::none()));
+        tick(&mut vcx, &view);
+        assert_eq!(
+            vcx.update(|_, app| view.read(app).terminal.published.snapshot().display_offset),
+            0,
+            "a reporting program owns the wheel"
+        );
+        vcx.simulate_event(wheel(center, shift));
+        wait_for_snapshot(&mut vcx, &view, "shift wheel", |snapshot| snapshot.display_offset > 0);
+
+        let drag = |vcx: &mut gpui::VisualTestContext, modifiers: Modifiers| {
+            vcx.simulate_mouse_down(center, gpui::MouseButton::Left, modifiers);
+            vcx.simulate_mouse_move(
+                point(center.x + gpui::px(40.), center.y),
+                Some(gpui::MouseButton::Left),
+                modifiers,
+            );
+            vcx.simulate_mouse_up(
+                point(center.x + gpui::px(40.), center.y),
+                gpui::MouseButton::Left,
+                modifiers,
+            );
+        };
+        drag(&mut vcx, Modifiers::none());
+        for _ in 0..5 {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            vcx.run_until_parked();
+        }
+        tick(&mut vcx, &view);
+        assert!(
+            vcx.update(|_, app| view.read(app).terminal.published.snapshot().selection.is_none()),
+            "the program's drag must not also become tty7's selection"
+        );
+        drag(&mut vcx, shift);
+        wait_for_snapshot(&mut vcx, &view, "shift drag", |snapshot| snapshot.selection.is_some());
+    }
+
+    /// The alternate screen has no scrollback of its own: the grid the pane
+    /// publishes is the swapped-in one, and alacritty builds it with zero
+    /// history. So in a full-screen TUI (Claude Code, Pi, vim) there is
+    /// nothing for Shift+wheel to reach — the wheel can only be the program's.
+    #[gpui::test]
+    fn the_alternate_screen_has_no_local_scrollback_for_the_wheel(cx: &mut TestAppContext) {
+        use alacritty_terminal::term::TermMode;
+        use alacritty_terminal::vte::ansi::Processor;
+        use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, point};
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            cx.update_global::<crate::core::config::Config, _>(|cfg, _| {
+                cfg.smooth_scroll = false;
+                cfg.mouse_reporting = true;
+            })
+        });
+        let view = app.update(&mut vcx, |app, cx| {
+            let view = app.tabs[0].pane.terminals().remove(0);
+            view.update(cx, |view, _| {
+                view.report_mouse = true;
+                let mut parser: Processor = Processor::new();
+                let mut term = view.terminal.term.lock();
+                parser.advance(&mut *term, &b"history row\r\n".repeat(400));
+                parser.advance(&mut *term, b"\x1b[?1049h\x1b[?1002h\x1b[?1006h");
+                drop(term);
+                view.terminal.published.request_refresh();
+            });
+            view
+        });
+        wait_for_snapshot(&mut vcx, &view, "alternate screen", |snapshot| {
+            snapshot.mode.contains(TermMode::ALT_SCREEN)
+                && snapshot.mode.intersects(TermMode::MOUSE_MODE)
+                && snapshot.history_size == 0
+        });
+
+        let selector: &'static str = format!("terminal-surface-{}", view.entity_id().as_u64())
+            .leak();
+        let center = vcx
+            .debug_bounds(selector)
+            .expect("the pane is on screen")
+            .center();
+        vcx.simulate_mouse_move(center, None, Modifiers::none());
+        vcx.simulate_event(ScrollWheelEvent {
+            position: center,
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            modifiers: Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        tick(&mut vcx, &view);
+        assert_eq!(
+            vcx.update(|_, app| view.read(app).terminal.published.snapshot().display_offset),
+            0,
+            "Shift has nowhere to scroll in the alternate screen"
+        );
     }
 }
 
