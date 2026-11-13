@@ -157,6 +157,22 @@ fn build_hook_sequence(agent: &str, event: &str, stdin_json: &str) -> Vec<u8> {
     if let Some(label) = prompt.and_then(prompt_label) {
         body["prompt"] = serde_json::Value::String(label);
     }
+    // Claude states the question inside the tool call rather than in a field
+    // of its own. The `AskUserQuestion` hook is the only one that sees it, and
+    // what reads this — a row and a desktop card — has room for one line.
+    if agent == "claude"
+        && event == "question-asked"
+        && body.get("message").is_none()
+        && let Some(question) = payload
+            .pointer("/tool_input/questions")
+            .and_then(|questions| questions.as_array())
+            .and_then(|questions| questions.first())
+            .and_then(|question| question.get("question"))
+            .and_then(|question| question.as_str())
+            .and_then(prompt_label)
+    {
+        body["message"] = serde_json::Value::String(question);
+    }
     let prefix = format!("\x1b]777;notify;{AGENT_EVENT_SENTINEL};");
     let budget = MAX_HOOK_OSC_BYTES - prefix.len() - 1;
     // Preserve session identity and the outline label. Oversized optional details
@@ -510,6 +526,16 @@ impl HookAgent {
     fn toml_hook_events(self) -> Option<&'static [(&'static str, &'static str)]> {
         match self {
             HookAgent::Kimi => Some(KIMI_HOOK_EVENTS),
+            _ => None,
+        }
+    }
+
+    /// The `matcher` an install has to write beside this event, for the event
+    /// that fires all session long but only sometimes means a wait on the user.
+    /// Only Claude's `PreToolUse` needs one.
+    fn hook_event_matcher(self, hook_event: &str) -> Option<&'static str> {
+        match (self, hook_event) {
+            (HookAgent::Claude, "PreToolUse") => Some(CLAUDE_ASK_MATCHER),
             _ => None,
         }
     }
@@ -985,10 +1011,21 @@ const CLAUDE_HOOK_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
     ("UserPromptSubmit", "prompt-submit"),
     ("Notification", "notification"),
+    // Matched, because Claude fires `PreToolUse` for every call and only this
+    // one tool waits on the user. See `CLAUDE_ASK_MATCHER`.
+    ("PreToolUse", "question-asked"),
     ("PostToolUse", "tool-complete"),
     ("Stop", "stop"),
     ("SessionEnd", "session-end"),
 ];
+
+/// The tool Claude's `PreToolUse` entry matches.
+///
+/// Claude asks the user a multiple-choice question through this tool and has no
+/// notification of its own for it — `Notification` covers permission prompts
+/// and idle time, not questions — so this hook is the only report that the turn
+/// is waiting on a person.
+const CLAUDE_ASK_MATCHER: &str = "AskUserQuestion";
 
 const CODEX_HOOK_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
@@ -1160,11 +1197,19 @@ fn hook_map_state(
             .get("hooks")
             .and_then(|h| h.get(hook_event))
             .and_then(|e| e.as_array())
-            .and_then(|list| list.iter().find_map(|m| marker_command(m, &marker)));
+            .and_then(|list| list.iter().find(|m| marker_command(m, &marker).is_some()));
         match ours {
-            Some(cmd) => {
+            Some(entry) => {
                 any = true;
-                if cmd != target.hook_command(agent, tty7_event) {
+                let command = target.hook_command(agent, tty7_event);
+                // An entry this version's install would replace but that is
+                // already on disk is a rewrite, not a fresh install: the
+                // matcher is the half an older entry is missing, and without
+                // it the hook fires on every tool.
+                let matcher_ok = agent
+                    .hook_event_matcher(hook_event)
+                    .is_none_or(|want| entry.get("matcher").and_then(|m| m.as_str()) == Some(want));
+                if marker_command(entry, &marker) != Some(command.as_str()) || !matcher_ok {
                     complete = false;
                 }
             }
@@ -1231,13 +1276,19 @@ fn hook_map_install(
         let Some(list) = entries.as_array_mut() else {
             continue;
         };
-        list.retain(|matcher| marker_command(matcher, &marker).is_none());
+        list.retain(|entry| marker_command(entry, &marker).is_none());
         if agent.flat_hook_map() {
             list.push(serde_json::json!({ "command": command }));
         } else {
-            list.push(serde_json::json!({
-                "hooks": [{ "type": "command", "command": command }]
-            }));
+            let mut entry = serde_json::Map::new();
+            if let Some(matcher) = agent.hook_event_matcher(hook_event) {
+                entry.insert("matcher".to_string(), serde_json::json!(matcher));
+            }
+            entry.insert(
+                "hooks".to_string(),
+                serde_json::json!([{ "type": "command", "command": command }]),
+            );
+            list.push(serde_json::Value::Object(entry));
         }
     }
 
@@ -2285,14 +2336,27 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     if (typeof title === "string" && title) emit("task-title", ctx, {{ message: title }});
   }};
   const stopTitle = pi.events?.on?.("emma:workflow_changed.v1", () => syncTitle(sessionCtx));
+  // Emma's questionnaire is an overlay, and Pi cannot report one as blocked:
+  // `ui.custom`'s `blocked` applies to inline dialogs only. The questionnaire
+  // announces its own wait instead, and clears it from the same `finally`, so
+  // this bridge is the only report that the user holds the turn.
+  const stopAsk = pi.events?.on?.("emma:user-input", (event: any) => {{
+    if (!hostBridgeAllowed()) return;
+    const waiting = event?.waiting === true;
+    const message = typeof event?.message === "string" && event.message ? event.message : undefined;
+    emit(waiting ? "question-asked" : "tool-complete", sessionCtx, message ? {{ message }} : {{}});
+  }});
   // A UI prompt may interrupt either a live turn or an idle session.
   let turn = "session-start";
   pi.on("input", (event: InputEvent, ctx) => {{
     // SDK sources are interactive, rpc, or extension. Extension-injected
-    // follow-ups are not a new user task to summarize.
+    // follow-ups are not a new user task to summarize, and slash commands
+    // (/new, /model, …) are UI actions, not task text: /new used to reach the
+    // title generator and name the fresh session after the command itself.
     if (event.source !== "extension") {{
-      emit((turn = "prompt-submit"), ctx, {{ prompt: event.text }});
-      watchNativeTitle(ctx);
+      const command = event.text.trimStart().startsWith("/");
+      emit((turn = "prompt-submit"), ctx, command ? {{}} : {{ prompt: event.text }});
+      if (!command) watchNativeTitle(ctx);
     }}
     return {{ action: "continue" }};
   }});
@@ -2307,7 +2371,7 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     stopNativeTitle();
     if (!hostBridgeAllowed()) return;
     stopEffort?.(); stopModel?.(); sessionCtx = undefined;
-    observations.dispose(); sender.dispose(); stopReady?.(); stopTitle?.();
+    observations.dispose(); sender.dispose(); stopReady?.(); stopTitle?.(); stopAsk?.();
     if ((globalThis as any)[Symbol.for("tty7:host-event-bus")] === pi.events) {{
       delete (globalThis as any)[Symbol.for("tty7:host-event-bus")];
     }}
@@ -2464,6 +2528,32 @@ mod tests {
     ) -> crate::core::cli_agent::AgentEvent {
         let seq = build_hook_sequence(agent, event, stdin_json);
         crate::core::cli_agent::parse_agent_event(&seq[2..seq.len() - 1]).expect("parses")
+    }
+
+    #[test]
+    fn claude_question_rides_back_as_the_waits_label() {
+        let ev = round_trip(
+            "claude",
+            "question-asked",
+            r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which database should this use?\n  and why","options":[]}]}}"#,
+        );
+        assert_eq!(ev.agent, Some(crate::core::cli_agent::CLIAgent::Claude));
+        assert_eq!(
+            ev.kind,
+            crate::core::cli_agent::AgentEventKind::QuestionAsked
+        );
+        assert_eq!(
+            ev.message.as_deref(),
+            Some("Which database should this use?")
+        );
+
+        // Nothing to name: the hook still reports the wait.
+        let ev = round_trip("claude", "question-asked", "{}");
+        assert_eq!(ev.message, None);
+        assert_eq!(
+            ev.kind,
+            crate::core::cli_agent::AgentEventKind::QuestionAsked
+        );
     }
 
     #[test]
@@ -3716,6 +3806,16 @@ mod tests {
                 bridge.contains(r#"pi.on("ui_prompt_end", (_event, ctx) => emit(turn, ctx))"#),
                 "{slug} restores the pre-prompt status rather than forcing working"
             );
+            // The questionnaire is an overlay, so Pi's own reporter cannot mark
+            // it blocked; this bridge is the only report of that wait.
+            assert!(
+                bridge.contains(r#"pi.events?.on?.("emma:user-input""#),
+                "{slug} bridge hears the questionnaire's wait"
+            );
+            assert!(
+                bridge.contains(r#"emit(waiting ? "question-asked" : "tool-complete""#),
+                "{slug} bridge reports both halves of the wait"
+            );
         }
         assert!(
             pi_extension_ts(&target, HookAgent::Claude).is_none(),
@@ -4428,6 +4528,20 @@ handlers.get('session_shutdown')({}, {});
                 "{event} carries the tty7 hook"
             );
         }
+        // The question hook is matched, so it fires on `AskUserQuestion` alone
+        // rather than on every tool call.
+        let pre = root["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| marker_command(entry, "agent-hook claude").is_some())
+            .expect("PreToolUse carries a tty7 entry")
+            .clone();
+        assert_eq!(pre["matcher"], CLAUDE_ASK_MATCHER);
+        assert!(
+            pre.to_string().contains("agent-hook claude question-asked"),
+            "the entry reports the question, not a tool completion: {pre}"
+        );
 
         let healthy = std::fs::read_to_string(&settings).unwrap();
         std::fs::write(
@@ -4437,6 +4551,20 @@ handlers.get('session_shutdown')({}, {});
         .unwrap();
         assert_eq!(hooks_state(&t, HookAgent::Claude), HooksState::Outdated);
         install_hooks(&t, HookAgent::Claude).expect("reinstall over an outdated entry succeeds");
+        assert_eq!(hooks_state(&t, HookAgent::Claude), HooksState::Installed);
+
+        // An entry written before the matcher existed fires on every tool, so
+        // it has to read as stale and let the launch-time refresh rewrite it.
+        let mut root: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        for entry in root["hooks"]["PreToolUse"].as_array_mut().unwrap() {
+            if marker_command(entry, "agent-hook claude").is_some() {
+                entry.as_object_mut().unwrap().remove("matcher");
+            }
+        }
+        std::fs::write(&settings, root.to_string()).unwrap();
+        assert_eq!(hooks_state(&t, HookAgent::Claude), HooksState::Outdated);
+        install_hooks(&t, HookAgent::Claude).expect("reinstall restores the matcher");
         assert_eq!(hooks_state(&t, HookAgent::Claude), HooksState::Installed);
 
         uninstall_hooks(&t, HookAgent::Claude).expect("uninstall succeeds");

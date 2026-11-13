@@ -743,9 +743,27 @@ struct PaneState {
     agent_session: Option<crate::core::cli_agent::AgentSessionState>,
     title_job: TitleJobState,
     program_status: crate::core::program_status::Runtime,
+    /// A wait on the user that only a hook reported, held over a native
+    /// runtime's own status. See [`HookWait`].
+    hook_wait: Option<HookWait>,
     subagents: crate::core::subagents::Store,
     alive: bool,
     exit_code: Option<i32>,
+}
+
+/// A wait on the user that a hook reported while something else owns the
+/// pane's status.
+///
+/// Pi reports its own status, and its reporter marks a dialog blocked only
+/// when that dialog is an inline extension component: `ui.custom`'s `blocked`
+/// applies to inline dialogs only, and Emma's questionnaire is an overlay. The
+/// questionnaire announces the wait over the extension bus instead, and that
+/// report has to outrank the native `working` until the turn resumes — which
+/// is what clears it. Deliberately not persisted: a restarted daemon has no
+/// hook left that knows when the wait ended, and the native status is the
+/// safer thing to show.
+struct HookWait {
+    message: Option<String>,
 }
 
 fn notify(st: &mut PaneState, msg: DaemonMsg) {
@@ -1639,6 +1657,7 @@ impl DaemonPane {
                 agent_session: None,
                 title_job: Default::default(),
                 program_status: Default::default(),
+                hook_wait: None,
                 subagents: Default::default(),
                 agent_argv: None,
                 alive: true,
@@ -1873,6 +1892,9 @@ impl DaemonPane {
                 agent_session: carried.agent_session,
                 title_job: Default::default(),
                 program_status: carried.program_status,
+                // Not carried: a restarted daemon cannot know when the wait
+                // ended, and this shape is shared with older images.
+                hook_wait: None,
                 subagents: Default::default(),
                 agent_argv: carried.agent_argv,
                 alive: true,
@@ -1930,6 +1952,7 @@ impl DaemonPane {
             agent_session: None,
             title_job: Default::default(),
             program_status: Default::default(),
+            hook_wait: None,
             subagents: Default::default(),
             agent_argv: None,
             alive: true,
@@ -3182,6 +3205,12 @@ fn apply_signals(st: &mut PaneState, signals: SniffSignals) {
             }
             AgentSignal::Program(report) => {
                 apply_agent_signals(st, std::mem::take(&mut hosts), None);
+                // A runtime that wiped its own records is waiting on nobody. A
+                // hook wait that outlived it would paint an empty cell as a
+                // question until the next turn boundary.
+                if report.state == crate::core::program_status::State::Clear {
+                    st.hook_wait = None;
+                }
                 let before = effective_agent_session(st);
                 let completed =
                     st.program_status
@@ -3193,6 +3222,7 @@ fn apply_signals(st: &mut PaneState, signals: SniffSignals) {
             }
             AgentSignal::Reset => {
                 apply_agent_signals(st, std::mem::take(&mut hosts), None);
+                st.hook_wait = None;
                 let before = effective_agent_session(st);
                 st.program_status.reset(unix_ms());
                 notify_effective_change(st, before);
@@ -3224,7 +3254,41 @@ fn apply_signals(st: &mut PaneState, signals: SniffSignals) {
 }
 
 fn effective_agent_session(st: &PaneState) -> Option<crate::core::cli_agent::AgentSessionState> {
-    st.program_status.effective(st.agent_session.as_ref())
+    let mut session = st.program_status.effective(st.agent_session.as_ref());
+    // A hook's report of the user being asked outranks the native status it is
+    // held over: the native reporter cannot see this wait at all.
+    if st.program_status.taken
+        && let Some(wait) = &st.hook_wait
+    {
+        let session = session.get_or_insert_with(Default::default);
+        session.status = crate::core::cli_agent::AgentStatus::Waiting;
+        session.message = wait.message.clone();
+    }
+    session
+}
+
+/// Hold a hook's report of the user being asked over the native status, and
+/// let the same report end it.
+///
+/// `question-asked` and `permission-request` open the wait; the next event that
+/// says the turn moved on closes it. `tool-complete` is the closing half of the
+/// pair a questionnaire sends, and the rest are turn boundaries the wait cannot
+/// survive.
+fn note_hook_wait(st: &mut PaneState, event: &crate::core::cli_agent::AgentEvent) {
+    use crate::core::cli_agent::AgentEventKind;
+    match event.kind {
+        AgentEventKind::QuestionAsked | AgentEventKind::PermissionRequest => {
+            st.hook_wait = Some(HookWait {
+                message: event.message.clone(),
+            });
+        }
+        AgentEventKind::ToolComplete
+        | AgentEventKind::PromptSubmit
+        | AgentEventKind::Stop
+        | AgentEventKind::StopFailure
+        | AgentEventKind::SessionEnd => st.hook_wait = None,
+        _ => {}
+    }
 }
 
 fn notify_effective_change(
@@ -3297,10 +3361,18 @@ struct TitleJobState {
     token: Option<uuid::Uuid>,
     restored: bool,
     busy: bool,
-    attempted: bool,
+    /// A title landed for this identity; there is nothing left to ask for.
+    settled: bool,
+    /// Jobs that produced nothing. A title is worth one more turn's attempt,
+    /// because the model sometimes answers with something that is not a title,
+    /// but not an unbounded one on every turn of the session.
+    failures: u8,
     dirty: bool,
     prompt: Option<String>,
 }
+
+/// How many jobs may come back empty before this session keeps the row unnamed.
+const TITLE_FAILURE_LIMIT: u8 = 2;
 
 fn note_title_event(st: &mut PaneState, event: &crate::core::cli_agent::AgentEvent) {
     use crate::core::cli_agent::{AgentEventKind as Kind, CLIAgent};
@@ -3325,9 +3397,24 @@ fn note_title_event(st: &mut PaneState, event: &crate::core::cli_agent::AgentEve
     if event.kind == Kind::TaskTitle {
         st.title_job.dirty = true;
     }
-    if event.kind == Kind::PromptSubmit && !st.title_job.attempted && st.title_job.prompt.is_none()
+    if event.kind == Kind::PromptSubmit
+        && !st.title_job.settled
+        && st.title_job.prompt.is_none()
+        && st.title_job.failures < TITLE_FAILURE_LIMIT
     {
-        st.title_job.prompt = event.title_prompt.clone();
+        // Slash commands are UI actions, not task text. Older hook builds still
+        // report them (Pi reported /new through the input hook), so keep them
+        // out of the title prompt even when the event says otherwise.
+        let is_command = event.title_prompt.as_deref().is_some_and(|text| {
+            text.lines()
+                .next()
+                .unwrap_or("")
+                .trim_start()
+                .starts_with('/')
+        });
+        if !is_command {
+            st.title_job.prompt = event.title_prompt.clone();
+        }
     }
 }
 
@@ -3348,9 +3435,6 @@ fn schedule_title_job(state: &Arc<Mutex<PaneState>>) {
         let token = st.title_job.token.unwrap();
         let title = st.agent_session.as_ref().and_then(|s| s.title.clone());
         let prompt = st.title_job.prompt.take();
-        if prompt.is_some() {
-            st.title_job.attempted = true;
-        }
         st.title_job.restored = true;
         st.title_job.dirty = false;
         st.title_job.busy = true;
@@ -3411,7 +3495,7 @@ fn schedule_title_job(state: &Arc<Mutex<PaneState>>) {
                     cancelled,
                 ) {
                     Ok(value) => title = Some(value),
-                    Err(reason) => log::debug!("session title not generated: {reason}"),
+                    Err(reason) => log::warn!("session title not generated: {reason}"),
                 }
             }
             if let Some(state) = weak.upgrade() {
@@ -3443,6 +3527,14 @@ fn schedule_title_job(state: &Arc<Mutex<PaneState>>) {
                         }
                     }
                     notify_effective_change(&mut st, before);
+                }
+                // A row that still has no title gets another turn's attempt; a
+                // session that keeps failing stops asking rather than paying
+                // for a model call on every prompt.
+                if st.agent_session.as_ref().is_some_and(|s| s.title.is_some()) {
+                    st.title_job.settled = true;
+                } else {
+                    st.title_job.failures = st.title_job.failures.saturating_add(1);
                 }
                 drop(st);
                 schedule_title_job(&state);
@@ -3519,6 +3611,9 @@ fn apply_agent_signals(
         }
         sess.note_transition(Some(was), now_ms);
         note_title_event(st, event);
+        if st.program_status.taken {
+            note_hook_wait(st, event);
+        }
         // A subagent cannot outlive its turn: the stop event is ground truth
         // that every run has ended. One the snapshot still calls Running is a
         // completion the push channel lost — the emitter never re-sends
@@ -3669,6 +3764,7 @@ fn apply_agent(
     st.title_job = Default::default();
     if st.agent_session.is_some() {
         st.agent_session = None;
+        st.hook_wait = None;
         notify(st, DaemonMsg::AgentStatus(effective_agent_session(st)));
         if st.subagents.clear() {
             notify(st, DaemonMsg::Subagents(None));
@@ -5907,6 +6003,7 @@ mod tests {
             agent_session: None,
             title_job: Default::default(),
             program_status: Default::default(),
+            hook_wait: None,
             subagents: Default::default(),
             agent_argv: None,
             alive,
@@ -5981,6 +6078,89 @@ mod tests {
         assert_eq!(
             effective_agent_session(&state).unwrap().status,
             AgentStatus::Idle
+        );
+    }
+
+    /// Emma's questionnaire is an overlay, and Pi's reporter marks only inline
+    /// extension dialogs blocked — so the hook's report of the wait is the only
+    /// one there is, and it has to outrank the native `working`.
+    #[test]
+    fn a_hook_reported_question_outranks_the_native_working_status() {
+        use crate::core::cli_agent::AgentStatus;
+        let mut state = test_state(true);
+        let mut sniffer = OscSniffer::new();
+        let hook = |event: &str, message: Option<&str>| {
+            let extra = message
+                .map(|message| format!(",\"message\":\"{message}\""))
+                .unwrap_or_default();
+            format!(
+                "\x1b]777;notify;tty7://cli-agent;{{\"agent\":\"pi\",\"event\":\"{event}\",\"session_id\":\"s\"{extra}}}\x07"
+            )
+        };
+        apply_signals(
+            &mut state,
+            sniffer.feed(hook("session-start", None).as_bytes()),
+        );
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]7501;state=working:app=pi\x07"),
+        );
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Working
+        );
+
+        apply_signals(
+            &mut state,
+            sniffer.feed(hook("question-asked", Some("Which database?")).as_bytes()),
+        );
+        let waiting = effective_agent_session(&state).unwrap();
+        assert_eq!(waiting.status, AgentStatus::Waiting);
+        assert_eq!(waiting.message.as_deref(), Some("Which database?"));
+
+        // The questionnaire's closing frame, and the native status is back.
+        apply_signals(
+            &mut state,
+            sniffer.feed(hook("tool-complete", None).as_bytes()),
+        );
+        let after = effective_agent_session(&state).unwrap();
+        assert_eq!(after.status, AgentStatus::Working);
+        assert_eq!(after.message, None);
+    }
+
+    /// The wait must not outlive the runtime that was covered by it: a native
+    /// `clear` (or a terminal reset) with the question still open would
+    /// otherwise leave the row asking a question nobody is waiting on.
+    #[test]
+    fn a_native_clear_takes_an_open_hook_wait_with_it() {
+        use crate::core::cli_agent::AgentStatus;
+        let mut state = test_state(true);
+        let mut sniffer = OscSniffer::new();
+        let ask = "\x1b]777;notify;tty7://cli-agent;{\"agent\":\"pi\",\"event\":\"session-start\",\"session_id\":\"s\"}\x07\
+                   \x1b]7501;state=working:app=pi\x07\
+                   \x1b]777;notify;tty7://cli-agent;{\"agent\":\"pi\",\"event\":\"question-asked\",\"session_id\":\"s\",\"message\":\"Which?\"}\x07";
+        apply_signals(&mut state, sniffer.feed(ask.as_bytes()));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Waiting
+        );
+
+        apply_signals(&mut state, sniffer.feed(b"\x1b]7501;state=clear\x07"));
+        assert!(state.hook_wait.is_none(), "clear drops the wait");
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Idle
+        );
+
+        // A native `working` report after the clear is the runtime talking,
+        // not a reason to resurrect the question.
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]7501;state=working:app=pi\x07"),
+        );
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Working
         );
     }
 
@@ -8689,20 +8869,17 @@ mod tests {
         );
         assert_eq!(st.title_job.prompt.as_deref(), Some("first\nfull request"));
         assert_eq!(st.title_job.token, token);
-        st.title_job.attempted = true;
+        st.title_job.settled = true;
         st.title_job.prompt = None;
         apply_agent_signals(
             &mut st,
             vec![event("prompt-submit", "a", Some("retry"))],
             None,
         );
-        assert!(
-            st.title_job.prompt.is_none(),
-            "failed jobs do not retry each turn"
-        );
+        assert!(st.title_job.prompt.is_none(), "a settled job stops asking");
         apply_agent_signals(&mut st, vec![event("session-start", "b", None)], None);
         assert_ne!(st.title_job.token, token);
-        assert!(!st.title_job.attempted);
+        assert!(!st.title_job.settled);
         let mut title = event("state-changed", "b", None);
         title.kind = AgentEventKind::TaskTitle;
         title.message = Some("Emma title".into());
@@ -8718,6 +8895,80 @@ mod tests {
             st.title_job.token.is_none(),
             "foreground replacement invalidates old jobs"
         );
+    }
+
+    /// A job that came back empty is not the end of the row's name: the model
+    /// occasionally answers with something that is not a title, and one silent
+    /// failure used to leave the session unnamed for good.
+    #[test]
+    fn an_empty_title_job_is_retried_on_the_next_turn_up_to_a_limit() {
+        use crate::core::cli_agent::parse_agent_event;
+        let mut st = test_state(true);
+        let event = |kind: &str, prompt: Option<&str>| {
+            let body = serde_json::json!({
+                "agent": "pi",
+                "event": kind,
+                "session_id": "s",
+                "title_prompt": prompt
+            });
+            parse_agent_event(format!("777;notify;tty7://cli-agent;{body}").as_bytes()).unwrap()
+        };
+        apply_agent_signals(&mut st, vec![event("session-start", None)], None);
+
+        apply_agent_signals(&mut st, vec![event("prompt-submit", Some("first"))], None);
+        assert_eq!(st.title_job.prompt.as_deref(), Some("first"));
+
+        // The job ran and produced nothing.
+        st.title_job.prompt = None;
+        st.title_job.failures = 1;
+        apply_agent_signals(&mut st, vec![event("prompt-submit", Some("second"))], None);
+        assert_eq!(
+            st.title_job.prompt.as_deref(),
+            Some("second"),
+            "the next turn gets another attempt"
+        );
+
+        st.title_job.prompt = None;
+        st.title_job.failures = TITLE_FAILURE_LIMIT;
+        apply_agent_signals(&mut st, vec![event("prompt-submit", Some("third"))], None);
+        assert!(
+            st.title_job.prompt.is_none(),
+            "a session that keeps failing stops paying for model calls"
+        );
+
+        st.title_job.settled = true;
+        st.title_job.failures = 0;
+        apply_agent_signals(&mut st, vec![event("prompt-submit", Some("fourth"))], None);
+        assert!(
+            st.title_job.prompt.is_none(),
+            "a named session asks for nothing more"
+        );
+    }
+
+    /// Pi's input hook reports the slash command itself, so a session created
+    /// with /new could be titled after the command before its first real prompt.
+    #[test]
+    fn a_slash_command_is_not_a_title_prompt() {
+        use crate::core::cli_agent::parse_agent_event;
+        let mut st = test_state(true);
+        let event = |kind: &str, prompt: Option<&str>| {
+            let body = serde_json::json!({
+                "agent": "pi",
+                "event": kind,
+                "session_id": "s",
+                "title_prompt": prompt
+            });
+            parse_agent_event(format!("777;notify;tty7://cli-agent;{body}").as_bytes()).unwrap()
+        };
+        apply_agent_signals(&mut st, vec![event("session-start", None)], None);
+        apply_agent_signals(&mut st, vec![event("prompt-submit", Some("/new"))], None);
+        assert!(st.title_job.prompt.is_none(), "commands are not task text");
+        apply_agent_signals(
+            &mut st,
+            vec![event("prompt-submit", Some("修复侧栏标题"))],
+            None,
+        );
+        assert_eq!(st.title_job.prompt.as_deref(), Some("修复侧栏标题"));
     }
 
     #[test]
