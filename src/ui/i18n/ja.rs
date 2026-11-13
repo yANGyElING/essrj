@@ -2322,6 +2322,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarUseCurrentTabFolder => "現在のタブのフォルダを使用",
         L10nKey::SidebarClearGroupFolder => "フォルダを解除",
         L10nKey::SidebarDeleteGroup => "グループを削除",
+        L10nKey::SidebarGroupDiff => "グループの変更を表示",
         L10nKey::SidebarDropToPin => "ここにドロップして固定",
         L10nKey::SearchTabs => "タブを検索…",
         L10nKey::TabContextCloseTab => "タブを閉じる",

@@ -1,6 +1,6 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, FontWeight, SharedString, Window, div,
-    ease_out_quint, prelude::*, px, radians,
+    AnimationExt as _, AnyElement, Context, FontWeight, SharedString, Window, div,
+    prelude::*, px, radians,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, h_flex, v_flex,
@@ -12,6 +12,7 @@ use crate::ui::ideas::{IdeaEntry, IdeaStatus};
 use crate::ui::recent_sessions::{
     EmmaStage, MAX_TAGS, MAX_VISIBLE_PER_BUCKET, RecentBucket, RecentSession, TaskTag, bucket_rows,
 };
+use crate::ui::sidebar_motion::{MOVE, STATE, sticky_animation};
 use crate::ui::sidebar_rows::{compact_time_ago, row_metrics};
 
 fn stage_label(stage: EmmaStage) -> &'static str {
@@ -277,6 +278,7 @@ impl Tty7App {
     ) -> AnyElement {
         let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
         let hover = gpui::rgb(sf.hover);
+        let motion_on = crate::ui::tab_strip::badge_motion_enabled();
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.7);
@@ -290,6 +292,13 @@ impl Tty7App {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let collapsed = self.sidebar_recent_collapsed;
+        // With motion off nothing else writes the target before the rows are
+        // built below, and the rows read the fold's progress for their ink:
+        // set it here so an expanding section is not drawn at the old opacity.
+        if !motion_on {
+            self.sidebar_recent_progress
+                .set(if collapsed { 0. } else { 1. });
+        }
         let (open_count, _) = bucket_rows(&self.recent_sessions, RecentBucket::Open);
         let (closed_count, _) = bucket_rows(&self.recent_sessions, RecentBucket::Closed);
         let (idea_open_count, _) = idea_rows(&self.recent_ideas, RecentBucket::Open);
@@ -390,228 +399,262 @@ impl Tty7App {
                     .into_any_element(),
             ]
         } else {
-            // The section's animation generation: every toggle bumps it, so
-            // re-expanding replays the rows' entrance — and only the rows
-            // that were not already on screen under this generation.
-            let reveal_gen = self.sidebar_recent_gen;
-            // The list's own generation rides the row identity as well: the two
-            // tabs are different lists, so a switch replays the staggered
-            // entrance instead of reusing the rows the previous tab left behind.
+            // Expanding the section only moves its clip and fades the block in;
+            // it deliberately does not replay each row. Only a real list change
+            // (a bucket or source switch) rides the row identity.
             let bucket_gen = self.recent_bucket_gen;
             let source_gen = self.recent_source_gen;
             visible_rows
                 .iter()
                 .enumerate()
-                .map(|(index, (row_title, row_time, row_icon, row_tip, row_tags, row_number))| {
-                    let row_tags = row_tags.clone();
-                    let row_key = format!("{index}-{row_title}");
-                    let task_dir = row_key.clone();
-                    let selected = self.recent_selected.as_deref() == Some(task_dir.as_str());
-                    let row_bg = if selected {
-                        cx.theme().list_active
-                    } else {
-                        cx.theme().transparent
-                    };
-                    // Ideas carry no stage: the bulb is their glyph, in the
-                    // stage-neutral muted ink a bare glyph cannot outshine.
-                    let ink: gpui::Hsla = match source {
-                        RecentSource::History => {
-                            // Preserve each session's own stage hue by resolving
-                            // it from the icon path this row was given.
-                            match *row_icon {
-                                "icons/stage-shape.svg" => gpui::rgb(stages.shape).into(),
-                                "icons/stage-plan.svg" => gpui::rgb(stages.plan).into(),
-                                "icons/stage-build.svg" => gpui::rgb(stages.build).into(),
-                                "icons/stage-hunt.svg" => gpui::rgb(stages.hunt).into(),
-                                "icons/stage-direct.svg" => gpui::rgb(stages.direct).into(),
-                                "icons/stage-done.svg" => cx.theme().success,
-                                "icons/stage-stash.svg" => gpui::rgb(stages.stashed).into(),
-                                _ => gpui::rgb(stages.stashed).into(),
+                .map(
+                    |(index, (row_title, row_time, row_icon, row_tip, row_tags, row_number))| {
+                        let row_tags = row_tags.clone();
+                        let row_key = format!("{index}-{row_title}");
+                        let task_dir = row_key.clone();
+                        let selected = self.recent_selected.as_deref() == Some(task_dir.as_str());
+                        let row_bg = if selected {
+                            cx.theme().list_active
+                        } else {
+                            cx.theme().transparent
+                        };
+                        // Recent rows now wash in and out on the same 120ms beat
+                        // as the session rows above them. The selected row keeps
+                        // its own surface, the way an active session row does.
+                        let hover_key = SharedString::from(format!("recent-hover-{task_dir}"));
+                        let hover_wash = (motion_on && !selected)
+                            .then(|| self.sidebar_row_motion.hover_key(&hover_key))
+                            .flatten();
+                        // Ideas carry no stage: the bulb is their glyph, in the
+                        // stage-neutral muted ink a bare glyph cannot outshine.
+                        let ink: gpui::Hsla = match source {
+                            RecentSource::History => {
+                                // Preserve each session's own stage hue by resolving
+                                // it from the icon path this row was given.
+                                match *row_icon {
+                                    "icons/stage-shape.svg" => gpui::rgb(stages.shape).into(),
+                                    "icons/stage-plan.svg" => gpui::rgb(stages.plan).into(),
+                                    "icons/stage-build.svg" => gpui::rgb(stages.build).into(),
+                                    "icons/stage-hunt.svg" => gpui::rgb(stages.hunt).into(),
+                                    "icons/stage-direct.svg" => gpui::rgb(stages.direct).into(),
+                                    "icons/stage-done.svg" => cx.theme().success,
+                                    "icons/stage-stash.svg" => gpui::rgb(stages.stashed).into(),
+                                    _ => gpui::rgb(stages.stashed).into(),
+                                }
                             }
+                            RecentSource::Ideas => muted,
+                        };
+                        let icon_path = *row_icon;
+                        let stage_tip = row_tip.clone();
+                        // Ideas carry no tag chips; sessions keep theirs, capped
+                        // at MAX_TAGS with any overflow counted into the last chip.
+                        let mut chips: Vec<AnyElement> = row_tags
+                            .iter()
+                            .take(MAX_TAGS)
+                            .map(|tag| {
+                                chip(tag_ink(*tag), tag.label().to_owned()).into_any_element()
+                            })
+                            .collect();
+                        if let Some(hidden) = row_tags.len().checked_sub(MAX_TAGS)
+                            && hidden > 0
+                        {
+                            chips.push(chip(muted, format!("+{hidden}")).into_any_element());
                         }
-                        RecentSource::Ideas => muted,
-                    };
-                    let icon_path = *row_icon;
-                    let stage_tip = row_tip.clone();
-                    // Ideas carry no tag chips; sessions keep theirs, capped
-                    // at MAX_TAGS with any overflow counted into the last chip.
-                    let mut chips: Vec<AnyElement> = row_tags
-                        .iter()
-                        .take(MAX_TAGS)
-                        .map(|tag| chip(tag_ink(*tag), tag.label().to_owned()).into_any_element())
-                        .collect();
-                    if let Some(hidden) = row_tags.len().checked_sub(MAX_TAGS)
-                        && hidden > 0
-                    {
-                        chips.push(chip(muted, format!("+{hidden}")).into_any_element());
-                    }
-                    h_flex()
-                        .id(SharedString::from(format!("sidebar-recent-{task_dir}")))
-                        .w_full()
-                        .min_h(px((32. * scale + 16.).max(48.)))
-                        .py(px(6.))
-                        .px(px(row_metrics::ROW_PAD))
-                        .items_center()
-                        .gap(px(row_metrics::GAP))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .bg(row_bg)
-                        .hover(|s| s.bg(hover))
-                        // The demo's `.recent-icon`: an 18px slot with the 14px
-                        // glyph centred in it. Letting the glyph size the column
-                        // instead started every title 4px left of where the demo
-                        // puts it, and tied that edge to whatever the glyph
-                        // happens to measure.
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "sidebar-recent-stage-{task_dir}"
-                                )))
-                                .flex()
-                                .flex_shrink_0()
-                                .w(px(18.))
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    gpui::svg()
-                                        .path(icon_path)
-                                        .flex_shrink_0()
-                                        // 20px ring against the 18px session disc:
-                                        // a hollow outline reads smaller than a
-                                        // solid disc of the same diameter, so
-                                        // the ring gets ~11% optical magnification.
-                                        .size(px(20. * scale.max(1.)))
-                                        // The stage's own ink — a hue per
-                                        // in-progress stage, the resting
-                                        // neutral for stashed, success green
-                                        // for completed — is the row's status
-                                        // signal; the glyph itself stays a
-                                        // tier under the title the way the
-                                        // clock it replaced was.
-                                        .text_color(ink)
-                                        .with_animation(
-                                            SharedString::from(format!(
-                                                "sidebar-recent-icon-{task_dir}"
-                                            )),
-                                            Animation::new(std::time::Duration::from_millis(180)),
-                                            |icon, delta| icon.opacity(0.72 + 0.28 * delta),
-                                        ),
-                                )
-                                .tooltip({
-                                    let tip = SharedString::from(stage_tip);
-                                    move |window, cx| {
-                                        gpui_component::tooltip::Tooltip::new(tip.clone())
-                                            .build(window, cx)
-                                    }
-                                }),
-                        )
-                        // Two lines: the title, then what the task *was* — its
-                        // number in the history and the kinds of work it
-                        // touched. This column is the row's only flexible
-                        // child, so the stage glyph and the clock keep the
-                        // full height's centre line while a long title
-                        // truncates instead of pushing them apart.
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .flex_1()
-                                .gap(px(4.))
-                                .child(
+                        h_flex()
+                            .id(SharedString::from(format!("sidebar-recent-{task_dir}")))
+                            .relative()
+                            .w_full()
+                            .min_h(px((32. * scale + 16.).max(48.)))
+                            .py(px(6.))
+                            .px(px(row_metrics::ROW_PAD))
+                            .items_center()
+                            .gap(px(row_metrics::GAP))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .bg(row_bg)
+                            // With motion on the wash is an overlay that fades;
+                            // without it the row keeps the plain hover style.
+                            .when(!motion_on, |row| row.hover(|s| s.bg(hover)))
+                            .when_some(hover_wash, |row, a| {
+                                row.child(
                                     div()
-                                        .truncate()
-                                        .text_size(px(0.6875 * rem))
-                                        // The row's height is the sum of its
-                                        // parts, so the title's line box is
-                                        // pinned rather than left to whatever
-                                        // the font's default leading is: two
-                                        // lines plus the gap plus the padding
-                                        // is 48 exactly.
-                                        .line_height(px(16. * scale))
-                                        .font_weight(if selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(text)
-                                        .child(row_title.clone()),
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded(px(6.))
+                                        .bg(hover)
+                                        .opacity(a),
                                 )
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .h(px(16. * scale))
-                                        .items_center()
-                                        .gap(px(4.))
-                                        .overflow_hidden()
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .font_family(sidebar_family.clone())
-                                                .text_size(px(0.625 * rem))
-                                                .text_color(dim)
-                                                // The number is the session's
-                                                // creation rank across the
-                                                // whole workspace — one
-                                                // numbering space over both
-                                                // tabs, stable however many
-                                                // older rows the cap hides —
-                                                // not this list's visible
-                                                // position.
-                                                .child(format!("#{row_number}")),
-                                        )
-                                        .children(chips),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(0.625 * rem))
-                                .text_color(dim)
-                                .font_family(sidebar_family.clone())
-                                .child(compact_time_ago(now, *row_time)),
-                        )
-                        .on_click(cx.listener({
-                            let task_dir = task_dir.clone();
-                            move |this, _, _window, cx| {
-                                cx.stop_propagation();
-                                this.select_recent_session(task_dir.clone(), cx);
-                            }
-                        }))
-                        .on_double_click(cx.listener({
-                            let task_dir = task_dir.clone();
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_recent_session(task_dir.clone(), window, cx);
-                            }
-                        }))
-                        // Rows emerge the way the model dropdown's do — a 6px
-                        // slide out of the left edge plus the fade, one house
-                        // transition, staggered a little per row so a long
-                        // history cascades rather than flashes. The identity
-                        // carries the toggle's generation: an ordinary
-                        // re-render does not replay it. The full task identity
-                        // survives sorting and distinguishes tasks sharing a Pi
-                        // conversation; a newly arrived task mounts separately.
-                        .with_animation(
-                            SharedString::from(format!(
-                                "sidebar-recent-row-{reveal_gen}-{bucket_gen}-{source_gen}-{task_dir}"
-                            )),
-                            Animation::new(std::time::Duration::from_millis(
-                                crate::ui::tab_strip::TRANSITION_MS,
-                            ))
-                            .with_easing(move |t| {
-                                let stagger = (index as f32 * 0.09).min(0.3);
-                                ease_out_quint()(((t - stagger) / (1. - stagger)).max(0.))
-                            }),
-                            move |el, delta| el.opacity(delta).ml(px(-6. * (1. - delta))),
-                        )
-                        .into_any_element()
-                })
+                            })
+                            // The demo's `.recent-icon`: an 18px slot with the 14px
+                            // glyph centred in it. Letting the glyph size the column
+                            // instead started every title 4px left of where the demo
+                            // puts it, and tied that edge to whatever the glyph
+                            // happens to measure.
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "sidebar-recent-stage-{task_dir}"
+                                    )))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .w(px(18.))
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        gpui::svg()
+                                            .path(icon_path)
+                                            .flex_shrink_0()
+                                            // 20px ring against the 18px session disc:
+                                            // a hollow outline reads smaller than a
+                                            // solid disc of the same diameter, so
+                                            // the ring gets ~11% optical magnification.
+                                            .size(px(20. * scale.max(1.)))
+                                            // The stage's own ink — a hue per
+                                            // in-progress stage, the resting
+                                            // neutral for stashed, success green
+                                            // for completed — is the row's status
+                                            // signal; the glyph itself stays a
+                                            // tier under the title the way the
+                                            // clock it replaced was.
+                                            .text_color(ink)
+                                            .with_animation(
+                                                // The stage is part of the
+                                                // identity, so a row that moves
+                                                // from build to done replays the
+                                                // fade on the *new* glyph rather
+                                                // than swapping it in.
+                                                SharedString::from(format!(
+                                                    "sidebar-recent-icon-{task_dir}-{icon_path}"
+                                                )),
+                                                sticky_animation(STATE),
+                                                |icon, delta| icon.opacity(0.72 + 0.28 * delta),
+                                            ),
+                                    )
+                                    .tooltip({
+                                        let tip = SharedString::from(stage_tip);
+                                        move |window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(tip.clone())
+                                                .build(window, cx)
+                                        }
+                                    }),
+                            )
+                            // Two lines: the title, then what the task *was* — its
+                            // number in the history and the kinds of work it
+                            // touched. This column is the row's only flexible
+                            // child, so the stage glyph and the clock keep the
+                            // full height's centre line while a long title
+                            // truncates instead of pushing them apart.
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(0.6875 * rem))
+                                            // The row's height is the sum of its
+                                            // parts, so the title's line box is
+                                            // pinned rather than left to whatever
+                                            // the font's default leading is: two
+                                            // lines plus the gap plus the padding
+                                            // is 48 exactly.
+                                            .line_height(px(16. * scale))
+                                            .font_weight(if selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(text)
+                                            .child(row_title.clone()),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .h(px(16. * scale))
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .font_family(sidebar_family.clone())
+                                                    .text_size(px(0.625 * rem))
+                                                    .text_color(dim)
+                                                    // The number is the session's
+                                                    // creation rank across the
+                                                    // whole workspace — one
+                                                    // numbering space over both
+                                                    // tabs, stable however many
+                                                    // older rows the cap hides —
+                                                    // not this list's visible
+                                                    // position.
+                                                    .child(format!("#{row_number}")),
+                                            )
+                                            .children(chips),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(0.625 * rem))
+                                    .text_color(dim)
+                                    .font_family(sidebar_family.clone())
+                                    .child(compact_time_ago(now, *row_time)),
+                            )
+                            .on_click(cx.listener({
+                                let task_dir = task_dir.clone();
+                                move |this, _, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.select_recent_session(task_dir.clone(), cx);
+                                }
+                            }))
+                            .on_double_click(cx.listener({
+                                let task_dir = task_dir.clone();
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_recent_session(task_dir.clone(), window, cx);
+                                }
+                            }))
+                            .on_hover({
+                                let motion = self.sidebar_row_motion.clone();
+                                let key = hover_key.clone();
+                                move |hovered, window, _cx| {
+                                    // Reduced motion paints the wash with a
+                                    // plain `.hover()`; the keyed clock would
+                                    // only force a repaint nobody reads.
+                                    if !motion_on {
+                                        return;
+                                    }
+                                    motion.set_hover_key(key.clone(), *hovered);
+                                    window.refresh();
+                                }
+                            })
+                            // A real list change crossfades the new rows in place.
+                            // No per-row slide or stagger: iOS switches a
+                            // segmented list as one block, and the section's own
+                            // clip handles expand/collapse separately.
+                            .with_animation(
+                                SharedString::from(format!(
+                                    "sidebar-recent-row-{bucket_gen}-{source_gen}-{task_dir}"
+                                )),
+                                sticky_animation(STATE),
+                                |el, delta| el.opacity(delta),
+                            )
+                            .into_any_element()
+                    },
+                )
                 .collect()
         };
         let chevron_from = self.sidebar_recent_progress.get();
         let chevron_target = if collapsed { 0. } else { 1. };
+        let caption_hover_key = SharedString::from("sidebar-recent-caption-hover");
+        let caption_hover = motion_on
+            .then(|| self.sidebar_row_motion.hover_key(&caption_hover_key))
+            .flatten();
         let label = h_flex()
             .id("sidebar-recent-toggle")
+            .relative()
             .when(cfg!(test), |label| {
                 label.debug_selector(move || "sidebar-recent-caption".to_string())
             })
@@ -629,7 +672,33 @@ impl Tty7App {
             // band: a background that moves under unchanged text reads as an
             // accident. The chevron keeps its own colour, there as here — it is
             // the affordance, not the label.
-            .hover(|s| s.bg(hover).text_color(muted))
+            .hover(move |s| {
+                let s = s.text_color(muted);
+                // With motion the band fades in as its own layer; without it,
+                // the plain hover style carries the band.
+                if motion_on { s } else { s.bg(hover) }
+            })
+            .when_some(caption_hover, |label, a| {
+                label.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(6.))
+                        .bg(hover)
+                        .opacity(a),
+                )
+            })
+            .on_hover({
+                let motion = self.sidebar_row_motion.clone();
+                let key = caption_hover_key.clone();
+                move |hovered, window, _cx| {
+                    if !motion_on {
+                        return;
+                    }
+                    motion.set_hover_key(key.clone(), *hovered);
+                    window.refresh();
+                }
+            })
             .child(
                 t(match source {
                     RecentSource::History => L10nKey::SidebarRecentGroup,
@@ -651,10 +720,7 @@ impl Tty7App {
                             .text_color(dim)
                             .with_animation(
                                 ("sidebar-recent-chevron", self.sidebar_recent_gen as usize),
-                                Animation::new(std::time::Duration::from_millis(
-                                    crate::ui::tab_strip::TRANSITION_MS,
-                                ))
-                                .with_easing(ease_out_quint()),
+                                sticky_animation(MOVE),
                                 move |icon, delta| {
                                     let share =
                                         chevron_from + (chevron_target - chevron_from) * delta;
@@ -680,6 +746,9 @@ impl Tty7App {
             .id("tab-sidebar-recent")
             .track_scroll(&self.sidebar_recent_scroll)
             .w_full()
+            // The rows fade as one block with the section's height; the
+            // caption above them stays put.
+            .opacity(self.sidebar_recent_progress.get())
             .overflow_y_scroll()
             .px(px(row_metrics::LIST_PAD))
             .children(recent_rows);
@@ -747,10 +816,9 @@ impl Tty7App {
         recent_area
             .with_animation(
                 ("sidebar-recent-space", self.sidebar_recent_gen as usize),
-                Animation::new(std::time::Duration::from_millis(
-                    crate::ui::tab_strip::TRANSITION_MS,
-                ))
-                .with_easing(ease_out_quint()),
+                // Folding away is STATE, unfolding is MOVE: the exit is one
+                // step quicker than the entrance.
+                sticky_animation(if collapsed { STATE } else { MOVE }),
                 move |area, delta| {
                     let share = from + (target - from) * delta;
                     progress.set(share);
@@ -841,10 +909,7 @@ impl Tty7App {
             pill(from_left, from_width)
                 .with_animation(
                     ("sidebar-recent-pill", self.recent_bucket_gen as usize),
-                    Animation::new(std::time::Duration::from_millis(
-                        crate::ui::tab_strip::TRANSITION_MS,
-                    ))
-                    .with_easing(ease_out_quint()),
+                    sticky_animation(MOVE),
                     move |element, delta| {
                         element
                             .left(px(from_left + (to_left - from_left) * delta))
@@ -859,10 +924,7 @@ impl Tty7App {
         // tests take the destination at once, the way every other transition
         // here does.
         let ink_moves = !cfg!(test) && crate::ui::tab_strip::badge_motion_enabled();
-        let step = Animation::new(std::time::Duration::from_millis(
-            crate::ui::tab_strip::TRANSITION_MS,
-        ))
-        .with_easing(ease_out_quint());
+        let step = sticky_animation(STATE);
         for index in 0..2 {
             let bucket = if index == 0 {
                 RecentBucket::Open
@@ -1041,10 +1103,7 @@ impl Tty7App {
                         "sidebar-recent-source-pill",
                         self.recent_source_gen as usize,
                     ),
-                    Animation::new(std::time::Duration::from_millis(
-                        crate::ui::tab_strip::TRANSITION_MS,
-                    ))
-                    .with_easing(ease_out_quint()),
+                    sticky_animation(MOVE),
                     move |element, delta| {
                         element
                             .left(px(from_left + (to_left - from_left) * delta))
@@ -1060,10 +1119,7 @@ impl Tty7App {
         ];
         let mut cells: Vec<AnyElement> = Vec::with_capacity(2);
         let ink_moves = !cfg!(test) && crate::ui::tab_strip::badge_motion_enabled();
-        let step = Animation::new(std::time::Duration::from_millis(
-            crate::ui::tab_strip::TRANSITION_MS,
-        ))
-        .with_easing(ease_out_quint());
+        let step = sticky_animation(STATE);
         for index in 0..2 {
             let source = if index == 0 {
                 RecentSource::History

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sidebar 会话条目 · 单行默认，有名字才两行（定稿）</title>
+<title>Sidebar 会话条目 · 单行默认，有名字才两行（统一行高）</title>
 <style>
 /* 数值取自 tab_sidebar.rs（rem=16：标题 12.5px，第二行 text_xs=12px） */
 :root{
@@ -11,7 +11,7 @@
   --base:#191b20;--hover:#26292e;--sel:#2d3035;--text:#c0c3c8;--text-sel:#e2e5eb;--muted:#81848a;
   --muted-bg:#2a2d33;--border:#2f3238;
   --working:#FFD23F;--waiting:#FFD23F;--done:#43E6A0;--error:#FF3F5B;
-  --one:34px;--two:46px;
+  --h:38px;--two:46px;
   --ease:cubic-bezier(.22,1,.36,1);
   color-scheme:dark;
 }
@@ -99,13 +99,10 @@ button:focus-visible,input:focus-visible{outline:2px solid #6aa0ff;outline-offse
 /* 当前：固定两行 */
 .v-current .row{height:var(--two)}
 
-/* 建议：默认单行，第一行有名字时两行（sticky 弹簧 300ms） */
-.v-next .row{height:var(--one);
-  transition:height 300ms cubic-bezier(.22,.9,.24,1),background-color 120ms ease}
-.v-next .row.has-title{height:var(--two)}
-.v-next .meta{opacity:0;transform:translateY(-2px);
-  transition:opacity 200ms ease 80ms,transform 300ms cubic-bezier(.22,.9,.24,1) 80ms}
-.v-next .row.has-title .meta{opacity:1;transform:none}
+/* 现在：所有行同高，第二行出现不动列表 —— 只有一段 200ms 淡入 */
+.v-next .row{height:var(--h);transition:background-color 120ms ease}
+.v-next .row.fresh .meta{animation:second-in 200ms cubic-bezier(.22,.9,.24,1) both}
+@keyframes second-in{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
 
 @keyframes breath{0%,100%{opacity:1}50%{opacity:.55}}
 @keyframes ring{0%{box-shadow:inset 0 0 0 1.5px var(--waiting),0 0 0 0 color-mix(in srgb,var(--waiting) 45%,transparent)}
@@ -132,19 +129,18 @@ footer{margin-top:22px;font-size:12px;color:var(--ink-dim);max-width:900px}
 </style>
 </head>
 <body>
-<h1>左侧 Sidebar 会话条目 · 单行默认，有名字才两行</h1>
-<p class="lead">第一行按优先级取一个名字：手动名 &gt; 动态标题 &gt; 程序自报的 OSC 标题 &gt; cwd 最后一段。第二行永远是 cwd 最后一段，并且只在第一行不是它的时候才出现 —— 所以只有"没什么可说"的行是单行。左栏是改动前的实现，右栏是现在代码里的规则；点行、"让 Agent 生成标题" 两栏同步。</p>
+<h1>左侧 Sidebar 会话条目 · 单行默认，有名字才两行（统一 38px）</h1>
+<p class="lead">第一行按优先级取一个名字：手动名 &gt; 动态标题 &gt; 程序自报的 OSC 标题 &gt; cwd 最后一段。第二行永远是 cwd 最后一段，并且只在第一行不是它的时候才出现 —— 所以只有"没什么可说"的行是单行。所有行同高 38px，有没有第二行都不改变行高。左栏是改动前的实现，右栏是现在代码里的规则；点行、"让 Agent 生成标题" 两栏同步。</p>
 
 <div class="controls">
   <button type="button" id="theme">切换 亮色 / 暗色</button>
   <button type="button" id="gen">让 Agent 生成标题</button>
   <button type="button" id="reset">重置</button>
-  <span class="seg">单行行高
-    <label><input type="radio" name="h" value="30">30</label>
-    <label><input type="radio" name="h" value="34" checked>34</label>
-    <label><input type="radio" name="h" value="38">38</label>
+  <span class="seg">行高
+    <label><input type="radio" name="h" value="34">34</label>
+    <label><input type="radio" name="h" value="38" checked>38</label>
+    <label><input type="radio" name="h" value="42">42</label>
   </span>
-  <label class="chk"><input type="checkbox" id="dis"> 同名目录补父级（未实现，可选）</label>
 </div>
 
 <div class="stage">
@@ -159,7 +155,7 @@ footer{margin-top:22px;font-size:12px;color:var(--ink-dim);max-width:900px}
 
   <section class="col">
     <h2>现在（已实现）</h2>
-    <p class="sub">单行 <span id="h-label">34</span>px · 有名字 46px · 间距 2px · <span id="fit-next"></span></p>
+    <p class="sub">统一 <span id="h-label">38</span>px · 有没有名字都一样高 · 间距 2px · <span id="fit-next"></span></p>
     <div class="rail v-next" data-variant="next">
       <div class="search"></div>
       <div class="list"><div class="pill"></div></div>
@@ -169,21 +165,22 @@ footer{margin-top:22px;font-size:12px;color:var(--ink-dim);max-width:900px}
   <section class="notes">
     <h2>定稿的规则</h2>
     <table>
-      <tr><th>第一行</th><th>第二行</th><th>行高</th></tr>
-      <tr><td>手动名</td><td>cwd 最后一段</td><td>46</td></tr>
-      <tr><td>动态标题（agent / 自动会话标题）</td><td>cwd 最后一段</td><td>46</td></tr>
-      <tr><td>OSC 标题（<code>vim</code>、<code>npm run dev</code>；远程取其 <code>user@host</code>）</td><td>cwd 最后一段</td><td>46</td></tr>
-      <tr><td>cwd 最后一段（没有别的名字）</td><td>—</td><td>34</td></tr>
+      <tr><th>第一行</th><th>第二行</th></tr>
+      <tr><td>手动名</td><td>cwd 最后一段</td></tr>
+      <tr><td>动态标题（agent / 自动会话标题）</td><td>cwd 最后一段</td></tr>
+      <tr><td>OSC 标题（<code>vim</code>、<code>npm run dev</code>；远程取其 <code>user@host</code>）</td><td>cwd 最后一段</td></tr>
+      <tr><td>cwd 最后一段（没有别的名字）</td><td>—</td></tr>
     </table>
+    <p class="keep" style="margin:0 0 10px">行高固定 38px（两行文字 34 + 4 呼吸），没有名字的行单行居中。</p>
 
     <div class="note"><b>① 手动名压过动态标题</b><span class="tag done">已实现</span>
       <p>第 8 行是有动态标题又被手动改名成 <code>payment-fix</code> 的会话：两栏现在都显示这个名字。改动前侧栏里动态标题会吞掉手动名（<code>tab_sidebar.rs</code> 里 task 排在 name 前面，而 tab strip 靠 <code>TabView::label</code> 是 name 优先），现在两边一致：手动名 &gt; 动态标题 &gt; 目录。</p></div>
 
-    <div class="note"><b>② 行高 34 / 46</b><span class="tag done">已实现</span>
-      <p>单行 34px 正好是两行文字的高度，所以长高时第二行已经有位置，只差 12px 的呼吸空间。上面可以切 30 / 38 对比；34 是代码里的值（<code>ROW_HEIGHT_ONE_LINE</code>）。</p></div>
+    <div class="note"><b>② 所有行同高 38</b><span class="tag done">已实现</span>
+      <p>两行文字本来只有 34px，所以命名的行和只有目录的行共用 38px 的盒子（上下各 2px 呼吸），列表密度只比改动前好、不比它差。上面可以切 34 / 38 / 42 看紧或松。</p></div>
 
-    <div class="note"><b>③ 长高的动画</b><span class="tag done">已实现</span>
-      <p>300ms 的 sticky 弹簧（<code>sidebar_motion::sticky</code>，临界阻尼、无过冲、尾巴长），第二行 200ms 淡入，下方行跟着逐帧推开。点"让 Agent 生成标题"看第 3 行长出来的过程。</p></div>
+    <div class="note"><b>③ 行高不变，所以列表不动</b><span class="tag done">已实现</span>
+      <p>会话中途拿到名字时，第二行 200ms 淡入，别的行一个像素都不动。改动前每次标题到达/消失都要整列重排一次（46 ↔ 34）。点"让 Agent 生成标题"看第 3 行。行高恒定还顺带消掉三处麻烦：分组折叠盒不用按行高求和、选中块不用跨两种高度、split 里换焦点不会让行忽高忽低。</p></div>
 
     <div class="note"><b>④ OSC 标题上移到第一行</b><span class="tag done">已实现</span>
       <p>第 7 行 <code>vim</code>、第 9 行 <code>npm run dev</code>：改动前它们占第二行（第一行是目录），现在换了位置。shell 集成写进来的 <code>user@host:~/dir</code> 只是路径，不算名字，所以空闲 shell（第 3、4 行）仍是单行。代价：<code>PowerShell</code>、agent 名不再出现，分支和 host 只在 hover 卡片里。</p></div>
@@ -191,10 +188,10 @@ footer{margin-top:22px;font-size:12px;color:var(--ink-dim);max-width:900px}
     <div class="note"><b>⑤ 远程会话</b><span class="tag done">已实现</span>
       <p>第 6 行：远程 pane 的 OSC 标题里机器是唯一能说出来的身份，所以 <code>deploy@prod-01</code> 落在第一行、<code>app</code> 落到第二行。本地 shell 的 <code>user@host:</code> 头不上行 —— 那台机器就是本机，写出来只是噪声。</p></div>
 
-    <div class="note"><b>⑥ 同目录的多个 session 长得一样</b><span class="tag opt">未做，可选</span>
-      <p>第 1、4 行都是 <code>essrj</code>。唯一化函数 <code>sidebar_path_labels</code> 已经存在（会算 <code>ddd/xxx</code>），但渲染只用最后一段。勾上"同名目录补父级"看效果，要做的话是一行改动。</p></div>
+    <div class="note"><b>⑥ 同目录的多个 session 长得一样</b><span class="tag opt">未做</span>
+      <p>第 1、4 行都是 <code>essrj</code>：单行时只剩图标和状态点能区分。目录名只取最后一段（<code>last_segment</code>），不做唯一化；要做的话得重新引入"最短唯一后缀"，不是一行改动了。</p></div>
 
-    <p class="keep">保持不变：两行时 46px、行间距 2px、选中块滑动、状态点与未读角标、hover 卡片的完整路径与分支、分组折叠按组内实际行高求和。</p>
+    <p class="keep">保持不变：行间距 2px、选中块滑动、状态点与未读角标、hover 卡片的完整路径与分支、分组折叠的高度（现在是行数 × 行高 + 间距）。</p>
   </section>
 </div>
 
@@ -227,14 +224,7 @@ const SEED = [
   {id:12, agent:null, task:null, leaf:'infra', parent:'ops', path:'deploy@prod-01:/srv/infra', host:'deploy@prod-01', proc:'PowerShell', status:null, unread:0, panes:2, ssh:true},
 ];
 
-const state = {rows: structuredClone(SEED), active:2, dis:false, changed:new Set(), gen:0};
-
-/** 唯一化（可选）：同 leaf 的行存在时补一层父级。 */
-function dirOf(r){
-  if (!state.dis) return r.leaf;
-  const clash = state.rows.some((o) => o.id !== r.id && o.leaf === r.leaf);
-  return clash ? r.parent + '/' + r.leaf : r.leaf;
-}
+const state = {rows: structuredClone(SEED), active:2, fresh:new Set()};
 
 /** 终端自报的标题，只有它不是路径时才算名字；远程 pane 取其 host 头。 */
 function oscTitle(r){
@@ -265,7 +255,7 @@ function status(r){
 
 /** 改动前：标题 = 动态标题 > 手动名 > 目录；第二行永远在，且不与第一行重复。 */
 function currentFaces(r){
-  const dir = dirOf(r);
+  const dir = r.leaf;
   const title = r.task || r.name || dir;
   const hint = r.agent ? AGENT_NAME[r.agent] : (oscTitle(r) || r.proc || 'shell');
   return {title, meta: title === dir ? hint : dir, two:true};
@@ -273,7 +263,7 @@ function currentFaces(r){
 
 /** 现在：手动名 > 动态标题 > OSC 标题 > 目录；第二行只在第一行不是目录时出现。 */
 function nextFaces(r){
-  const dir = dirOf(r);
+  const dir = r.leaf;
   if (r.name) return {title:r.name, meta:dir, two:true};
   if (r.agent && r.task) return {title:r.task, meta:dir, two:true};
   const osc = r.agent ? null : oscTitle(r);
@@ -287,7 +277,7 @@ function rowHtml(r, variant){
   const cls = ['row'];
   if (r.id === state.active) cls.push('active');
   if (r.status === 'waiting') cls.push('waiting');
-  if (next && f.two) cls.push('has-title');
+  if (next && f.two && state.fresh.has(r.id)) cls.push('fresh');
   const meta = f.meta ? `<div class="meta">${f.meta}</div>` : '';
   return `<div class="${cls.join(' ')}" data-id="${r.id}" title="${r.path}">
     ${icon(r)}
@@ -324,7 +314,6 @@ function render(animatePill = true){
     list.insertAdjacentHTML('beforeend', state.rows.map((r) => rowHtml(r, rail.dataset.variant)).join(''));
     placePill(list, animatePill);
   });
-  state.changed.clear();
   updateFit();
 }
 
@@ -348,8 +337,9 @@ function generateTitle(){
   trackPill(360);
   setTimeout(() => {
     target.task = target.later || '动态标题';
+    state.fresh.add(target.id);
     render(false);
-    trackPill(340);
+    setTimeout(() => { state.fresh.delete(target.id); render(false); }, 260);
   }, 700);
 }
 
@@ -361,26 +351,24 @@ document.addEventListener('click', (e) => {
 
 document.getElementById('theme').onclick = () => document.body.classList.toggle('light');
 document.getElementById('gen').onclick = generateTitle;
-document.getElementById('reset').onclick = () => { state.rows = structuredClone(SEED); state.active = 2; state.gen = 0; render(true); };
-document.getElementById('dis').onchange = (e) => { state.dis = e.target.checked; render(false); };
+document.getElementById('reset').onclick = () => { state.rows = structuredClone(SEED); state.active = 2; render(true); };
 document.querySelectorAll('input[name="h"]').forEach((el) => {
   el.onchange = (e) => {
     const h = e.target.value;
-    document.documentElement.style.setProperty('--one', h + 'px');
+    document.documentElement.style.setProperty('--h', h + 'px');
     document.getElementById('h-label').textContent = h;
     trackPill(260);
     updateFit();
   };
 });
 
-// 用链接直接看某个状态，便于截图确认：?theme=light&h=30&dis=1&gen=1
+// 用链接直接看某个状态，便于截图确认：?theme=light&h=36&gen=1
 const q = new URLSearchParams(location.search);
 if (q.get('theme') === 'light') document.body.classList.add('light');
 if (q.get('h')) {
   const el = document.querySelector(`input[name="h"][value="${q.get('h')}"]`);
   if (el) { el.checked = true; el.onchange({ target: el }); }
 }
-if (q.get('dis')) { const el = document.getElementById('dis'); el.checked = true; el.onchange({ target: el }); }
 if (q.get('gen')) {
   state.rows.filter((r) => r.agent && !r.task && r.later).forEach((r) => { r.task = r.later; });
 }

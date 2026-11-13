@@ -2650,7 +2650,22 @@ impl TerminalElement {
     ) {
         let view = self.view.clone();
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if !phase.bubble() || !hitbox.is_hovered(window) {
+            if !phase.bubble() {
+                return;
+            }
+            // The hit-test answer is the first thing that can go wrong, and the
+            // only one that leaves no other trace: record it before deciding.
+            let hovered = hitbox.is_hovered(window);
+            if super::input_log::enabled() {
+                log::info!(
+                    "input: {} press {:?} hovered={hovered} at ({:.0},{:.0})",
+                    view.read(cx).input_log_state(),
+                    ev.button,
+                    ev.position.x.as_f32(),
+                    ev.position.y.as_f32()
+                );
+            }
+            if !hovered {
                 return;
             }
             let (col, row, left) = geom.pos_to_cell(ev.position);
@@ -2721,6 +2736,13 @@ impl TerminalElement {
                 if !v.has_mouse_gesture() {
                     return;
                 }
+                if super::input_log::enabled() && super::input_log::due(v.pane_id) {
+                    log::info!(
+                        "input: {} drag {:?} at ({col},{row})",
+                        v.input_log_state(),
+                        button
+                    );
+                }
                 if let Some(trace) = &v.interaction_trace {
                     trace.input();
                 }
@@ -2745,6 +2767,14 @@ impl TerminalElement {
             let mods = ev.modifiers;
             let button = ev.button;
             view.update(cx, |v, cx| {
+                if super::input_log::enabled() {
+                    log::info!(
+                        "input: {} release {:?} at ({col},{row}) gesture={}",
+                        v.input_log_state(),
+                        button,
+                        v.has_mouse_gesture()
+                    );
+                }
                 if !v.has_mouse_gesture() {
                     return;
                 }

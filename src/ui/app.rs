@@ -1028,7 +1028,14 @@ pub struct Tty7App {
     _activation_watch: Subscription,
     _git_status_watch: Subscription,
     _appearance_watch: Subscription,
-    palette: Option<Entity<PaletteView>>,
+    pub(crate) palette: Option<Entity<PaletteView>>,
+    /// A palette that was just closed and is drawing its exit: it sits under
+    /// every other overlay and takes no input, and a timer drops it one
+    /// `STATE` beat later. `Some` while the palette is closed.
+    pub(crate) palette_exit: Option<Entity<PaletteView>>,
+    /// Identifies one palette beat, the way the rail's and the asides' own
+    /// counters identify theirs.
+    palette_motion_gen: u64,
     palette_sub: Option<Subscription>,
     /// Preset that was live when the palette's theme picker started previewing.
     /// `Some` means the theme on screen is a preview that was never written to
@@ -1195,6 +1202,13 @@ pub struct Tty7App {
     /// the sidebar — and takes no part in the reading.
     pub(crate) strip_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     pub(crate) sidebar_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// Where each tab's sidebar row sits in the list's own content
+    /// coordinates, written from paint by the row canvases. The selection
+    /// pill is positioned from this, so scrolling carries it with the rows.
+    /// Keyed by tab, not by index: a reorder changes which tab an index names,
+    /// and the pill would spend a frame reading another row's y.
+    pub(crate) sidebar_stable_tops:
+        Rc<RefCell<std::collections::HashMap<tty7_core::core::machine::TabId, f32>>>,
     /// Where each pinned group's block was drawn last frame, so a tab held
     /// over one can be told which group it is over.
     pub(crate) sidebar_group_slots:
@@ -1224,6 +1238,10 @@ pub struct Tty7App {
     pub(crate) menu_anim_gen: u64,
     pub(crate) model_menu_gen: u64,
     pub(crate) think_menu_gen: u64,
+    /// When each footer menu opened, so an exit that interrupts its rise can
+    /// start from the opacity already on screen.
+    pub(crate) model_menu_at: Option<std::time::Instant>,
+    pub(crate) think_menu_at: Option<std::time::Instant>,
     pub(crate) menu_fades: Vec<crate::ui::menu_fade::MenuFade>,
     pub(crate) model_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) think_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -1231,9 +1249,22 @@ pub struct Tty7App {
     pub(crate) model_open_providers: RefCell<std::collections::HashSet<uuid::Uuid>>,
     pub(crate) model_open_gens: RefCell<std::collections::HashMap<uuid::Uuid, u64>>,
     pub(crate) sidebar_motion: Option<crate::ui::tab_strip::PanelMotion>,
-    pub(crate) sidebar_selection: Cell<Option<(crate::core::machine::TabId, f32, f32, usize)>>,
+    pub(crate) sidebar_selection: Cell<crate::ui::tab_sidebar::PillTravel>,
     sidebar_motion_gen: u64,
     pub(crate) panel_anim_gen: u64,
+    /// The right panel's last open/close, kept so the surface can finish its
+    /// fade after `right_panel_visible` has already gone false.
+    pub(crate) right_panel_motion: Option<crate::ui::tab_strip::PanelMotion>,
+    right_panel_motion_gen: u64,
+    /// The subagent strip's last open/close, with the snapshot and width it
+    /// held, so the strip can fade out after its runs have already left.
+    pub(crate) subagent_side_motion: Option<crate::ui::tab_strip::PanelMotion>,
+    subagent_side_motion_gen: u64,
+    pub(crate) subagent_side_last: Option<(tty7_core::core::subagents::Snapshot, Option<u64>)>,
+    pub(crate) subagent_side_last_px: f32,
+    pub(crate) subagent_side_open_last: bool,
+    #[cfg(test)]
+    pub(crate) aside_motion_for_test: Cell<bool>,
     pub(crate) split_confirmation: Option<(gpui::EntityId, u64)>,
     split_confirmation_gen: u64,
     /// The tab the sidebar should bring into view on the next frame.
@@ -1750,9 +1781,7 @@ impl Tty7App {
                     cx.notify();
                 }
             });
-        let todo_search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索任务、编号…")
-        });
+        let todo_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务、编号…"));
         let todo_search_sub = cx.subscribe_in(&todo_search, window, |_this, _i, ev, _w, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify();
@@ -1784,6 +1813,8 @@ impl Tty7App {
             _git_status_watch: git_status_watch,
             _appearance_watch: appearance_watch,
             palette: None,
+            palette_exit: None,
+            palette_motion_gen: 0,
             palette_sub: None,
             theme_preview_restore: None,
             closed: Vec::new(),
@@ -1884,6 +1915,7 @@ impl Tty7App {
             pane_detach: Cell::new(None),
             strip_slots: Rc::new(RefCell::new(Vec::new())),
             sidebar_slots: Rc::new(RefCell::new(Vec::new())),
+            sidebar_stable_tops: Rc::new(RefCell::new(std::collections::HashMap::new())),
             sidebar_group_slots: Rc::new(RefCell::new(Vec::new())),
             sidebar_divider: Rc::new(Cell::new(None)),
             sidebar_groups: Default::default(),
@@ -1898,6 +1930,8 @@ impl Tty7App {
             menu_anim_gen: 0,
             model_menu_gen: 0,
             think_menu_gen: 0,
+            model_menu_at: None,
+            think_menu_at: None,
             menu_fades: Vec::new(),
             model_trigger_bounds: Rc::new(Cell::new(None)),
             think_trigger_bounds: Rc::new(Cell::new(None)),
@@ -1905,9 +1939,18 @@ impl Tty7App {
             model_open_providers: RefCell::new(std::collections::HashSet::new()),
             model_open_gens: RefCell::new(std::collections::HashMap::new()),
             sidebar_motion: None,
-            sidebar_selection: Cell::new(None),
+            sidebar_selection: Cell::new(Default::default()),
             sidebar_motion_gen: 0,
             panel_anim_gen: 0,
+            right_panel_motion: None,
+            right_panel_motion_gen: 0,
+            subagent_side_motion: None,
+            subagent_side_motion_gen: 0,
+            subagent_side_last: None,
+            subagent_side_last_px: 0.,
+            subagent_side_open_last: false,
+            #[cfg(test)]
+            aside_motion_for_test: Cell::new(false),
             split_confirmation: None,
             split_confirmation_gen: 0,
             sidebar_reveal: Rc::new(Cell::new(None)),
@@ -4128,23 +4171,50 @@ impl Tty7App {
         cx.notify();
     }
 
+    /// Whether the rail may animate. Tests can force it through the same
+    /// cell-based switch the asides use; outside tests it follows the OS
+    /// animation setting.
+    pub(crate) fn sidebar_motion_enabled(&self) -> bool {
+        #[cfg(test)]
+        if let Some(on) = self.sidebar_motion_for_test.get() {
+            return on;
+        }
+        crate::ui::tab_strip::badge_motion_enabled()
+    }
+
     fn start_sidebar_motion(&mut self, closing: bool, cx: &mut Context<Self>) {
-        self.sidebar_selection.set(None);
-        if !crate::ui::tab_strip::badge_motion_enabled() {
+        self.sidebar_selection.set(Default::default());
+        // A rail that is leaving the screen will not hear the mouse-up on the
+        // row it was pressed on, so nothing may stay squished for next time.
+        self.sidebar_row_motion.release_pressed();
+        self.sidebar_row_motion.clear_keyed_hover();
+        // Where the rows were drawn is about to stop meaning anything: the
+        // next render must not place the pill from a layout that is gone.
+        self.sidebar_stable_tops.borrow_mut().clear();
+        if !self.sidebar_motion_enabled() {
             self.sidebar_motion = None;
             return;
         }
         self.sidebar_motion_gen = self.sidebar_motion_gen.wrapping_add(1);
         let generation = self.sidebar_motion_gen;
-        self.sidebar_motion = Some(crate::ui::tab_strip::PanelMotion {
-            closing,
-            generation,
-        });
+        // A reversal starts from the share already on screen, so the rail
+        // does not flash back to nothing before it turns around.
+        let from = self
+            .sidebar_motion
+            .map(|motion| motion.visible())
+            .unwrap_or(if closing { 1. } else { 0. });
+        self.sidebar_motion =
+            Some(crate::ui::tab_strip::PanelMotion::new(closing, generation, from));
+        // The rail opens on MOVE and leaves on STATE: the timer must outlive
+        // the animation it is clearing, or the last frames paint nothing.
+        let duration = if closing {
+            crate::ui::sidebar_motion::STATE_MS
+        } else {
+            crate::ui::sidebar_motion::MOVE_MS
+        };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(
-                    crate::ui::tab_strip::TRANSITION_MS,
-                ))
+                .timer(std::time::Duration::from_millis(duration))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this
@@ -4152,7 +4222,108 @@ impl Tty7App {
                     .is_some_and(|motion| motion.generation == generation)
                 {
                     this.sidebar_motion = None;
-                    this.sidebar_selection.set(None);
+                    // Only a closing rail loses its interaction state. An
+                    // opening one may have been clicked while it slid in:
+                    // that press and the pill's crossing are still on
+                    // screen, and wiping them here kills both mid-click.
+                    if closing {
+                        this.sidebar_selection
+                            .set(crate::ui::tab_sidebar::PillTravel::default());
+                        this.sidebar_row_motion.release_pressed();
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether the right panel may animate. Tests opt in through the same
+    /// cell-based switch the sidebar uses, because `cfg!(test)` otherwise
+    /// turns OS motion off.
+    pub(crate) fn aside_motion_enabled(&self) -> bool {
+        #[cfg(test)]
+        if self.aside_motion_for_test.get() {
+            return true;
+        }
+        crate::ui::tab_strip::badge_motion_enabled()
+    }
+
+    /// Opens the right panel on MOVE and closes it on STATE, the same beats
+    /// the left rail uses, so the two asides leave and arrive together.
+    pub(crate) fn start_right_panel_motion(&mut self, closing: bool, cx: &mut Context<Self>) {
+        if !self.aside_motion_enabled() {
+            self.right_panel_motion = None;
+            return;
+        }
+        self.right_panel_motion_gen = self.right_panel_motion_gen.wrapping_add(1);
+        let generation = self.right_panel_motion_gen;
+        let from = self
+            .right_panel_motion
+            .map(|motion| motion.visible())
+            .unwrap_or(if closing { 1. } else { 0. });
+        self.right_panel_motion =
+            Some(crate::ui::tab_strip::PanelMotion::new(closing, generation, from));
+        let duration = if closing {
+            crate::ui::sidebar_motion::STATE_MS
+        } else {
+            crate::ui::sidebar_motion::MOVE_MS
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(duration))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .right_panel_motion
+                    .is_some_and(|motion| motion.generation == generation)
+                {
+                    this.right_panel_motion = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The subagent strip arrives and leaves on the same MOVE/STATE pair as
+    /// the rail, and on the same sticky spring.
+    pub(crate) fn start_subagent_side_motion(&mut self, closing: bool, cx: &mut Context<Self>) {
+        if !self.aside_motion_enabled() {
+            self.subagent_side_motion = None;
+            if closing {
+                self.subagent_side_last = None;
+                self.subagent_side_last_px = 0.;
+            }
+            return;
+        }
+        self.subagent_side_motion_gen = self.subagent_side_motion_gen.wrapping_add(1);
+        let generation = self.subagent_side_motion_gen;
+        let from = self
+            .subagent_side_motion
+            .map(|motion| motion.visible())
+            .unwrap_or(if closing { 1. } else { 0. });
+        self.subagent_side_motion =
+            Some(crate::ui::tab_strip::PanelMotion::new(closing, generation, from));
+        let duration = if closing {
+            crate::ui::sidebar_motion::STATE_MS
+        } else {
+            crate::ui::sidebar_motion::MOVE_MS
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(duration))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .subagent_side_motion
+                    .is_some_and(|motion| motion.generation == generation)
+                {
+                    this.subagent_side_motion = None;
+                    if closing {
+                        this.subagent_side_last = None;
+                        this.subagent_side_last_px = 0.;
+                    }
                     cx.notify();
                 }
             });
@@ -4957,6 +5128,11 @@ impl Tty7App {
 
     /// Header actions always name their pane, never whichever terminal was
     /// focused before the pointer reached the button.
+    ///
+    /// The close button on a pane's own title bar is the deliberate, named
+    /// gesture for that pane, so it closes at once. The inline question
+    /// belongs to the sidebar's rows and to its pane picker, where the target
+    /// is a hair's width from its neighbours and a second press is cheap.
     pub(crate) fn close_pane_header(
         &mut self,
         id: gpui::EntityId,
@@ -4966,13 +5142,28 @@ impl Tty7App {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        self.close_named_pane(tab.tree_id.get(), id, window, cx);
+        self.close_named_pane_inner(tab.tree_id.get(), id, false, window, cx);
     }
 
+    /// Close a pane named somewhere other than its own header — the sidebar's
+    /// pane picker — where closing still asks first.
     pub(crate) fn close_named_pane(
         &mut self,
         tab_id: tty7_core::core::machine::TabId,
         id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_named_pane_inner(tab_id, id, true, window, cx);
+    }
+
+    /// `ask` carries whether a destructive pane still raises the inline
+    /// question; the source of the click decides, not the pane.
+    fn close_named_pane_inner(
+        &mut self,
+        tab_id: tty7_core::core::machine::TabId,
+        id: gpui::EntityId,
+        ask: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4988,7 +5179,7 @@ impl Tty7App {
             return;
         };
         if let Some(terminal) = slot.terminal() {
-            if let Some(reason) = self.leaf_close_reason(terminal, cx) {
+            if ask && let Some(reason) = self.leaf_close_reason(terminal, cx) {
                 self.ask_before_closing(
                     CloseTarget::Pane {
                         tab: tab_id,
@@ -6811,7 +7002,11 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         let commands = self.palette_commands(window, cx);
-        let view = cx.new(|cx| PaletteView::seeded(commands, query, window, cx));
+        // A reopen replaces the card that was still fading: two cards on
+        // screen at once would be one palette too many.
+        self.palette_exit = None;
+        let motion = self.start_palette_motion(false, 0.);
+        let view = cx.new(|cx| PaletteView::seeded(commands, query, motion, window, cx));
         self.palette_sub = Some(cx.subscribe_in(&view, window, Self::on_palette_event));
         self.palette = Some(view);
         cx.notify();
@@ -6846,13 +7041,60 @@ impl Tty7App {
     }
 
     pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
+        let Some(view) = self.palette.take() else {
+            return;
+        };
+        // Dropping the subscription is what makes the exit safe: the card is
+        // still on screen for a `STATE` beat, but nothing it draws can reach a
+        // listener, so a click during the fade runs no command.
         self.palette_sub = None;
         // A previewed theme was never persisted: closing the palette any way
         // other than confirming the pick puts the old one back.
         self.cancel_preset_preview(window, cx);
         self.focus_active(window, cx);
+        // The card leaves from the share it has actually drawn, so closing
+        // during the entrance turns it around rather than flashing to full.
+        let from = view.read(cx).visible();
+        if let Some(motion) = self.start_palette_motion(true, from) {
+            self.palette_exit = Some(view.clone());
+            view.update(cx, |view, cx| view.begin_exit(motion, cx));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::ui::sidebar_motion::STATE)
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    // The entity is the identity: an older timer must not take
+                    // down a card that a later close put there.
+                    if this.palette_exit.as_ref() == Some(&view) {
+                        this.palette_exit = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.palette_exit = None;
+        }
         cx.notify();
+    }
+
+    /// The card's arrival or departure, on the beats every other surface in
+    /// the window leaves on: MOVE in, STATE out. `None` when the reader has
+    /// asked for no motion, in which case the card is simply there.
+    fn start_palette_motion(
+        &mut self,
+        closing: bool,
+        from: f32,
+    ) -> Option<crate::ui::tab_strip::PanelMotion> {
+        if !self.sidebar_motion_enabled() {
+            return None;
+        }
+        self.palette_motion_gen = self.palette_motion_gen.wrapping_add(1);
+        Some(crate::ui::tab_strip::PanelMotion::new(
+            closing,
+            self.palette_motion_gen,
+            from,
+        ))
     }
 
     fn focused_leaf(&self, window: &Window, cx: &App) -> Option<Entity<TerminalView>> {
@@ -9665,6 +9907,9 @@ impl Render for Tty7App {
         // open or not — a port that appears while the panel is shut is exactly
         // the one worth forwarding unasked.
         self.sync_port_watch(window, cx);
+        // Before any width is handed out: the strip's arrival or exit beat
+        // decides whether the grid may reclaim its columns this frame.
+        self.sync_subagent_side_motion(window, cx);
         if cx.has_active_drag() {
             crate::ui::reorder::clear_pending(&self.reorder);
             crate::ui::pane_drag::clear_landing(&self.pane_drag);
@@ -9714,10 +9959,12 @@ impl Render for Tty7App {
         let detach_caret = self.detach_caret(window, cx);
         let local_chrome = self.local_window_chrome(cx);
         let strip = self.tab_strip(!vertical, window, cx);
+        // `present`, not `open`: the panel keeps drawing its own chrome band
+        // through its exit, so the terminal must not grow a second one until
+        // the panel has actually let go of the space.
         let terminal_chrome = local_chrome
             && (self.todo_open
-                || (!self.right_panel_open(cx)
-                    && self.document_dock_px(window, cx).is_none()));
+                || (!self.right_panel_present(cx) && self.document_dock_px(window, cx).is_none()));
         let local_leading_controls = (local_chrome && !rail).then(|| {
             let controls = self.collapsed_window_chrome(cx);
             title_bar_drag(
@@ -9737,36 +9984,60 @@ impl Render for Tty7App {
             )
             .into_any_element()
         });
-        let sidebar_fading = self.sidebar_motion.is_some_and(|motion| motion.closing);
-        let sidebar = (rail || sidebar_fading).then(|| {
+        let sidebar_motion = self.sidebar_motion.filter(|_| self.sidebar_motion_enabled());
+        let sidebar = self.sidebar_present(cx).then(|| {
+            let full_w = self.sidebar_px(window, cx);
+            // One number drives the width, the fade and the 6px slide, so
+            // they cannot disagree about where the spring is this frame.
+            // If the OS animation switch turns off mid-exit the filtered
+            // motion is gone; fall back to the same open/closed answer
+            // `sidebar_drawn_px` gives, so the surface cannot flash at full
+            // width over a grid that has already taken the columns back.
+            let visible = sidebar_motion
+                .map(|motion| motion.visible())
+                .unwrap_or(if self.sidebar_open(cx) { 1. } else { 0. });
+            let drawn_w = full_w * visible;
+            // The rail's content keeps its settled width; the wrapper takes
+            // the spring's width and clips, so opening reveals it and closing
+            // returns columns to the terminal without re-eliding every row.
+            let panel = div()
+                .flex_none()
+                .h_full()
+                .w(px(full_w))
+                .child(self.tab_sidebar(window, cx));
             div()
                 .flex_shrink_0()
                 .h_full()
-                .child(self.tab_sidebar(window, cx))
-                .map(|panel| {
-                    let Some(motion) = self
-                        .sidebar_motion
-                        .filter(|_| crate::ui::tab_strip::badge_motion_enabled())
-                    else {
-                        return panel.into_any_element();
-                    };
-                    let generation = motion.generation;
-                    let closing = motion.closing;
-                    panel
-                        .with_animation(
-                            ("tab-sidebar-motion", generation as usize),
-                            Animation::new(std::time::Duration::from_millis(
-                                crate::ui::tab_strip::TRANSITION_MS,
-                            ))
-                            .with_easing(ease_out_quint()),
-                            move |panel, delta| {
-                                let progress = if closing { 1. - delta } else { delta };
-                                panel.opacity(progress)
-                            },
-                        )
-                        .into_any_element()
+                // Relative, so the panel can slide the 6px the recent rows do
+                // without borrowing width from the terminal beside it.
+                .relative()
+                .when(cfg!(test), |this| {
+                    this.debug_selector(|| "tab-sidebar-surface".into())
                 })
+                .w(px(drawn_w))
+                .opacity(visible)
+                .left(px(-6. * (1. - visible)))
+                // At rest there is nothing to clip, which keeps the resize
+                // handle on the right edge whole; while the spring runs the
+                // full-width rail is trimmed to the width it is giving back.
+                .when(drawn_w < full_w - 0.5, |this| this.overflow_hidden())
+                .child(panel)
+                .into_any_element()
         });
+        // Re-render while any aside spring runs: the widths the grid is handed
+        // are read during render, so the terminal must see every frame of the
+        // spring, not only the toggle's first frame.
+        let aside_motion = self
+            .right_panel_motion
+            .filter(|_| self.aside_motion_enabled())
+            .is_some()
+            || self
+                .subagent_side_motion
+                .filter(|_| self.aside_motion_enabled())
+                .is_some();
+        if sidebar_motion.is_some() || aside_motion {
+            window.request_animation_frame();
+        }
         let ssh_status = (!self.todo_open)
             .then(|| {
                 self.tabs
@@ -9796,22 +10067,17 @@ impl Render for Tty7App {
                         .or_else(|| active_tab.focus_target())
                         .map(|slot| slot.entity_id())
                 });
-                let sidebar_w = if rail {
-                    self.sidebar_px(window, cx)
-                } else {
-                    0.
-                };
-                let panel_w = if self.right_panel_open(cx) {
-                    self.right_panel_px(window, cx)
-                } else {
-                    0.
-                };
+                // The drawn width, not the settled width: while the rail is
+                // opening or closing the grid takes or gives columns on every
+                // frame of the spring.
+                let sidebar_w = self.sidebar_drawn_px(window, cx);
+                let panel_w = self.right_panel_drawn_px(window, cx);
                 let document_w = self.document_dock_px(window, cx).unwrap_or(0.);
                 // The subagent live strip sits between the grid and the
                 // document column. It is drawn only while the pane has
                 // subagent snapshots, and its width is reserved here so the
                 // grid's column count is honest about what it does not have.
-                let subagent_w = self.subagent_side_px(window, cx);
+                let subagent_w = self.subagent_side_drawn_px(window, cx);
                 let viewport = window.viewport_size();
                 let visible_tree = maximized.map(|leaf| Pane::leaf(PaneSlot::Ready(leaf.clone())));
                 let render_tree = visible_tree.as_ref().unwrap_or(&active_tab.pane);
@@ -10188,11 +10454,7 @@ impl Render for Tty7App {
         } else {
             (overlays, Vec::new())
         };
-        let panel_px = if right_panel.is_some() {
-            self.right_panel_px(window, cx)
-        } else {
-            0.
-        };
+        let panel_px = self.right_panel_drawn_px(window, cx);
         let terminal_column = div()
             .flex_1()
             .min_w_0()
@@ -10616,7 +10878,20 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|_, _: &ReportIssue, _window, cx| cx.open_url(ISSUES_URL)))
                 .children(bg_image)
                 .child(main_layout)
+                // Opt-in (`TTY7_INPUT_LOG=1`): paints nothing and owns no
+                // hitbox, but listens at the window level for every press,
+                // drag, release and wheel. Its lines are the baseline the
+                // per-pane lines are read against, so a gesture no pane
+                // answered shows up as "window saw it, no pane did".
+                .when(crate::terminal::input_log::enabled(), |this| {
+                    this.child(crate::terminal::input_log::window_probe())
+                })
                 .children(local_leading_controls)
+                // The palette that was just closed, still fading out. Under
+                // every other overlay on purpose: a command run from the
+                // palette can open a panel, and that panel must land above
+                // this ghost rather than beneath it.
+                .when_some(self.palette_exit.clone(), |this, ghost| this.child(ghost))
                 // Window-level because the strip lives in the title bar and the
                 // sidebar down the side: the caret between two tabs is in
                 // neither of the boxes the rest of the drag feedback is drawn
@@ -14711,8 +14986,8 @@ mod tab_focus_memory_tests {
     use super::{Pane, PaneSlot, Tab, remember_leaf_in, replace_leaf_in};
     use crate::ui::pending_pane::{PendingPane, PendingSpawn};
     use gpui::{
-        AppContext as _, Axis, Context, Entity, IntoElement, Render, Styled as _, TestAppContext,
-        Window, div,
+        AppContext as _, Axis, BorrowAppContext as _, Context, Entity, IntoElement, Render,
+        Styled as _, TestAppContext, Window, div,
     };
 
     /// A window has to exist for focus to live in, but nothing this file asks
@@ -15088,6 +15363,274 @@ mod tab_focus_memory_tests {
             assert!(right.read(cx).focus_handle.is_focused(window));
         });
     }
+
+    fn wait_for_snapshot(
+        vcx: &mut gpui::VisualTestContext,
+        view: &Entity<crate::terminal::view::TerminalView>,
+        want: &str,
+        predicate: impl Fn(&crate::terminal::published::PublishedSnapshot) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            let seen = vcx.update(|_, app| {
+                let snapshot = view.read(app).terminal.published.snapshot();
+                (
+                    predicate(&snapshot),
+                    format!(
+                        "ready={} history={} offset={} version={} selection={}",
+                        snapshot.ready,
+                        snapshot.history_size,
+                        snapshot.display_offset,
+                        snapshot.version,
+                        snapshot.selection.is_some(),
+                    ),
+                )
+            });
+            if seen.0 {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the pane's publication did not advance ({want}): {}",
+                seen.1
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A split must route the pointer by position: the wheel belongs to the
+    /// pane under it, and a drag in that pane starts a selection there.
+    #[gpui::test]
+    fn a_wheel_and_a_drag_reach_the_pane_under_the_pointer(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, point};
+
+        let (_app, mut vcx, left, right, _elsewhere, _held) = watched_split(cx);
+        vcx.update(|_, cx| {
+            cx.update_global::<crate::core::config::Config, _>(|cfg, _| cfg.smooth_scroll = false)
+        });
+        vcx.update(|_, cx| {
+            right.update(cx, |view, _| {
+                let mut parser: Processor = Processor::new();
+                let mut term = view.terminal.term.lock();
+                parser.advance(&mut *term, &b"history row\r\n".repeat(400));
+                view.terminal.published.request_refresh();
+            });
+        });
+        wait_for_snapshot(&mut vcx, &right, "history", |snapshot| snapshot.history_size > 100);
+
+        let selector: &'static str = format!("terminal-surface-{}", right.entity_id().as_u64())
+            .leak();
+        let bounds = vcx
+            .debug_bounds(selector)
+            .expect("the right pane is on screen");
+        let center = bounds.center();
+        vcx.simulate_mouse_move(center, None, Modifiers::none());
+        vcx.simulate_event(ScrollWheelEvent {
+            position: center,
+            // Positive is wheel-up: into history, the direction that has
+            // somewhere to go from the bottom.
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        });
+        wait_for_snapshot(&mut vcx, &right, "offset", |snapshot| snapshot.display_offset > 0);
+        assert_eq!(
+            vcx.update(|_, app| left.read(app).terminal.published.snapshot().display_offset),
+            0,
+            "only the pane under the pointer scrolls"
+        );
+
+        vcx.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(
+            point(center.x + gpui::px(40.), center.y),
+            Some(gpui::MouseButton::Left),
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_up(
+            point(center.x + gpui::px(40.), center.y),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        wait_for_snapshot(&mut vcx, &right, "selection", |snapshot| snapshot.selection.is_some());
+        assert!(
+            vcx.update(|_, app| left.read(app).terminal.published.snapshot().selection.is_none()),
+            "the drag selects in the right pane only"
+        );
+    }
+
+    /// Feed the pane's grid one line and wait for a publication past it, so an
+    /// assertion made afterwards sees every mouse job queued before it.
+    fn tick(vcx: &mut gpui::VisualTestContext, view: &Entity<crate::terminal::view::TerminalView>) {
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let before = vcx.update(|_, app| view.read(app).terminal.published.snapshot().version);
+        vcx.update(|_, app| {
+            view.update(app, |view, _| {
+                let mut parser: Processor = Processor::new();
+                let mut term = view.terminal.term.lock();
+                parser.advance(&mut *term, b"tick\r\n");
+                drop(term);
+                view.terminal.published.request_refresh();
+            });
+        });
+        wait_for_snapshot(vcx, view, "tick", move |snapshot| snapshot.version != before);
+    }
+
+    /// A program that turns mouse reporting on owns the mouse exactly like
+    /// xterm: the wheel goes to it and a drag is its own, with tty7 painting
+    /// no selection underneath. Shift is the escape hatch back to the pane's
+    /// scrollback and its own selection.
+    ///
+    /// This is the shape of "the pane stopped scrolling while an agent TUI was
+    /// running": Claude Code and Pi both ask for drag tracking, so without
+    /// Shift the wheel and the drag are theirs.
+    #[gpui::test]
+    fn shift_is_the_way_back_when_the_program_reports_the_mouse(cx: &mut TestAppContext) {
+        use alacritty_terminal::term::TermMode;
+        use alacritty_terminal::vte::ansi::Processor;
+        use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, point};
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            cx.update_global::<crate::core::config::Config, _>(|cfg, _| {
+                cfg.smooth_scroll = false;
+                cfg.mouse_reporting = true;
+            })
+        });
+        let view = app.update(&mut vcx, |app, cx| {
+            let view = app.tabs[0].pane.terminals().remove(0);
+            view.update(cx, |view, _| {
+                view.report_mouse = true;
+                let mut parser: Processor = Processor::new();
+                let mut term = view.terminal.term.lock();
+                parser.advance(&mut *term, &b"history row\r\n".repeat(400));
+                // Drag tracking and SGR encoding: what an agent TUI asks for.
+                parser.advance(&mut *term, b"\x1b[?1002h\x1b[?1006h");
+                drop(term);
+                view.terminal.published.request_refresh();
+            });
+            view
+        });
+        wait_for_snapshot(&mut vcx, &view, "mouse mode", |snapshot| {
+            snapshot.history_size > 100 && snapshot.mode.intersects(TermMode::MOUSE_MODE)
+        });
+
+        let selector: &'static str = format!("terminal-surface-{}", view.entity_id().as_u64())
+            .leak();
+        let bounds = vcx.debug_bounds(selector).expect("the pane is on screen");
+        let center = bounds.center();
+        vcx.simulate_mouse_move(center, None, Modifiers::none());
+
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let wheel = |position, modifiers| ScrollWheelEvent {
+            position,
+            // Positive is wheel-up: into history, the direction with somewhere
+            // to go from the bottom.
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            modifiers,
+            ..Default::default()
+        };
+        vcx.simulate_event(wheel(center, Modifiers::none()));
+        tick(&mut vcx, &view);
+        assert_eq!(
+            vcx.update(|_, app| view.read(app).terminal.published.snapshot().display_offset),
+            0,
+            "a reporting program owns the wheel"
+        );
+        vcx.simulate_event(wheel(center, shift));
+        wait_for_snapshot(&mut vcx, &view, "shift wheel", |snapshot| snapshot.display_offset > 0);
+
+        let drag = |vcx: &mut gpui::VisualTestContext, modifiers: Modifiers| {
+            vcx.simulate_mouse_down(center, gpui::MouseButton::Left, modifiers);
+            vcx.simulate_mouse_move(
+                point(center.x + gpui::px(40.), center.y),
+                Some(gpui::MouseButton::Left),
+                modifiers,
+            );
+            vcx.simulate_mouse_up(
+                point(center.x + gpui::px(40.), center.y),
+                gpui::MouseButton::Left,
+                modifiers,
+            );
+        };
+        drag(&mut vcx, Modifiers::none());
+        for _ in 0..5 {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            vcx.run_until_parked();
+        }
+        tick(&mut vcx, &view);
+        assert!(
+            vcx.update(|_, app| view.read(app).terminal.published.snapshot().selection.is_none()),
+            "the program's drag must not also become tty7's selection"
+        );
+        drag(&mut vcx, shift);
+        wait_for_snapshot(&mut vcx, &view, "shift drag", |snapshot| snapshot.selection.is_some());
+    }
+
+    /// The alternate screen has no scrollback of its own: the grid the pane
+    /// publishes is the swapped-in one, and alacritty builds it with zero
+    /// history. So in a full-screen TUI (Claude Code, Pi, vim) there is
+    /// nothing for Shift+wheel to reach — the wheel can only be the program's.
+    #[gpui::test]
+    fn the_alternate_screen_has_no_local_scrollback_for_the_wheel(cx: &mut TestAppContext) {
+        use alacritty_terminal::term::TermMode;
+        use alacritty_terminal::vte::ansi::Processor;
+        use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, point};
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            cx.update_global::<crate::core::config::Config, _>(|cfg, _| {
+                cfg.smooth_scroll = false;
+                cfg.mouse_reporting = true;
+            })
+        });
+        let view = app.update(&mut vcx, |app, cx| {
+            let view = app.tabs[0].pane.terminals().remove(0);
+            view.update(cx, |view, _| {
+                view.report_mouse = true;
+                let mut parser: Processor = Processor::new();
+                let mut term = view.terminal.term.lock();
+                parser.advance(&mut *term, &b"history row\r\n".repeat(400));
+                parser.advance(&mut *term, b"\x1b[?1049h\x1b[?1002h\x1b[?1006h");
+                drop(term);
+                view.terminal.published.request_refresh();
+            });
+            view
+        });
+        wait_for_snapshot(&mut vcx, &view, "alternate screen", |snapshot| {
+            snapshot.mode.contains(TermMode::ALT_SCREEN)
+                && snapshot.mode.intersects(TermMode::MOUSE_MODE)
+                && snapshot.history_size == 0
+        });
+
+        let selector: &'static str = format!("terminal-surface-{}", view.entity_id().as_u64())
+            .leak();
+        let center = vcx
+            .debug_bounds(selector)
+            .expect("the pane is on screen")
+            .center();
+        vcx.simulate_mouse_move(center, None, Modifiers::none());
+        vcx.simulate_event(ScrollWheelEvent {
+            position: center,
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            modifiers: Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        tick(&mut vcx, &view);
+        assert_eq!(
+            vcx.update(|_, app| view.read(app).terminal.published.snapshot().display_offset),
+            0,
+            "Shift has nowhere to scroll in the alternate screen"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -15288,5 +15831,108 @@ mod attention_navigation_gpui_tests {
             );
         });
         first.update_in(&mut first_cx, |app, _, _| assert_eq!(app.active, 0));
+    }
+}
+
+#[cfg(test)]
+mod sidebar_width_gpui_tests {
+    use super::test_window::harness_with_pane;
+    use crate::core::config::{Config, TabBarPosition};
+    use crate::ui::sidebar_motion::{MOVE_MS, STATE_MS};
+    use gpui::{TestAppContext, px};
+    use std::time::{Duration, Instant};
+
+    /// The rail's width is a live value: while it closes the terminal takes
+    /// the columns back frame by frame instead of waiting for the fade.
+    #[gpui::test]
+    fn the_grid_takes_columns_back_while_the_rail_closes(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_motion_for_test.set(Some(true));
+            app.start_sidebar_motion(false, cx);
+            if let Some(motion) = app.sidebar_motion.as_mut() {
+                motion.backdate(Duration::from_millis(MOVE_MS));
+            }
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let open = vcx
+            .debug_bounds("terminal-workspace")
+            .expect("the terminal is drawn")
+            .size
+            .width;
+
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_collapsed = true;
+            app.start_sidebar_motion(true, cx);
+            if let Some(motion) = app.sidebar_motion.as_mut() {
+                motion.backdate(Duration::from_millis(STATE_MS / 2));
+            }
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let mid = vcx
+            .debug_bounds("terminal-workspace")
+            .expect("the terminal is still drawn")
+            .size
+            .width;
+        assert!(
+            mid > open + px(40.),
+            "the grid should already have the rail's width back mid-close: {open} -> {mid}"
+        );
+    }
+
+    /// Motion turning off mid-exit must settle the surface with the layout,
+    /// not repaint the full-width rail over a grid that already took the
+    /// columns back.
+    #[gpui::test]
+    fn turning_motion_off_mid_close_settles_the_surface(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_motion_for_test.set(Some(true));
+            app.start_sidebar_motion(false, cx);
+            if let Some(motion) = app.sidebar_motion.as_mut() {
+                motion.backdate(Duration::from_millis(MOVE_MS));
+            }
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let open = vcx
+            .debug_bounds("tab-sidebar-surface")
+            .expect("the rail is drawn")
+            .size
+            .width;
+        assert!(open > px(100.), "the rail started at its settled width");
+
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_collapsed = true;
+            app.start_sidebar_motion(true, cx);
+            if let Some(motion) = app.sidebar_motion.as_mut() {
+                motion.backdate(Duration::from_millis(STATE_MS / 2));
+            }
+            // The OS switch flips off while the exit is still running.
+            app.sidebar_motion_for_test.set(Some(false));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let settled = vcx
+            .debug_bounds("tab-sidebar-surface")
+            .map(|bounds| bounds.size.width);
+        assert!(
+            settled.map_or(true, |width| width < px(1.)),
+            "the surface must not repaint at full width: {settled:?}"
+        );
     }
 }

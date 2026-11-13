@@ -1,5 +1,9 @@
 //! A transient locator, not a second persistent tab tree.
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, Bounds, Context, EntityId, FocusHandle, IntoElement, MouseButton, Pixels, ScrollHandle,
@@ -13,6 +17,7 @@ use crate::ui::{
     app::Tty7App,
     i18n::{L10nKey, t},
     pane::PaneSlot,
+    sidebar_motion::{MOVE_MS, StickyValue, TRAVEL_MS},
 };
 
 pub(crate) struct PanePicker {
@@ -27,32 +32,57 @@ pub(crate) struct PanePicker {
     restore_trigger: bool,
     selected: Option<EntityId>,
     scroll: ScrollHandle,
+    /// The row under the pointer. The icon's ring is a painted path, so it
+    /// cannot read the row's hover group; the row reports itself here and the
+    /// next frame is drawn with the lit surface.
+    hovered: Rc<Cell<Option<EntityId>>>,
 }
 
 struct Trigger {
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     focus: FocusHandle,
-    /// Whether the pointer is over the stack, and the fan it was at when
-    /// that last changed: the cards travel from there, so a pointer that
-    /// leaves halfway does not snap them shut first.
+    /// Whether the pointer is over the stack.
     hovered: bool,
-    fan_from: f32,
-    fan_at: Option<Instant>,
+    /// One spring per card, indexed by depth. Each runs the same sticky curve
+    /// but starts [`STACK_FAN_TAIL_MS`] later per layer, so the front card
+    /// settles first and the slivers behind finish on the next beats — the
+    /// stack is gathered by hand, not interpolated in lockstep. A card born
+    /// while the stack is open starts at the open target, and one that leaves
+    /// halfway travels back from where it is drawn.
+    fans: Vec<StickyValue>,
 }
 
 impl Trigger {
-    /// How far open the fan is, 0 to 1, and whether it is still travelling.
-    fn fan(&self) -> (f32, bool) {
-        let target = if self.hovered { 1. } else { 0. };
-        let Some(at) = self.fan_at else {
-            return (target, false);
-        };
-        let t = at.elapsed().as_secs_f32() * 1000. / STACK_FAN_MS;
-        if t >= 1. {
-            return (target, false);
+    /// How far open each drawn card's fan is, 0 to 1, and whether any is
+    /// still travelling.
+    fn fans(&mut self, cards: usize, now: Instant) -> (Vec<f32>, bool) {
+        while self.fans.len() < cards {
+            let index = self.fans.len();
+            self.fans.push(
+                StickyValue::new(if self.hovered { 1. } else { 0. })
+                    .with_length(Duration::from_millis(STACK_FAN_MS as u64))
+                    .with_delay(Duration::from_millis(
+                        (index as f32 * STACK_FAN_TAIL_MS) as u64,
+                    )),
+            );
         }
-        let eased = gpui::ease_out_quint()(t);
-        (self.fan_from + (target - self.fan_from) * eased, true)
+        let fans = &self.fans[..cards];
+        (
+            fans.iter().map(|fan| fan.value(now)).collect(),
+            fans.iter().any(|fan| fan.travelling(now)),
+        )
+    }
+
+    /// Point every card at the new fan target, from where it is drawn now.
+    fn set_hovered(&mut self, hovered: bool, now: Instant) {
+        if self.hovered == hovered {
+            return;
+        }
+        self.hovered = hovered;
+        let target = if hovered { 1. } else { 0. };
+        for fan in &mut self.fans {
+            fan.set(target, now);
+        }
     }
 }
 
@@ -61,102 +91,76 @@ impl Trigger {
 /// front instead of the stack simply re-dealing its marks.
 #[derive(Default)]
 struct RankTravel {
-    /// Where every card was when the current move began.
-    start: Vec<(EntityId, f32)>,
-    /// The order the move heads for, front first.
-    goal: Vec<EntityId>,
-    /// When it began; `None` once every card has landed.
-    at: Option<Instant>,
+    /// One spring per leaf, heading for its rank. A card born in the stack
+    /// appears at its rank; a reorder starts a fresh beat from the rank the
+    /// card is drawn at, so a card picked mid-flight continues without a jump.
+    cards: Vec<(EntityId, StickyValue)>,
 }
 
 impl RankTravel {
     /// The rank each pane is drawn at, and whether any card is still moving.
     fn ranks(&mut self, leaves: &[EntityId]) -> (Vec<f32>, bool) {
-        if self.at.is_none() && self.goal == leaves {
-            return (landed(leaves.len()), false);
+        let now = Instant::now();
+        let mut ranks = Vec::with_capacity(leaves.len());
+        let mut moving = false;
+        for (index, leaf) in leaves.iter().enumerate() {
+            let target = index as f32;
+            let at = match self.cards.iter().position(|(id, _)| id == leaf) {
+                Some(at) => at,
+                None => {
+                    self.cards.push((
+                        *leaf,
+                        StickyValue::new(target)
+                            .with_length(Duration::from_millis(STACK_MOVE_MS as u64)),
+                    ));
+                    self.cards.len() - 1
+                }
+            };
+            let spring = &mut self.cards[at].1;
+            if (spring.target() - target).abs() > 0.001 {
+                // A new order arrives as a discrete event, not as a row that
+                // keeps moving, so it starts a fresh beat from the drawn rank:
+                // a card picked mid-flight continues without a jump.
+                spring.set(target, now);
+            }
+            moving |= spring.travelling(now);
+            ranks.push(spring.value(now));
         }
-        // Anything else is a new order: start from wherever the cards are
-        // drawn now. That is what makes a re-target mid-flight continue from
-        // the current position instead of jumping back to the old start.
-        let from = self.drawn(leaves);
-        self.start = leaves.iter().copied().zip(from).collect();
-        self.goal = leaves.to_vec();
-        let already = (0..leaves.len()).all(|i| (self.start[i].1 - i as f32).abs() < 0.001);
-        self.at = (!already).then(Instant::now);
-        let t = self
-            .at
-            .map(|at| at.elapsed().as_secs_f32() * 1000. / STACK_MOVE_MS)
-            .unwrap_or(1.);
-        let eased = gpui::ease_out_quint()(t.min(1.));
-        let ranks = leaves
-            .iter()
-            .enumerate()
-            .map(|(i, leaf)| {
-                let from = self.rank_of(*leaf).unwrap_or(i as f32);
-                from + (i as f32 - from) * eased
-            })
-            .collect();
-        if t >= 1. {
-            self.land(leaves);
-        }
-        (ranks, t < 1.)
+        // A pane that left the stack leaves its spring behind with it.
+        self.cards.retain(|(id, _)| leaves.contains(id));
+        (ranks, moving)
     }
 
     /// Land every card where it belongs, without animating. Called on every
     /// frame when motion is off, so it returns at once once it has landed.
     fn land(&mut self, leaves: &[EntityId]) {
-        if self.at.is_none() && self.goal == leaves {
+        let now = Instant::now();
+        let landed = self.cards.len() == leaves.len()
+            && self
+                .cards
+                .iter()
+                .zip(leaves)
+                .enumerate()
+                .all(|(index, ((id, spring), leaf))| {
+                    id == leaf
+                        && spring.target() == index as f32
+                        && !spring.travelling(now)
+                });
+        if landed {
             return;
         }
-        self.start = leaves
+        self.cards = leaves
             .iter()
             .enumerate()
-            .map(|(i, leaf)| (*leaf, i as f32))
-            .collect();
-        self.goal = leaves.to_vec();
-        self.at = None;
-    }
-
-    /// Where every card is drawn right now, in the order of `leaves`.
-    fn drawn(&self, leaves: &[EntityId]) -> Vec<f32> {
-        let eased = self
-            .at
-            .map(|at| {
-                gpui::ease_out_quint()((at.elapsed().as_secs_f32() * 1000. / STACK_MOVE_MS).min(1.))
-            });
-        leaves
-            .iter()
-            .enumerate()
-            .map(|(i, leaf)| {
-                let from = self.rank_of(*leaf).unwrap_or(i as f32);
-                match eased {
-                    // Still heading for the order that was set when the move
-                    // began, not whatever is being asked for now.
-                    Some(e) => {
-                        let to = self
-                            .goal
-                            .iter()
-                            .position(|goal| goal == leaf)
-                            .map(|at| at as f32)
-                            .unwrap_or(i as f32);
-                        from + (to - from) * e
-                    }
-                    None => from,
-                }
+            .map(|(index, leaf)| {
+                (
+                    *leaf,
+                    StickyValue::new(index as f32)
+                        .with_length(Duration::from_millis(STACK_MOVE_MS as u64)),
+                )
             })
-            .collect()
+            .collect();
     }
-
-    fn rank_of(&self, leaf: EntityId) -> Option<f32> {
-        self.start
-            .iter()
-            .find(|(started, _)| *started == leaf)
-            .map(|(_, rank)| *rank)
-    }
-}
-
-fn landed(count: usize) -> Vec<f32> {
-    (0..count).map(|i| i as f32).collect()
 }
 
 /// The slot a session row's card stack sits in: a front card and the two
@@ -173,8 +177,14 @@ const STACK_STEP: f32 = 4.;
 const STACK_SHRINK: f32 = 2.;
 /// How far each card behind slides out while the stack is hovered.
 const STACK_FAN: f32 = 3.;
-/// The fan's travel time, in milliseconds.
-const STACK_FAN_MS: f32 = 220.;
+/// The fan's travel time: the same MOVE beat as every other sidebar structure.
+const STACK_FAN_MS: f32 = MOVE_MS as f32;
+/// How much later each card behind the front one starts its travel, so the
+/// cards settle in sequence (300 / 360 / 420ms over three layers) instead of
+/// stopping together. A fifth of the travel per layer: the front card is
+/// clearly done while the slivers behind are still moving, which is the part
+/// that reads as a hand of cards being gathered, not three marks in lockstep.
+const STACK_FAN_TAIL_MS: f32 = 60.;
 /// Cards drawn at most; past that a badge carries the count.
 const STACK_LAYERS: usize = 3;
 /// A card's corner radius, as a share of its side.
@@ -183,8 +193,9 @@ const STACK_RADIUS: f32 = 0.27;
 /// is the row's own icon and stays upright, so a session that gains a pane is
 /// the only thing that gains the tilt.
 const STACK_TILT: f32 = 4.;
-/// How long a promoted card takes to travel to the front, in milliseconds.
-const STACK_MOVE_MS: f32 = 260.;
+/// How long a promoted card takes to reach the front: the TRAVEL beat, shared
+/// with the selection pill's cross-row move.
+const STACK_MOVE_MS: f32 = TRAVEL_MS as f32;
 
 /// The row colours a stack is cut out of. Every card wears a 1px ring of the
 /// row's own surface, which is what separates it from the card behind — so
@@ -331,14 +342,88 @@ fn card_edge(field: u32, dark_rail: bool) -> Option<u32> {
     Some(crate::ui::presets::mix(field, toward, t))
 }
 
+/// Adds a rounded rectangle, turned by `turn` radians around its centre, to
+/// `path`. Every point — corners and Bézier controls alike — is rotated by
+/// hand: a path transform's composition order is one more thing to get wrong,
+/// and this is the only shape the stack paints.
+fn add_rounded_rect(
+    path: &mut gpui::PathBuilder,
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    turn: f32,
+) {
+    let center = bounds.center();
+    let (sin, cos) = turn.sin_cos();
+    let turn_point = |x: f32, y: f32| {
+        let (dx, dy) = (x - center.x.as_f32(), y - center.y.as_f32());
+        gpui::point(
+            px(center.x.as_f32() + dx * cos - dy * sin),
+            px(center.y.as_f32() + dx * sin + dy * cos),
+        )
+    };
+    let (l, t, r, b) = (
+        bounds.left().as_f32(),
+        bounds.top().as_f32(),
+        bounds.right().as_f32(),
+        bounds.bottom().as_f32(),
+    );
+    let rad = radius.as_f32().min((r - l) / 2.).min((b - t) / 2.).max(0.);
+    // The cubic that stands in for a quarter circle.
+    let k = 0.552_284_8 * rad;
+    path.move_to(turn_point(l + rad, t));
+    path.line_to(turn_point(r - rad, t));
+    path.cubic_bezier_to(
+        turn_point(r, t + rad),
+        turn_point(r - rad + k, t),
+        turn_point(r, t + rad - k),
+    );
+    path.line_to(turn_point(r, b - rad));
+    path.cubic_bezier_to(
+        turn_point(r - rad, b),
+        turn_point(r, b - rad + k),
+        turn_point(r - rad + k, b),
+    );
+    path.line_to(turn_point(l + rad, b));
+    path.cubic_bezier_to(
+        turn_point(l, b - rad),
+        turn_point(l + rad - k, b),
+        turn_point(l, b - rad + k),
+    );
+    path.line_to(turn_point(l, t + rad));
+    path.cubic_bezier_to(
+        turn_point(l + rad, t),
+        turn_point(l, t + rad - k),
+        turn_point(l + rad - k, t),
+    );
+    path.close();
+}
+
+fn rounded_rect(bounds: Bounds<Pixels>, radius: Pixels, turn: f32) -> Option<gpui::Path<Pixels>> {
+    let mut path = gpui::PathBuilder::fill();
+    add_rounded_rect(&mut path, bounds, radius, turn);
+    path.build().ok()
+}
+
+fn rounded_rect_stroke(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    turn: f32,
+    width: Pixels,
+) -> Option<gpui::Path<Pixels>> {
+    let mut path = gpui::PathBuilder::stroke(width);
+    add_rounded_rect(&mut path, bounds, radius, turn);
+    path.build().ok()
+}
+
 /// One card of the stack, `left` px into the stack's box and centred on its
 /// height, leaning `tilt` degrees, wearing the ring that cuts it out of
 /// whatever it overlaps.
 ///
-/// Field, hairline and mark are three SVG sprites rather than three painted
-/// boxes: this GPUI applies transforms to sprites, not to layout elements, so
-/// a card only leans if what it is made of can. All three share the card's
-/// bounds, so they turn around the same centre.
+/// Ring, field and hairline are one vector drawing, all turned together. An
+/// axis-aligned ring under a turned card left a crescent of the wrong surface
+/// at every corner, and a sprite drawn at a fractional travelling size landed
+/// on half pixels; both made the stack look cut up. The mark stays a sprite:
+/// it is a glyph with its own optical nudge, and it shares the same centre.
 fn stack_card(
     id: SharedString,
     agent: Option<CLIAgent>,
@@ -349,31 +434,22 @@ fn stack_card(
     surface: &StackSurface,
 ) -> gpui::Stateful<gpui::Div> {
     let paint = card_paint(agent);
-    let radius = size * STACK_RADIUS;
-    let turn = gpui::radians(tilt.to_radians());
-    let layer = |path: SharedString| {
-        Icon::empty()
-            .path(path)
+    let turn = tilt.to_radians();
+    let fill = surface.fill;
+    let edge = card_edge(paint.field, surface.dark);
+    let plate_radius = size * STACK_RADIUS;
+    let mark = match agent {
+        Some(agent) => Icon::empty()
+            .path(agent.icon_path())
             .absolute()
             .left(px(1.))
             .top(px(1.))
             .size(px(size))
-    };
-    let plate = layer("icons/agent-plate.svg".into())
-        .text_color(gpui::rgb(paint.field))
-        .transform(gpui::Transformation::rotate(turn));
-    let edge = card_edge(paint.field, surface.dark).map(|edge| {
-        layer("icons/agent-plate-edge.svg".into())
-            .text_color(gpui::rgb(edge))
-            .transform(gpui::Transformation::rotate(turn))
-    });
-    let mark = match agent {
-        Some(agent) => layer(agent.icon_path().into())
             .text_color(gpui::rgb(paint.ink))
             // The mark keeps its own side inside the card: scale it around
             // the card's centre, then apply the mark's optical nudge.
             .transform(
-                gpui::Transformation::rotate(turn)
+                gpui::Transformation::rotate(gpui::radians(turn))
                     .with_scaling(gpui::size(paint.mark, paint.mark))
                     .with_translation(gpui::point(
                         px(size * paint.nudge.0),
@@ -381,15 +457,16 @@ fn stack_card(
                     )),
             ),
         // The terminal's chevron is already drawn in the card's square.
-        None => layer("icons/tty7-terminal-card.svg".into())
+        None => Icon::empty()
+            .path("icons/tty7-terminal-card.svg")
+            .absolute()
+            .left(px(1.))
+            .top(px(1.))
+            .size(px(size))
             .text_color(gpui::rgb(paint.ink))
-            .transform(gpui::Transformation::rotate(turn)),
+            .transform(gpui::Transformation::rotate(gpui::radians(turn))),
     };
-    let hover = surface.hover;
-    let pressed = surface.pressed;
     div()
-        // Stateful only so the ring can answer the row's group states: a
-        // plain `Div` is not an interactive element.
         .id(id.clone())
         .when(cfg!(test), {
             let id = id.clone();
@@ -399,17 +476,37 @@ fn stack_card(
         .left(px(left - 1.))
         .top(px((STACK_HEIGHT - size) / 2. - 1.))
         .size(px(size + 2.))
-        .rounded(px(radius + 1.))
-        .bg(gpui::rgb(surface.fill))
         .opacity(opacity)
-        .when_some(hover, |ring, fill| {
-            ring.group_hover(surface.group.clone(), move |s| s.bg(gpui::rgb(fill)))
-        })
-        .when_some(pressed, |ring, fill| {
-            ring.group_active(surface.group.clone(), move |s| s.bg(gpui::rgb(fill)))
-        })
-        .child(plate)
-        .children(edge)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    // The ring: the plate's box grown by one pixel, so it is
+                    // cut out of the row. The plate covers all but that pixel.
+                    if let Some(path) = rounded_rect(bounds, px(plate_radius + 1.), turn) {
+                        window.paint_path(path, gpui::rgb(fill));
+                    }
+                    let plate = bounds.inset(px(1.));
+                    if let Some(path) = rounded_rect(plate, px(plate_radius), turn) {
+                        window.paint_path(path, gpui::rgb(paint.field));
+                    }
+                    // Half a pixel inside the plate, one pixel wide: the
+                    // hairline sits on the card, not around it.
+                    if let Some(edge) = edge
+                        && let Some(path) = rounded_rect_stroke(
+                            bounds.inset(px(1.5)),
+                            px((plate_radius - 0.5).max(0.)),
+                            turn,
+                            px(1.),
+                        )
+                    {
+                        window.paint_path(path, gpui::rgb(edge));
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
         .child(mark)
 }
 
@@ -419,6 +516,7 @@ fn picker_pane_icon(
     id: EntityId,
     slot: &PaneSlot,
     selected: bool,
+    hovered: bool,
     group: SharedString,
     cx: &App,
 ) -> gpui::Div {
@@ -438,7 +536,7 @@ fn picker_pane_icon(
         muted.a,
     );
     let surface = StackSurface {
-        fill: if selected { lit } else { fill },
+        fill: if selected || hovered { lit } else { fill },
         group,
         hover: Some(lit),
         pressed: None,
@@ -559,13 +657,17 @@ impl Tty7App {
     /// The stack's cards, centred in the slot: the front card is the pane in
     /// hand, each one behind is smaller by [`STACK_SHRINK`] and ends
     /// [`STACK_STEP`] further right, so only its edge shows.
+    ///
+    /// `fans` holds one opening amount per card, indexed like `panes`; cards
+    /// travel on their own clocks, so the slivers behind can still be
+    /// settling while the front card is done.
     fn stack_body(
         &self,
         tab: TabId,
         panes: &[PaneFace],
         ranks: &[f32],
         surface: &StackSurface,
-        fan: f32,
+        fans: &[f32],
         lean: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -582,7 +684,14 @@ impl Tty7App {
         order.sort_by(|a, b| ranks[*b].total_cmp(&ranks[*a]));
         for i in order {
             let k = ranks[i];
+            // This card's own fan: the cards settle in sequence, so the depth
+            // of the card, not one shared clock, decides how open it is.
+            let fan = fans.get(i).copied().unwrap_or(0.);
+            // A travelling card's side is fractional between the two ranks it
+            // crosses. Snap the side so the plate and its ring land on whole
+            // pixels; left stays continuous, so the card still slides.
             let (size, left) = card_metrics(k, fan);
+            let size = size.round();
             // Three cards are fully opaque, as the approved stack draws them;
             // a fourth fades out as it recedes and is then not drawn at all.
             let (tilt, opacity) = match lean {
@@ -613,7 +722,10 @@ impl Tty7App {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // Picking a card in the stack picks that pane, the
-                        // way picking it in the list does.
+                        // way picking it in the list does. The click stops
+                        // before the row's mouse-up: let the press go here.
+                        this.sidebar_row_motion.set_pressed(tab, false);
+                        window.refresh();
                         cx.stop_propagation();
                         this.choose_picker_pane(tab, leaf, window, cx);
                     })),
@@ -681,7 +793,7 @@ impl Tty7App {
                 .map(PaneFace::tip)
                 .unwrap_or_else(|| t(L10nKey::PanePickerTitle).to_string());
             return self
-                .stack_body(tab, panes, &[0.], surface, 0., false, cx)
+                .stack_body(tab, panes, &[0.], surface, &[], false, cx)
                 .id(SharedString::from(format!("pane-stack-{tab}")))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .into_any_element();
@@ -691,14 +803,16 @@ impl Tty7App {
             anchor: Rc::new(Cell::new(None)),
             focus: cx.focus_handle(),
             hovered: false,
-            fan_from: 0.,
-            fan_at: None,
+            fans: Vec::new(),
         });
-        let (fan, travelling) = match motion {
+        let (fans, travelling) = match motion {
             // Respect reduced motion, but keep the affordance: open/close the
             // fan instantly rather than disabling it.
-            true => state.read(cx).fan(),
-            false => (if state.read(cx).hovered { 1. } else { 0. }, false),
+            true => state.update(cx, |trigger, _| trigger.fans(panes.len(), Instant::now())),
+            false => (
+                vec![if state.read(cx).hovered { 1. } else { 0. }; panes.len()],
+                false,
+            ),
         };
         // Where each card sits this frame: a pane picked in the stack travels
         // from the rank it held to the front over `STACK_MOVE_MS`.
@@ -734,7 +848,7 @@ impl Tty7App {
                 .collect::<Vec<_>>()
                 .join(" · ")
         );
-        self.stack_body(tab, panes, &ranks, surface, fan, true, cx)
+        self.stack_body(tab, panes, &ranks, surface, &fans, true, cx)
             .id(trigger_id)
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-trigger-{tab}").into())
@@ -759,16 +873,30 @@ impl Tty7App {
                     if trigger.hovered == now {
                         return;
                     }
-                    let (fan, _) = trigger.fan();
-                    trigger.fan_from = fan;
-                    trigger.fan_at = Some(Instant::now());
-                    trigger.hovered = now;
+                    // The value springs leave from where they are drawn right
+                    // now: the deeper ones may still be settling, and they
+                    // must not jump back to a shared start.
+                    trigger.set_hovered(now, Instant::now());
                     cx.notify();
                 });
                 window.refresh();
             })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // The stack is not the row's drag handle: stop the press here so
+            // the row's `on_drag` never arms, but answer it on the row's
+            // behalf first, so the press layer lights up under the finger.
+            .on_mouse_down(MouseButton::Left, {
+                let motion = self.sidebar_row_motion.clone();
+                move |_, window, cx| {
+                    motion.set_pressed(tab, true);
+                    window.refresh();
+                    cx.stop_propagation();
+                }
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
+                // The press was answered on mouse-down; this click stops the
+                // event before the row can release it.
+                this.sidebar_row_motion.set_pressed(tab, false);
+                window.refresh();
                 cx.stop_propagation();
                 // Opening the stack of a session that is not on screen
                 // switches to it first, the way clicking anywhere else on the
@@ -867,6 +995,7 @@ impl Tty7App {
             restore_trigger,
             selected,
             scroll: ScrollHandle::new(),
+            hovered: Rc::new(Cell::new(None)),
         });
         // The list is placed from the icon's rectangle on every frame, so a
         // row that is still scrolling into view carries the list with it.
@@ -1019,6 +1148,7 @@ impl Tty7App {
             .selected
             .filter(|id| leaves.iter().any(|slot| slot.entity_id() == *id));
         let tab_id = picker.tab;
+        let hovered_cell = picker.hovered.clone();
         let anchor = picker.anchor.get()?;
         let focus = picker.focus.clone();
         let current = if index == self.active {
@@ -1111,10 +1241,26 @@ impl Tty7App {
                     .group(icon_group.clone())
                     .when(selected == Some(id), |d| d.bg(cx.theme().muted))
                     .hover(|s| s.bg(cx.theme().muted))
+                    .on_hover({
+                        let hovered = hovered_cell.clone();
+                        move |is_hovered, window, _| {
+                            if *is_hovered {
+                                hovered.set(Some(id));
+                            } else if hovered.get() == Some(id) {
+                                // A leave that arrives after the next row's
+                                // enter must not clear that row's ring.
+                                hovered.set(None);
+                            } else {
+                                return;
+                            }
+                            window.refresh();
+                        }
+                    })
                     .child(picker_pane_icon(
                         id,
                         slot,
                         selected == Some(id),
+                        hovered_cell.get() == Some(id),
                         icon_group,
                         cx,
                     ))
@@ -1565,6 +1711,18 @@ mod tests {
                 "a card behind the front promotes, it does not open the list"
             );
         });
+        // The stack answers the press on mouse-down and stops the click before
+        // the row's own mouse-up listener can run, so the click itself has to
+        // let the press go: otherwise the row would stay squished forever.
+        std::thread::sleep(std::time::Duration::from_millis(
+            crate::ui::sidebar_motion::PRESS_MS + 20,
+        ));
+        app.update(&mut vcx, |app, _| {
+            assert!(
+                app.sidebar_row_motion.press(tab).is_none(),
+                "the row springs back after a click on its pane stack"
+            );
+        });
     }
 
     #[gpui::test]
@@ -1699,6 +1857,33 @@ mod tests {
         }
     }
 
+    /// The card's ring, field and hairline are one vector drawing; it has to
+    /// turn around the card's own centre, not around the window's origin.
+    #[test]
+    fn a_turned_rounded_rect_turns_around_its_own_centre() {
+        let bounds = Bounds {
+            origin: gpui::point(px(10.), px(20.)),
+            size: gpui::size(px(20.), px(20.)),
+        };
+        let path = rounded_rect(bounds, px(0.), std::f32::consts::FRAC_PI_4)
+            .expect("a rounded rect tessellates");
+        // A 20px square at 45° spans 20√2 in both directions; the path's own
+        // bounds say whether every point, controls included, took the turn.
+        let side = 20. * 2f32.sqrt();
+        assert!(
+            (path.bounds.size.width.as_f32() - side).abs() < 0.05,
+            "turned side was {}",
+            path.bounds.size.width
+        );
+        assert!(
+            (path.bounds.size.height.as_f32() - side).abs() < 0.05,
+            "turned side was {}",
+            path.bounds.size.height
+        );
+        assert!((path.bounds.center().x - bounds.center().x).abs() < px(0.05));
+        assert!((path.bounds.center().y - bounds.center().y).abs() < px(0.05));
+    }
+
     #[test]
     fn the_front_card_leans_back_and_the_slivers_lean_out() {
         assert_eq!(card_tilt(0., 0.), -STACK_TILT);
@@ -1711,6 +1896,66 @@ mod tests {
         // A card halfway between ranks reads halfway between the lanes.
         let mid = card_tilt(0.5, 0.);
         assert!(mid > card_tilt(0., 0.) && mid < card_tilt(1., 0.));
+    }
+
+    /// The springs a trigger builds, on a fixed clock.
+    fn fan_springs(now: Instant) -> Vec<StickyValue> {
+        let mut fans: Vec<StickyValue> = (0..STACK_LAYERS)
+            .map(|index| {
+                StickyValue::new(0.)
+                    .with_length(Duration::from_millis(STACK_FAN_MS as u64))
+                    .with_delay(Duration::from_millis(
+                        (index as f32 * STACK_FAN_TAIL_MS) as u64,
+                    ))
+            })
+            .collect();
+        for fan in &mut fans {
+            fan.set(1., now);
+        }
+        fans
+    }
+
+    #[test]
+    fn the_cards_behind_settle_after_the_front_card() {
+        let now = Instant::now();
+        let fans = fan_springs(now);
+        let at = |ms: f32| now + Duration::from_millis(ms as u64);
+        // Halfway through the front card's travel the slivers behind have had
+        // less time of their own, so the stack reads as unfurling in order.
+        let half = STACK_FAN_MS / 2.;
+        let front = fans[0].value(at(half));
+        let second = fans[1].value(at(half));
+        let third = fans[2].value(at(half));
+        assert!(
+            front > second && second > third && third > 0.,
+            "the cards open front first: {front} {second} {third}"
+        );
+        // The front settles on MOVE; each card behind settles one step later.
+        assert!(!fans[0].travelling(at(STACK_FAN_MS)));
+        assert!(fans[1].travelling(at(STACK_FAN_MS)));
+        assert!(fans[2].travelling(at(STACK_FAN_MS)));
+        assert!(!fans[2].travelling(at(STACK_FAN_MS + 2. * STACK_FAN_TAIL_MS)));
+        // Once every card has had its time, each reads the target exactly.
+        let settled = at(STACK_FAN_MS + 2. * STACK_FAN_TAIL_MS);
+        for fan in &fans {
+            assert_eq!(fan.value(settled), 1.);
+        }
+    }
+
+    #[test]
+    fn a_reversed_fan_leaves_from_where_each_card_was_drawn() {
+        // Leaving halfway through the opening: each card travels back from the
+        // fan it actually holds, so nothing snaps shut before it moves.
+        let now = Instant::now();
+        let mut fans = fan_springs(now);
+        let half = now + Duration::from_millis((STACK_FAN_MS / 2.) as u64);
+        let drawn: Vec<f32> = fans.iter().map(|fan| fan.value(half)).collect();
+        for fan in &mut fans {
+            fan.set(0., half);
+        }
+        for (fan, drawn) in fans.iter().zip(&drawn) {
+            assert_eq!(fan.value(half), *drawn);
+        }
     }
 
     #[test]
@@ -1729,6 +1974,60 @@ mod tests {
                 .zip([2., 0., 1.])
                 .all(|(rank, want)| (rank - want).abs() < 1e-3),
             "no card jumps before it travels: {ranks:?}"
+        );
+    }
+
+    #[test]
+    fn the_move_clock_is_set_once_per_order() {
+        let (a, b, c) = (EntityId::from(21), EntityId::from(22), EntityId::from(23));
+        let mut travel = RankTravel::default();
+        assert_eq!(travel.ranks(&[a, b, c]), (vec![0., 1., 2.], false));
+        let order = [c, a, b];
+        let (_, moving) = travel.ranks(&order);
+        assert!(moving, "a promotion animates");
+
+        // Pretend a third of the travel has passed, as a frame would.
+        for (_, spring) in &mut travel.cards {
+            spring.backdate(Duration::from_millis(120));
+        }
+        let (ranks, moving) = travel.ranks(&order);
+        assert!(moving, "the move is still under way");
+        assert!(
+            ranks[0] < 1.0,
+            "the promoted card has advanced toward the front: {ranks:?}"
+        );
+        // Drawing the same order again must keep the clocks it started with.
+        // Restarting them here is what made the move crawl and vary by frame
+        // rate.
+        let (later, _) = travel.ranks(&order);
+        assert!(
+            later[0] <= ranks[0] + 1e-3,
+            "no card steps backward: {ranks:?} -> {later:?}"
+        );
+    }
+
+    #[test]
+    fn a_new_order_retargets_from_the_cards_as_drawn() {
+        let (a, b, c) = (EntityId::from(31), EntityId::from(32), EntityId::from(33));
+        let mut travel = RankTravel::default();
+        travel.ranks(&[a, b, c]);
+        travel.ranks(&[c, a, b]);
+        // Two thirds into the first move, pick another order.
+        for (_, spring) in &mut travel.cards {
+            spring.backdate(Duration::from_millis(240));
+        }
+        let first = [c, a, b];
+        let (before, _) = travel.ranks(&first);
+        let (after, moving) = travel.ranks(&[b, c, a]);
+        assert!(moving, "the retarget animates");
+        // `after` is in the new order: b, c, a — where `before` drew them.
+        let drawn = [before[2], before[0], before[1]];
+        assert!(
+            after
+                .iter()
+                .zip(drawn)
+                .all(|(rank, was)| (rank - was).abs() < 1e-2),
+            "the retarget continues from where the cards were drawn: {after:?} vs {drawn:?}"
         );
     }
 }

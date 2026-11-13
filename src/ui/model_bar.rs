@@ -14,6 +14,7 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use crate::core::config::Config;
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
+use crate::ui::sidebar_motion::{MOVE, STATE, sticky, sticky_animation};
 use tty7_core::core::agent_provider::AgentProvider;
 
 /// Stable local pane captured at click time, with an explicit running/startup
@@ -58,6 +59,9 @@ pub(crate) struct ProviderRow {
 pub(crate) struct MenuMotion {
     pub(crate) entering: bool,
     pub(crate) generation: u64,
+    /// The opacity an exit starts from: 1 after a finished rise, or what the
+    /// rise had drawn when it was interrupted.
+    pub(crate) from: f32,
 }
 
 /// A rung on the thinking-strength ladder.
@@ -672,11 +676,12 @@ impl Tty7App {
 impl Tty7App {
     /// Close the model dropdown: the flag drops now — everything that
     /// reads it (focus, seeding, pick handling) sees a closed menu — while
-    /// the card itself lingers for one 140ms fade back into its trigger.
+    /// the card itself lingers for one STATE fade back into its trigger.
     pub(crate) fn close_model_menu(&mut self, cx: &mut Context<Self>) {
         if self.model_menu_open {
             self.model_menu_open = false;
-            self.start_menu_fade("model-menu-overlay", cx);
+            let from = crate::ui::menu_fade::menu_enter_alpha(self.model_menu_at.take());
+            self.start_menu_fade("model-menu-overlay", from, cx);
         }
     }
 
@@ -685,7 +690,8 @@ impl Tty7App {
     pub(crate) fn close_think_menu(&mut self, cx: &mut Context<Self>) {
         if self.think_menu_open {
             self.think_menu_open = false;
-            self.start_menu_fade("think-menu-overlay", cx);
+            let from = crate::ui::menu_fade::menu_enter_alpha(self.think_menu_at.take());
+            self.start_menu_fade("think-menu-overlay", from, cx);
         }
     }
 
@@ -898,6 +904,7 @@ impl Tty7App {
                 this.model_menu_open = !this.model_menu_open;
                 if this.model_menu_open {
                     this.model_menu_gen = this.menu_enter_gen();
+                    this.model_menu_at = Some(std::time::Instant::now());
                     // No query on open: the menu draws the user's curation
                     // (`picker_models`), not a live /models answer, so opening
                     // it is offline and instant. The live query lives in the
@@ -973,6 +980,7 @@ impl Tty7App {
                 this.think_menu_open = !this.think_menu_open;
                 if this.think_menu_open {
                     this.think_menu_gen = this.menu_enter_gen();
+                    this.think_menu_at = Some(std::time::Instant::now());
                 }
                 cx.notify();
             }));
@@ -1153,10 +1161,7 @@ impl Tty7App {
                                 SharedString::from(format!("model-provider-chevron-{reveal_gen}")),
                                 pi,
                             ),
-                            Animation::new(std::time::Duration::from_millis(
-                                crate::ui::tab_strip::TRANSITION_MS,
-                            ))
-                            .with_easing(gpui::ease_out_quint()),
+                            sticky_animation(MOVE),
                             move |icon, delta| {
                                 let turn = if open { delta } else { 1. - delta };
                                 icon.rotate(radians(std::f32::consts::FRAC_PI_2 * turn))
@@ -1201,10 +1206,7 @@ impl Tty7App {
                     // The trunk grows in with the rows it carries.
                     .with_animation(
                         (SharedString::from(format!("model-trunk-{reveal_gen}")), pi),
-                        Animation::new(std::time::Duration::from_millis(
-                            crate::ui::tab_strip::TRANSITION_MS,
-                        ))
-                        .with_easing(gpui::ease_out_quint()),
+                        sticky_animation(MOVE),
                         |el, delta| el.opacity(delta),
                     ),
             );
@@ -1313,7 +1315,7 @@ impl Tty7App {
                         cx.notify();
                     }))
                     // Rows emerge from the trunk they hang off — a 6px slide
-                    // out of it plus the fade, one 140ms ease-out, staggered
+                    // out of it plus the fade, one MOVE, staggered
                     // ~12ms a row so a long group cascades rather than
                     // flashes. Collapsing stays instant: the reveal is the
                     // gesture's answer, and un-mounting rows have nowhere
@@ -1330,12 +1332,9 @@ impl Tty7App {
                             SharedString::from(format!("model-row-{reveal_gen}-{pi}")),
                             mi,
                         ),
-                        Animation::new(std::time::Duration::from_millis(
-                            crate::ui::tab_strip::TRANSITION_MS,
-                        ))
-                        .with_easing(move |t| {
-                            let stagger = (mi as f32 * 0.09).min(0.3);
-                            gpui::ease_out_quint()(((t - stagger) / (1. - stagger)).max(0.))
+                        Animation::new(MOVE).with_easing(move |t| {
+                            let stagger = (mi as f32 * 0.05).min(0.15);
+                            sticky(((t - stagger) / (1. - stagger)).max(0.))
                         }),
                         move |el, delta| el.opacity(delta).ml(px(-6. * (1. - delta))),
                     );
@@ -1357,11 +1356,13 @@ impl Tty7App {
             MenuMotion {
                 entering: true,
                 generation: self.model_menu_gen,
+                from: 0.,
             }
         } else {
             MenuMotion {
                 entering: false,
                 generation: self.menu_fade_gen("model-menu-overlay").unwrap_or(0),
+                from: self.menu_fade_from("model-menu-overlay").unwrap_or(1.),
             }
         };
         Some(self.menu_overlay(
@@ -1505,11 +1506,13 @@ impl Tty7App {
             MenuMotion {
                 entering: true,
                 generation: self.think_menu_gen,
+                from: 0.,
             }
         } else {
             MenuMotion {
                 entering: false,
                 generation: self.menu_fade_gen("think-menu-overlay").unwrap_or(0),
+                from: self.menu_fade_from("think-menu-overlay").unwrap_or(1.),
             }
         };
         Some(self.menu_overlay(
@@ -1561,25 +1564,24 @@ impl Tty7App {
         };
         // Materialize, don't just fade: the card rises 4px out of its
         // trigger on the way in and sinks those 4px back on the way out —
-        // the same path both directions, one shared 140ms ease-out,
-        // restarted per generation so a reopen replays it.
+        // the same path both directions, MOVE in and STATE out, restarted per
+        // generation so a reopen replays it.
         let entering = motion.entering;
+        let exit_from = motion.from;
         let placed = placed.with_animation(
             (
                 SharedString::from(format!("{id}-{}", if entering { "in" } else { "out" })),
                 motion.generation as usize,
             ),
-            Animation::new(std::time::Duration::from_millis(
-                crate::ui::tab_strip::TRANSITION_MS,
-            ))
-            .with_easing(gpui::ease_out_quint()),
+            sticky_animation(if entering { MOVE } else { STATE }),
             move |el, delta| {
-                let (opacity, sink) = if entering {
-                    (delta, 1. - delta)
+                let alpha = if entering {
+                    delta
                 } else {
-                    (1. - delta, delta)
+                    exit_from * (1. - delta)
                 };
-                el.opacity(opacity).bottom(rest_bottom - px(4. * sink))
+                el.opacity(alpha)
+                    .bottom(rest_bottom - px(4. * (1. - alpha)))
             },
         );
         div()

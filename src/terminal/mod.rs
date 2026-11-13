@@ -17,6 +17,7 @@ mod history;
 mod hold;
 pub(crate) mod images;
 pub mod input;
+pub(crate) mod input_log;
 pub(crate) mod interaction_trace;
 mod link_probe;
 mod loopback;

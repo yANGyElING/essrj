@@ -13,7 +13,8 @@
 //! than from the pane's grid metrics.
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, SharedString, Styled, Window, div, prelude::*, px,
+    AnyElement, App, Context, FontWeight, SharedString, Styled,
+    Window, div, prelude::*, px,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
@@ -184,7 +185,18 @@ impl Tty7App {
     /// readable terminal: the terminal is the thing the window is for.
     pub(crate) fn subagent_side_px(&self, window: &Window, cx: &App) -> f32 {
         if !self.subagent_side_open(cx) {
-            return 0.;
+            // Keep the full width as the reference through the exit beat;
+            // [`Self::subagent_side_drawn_px`] scales it down on the spring,
+            // so the grid takes the columns back as the surface fades rather
+            // than after it.
+            return if self
+                .subagent_side_motion
+                .is_some_and(|motion| motion.closing)
+            {
+                self.subagent_side_last_px
+            } else {
+                0.
+            };
         }
         // The strip competes with the terminal, not with the window: a sidebar
         // and a right panel at their defaults leave nowhere near a viewport's
@@ -195,36 +207,80 @@ impl Tty7App {
         side_width_px(window.rem_size().as_f32(), workspace)
     }
 
+    /// The width the strip occupies in the layout this frame: the full strip
+    /// while it is open or leaving, scaled by the spring. The content keeps
+    /// [`Self::subagent_side_px`] and is clipped, so its rows do not re-elide
+    /// on the way out.
+    pub(crate) fn subagent_side_drawn_px(&self, window: &Window, cx: &App) -> f32 {
+        let full = self.subagent_side_px(window, cx);
+        let Some(motion) = self.subagent_side_motion else {
+            return full;
+        };
+        // The motion record outlives a preference flip; once motion is off,
+        // settle to the same open/closed width the rest of the layout uses.
+        if !self.aside_motion_enabled() {
+            return if self.subagent_side_open(cx) { full } else { 0. };
+        }
+        full * motion.visible()
+    }
+
     /// What the sidebar, the right panel, the docked document and the workspace
     /// frame have already taken before the terminal and the strip divide the
     /// rest.
     fn workspace_others_px(&self, window: &Window, cx: &App) -> f32 {
-        let sidebar = if self.sidebar_open(cx) {
-            self.sidebar_px(window, cx)
-        } else {
-            0.
-        };
-        let panel = if self.right_panel_open(cx) {
-            self.right_panel_px(window, cx)
-        } else {
-            0.
-        };
+        let sidebar = self.sidebar_drawn_px(window, cx);
+        let panel = self.right_panel_drawn_px(window, cx);
         let document = self.document_dock_px(window, cx).unwrap_or(0.);
         sidebar + panel + document + crate::ui::pane_header::INSET
     }
 
+    /// Notice the strip appearing or leaving before the frame's widths are
+    /// handed out, so the grid never takes back the width under a strip that
+    /// is still fading.
+    pub(crate) fn sync_subagent_side_motion(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let source = self.subagent_side_source(window, cx);
+        let source_open = source.is_some();
+        let width = if source_open {
+            self.subagent_side_px(window, cx)
+        } else {
+            0.
+        };
+        let live = source_open && width > 0.;
+        if live != self.subagent_side_open_last {
+            self.subagent_side_open_last = live;
+            self.start_subagent_side_motion(!live, cx);
+        }
+        if live {
+            self.subagent_side_last_px = width;
+        }
+        if let Some(source) = source {
+            self.subagent_side_last = Some(source);
+        }
+    }
+
     /// Draw the strip. `None` when there is nothing to draw, so the caller's
-    /// `.when_some` leaves the terminal its full width.
+    /// `.when_some` leaves the terminal its full width. The snapshot comes
+    /// from [`Self::sync_subagent_side_motion`], which also keeps the last one
+    /// for the exit beat.
     pub(crate) fn render_subagent_side(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (snapshot, stale_cut) = self.subagent_side_source(window, cx)?;
-        let w = self.subagent_side_px(window, cx);
-        if w <= 0. {
+        let closing = self
+            .subagent_side_motion
+            .filter(|_| self.aside_motion_enabled())
+            .is_some_and(|motion| motion.closing);
+        if !self.subagent_side_open_last && !closing {
             return None;
         }
+        let (snapshot, stale_cut) = self.subagent_side_last.as_ref()?;
+        let stale_cut = *stale_cut;
+        let full_w = self.subagent_side_px(window, cx);
+        if full_w <= 0. {
+            return None;
+        }
+        let w = self.subagent_side_drawn_px(window, cx);
 
         let rem = window.rem_size().as_f32();
         let size = px(FONT_EM * rem);
@@ -253,7 +309,7 @@ impl Tty7App {
             crate::ui::app::TITLE_BAR_HEIGHT
         };
 
-        let runs = snapshot.runs;
+        let runs = &snapshot.runs;
         // Newest activity is what a reader wants when nothing is running;
         // while something runs, follow the running one.
         let focus = runs
@@ -493,21 +549,49 @@ impl Tty7App {
         }
         shown.extend(rows);
 
+        // Content keeps its settled width; the wrapper clips it from the left,
+        // so the strip leaves toward the document beside it without every row
+        // re-wrapping on the way.
+        let inner = v_flex()
+            .relative()
+            .flex_none()
+            .w(px(full_w))
+            .h_full()
+            .overflow_hidden()
+            .pt(px(top_pad))
+            .px(px(PAD_X))
+            .children(shown);
+        let strip = div()
+            .id("subagent-side")
+            .occlude()
+            .relative()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .flex_shrink_0()
+            .w(px(w))
+            .h_full()
+            .when(w < full_w - 0.5, |d| d.overflow_hidden())
+            .bg(surface)
+            .border_l(px(1.))
+            .border_color(muted.opacity(0.16))
+            .text_color(fg)
+            .child(inner);
+        let Some(motion) = self
+            .subagent_side_motion
+            .filter(|_| self.aside_motion_enabled())
+        else {
+            return Some(strip.into_any_element());
+        };
+        // The render is already ticking every frame of the spring, so the
+        // surface reads the same `visible` as its width instead of running a
+        // second animation clock beside it. The mirror of the left rail's
+        // move: the strip fades against its own edge instead of popping out.
+        let visible = motion.visible();
         Some(
-            v_flex()
-                .id("subagent-side")
-                .occlude()
-                .flex_shrink_0()
-                .w(px(w))
-                .h_full()
-                .overflow_hidden()
-                .pt(px(top_pad))
-                .px(px(PAD_X))
-                .bg(surface)
-                .border_l(px(1.))
-                .border_color(muted.opacity(0.16))
-                .text_color(fg)
-                .children(shown)
+            strip
+                .opacity(visible)
+                .left(px(6. * (1. - visible)))
                 .into_any_element(),
         )
     }
@@ -611,5 +695,45 @@ mod tests {
             current_action(&run(Status::Error, vec![], Mode::Live)),
             t(L10nKey::SubagentFailed)
         );
+    }
+
+    #[gpui::test]
+    fn the_strip_holds_its_width_while_it_fades_out(cx: &mut gpui::TestAppContext) {
+        use crate::ui::app::test_window::harness_with_pane;
+        use crate::ui::sidebar_motion::STATE_MS;
+        use std::time::Duration;
+
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        let held = app.update_in(&mut vcx, |app, window, cx| {
+            app.aside_motion_for_test.set(true);
+            app.subagent_side_last_px = 240.;
+            app.start_subagent_side_motion(true, cx);
+            app.subagent_side_px(window, cx)
+        });
+        assert_eq!(
+            held, 240.,
+            "the grid does not take the width back under the fading strip"
+        );
+
+        // Half-way through the exit the layout has already handed most of the
+        // strip's columns back to the grid; only the surface is still fading.
+        let mid = app.update_in(&mut vcx, |app, window, cx| {
+            if let Some(motion) = app.subagent_side_motion.as_mut() {
+                motion.backdate(Duration::from_millis(STATE_MS / 2));
+            }
+            app.subagent_side_drawn_px(window, cx)
+        });
+        assert!(
+            (0.0..60.0).contains(&mid),
+            "the strip should be nearly collapsed mid-exit, was {mid}"
+        );
+
+        vcx.executor()
+            .advance_clock(Duration::from_millis(STATE_MS + 32));
+        vcx.run_until_parked();
+        app.read_with(&vcx, |app, _| {
+            assert!(app.subagent_side_motion.is_none());
+            assert_eq!(app.subagent_side_last_px, 0.);
+        });
     }
 }

@@ -320,17 +320,61 @@ fn attach_and_write(pid: u32, bytes: &[u8]) -> bool {
     ok
 }
 
+/// The event payload, as the console has to receive it.
+///
+/// A console decodes bytes written with `WriteFile` through its *output code
+/// page*, and a pane's console is only UTF-8 when the program in that pane made
+/// it so: Claude Code sets 65001, a managed Pi leaves the localized default
+/// (936 here), and anything non-ASCII written as UTF-8 bytes then arrives as
+/// mojibake — `提交任务` became `鎻愪氦浠诲姟` in a stored title. `WriteConsoleW` takes
+/// UTF-16, so the payload crosses that boundary as text instead of as bytes.
+#[cfg(any(not(unix), test))]
+fn console_text(bytes: &[u8]) -> Option<Vec<u16>> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .map(|text| text.encode_utf16().collect())
+}
+
 #[cfg(not(unix))]
 fn write_conout(bytes: &[u8]) -> bool {
-    use std::io::Write as _;
-    match std::fs::OpenOptions::new()
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::System::Console::WriteConsoleW;
+
+    let Some(wide) = console_text(bytes) else {
+        return false;
+    };
+    let Ok(out) = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("CONOUT$")
-    {
-        Ok(mut out) => out.write_all(bytes).and_then(|_| out.flush()).is_ok(),
-        Err(_) => false,
+    else {
+        return false;
+    };
+    // A console write may take only part of the buffer. Retry the rest here:
+    // once a prefix has reached the console it cannot be unsent, and reporting
+    // failure would let `write_to_controlling_tty` attach to another ancestor
+    // and print the whole payload a second time.
+    let handle = out.as_raw_handle();
+    let mut offset = 0_usize;
+    while offset < wide.len() {
+        let mut written = 0_u32;
+        let ok = unsafe {
+            WriteConsoleW(
+                handle,
+                wide[offset..].as_ptr(),
+                (wide.len() - offset) as u32,
+                &mut written,
+                std::ptr::null(),
+            )
+        } != 0;
+        offset += written as usize;
+        if !ok || written == 0 {
+            // Whatever landed stays landed; say so instead of letting the
+            // caller write it again.
+            return offset > 0;
+        }
     }
+    true
 }
 
 #[cfg(not(unix))]
@@ -2359,6 +2403,24 @@ mod tests {
         for name in ["explorer.exe", "cmd.exe", "tty7", "tty7-app", "wt.exe"] {
             assert!(!is_tty7_host_exe(name), "{name} is not a tty7 host process");
         }
+    }
+
+    /// A Chinese Windows console decodes `WriteFile` bytes through code page
+    /// 936, which is what wrote `鎻愪氦浠诲姟` into a session-title sidecar instead
+    /// of `提交任务`. The payload must reach the console as UTF-16 so no code
+    /// page is involved, and invalid UTF-8 must not be sent at all.
+    #[test]
+    fn console_text_carries_non_ascii_without_a_code_page() {
+        let utf16 = |text: &str| Some(text.encode_utf16().collect::<Vec<u16>>());
+        assert_eq!(console_text("提交任务".as_bytes()), utf16("提交任务"));
+        for text in [
+            "记忆插件机制对比",
+            "\u{1b}]777;notify;tty7;{\"message\":\"对齐确认\"}\u{7}",
+            "",
+        ] {
+            assert_eq!(console_text(text.as_bytes()), utf16(text), "{text:?}");
+        }
+        assert_eq!(console_text(&[0xff, 0xfe]), None);
     }
 
     #[test]

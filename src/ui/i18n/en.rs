@@ -2232,6 +2232,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SidebarUseCurrentTabFolder => "Use Current Tab's Folder",
         L10nKey::SidebarClearGroupFolder => "Clear Folder",
         L10nKey::SidebarDeleteGroup => "Delete Group",
+        L10nKey::SidebarGroupDiff => "View Group Changes",
         L10nKey::SidebarDropToPin => "Drop here to pin",
         L10nKey::SearchTabs => "Search tabs…",
         L10nKey::TabContextCloseTab => "Close Tab",

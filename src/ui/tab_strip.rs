@@ -31,8 +31,10 @@ use crate::ui::reorder::{self, Reorder, Surface};
 /// enough that nobody waits on it.
 pub(crate) const TRANSITION_MS: u64 = 140;
 pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
-/// One-shot confirmation duration.
-pub(crate) const POP_MS: u64 = 420;
+/// One-shot confirmation duration, and the port badge's arrival — both live
+/// on the rail's timing scale. Session rows arrive on the move beat instead.
+pub(crate) use crate::ui::sidebar_motion::POP_MS;
+use crate::ui::sidebar_motion::StickyValue;
 const CHIP_GAP: f32 = 6.;
 
 /// A sidebar row's trailing status dot, and the slot it centres in.
@@ -43,6 +45,57 @@ pub(crate) const ROW_STATUS_SLOT: f32 = 14.;
 pub(crate) struct PanelMotion {
     pub(crate) closing: bool,
     pub(crate) generation: u64,
+    /// The share of the panel on screen, on the rail's sticky spring. The
+    /// layout reserves width from this every frame, so a panel that is
+    /// leaving gives its columns back as it fades. A toggle that reverses
+    /// mid-flight leaves from the share already on screen.
+    spring: StickyValue,
+}
+
+impl PanelMotion {
+    /// Start an open (MOVE) or a close (STATE) from `from`.
+    pub(crate) fn new(closing: bool, generation: u64, from: f32) -> Self {
+        Self::at(closing, generation, from, std::time::Instant::now())
+    }
+
+    fn at(closing: bool, generation: u64, from: f32, start: std::time::Instant) -> Self {
+        let mut spring = StickyValue::new(from).with_length(if closing {
+            crate::ui::sidebar_motion::STATE
+        } else {
+            crate::ui::sidebar_motion::MOVE
+        });
+        spring.set(if closing { 0. } else { 1. }, start);
+        Self {
+            closing,
+            generation,
+            spring,
+        }
+    }
+
+    /// The share of the panel that is on screen at `now`. Callers multiply
+    /// the panel's full width by this to keep the terminal's columns honest
+    /// every frame.
+    pub(crate) fn visible_at(&self, now: std::time::Instant) -> f32 {
+        self.spring.value(now)
+    }
+
+    pub(crate) fn visible(&self) -> f32 {
+        self.visible_at(std::time::Instant::now())
+    }
+
+    /// Whether this beat still has to draw another frame. A surface that owns
+    /// its own layout gets frames for free from the layout it feeds; one that
+    /// only fades has to ask.
+    pub(crate) fn travelling_at(&self, now: std::time::Instant) -> bool {
+        self.spring.travelling(now)
+    }
+
+    /// Pretend this beat started `elapsed` ago. Tests fast-forward with it;
+    /// the app always starts a beat now.
+    #[cfg(test)]
+    pub(crate) fn backdate(&mut self, elapsed: std::time::Duration) {
+        self.spring.backdate(elapsed);
+    }
 }
 
 pub(crate) const GRAB_HANDLE_W: f32 = 80.;
@@ -1638,11 +1691,15 @@ impl Tty7App {
     /// while the agent waits on the user, breathing with a matching glow while
     /// it works — or the unread count in a small pill once there is something
     /// to read. `None` for a row with nothing to report.
+    /// `scale` grows the mark while it arrives — 1 at rest. It shapes the dot
+    /// or the count pill, not the slot around it, so the row never reflows
+    /// under a badge that is still growing.
     pub(crate) fn row_status_dot(
         &self,
         status: Option<crate::core::cli_agent::AgentStatus>,
         unread: usize,
         _surface: gpui::Hsla,
+        scale: f32,
         cx: &App,
     ) -> Option<gpui::AnyElement> {
         let status = status?;
@@ -1671,23 +1728,29 @@ impl Tty7App {
         };
         Some(
             match unread > 0 {
-                true => slot()
-                    .child(
-                        div()
-                            .h(px(14.))
-                            .min_w(px(14.))
-                            .px(px(3.))
-                            .rounded_full()
-                            .bg(fill)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(9.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(gpui::white())
-                            .child(unread.min(9).to_string()),
-                    )
-                    .into_any_element(),
+                true => {
+                    // The count pill arrives as one piece: box, inset and type
+                    // ride the same scale, so it grows out of the slot instead
+                    // of swallowing its own label on the way in.
+                    let h = (14. * scale).round().max(1.);
+                    slot()
+                        .child(
+                            div()
+                                .h(px(h))
+                                .min_w(px(h))
+                                .px(px((3. * scale).round()))
+                                .rounded_full()
+                                .bg(fill)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px((9. * scale).round().max(1.)))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(gpui::white())
+                                .child(unread.min(9).to_string()),
+                        )
+                        .into_any_element()
+                }
                 false => {
                     let working = status == crate::core::cli_agent::AgentStatus::Working;
                     let content = if working {
@@ -1706,11 +1769,13 @@ impl Tty7App {
                         }
                     } else {
                         let dot = div()
-                            .size(px(ROW_STATUS_DOT))
+                            .size(px((ROW_STATUS_DOT * scale).round().max(1.)))
                             .rounded_full()
                             .when(!hollow, |d| d.bg(fill))
                             .when(hollow, |d| d.border_1().border_color(fill));
-                        if hollow && badge_motion_enabled() && !cfg!(test) {
+                        // The waiting ring is at its drawn size; let the dot
+                        // finish arriving before breathing around it.
+                        if hollow && badge_motion_enabled() && !cfg!(test) && scale >= 1. {
                             // Waiting on the user: a ring swells off the hollow
                             // dot and fades, once per badge breath.
                             let p = self.sidebar_badge_phase.get();
@@ -2805,7 +2870,31 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use std::path::Path;
+    use std::time::{Duration, Instant};
     use unicode_segmentation::UnicodeSegmentation;
+
+    /// The width a panel hands to the grid is read from the same spring as
+    /// its surface, and a toggle that reverses mid-flight picks up from the
+    /// share already on screen instead of flashing back to zero.
+    #[test]
+    fn panel_width_follows_the_spring_and_reverses_in_place() {
+        let start = Instant::now();
+        let opening = PanelMotion::at(false, 1, 0., start);
+        assert_eq!(opening.visible_at(start), 0.);
+        assert_eq!(opening.visible_at(start + crate::ui::sidebar_motion::MOVE), 1.);
+        let mid = opening.visible_at(start + Duration::from_millis(130));
+        assert!(mid > 0. && mid < 1., "mid-open share was {mid}");
+
+        let closing = PanelMotion::at(true, 2, mid, start + Duration::from_millis(130));
+        let at = closing.visible_at(start + Duration::from_millis(130));
+        assert!((at - mid).abs() < 1e-4, "reversal jumped from {mid} to {at}");
+        assert_eq!(
+            closing.visible_at(start + Duration::from_millis(130) + crate::ui::sidebar_motion::STATE),
+            0.
+        );
+        // A fresh close starts from fully open, a fresh open from fully shut.
+        assert_eq!(PanelMotion::at(true, 3, 1., start).visible_at(start), 1.);
+    }
 
     /// Most of these tests are about where a title is *cut*, not about what
     /// `~` means: the paths they pass either already start with `~` or are

@@ -587,6 +587,10 @@ pub struct TerminalView {
     model_input_fence: std::cell::Cell<Option<u64>>,
     deferred_inputs: usize,
     input_action_pending: Option<u64>,
+    /// When the current delivery barrier first closed, so a barrier that never
+    /// opens can be reported instead of silently queuing every later input.
+    input_pending_since: std::cell::Cell<Option<std::time::Instant>>,
+    input_pending_warned: std::cell::Cell<bool>,
     next_input_delivery: u64,
     pending_newline_action: bool,
     mouse_owner: RefCell<Option<(u64, Arc<std::sync::Mutex<MouseOwner>>)>>,
@@ -1323,6 +1327,8 @@ impl TerminalView {
         self.model_input_fence.set(None);
         self.deferred_inputs = 0;
         self.input_action_pending = None;
+        self.input_pending_since.set(None);
+        self.input_pending_warned.set(false);
         self.input_mode_override = None;
         self.pending_newline_action = false;
         self.selecting = false;
@@ -1379,6 +1385,8 @@ impl TerminalView {
             .for_each(|slot| *slot = None);
         self.model_input_fence.set(None);
         self.input_action_pending = None;
+        self.input_pending_since.set(None);
+        self.input_pending_warned.set(false);
     }
 
     pub(super) fn live_mode(&self) -> Option<TermMode> {
@@ -1406,6 +1414,64 @@ impl TerminalView {
             }
             mode
         })
+    }
+
+    /// One line of everything that decides whether the pointer can act here.
+    ///
+    /// Only called with [`super::input_log`] on: it formats and allocates, and
+    /// a healthy pane must not pay for it on every event.
+    pub(crate) fn input_log_state(&self) -> String {
+        let snapshot = self.terminal.published.snapshot();
+        format!(
+            "pane={} modes={} report_mouse={} mouse_mode={} pending={} results={} input_pending={} deferred={} selecting={} routed={} guard_local={}",
+            self.pane_id,
+            super::input_log::modes(snapshot.mode),
+            self.report_mouse,
+            self.mouse_mode(),
+            self.model_pending.borrow().len(),
+            self.model_results.borrow().len(),
+            self.input_action_pending.is_some(),
+            self.deferred_inputs,
+            self.selecting,
+            self.pointer_routed_selection,
+            self.selection_route_guard
+                .as_ref()
+                .is_none_or(|guard| guard.load(std::sync::atomic::Ordering::Acquire)),
+        )
+    }
+
+    /// Report a delivery barrier that has stayed shut.
+    ///
+    /// A delivery that is dropped or lost leaves [`Self::input_action_pending`]
+    /// set for good, and every later wheel and press is admitted and queued
+    /// behind it — the pane keeps its history and its cursor but stops
+    /// answering. Nothing downstream can distinguish that from "the program is
+    /// busy", so it is said once, at `warn`, on the regular log, whether or not
+    /// the verbose input log is on.
+    fn watch_input_delivery(&self) {
+        if self.input_action_pending.is_none() {
+            self.input_pending_since.set(None);
+            self.input_pending_warned.set(false);
+            return;
+        }
+        let Some(since) = self.input_pending_since.get() else {
+            self.input_pending_since.set(Some(std::time::Instant::now()));
+            return;
+        };
+        const STUCK: std::time::Duration = std::time::Duration::from_secs(2);
+        let waited = since.elapsed();
+        if waited >= STUCK && !self.input_pending_warned.get() {
+            self.input_pending_warned.set(true);
+            log::warn!(
+                "input: pane={} delivery-stuck pending={:?} waited_ms={} deferred={} retry={} generation={}",
+                self.pane_id,
+                self.input_action_pending,
+                waited.as_millis(),
+                self.deferred_inputs,
+                self.input_delivery_retry.is_some(),
+                self.model_generation
+            );
+        }
     }
 
     /// Tells the pane's program which way the theme went, for one that asked.
@@ -1466,9 +1532,20 @@ impl TerminalView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        if delivery.generation != self.terminal.published.snapshot().generation
-            || self.input_action_pending != Some(delivery.ticket)
+        let generation = self.terminal.published.snapshot().generation;
+        if delivery.generation != generation || self.input_action_pending != Some(delivery.ticket)
         {
+            // Dropping a delivery leaves the barrier closed for good: later
+            // input is still admitted and queued, so from the user's side the
+            // pane simply stops answering. Say so on the regular log.
+            log::warn!(
+                "input: pane={} delivery-dropped ticket={} pending={:?} delivery_generation={} current_generation={}",
+                self.pane_id,
+                delivery.ticket,
+                self.input_action_pending,
+                delivery.generation,
+                generation
+            );
             return;
         }
         self.deferred_inputs = self.deferred_inputs.saturating_sub(1);
@@ -1565,9 +1642,18 @@ impl TerminalView {
     }
 
     fn finish_input_delivery(&mut self, ticket: u64, cx: &mut Context<Self>) {
+        if super::input_log::enabled() {
+            log::info!(
+                "input: pane={} delivery-applied ticket={ticket} pending={:?}",
+                self.pane_id,
+                self.input_action_pending
+            );
+        }
         // A retired connection's callback cannot acknowledge a newer delivery.
         if self.input_action_pending == Some(ticket) {
             self.input_action_pending = None;
+            self.input_pending_since.set(None);
+            self.input_pending_warned.set(false);
         }
         self.flush_model_jobs();
         self.retry_frame(cx);
@@ -1901,6 +1987,7 @@ impl TerminalView {
 
     fn collect_model_results(&mut self, cx: &mut Context<Self>) {
         self.sync_model_generation();
+        self.watch_input_delivery();
         self.deferred_inputs = self
             .deferred_inputs
             .saturating_sub(self.canceled_inputs.replace(0));
@@ -1969,6 +2056,15 @@ impl TerminalView {
                     self.next_input_delivery = self.next_input_delivery.wrapping_add(1);
                     let ticket = self.next_input_delivery;
                     self.input_action_pending = Some(ticket);
+                    if super::input_log::enabled() {
+                        log::info!(
+                            "input: pane={} input-mode ticket={ticket} generation={} deferred={} modes={}",
+                            self.pane_id,
+                            result.generation,
+                            self.deferred_inputs,
+                            super::input_log::modes(mode)
+                        );
+                    }
                     if let Err(refused) = self.input_delivery_tx.try_send(InputDelivery {
                         generation: result.generation,
                         mode,
@@ -3853,6 +3949,8 @@ impl TerminalView {
             model_input_fence: std::cell::Cell::new(None),
             deferred_inputs: 0,
             input_action_pending: None,
+            input_pending_since: std::cell::Cell::new(None),
+            input_pending_warned: std::cell::Cell::new(false),
             next_input_delivery: 0,
             pending_newline_action: false,
             mouse_owner: RefCell::new(None),
@@ -5073,6 +5171,13 @@ impl TerminalView {
             return;
         }
         let Some(mode) = self.live_mode() else {
+            // A deferred key means the owner has not caught up; the state line
+            // says which queue is holding it. The key itself is not logged.
+            if super::input_log::enabled()
+                && super::input_log::due(self.pane_id.wrapping_mul(4).wrapping_add(3))
+            {
+                log::info!("input: {} key-deferred", self.input_log_state());
+            }
             let newline = std::mem::take(&mut self.pending_newline_action);
             let accepted = self.with_live_mode(
                 cx,
@@ -6182,6 +6287,17 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.sync_model_generation();
+        if super::input_log::enabled() {
+            // `local` is the decision the press is about to make: true keeps
+            // the drag as a tty7 selection, false hands it to the program.
+            log::info!(
+                "input: {} pointer {:?} at ({col},{row}) clicks={clicks} shift={} guard_local={}",
+                self.input_log_state(),
+                button,
+                mods.shift,
+                mods.shift || !self.mouse_mode()
+            );
+        }
         if button == MouseButton::Left {
             self.pointer_routed_selection = true;
             self.pointer_block_selection = mods.alt;
@@ -9098,6 +9214,20 @@ impl TerminalView {
             Column(col),
         );
         let Some(anchor) = RowAnchor::capture(&snapshot, point) else {
+            // No row at that point: the grid on screen is not the snapshot a
+            // selection could be anchored to, which is exactly the "press does
+            // nothing" case. The numbers say whether the frame was stale.
+            if super::input_log::enabled() {
+                log::info!(
+                    "input: pane={} select-failed reason=no-anchor line={} col={col} offset={} ready={} history={} version={}",
+                    self.pane_id,
+                    point.line.0,
+                    self.projected_offset(&snapshot),
+                    snapshot.ready,
+                    snapshot.history_size,
+                    snapshot.version
+                );
+            }
             self.restore_presentation(checkpoint);
             return;
         };
@@ -9192,6 +9322,14 @@ impl TerminalView {
             self.selecting = true;
         } else {
             self.restore_presentation(checkpoint);
+        }
+        if super::input_log::enabled() {
+            log::info!(
+                "input: pane={} select-start accepted={accepted} ty={:?} at ({col},{row}) anchor_line={}",
+                self.pane_id,
+                ty,
+                anchor.point.line.0
+            );
         }
         self.retry_frame(cx);
         cx.notify();
@@ -9448,11 +9586,21 @@ impl TerminalView {
             wheel_route(preview_mode, ev.modifiers.shift, delta > 0.),
             WheelRoute::Scrollback
         );
+        if super::input_log::enabled() {
+            // The preview's answer, taken from the last publication. The live
+            // owner may answer differently; `wheel-live` below records that.
+            log::info!(
+                "input: {} wheel delta={delta:.2} lines={lines} shift={} preview_local={local}",
+                self.input_log_state(),
+                ev.modifiers.shift
+            );
+        }
         let guard = Arc::new(std::sync::atomic::AtomicBool::new(local));
         let mut canceled_route = PendingRoute(Some(guard.clone()));
         let old_route_guard = self.scroll_route_guard.replace(guard.clone());
         let report = self.report_mouse;
         let mods = ev.modifiers;
+        let pane_id = self.pane_id;
         let (col, row) = self.last_mouse_cell.unwrap_or((0, 0));
         let accepted = self.submit_model_owned(
             ModelKind::Wheel,
@@ -9473,6 +9621,20 @@ impl TerminalView {
                     matches!(route, WheelRoute::Scrollback),
                     std::sync::atomic::Ordering::Release,
                 );
+                if super::input_log::enabled() {
+                    // The owner's own answer, on the mode the program actually
+                    // has now — the one that decides who sees this wheel.
+                    let name = match &route {
+                        WheelRoute::Scrollback => "scrollback",
+                        WheelRoute::Report { .. } => "report",
+                        WheelRoute::Arrows { .. } => "arrows",
+                    };
+                    log::info!(
+                        "input: pane={pane_id} wheel-live route={name} lines={lines} shift={} modes={}",
+                        mods.shift,
+                        super::input_log::modes(mode)
+                    );
+                }
                 match route {
                     WheelRoute::Scrollback => {
                         if !local {
@@ -9503,6 +9665,16 @@ impl TerminalView {
             }),
         );
         if !accepted {
+            if super::input_log::enabled() {
+                log::info!(
+                    "input: pane={} wheel-refused unaccepted={} pending={} input_pending={} fence={}",
+                    self.pane_id,
+                    self.unaccepted_requests.get(),
+                    self.model_pending.borrow().len(),
+                    self.input_action_pending.is_some(),
+                    self.model_input_fence.get().is_some()
+                );
+            }
             self.scroll_debt = old_debt;
             self.scroll_route_guard = old_route_guard;
             self.retry_frame(cx);
@@ -9522,6 +9694,18 @@ impl TerminalView {
             self.cancel_scroll_anim();
             if local && lines != 0 {
                 self.smooth_scroll(lines as f32, cx);
+                if super::input_log::enabled() {
+                    // Local history is the only thing a wheel can move without
+                    // the program. Zero in the alternate screen, which is why
+                    // Shift cannot scroll an agent pane at all.
+                    let snapshot = self.terminal.published.snapshot();
+                    log::info!(
+                        "input: pane={} scroll-local lines={lines} history={} alt={}",
+                        self.pane_id,
+                        snapshot.history_size,
+                        snapshot.mode.contains(TermMode::ALT_SCREEN)
+                    );
+                }
             }
             if let (Some(trace), Some(start)) = (&self.interaction_trace, scroll_start) {
                 trace.record(Metric::Wheel, start.elapsed());

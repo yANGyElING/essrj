@@ -35,12 +35,9 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/tty7-terminal-mark.svg" => {
             include_bytes!("../../assets/icons/tty7-terminal-mark.svg")
         }
-        // The sidebar card stack: the plate and hairline every card is drawn
-        // from, and the terminal card's chevron on its own square.
-        "icons/agent-plate.svg" => include_bytes!("../../assets/icons/agent-plate.svg"),
-        "icons/agent-plate-edge.svg" => {
-            include_bytes!("../../assets/icons/agent-plate-edge.svg")
-        }
+        // The terminal card's chevron on its own square. The card's plate,
+        // ring and hairline are vector paths built in the pane stack, not
+        // sprites: they have to turn with the card.
         "icons/tty7-terminal-card.svg" => {
             include_bytes!("../../assets/icons/tty7-terminal-card.svg")
         }
@@ -207,8 +204,6 @@ mod tests {
             "icons/terminal.svg",
             "icons/tty7-terminal-mark.svg",
             "icons/tty7-terminal-card.svg",
-            "icons/agent-plate.svg",
-            "icons/agent-plate-edge.svg",
             "icons/circle-check.svg",
             "icons/pencil.svg",
             "icons/settings.svg",
