@@ -1033,6 +1033,9 @@ pub struct Tty7App {
     /// every other overlay and takes no input, and a timer drops it one
     /// `STATE` beat later. `Some` while the palette is closed.
     pub(crate) palette_exit: Option<Entity<PaletteView>>,
+    /// Identifies one palette beat, the way the rail's and the asides' own
+    /// counters identify theirs.
+    palette_motion_gen: u64,
     palette_sub: Option<Subscription>,
     /// Preset that was live when the palette's theme picker started previewing.
     /// `Some` means the theme on screen is a preview that was never written to
@@ -1811,6 +1814,7 @@ impl Tty7App {
             _appearance_watch: appearance_watch,
             palette: None,
             palette_exit: None,
+            palette_motion_gen: 0,
             palette_sub: None,
             theme_preview_restore: None,
             closed: Vec::new(),
@@ -4199,13 +4203,8 @@ impl Tty7App {
             .sidebar_motion
             .map(|motion| motion.visible())
             .unwrap_or(if closing { 1. } else { 0. });
-        self.sidebar_motion = Some(crate::ui::tab_strip::PanelMotion {
-            closing,
-            generation,
-            started: std::time::Instant::now(),
-            from,
-            to: if closing { 0. } else { 1. },
-        });
+        self.sidebar_motion =
+            Some(crate::ui::tab_strip::PanelMotion::new(closing, generation, from));
         // The rail opens on MOVE and leaves on STATE: the timer must outlive
         // the animation it is clearing, or the last frames paint nothing.
         let duration = if closing {
@@ -4263,13 +4262,8 @@ impl Tty7App {
             .right_panel_motion
             .map(|motion| motion.visible())
             .unwrap_or(if closing { 1. } else { 0. });
-        self.right_panel_motion = Some(crate::ui::tab_strip::PanelMotion {
-            closing,
-            generation,
-            started: std::time::Instant::now(),
-            from,
-            to: if closing { 0. } else { 1. },
-        });
+        self.right_panel_motion =
+            Some(crate::ui::tab_strip::PanelMotion::new(closing, generation, from));
         let duration = if closing {
             crate::ui::sidebar_motion::STATE_MS
         } else {
@@ -4309,13 +4303,8 @@ impl Tty7App {
             .subagent_side_motion
             .map(|motion| motion.visible())
             .unwrap_or(if closing { 1. } else { 0. });
-        self.subagent_side_motion = Some(crate::ui::tab_strip::PanelMotion {
-            closing,
-            generation,
-            started: std::time::Instant::now(),
-            from,
-            to: if closing { 0. } else { 1. },
-        });
+        self.subagent_side_motion =
+            Some(crate::ui::tab_strip::PanelMotion::new(closing, generation, from));
         let duration = if closing {
             crate::ui::sidebar_motion::STATE_MS
         } else {
@@ -5139,6 +5128,11 @@ impl Tty7App {
 
     /// Header actions always name their pane, never whichever terminal was
     /// focused before the pointer reached the button.
+    ///
+    /// The close button on a pane's own title bar is the deliberate, named
+    /// gesture for that pane, so it closes at once. The inline question
+    /// belongs to the sidebar's rows and to its pane picker, where the target
+    /// is a hair's width from its neighbours and a second press is cheap.
     pub(crate) fn close_pane_header(
         &mut self,
         id: gpui::EntityId,
@@ -5148,13 +5142,28 @@ impl Tty7App {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        self.close_named_pane(tab.tree_id.get(), id, window, cx);
+        self.close_named_pane_inner(tab.tree_id.get(), id, false, window, cx);
     }
 
+    /// Close a pane named somewhere other than its own header — the sidebar's
+    /// pane picker — where closing still asks first.
     pub(crate) fn close_named_pane(
         &mut self,
         tab_id: tty7_core::core::machine::TabId,
         id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_named_pane_inner(tab_id, id, true, window, cx);
+    }
+
+    /// `ask` carries whether a destructive pane still raises the inline
+    /// question; the source of the click decides, not the pane.
+    fn close_named_pane_inner(
+        &mut self,
+        tab_id: tty7_core::core::machine::TabId,
+        id: gpui::EntityId,
+        ask: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -5170,7 +5179,7 @@ impl Tty7App {
             return;
         };
         if let Some(terminal) = slot.terminal() {
-            if let Some(reason) = self.leaf_close_reason(terminal, cx) {
+            if ask && let Some(reason) = self.leaf_close_reason(terminal, cx) {
                 self.ask_before_closing(
                     CloseTarget::Pane {
                         tab: tab_id,
@@ -6996,8 +7005,8 @@ impl Tty7App {
         // A reopen replaces the card that was still fading: two cards on
         // screen at once would be one palette too many.
         self.palette_exit = None;
-        let animated = self.sidebar_motion_enabled();
-        let view = cx.new(|cx| PaletteView::seeded(commands, query, animated, window, cx));
+        let motion = self.start_palette_motion(false, 0.);
+        let view = cx.new(|cx| PaletteView::seeded(commands, query, motion, window, cx));
         self.palette_sub = Some(cx.subscribe_in(&view, window, Self::on_palette_event));
         self.palette = Some(view);
         cx.notify();
@@ -7043,9 +7052,12 @@ impl Tty7App {
         // other than confirming the pick puts the old one back.
         self.cancel_preset_preview(window, cx);
         self.focus_active(window, cx);
-        if self.sidebar_motion_enabled() {
+        // The card leaves from the share it has actually drawn, so closing
+        // during the entrance turns it around rather than flashing to full.
+        let from = view.read(cx).visible();
+        if let Some(motion) = self.start_palette_motion(true, from) {
             self.palette_exit = Some(view.clone());
-            view.update(cx, |view, cx| view.begin_exit(cx));
+            view.update(cx, |view, cx| view.begin_exit(motion, cx));
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(crate::ui::sidebar_motion::STATE)
@@ -7064,6 +7076,25 @@ impl Tty7App {
             self.palette_exit = None;
         }
         cx.notify();
+    }
+
+    /// The card's arrival or departure, on the beats every other surface in
+    /// the window leaves on: MOVE in, STATE out. `None` when the reader has
+    /// asked for no motion, in which case the card is simply there.
+    fn start_palette_motion(
+        &mut self,
+        closing: bool,
+        from: f32,
+    ) -> Option<crate::ui::tab_strip::PanelMotion> {
+        if !self.sidebar_motion_enabled() {
+            return None;
+        }
+        self.palette_motion_gen = self.palette_motion_gen.wrapping_add(1);
+        Some(crate::ui::tab_strip::PanelMotion::new(
+            closing,
+            self.palette_motion_gen,
+            from,
+        ))
     }
 
     fn focused_leaf(&self, window: &Window, cx: &App) -> Option<Entity<TerminalView>> {
@@ -15826,7 +15857,7 @@ mod sidebar_width_gpui_tests {
             app.sidebar_motion_for_test.set(Some(true));
             app.start_sidebar_motion(false, cx);
             if let Some(motion) = app.sidebar_motion.as_mut() {
-                motion.started = Instant::now() - Duration::from_millis(MOVE_MS);
+                motion.backdate(Duration::from_millis(MOVE_MS));
             }
             cx.notify();
         });
@@ -15841,7 +15872,7 @@ mod sidebar_width_gpui_tests {
             app.sidebar_collapsed = true;
             app.start_sidebar_motion(true, cx);
             if let Some(motion) = app.sidebar_motion.as_mut() {
-                motion.started = Instant::now() - Duration::from_millis(STATE_MS / 2);
+                motion.backdate(Duration::from_millis(STATE_MS / 2));
             }
             cx.notify();
         });
@@ -15873,7 +15904,7 @@ mod sidebar_width_gpui_tests {
             app.sidebar_motion_for_test.set(Some(true));
             app.start_sidebar_motion(false, cx);
             if let Some(motion) = app.sidebar_motion.as_mut() {
-                motion.started = Instant::now() - Duration::from_millis(MOVE_MS);
+                motion.backdate(Duration::from_millis(MOVE_MS));
             }
             cx.notify();
         });
@@ -15889,7 +15920,7 @@ mod sidebar_width_gpui_tests {
             app.sidebar_collapsed = true;
             app.start_sidebar_motion(true, cx);
             if let Some(motion) = app.sidebar_motion.as_mut() {
-                motion.started = Instant::now() - Duration::from_millis(STATE_MS / 2);
+                motion.backdate(Duration::from_millis(STATE_MS / 2));
             }
             // The OS switch flips off while the exit is still running.
             app.sidebar_motion_for_test.set(Some(false));

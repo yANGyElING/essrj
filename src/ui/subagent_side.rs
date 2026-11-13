@@ -701,7 +701,7 @@ mod tests {
     fn the_strip_holds_its_width_while_it_fades_out(cx: &mut gpui::TestAppContext) {
         use crate::ui::app::test_window::harness_with_pane;
         use crate::ui::sidebar_motion::STATE_MS;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let (app, mut vcx, _stream) = harness_with_pane(cx);
         let held = app.update_in(&mut vcx, |app, window, cx| {
@@ -719,7 +719,7 @@ mod tests {
         // strip's columns back to the grid; only the surface is still fading.
         let mid = app.update_in(&mut vcx, |app, window, cx| {
             if let Some(motion) = app.subagent_side_motion.as_mut() {
-                motion.started = Instant::now() - Duration::from_millis(STATE_MS / 2);
+                motion.backdate(Duration::from_millis(STATE_MS / 2));
             }
             app.subagent_side_drawn_px(window, cx)
         });

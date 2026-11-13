@@ -15,7 +15,7 @@ use crate::ui::app::{
 };
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::scrollbar::with_vertical_scrollbar;
-use crate::ui::sidebar_motion::{STATE, sticky};
+use crate::ui::sidebar_motion::{STATE, sticky_animation};
 
 /// The tab a stored choice shows. Search was a tab of its own until the
 /// Files tab took over searching file contents; a config that still says
@@ -649,7 +649,7 @@ impl Tty7App {
                 };
                 body.with_animation(
                     ("right-panel-content", self.panel_anim_gen as usize),
-                    Animation::new(duration).with_easing(sticky),
+                    sticky_animation(duration),
                     move |element, delta| {
                         if shift == 0. {
                             element
@@ -2427,7 +2427,7 @@ mod tests {
         use crate::ui::app::test_window::harness_with_pane;
         use crate::ui::sidebar_motion::STATE_MS;
         use gpui::px;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let (app, mut vcx, _stream) = harness_with_pane(cx);
         app.update_in(&mut vcx, |app, _, cx| {
@@ -2446,7 +2446,7 @@ mod tests {
             app.right_panel_visible = false;
             app.start_right_panel_motion(true, cx);
             if let Some(motion) = app.right_panel_motion.as_mut() {
-                motion.started = Instant::now() - Duration::from_millis(STATE_MS / 2);
+                motion.backdate(Duration::from_millis(STATE_MS / 2));
             }
             cx.notify();
         });

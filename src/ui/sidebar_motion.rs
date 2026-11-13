@@ -90,6 +90,126 @@ pub(crate) fn sticky(t: f32) -> f32 {
     spring(t, 1., STICKY_OMEGA)
 }
 
+/// The app's spring on gpui's animation channel.
+///
+/// [`StickyValue`] is for values the app computes itself every frame (layout
+/// widths, positions, a stack's opening). For a style value the framework can
+/// drive — an opacity, a glyph size, a row sliding into place — this is the
+/// same curve handed to `with_animation`, so both channels read as one hand.
+/// Use the motion tokens for `length`.
+pub(crate) fn sticky_animation(length: Duration) -> gpui::Animation {
+    gpui::Animation::new(length).with_easing(sticky)
+}
+
+/// One scalar travelling on [`sticky`]: where it is, where it is going, and
+/// since when.
+///
+/// This is the unit every per-frame animation in the UI is meant to be built
+/// from. A caller sets a target when a state changes and reads [`Self::value`]
+/// while it renders; [`Self::travelling`] says whether another frame is
+/// needed. The value always leaves from what is drawn at that moment, so a
+/// target that reverses halfway does not jump. [`Self::with_delay`] lets a
+/// group of values cascade — the one knob the pane stack uses to settle card
+/// by card.
+///
+/// The clock is passed in rather than read here: renders already have one
+/// `Instant::now()` per frame to share, and tests can hand it a fixed clock
+/// instead of sleeping.
+#[derive(Clone, Copy)]
+pub(crate) struct StickyValue {
+    from: f32,
+    target: f32,
+    /// When the current travel started; `None` once nothing has ever moved.
+    at: Option<Instant>,
+    length: Duration,
+    delay: Duration,
+}
+
+impl StickyValue {
+    /// A value at rest.
+    pub(crate) fn new(value: f32) -> Self {
+        Self {
+            from: value,
+            target: value,
+            at: None,
+            length: MOVE,
+            delay: Duration::ZERO,
+        }
+    }
+
+    /// Travel on a beat other than [`MOVE`], such as [`TRAVEL`] or [`STATE`].
+    pub(crate) fn with_length(mut self, length: Duration) -> Self {
+        self.length = length;
+        self
+    }
+
+    /// Start this much after the target is set. Used to stagger a group.
+    pub(crate) fn with_delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    /// Aim at `target`, leaving from whatever is drawn at `now`.
+    pub(crate) fn set(&mut self, target: f32, now: Instant) {
+        self.from = self.value(now);
+        self.target = target;
+        self.at = Some(now);
+    }
+
+    /// Where the value is heading.
+    pub(crate) fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// Aim at `target` without restarting a travel already under way.
+    ///
+    /// For a destination that moves while the value is still going there — a
+    /// row re-laid out under a moving pill, a card whose rank is shifting.
+    /// Restarting the clock on every such frame would make the value chase a
+    /// target it never reaches.
+    pub(crate) fn retarget(&mut self, target: f32) {
+        self.target = target;
+    }
+
+    /// Put the value at rest, exactly where asked.
+    pub(crate) fn land(&mut self, value: f32) {
+        self.from = value;
+        self.target = value;
+        self.at = None;
+    }
+
+    /// Pretend the current travel started `elapsed` ago. Tests use it instead
+    /// of sleeping; the app always reads the real clock.
+    #[cfg(test)]
+    pub(crate) fn backdate(&mut self, elapsed: Duration) {
+        if let Some(at) = self.at {
+            self.at = Some(at - elapsed);
+        }
+    }
+
+    /// The value drawn at `now`.
+    pub(crate) fn value(&self, now: Instant) -> f32 {
+        let Some(at) = self.at else {
+            return self.target;
+        };
+        let elapsed = now.saturating_duration_since(at);
+        if elapsed < self.delay {
+            return self.from;
+        }
+        let t = (elapsed - self.delay).as_secs_f32() / self.length.as_secs_f32();
+        if t >= 1. {
+            return self.target;
+        }
+        self.from + (self.target - self.from) * sticky(t)
+    }
+
+    /// Whether the value still has to move before it reaches its target.
+    pub(crate) fn travelling(&self, now: Instant) -> bool {
+        self.at
+            .is_some_and(|at| now.saturating_duration_since(at) < self.delay + self.length)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RowMotion {
     inner: RefCell<Inner>,
@@ -663,6 +783,36 @@ mod tests {
         m.set_hover_key(key.clone(), false);
         assert!(m.hover_key(&key).is_some_and(|p| p < 1.));
         assert!(m.running());
+    }
+
+    #[test]
+    fn a_sticky_value_leaves_from_where_it_is_drawn() {
+        let now = Instant::now();
+        let mut value = StickyValue::new(0.);
+        value.set(1., now);
+        let half = now + MOVE / 2;
+        let drawn = value.value(half);
+        assert!(drawn > 0.5 && drawn < 1., "halfway was {drawn}");
+        // Reversing mid-flight continues from the drawn value, not the start.
+        value.set(0., half);
+        assert_eq!(value.value(half), drawn);
+        assert!(value.travelling(half));
+        assert_eq!(value.value(half + MOVE), 0.);
+        assert!(!value.travelling(half + MOVE));
+    }
+
+    #[test]
+    fn a_delayed_sticky_value_waits_where_it_is_before_it_moves() {
+        let now = Instant::now();
+        let delay = Duration::from_millis(60);
+        let mut value = StickyValue::new(0.).with_delay(delay);
+        value.set(1., now);
+        assert!(value.travelling(now), "a delayed travel is still pending");
+        assert_eq!(value.value(now), 0.);
+        assert_eq!(value.value(now + delay / 2), 0.);
+        assert!(value.value(now + delay + MOVE / 2) > 0.);
+        assert_eq!(value.value(now + delay + MOVE), 1.);
+        assert!(!value.travelling(now + delay + MOVE));
     }
 
     #[test]

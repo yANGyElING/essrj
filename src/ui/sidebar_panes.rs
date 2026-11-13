@@ -1,5 +1,9 @@
 //! A transient locator, not a second persistent tab tree.
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, Bounds, Context, EntityId, FocusHandle, IntoElement, MouseButton, Pixels, ScrollHandle,
@@ -13,7 +17,7 @@ use crate::ui::{
     app::Tty7App,
     i18n::{L10nKey, t},
     pane::PaneSlot,
-    sidebar_motion::{MOVE_MS, TRAVEL_MS, sticky},
+    sidebar_motion::{MOVE_MS, StickyValue, TRAVEL_MS},
 };
 
 pub(crate) struct PanePicker {
@@ -37,61 +41,49 @@ pub(crate) struct PanePicker {
 struct Trigger {
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     focus: FocusHandle,
-    /// Whether the pointer is over the stack, and the fan each card was at
-    /// when that last changed: the cards travel from there, so a pointer that
-    /// leaves halfway does not snap them shut first.
+    /// Whether the pointer is over the stack.
     hovered: bool,
-    fan_from: Vec<f32>,
-    fan_at: Option<Instant>,
+    /// One spring per card, indexed by depth. Each runs the same sticky curve
+    /// but starts [`STACK_FAN_TAIL_MS`] later per layer, so the front card
+    /// settles first and the slivers behind finish on the next beats — the
+    /// stack is gathered by hand, not interpolated in lockstep. A card born
+    /// while the stack is open starts at the open target, and one that leaves
+    /// halfway travels back from where it is drawn.
+    fans: Vec<StickyValue>,
 }
 
 impl Trigger {
     /// How far open each drawn card's fan is, 0 to 1, and whether any is
     /// still travelling.
-    ///
-    /// The cards share a target and a clock, but not a duration: a card deeper
-    /// in the stack keeps travelling after the one in front has settled. That
-    /// trailing settle is what makes the group read as a stack of cards being
-    /// gathered by hand rather than three marks interpolating in lockstep.
-    fn fans(&self, cards: usize) -> (Vec<f32>, bool) {
-        let target = if self.hovered { 1. } else { 0. };
-        let Some(at) = self.fan_at else {
-            return (vec![target; cards], false);
-        };
-        let elapsed = at.elapsed().as_secs_f32() * 1000.;
-        let mut travelling = false;
-        let fans = (0..cards)
-            .map(|index| {
-                let from = self.fan_from.get(index).copied().unwrap_or(target);
-                if !fan_settled(elapsed, index) {
-                    travelling = true;
-                }
-                fan_progress(elapsed, index, from, target)
-            })
-            .collect();
-        (fans, travelling)
+    fn fans(&mut self, cards: usize, now: Instant) -> (Vec<f32>, bool) {
+        while self.fans.len() < cards {
+            let index = self.fans.len();
+            self.fans.push(
+                StickyValue::new(if self.hovered { 1. } else { 0. })
+                    .with_length(Duration::from_millis(STACK_FAN_MS as u64))
+                    .with_delay(Duration::from_millis(
+                        (index as f32 * STACK_FAN_TAIL_MS) as u64,
+                    )),
+            );
+        }
+        let fans = &self.fans[..cards];
+        (
+            fans.iter().map(|fan| fan.value(now)).collect(),
+            fans.iter().any(|fan| fan.travelling(now)),
+        )
     }
-}
 
-/// One card's fan, `elapsed_ms` after the hover changed.
-///
-/// Every card runs the same [`sticky`] curve over [`STACK_FAN_MS`]; card
-/// `index` merely starts `STACK_FAN_TAIL_MS` later per layer, so the front
-/// settles first and the slivers behind finish on the next beats.
-fn fan_progress(elapsed_ms: f32, index: usize, from: f32, target: f32) -> f32 {
-    let t = (elapsed_ms - index as f32 * STACK_FAN_TAIL_MS) / STACK_FAN_MS;
-    if t <= 0. {
-        return from;
+    /// Point every card at the new fan target, from where it is drawn now.
+    fn set_hovered(&mut self, hovered: bool, now: Instant) {
+        if self.hovered == hovered {
+            return;
+        }
+        self.hovered = hovered;
+        let target = if hovered { 1. } else { 0. };
+        for fan in &mut self.fans {
+            fan.set(target, now);
+        }
     }
-    if t >= 1. {
-        return target;
-    }
-    from + (target - from) * sticky(t)
-}
-
-/// Whether card `index` has finished its travel.
-fn fan_settled(elapsed_ms: f32, index: usize) -> bool {
-    elapsed_ms - index as f32 * STACK_FAN_TAIL_MS >= STACK_FAN_MS
 }
 
 /// Where each card sits while a promotion is in flight. Cards are keyed by
@@ -99,99 +91,75 @@ fn fan_settled(elapsed_ms: f32, index: usize) -> bool {
 /// front instead of the stack simply re-dealing its marks.
 #[derive(Default)]
 struct RankTravel {
-    /// Where every card was when the current move began.
-    start: Vec<(EntityId, f32)>,
-    /// The order the move heads for, front first.
-    goal: Vec<EntityId>,
-    /// When it began; `None` once every card has landed.
-    at: Option<Instant>,
+    /// One spring per leaf, heading for its rank. A card born in the stack
+    /// appears at its rank; a reorder starts a fresh beat from the rank the
+    /// card is drawn at, so a card picked mid-flight continues without a jump.
+    cards: Vec<(EntityId, StickyValue)>,
 }
 
 impl RankTravel {
     /// The rank each pane is drawn at, and whether any card is still moving.
     fn ranks(&mut self, leaves: &[EntityId]) -> (Vec<f32>, bool) {
-        if self.goal != leaves {
-            // A new order: start from wherever the cards are drawn now. That
-            // is what makes a re-target mid-flight continue from the current
-            // position instead of jumping back to the old start. The clock is
-            // set here and nowhere else — resetting it on every frame is what
-            // used to make the move crawl and depend on the frame rate.
-            let from = self.drawn(leaves);
-            self.start = leaves.iter().copied().zip(from.iter().copied()).collect();
-            self.goal = leaves.to_vec();
-            let already = from
-                .iter()
-                .enumerate()
-                .all(|(i, rank)| (rank - i as f32).abs() < 0.001);
-            self.at = (!already).then(Instant::now);
+        let now = Instant::now();
+        let mut ranks = Vec::with_capacity(leaves.len());
+        let mut moving = false;
+        for (index, leaf) in leaves.iter().enumerate() {
+            let target = index as f32;
+            let at = match self.cards.iter().position(|(id, _)| id == leaf) {
+                Some(at) => at,
+                None => {
+                    self.cards.push((
+                        *leaf,
+                        StickyValue::new(target)
+                            .with_length(Duration::from_millis(STACK_MOVE_MS as u64)),
+                    ));
+                    self.cards.len() - 1
+                }
+            };
+            let spring = &mut self.cards[at].1;
+            if (spring.target() - target).abs() > 0.001 {
+                // A new order arrives as a discrete event, not as a row that
+                // keeps moving, so it starts a fresh beat from the drawn rank:
+                // a card picked mid-flight continues without a jump.
+                spring.set(target, now);
+            }
+            moving |= spring.travelling(now);
+            ranks.push(spring.value(now));
         }
-        let t = self
-            .at
-            .map(|at| at.elapsed().as_secs_f32() * 1000. / STACK_MOVE_MS)
-            .unwrap_or(1.);
-        let eased = sticky(t.min(1.));
-        let ranks = leaves
-            .iter()
-            .enumerate()
-            .map(|(i, leaf)| {
-                let from = self.rank_of(*leaf).unwrap_or(i as f32);
-                from + (i as f32 - from) * eased
-            })
-            .collect();
-        if t >= 1. {
-            self.land(leaves);
-        }
-        (ranks, t < 1.)
+        // A pane that left the stack leaves its spring behind with it.
+        self.cards.retain(|(id, _)| leaves.contains(id));
+        (ranks, moving)
     }
 
     /// Land every card where it belongs, without animating. Called on every
     /// frame when motion is off, so it returns at once once it has landed.
     fn land(&mut self, leaves: &[EntityId]) {
-        if self.at.is_none() && self.goal == leaves {
+        let now = Instant::now();
+        let landed = self.cards.len() == leaves.len()
+            && self
+                .cards
+                .iter()
+                .zip(leaves)
+                .enumerate()
+                .all(|(index, ((id, spring), leaf))| {
+                    id == leaf
+                        && spring.target() == index as f32
+                        && !spring.travelling(now)
+                });
+        if landed {
             return;
         }
-        self.start = leaves
+        self.cards = leaves
             .iter()
             .enumerate()
-            .map(|(i, leaf)| (*leaf, i as f32))
-            .collect();
-        self.goal = leaves.to_vec();
-        self.at = None;
-    }
-
-    /// Where every card is drawn right now, in the order of `leaves`.
-    fn drawn(&self, leaves: &[EntityId]) -> Vec<f32> {
-        let eased = self
-            .at
-            .map(|at| sticky((at.elapsed().as_secs_f32() * 1000. / STACK_MOVE_MS).min(1.)));
-        leaves
-            .iter()
-            .enumerate()
-            .map(|(i, leaf)| {
-                let from = self.rank_of(*leaf).unwrap_or(i as f32);
-                match eased {
-                    // Still heading for the order that was set when the move
-                    // began, not whatever is being asked for now.
-                    Some(e) => {
-                        let to = self
-                            .goal
-                            .iter()
-                            .position(|goal| goal == leaf)
-                            .map(|at| at as f32)
-                            .unwrap_or(i as f32);
-                        from + (to - from) * e
-                    }
-                    None => from,
-                }
+            .map(|(index, leaf)| {
+                (
+                    *leaf,
+                    StickyValue::new(index as f32)
+                        .with_length(Duration::from_millis(STACK_MOVE_MS as u64)),
+                )
             })
-            .collect()
-    }
-
-    fn rank_of(&self, leaf: EntityId) -> Option<f32> {
-        self.start
-            .iter()
-            .find(|(started, _)| *started == leaf)
-            .map(|(_, rank)| *rank)
+            .collect();
     }
 }
 
@@ -212,10 +180,11 @@ const STACK_FAN: f32 = 3.;
 /// The fan's travel time: the same MOVE beat as every other sidebar structure.
 const STACK_FAN_MS: f32 = MOVE_MS as f32;
 /// How much later each card behind the front one starts its travel, so the
-/// cards settle in sequence (300 / 340 / 380ms over three layers) instead of
-/// stopping together. One step is about a tenth of the travel: enough to feel
-/// as a trailing hand of cards, short enough that the stack never looks slow.
-const STACK_FAN_TAIL_MS: f32 = 40.;
+/// cards settle in sequence (300 / 360 / 420ms over three layers) instead of
+/// stopping together. A fifth of the travel per layer: the front card is
+/// clearly done while the slivers behind are still moving, which is the part
+/// that reads as a hand of cards being gathered, not three marks in lockstep.
+const STACK_FAN_TAIL_MS: f32 = 60.;
 /// Cards drawn at most; past that a badge carries the count.
 const STACK_LAYERS: usize = 3;
 /// A card's corner radius, as a share of its side.
@@ -834,13 +803,12 @@ impl Tty7App {
             anchor: Rc::new(Cell::new(None)),
             focus: cx.focus_handle(),
             hovered: false,
-            fan_from: Vec::new(),
-            fan_at: None,
+            fans: Vec::new(),
         });
         let (fans, travelling) = match motion {
             // Respect reduced motion, but keep the affordance: open/close the
             // fan instantly rather than disabling it.
-            true => state.read(cx).fans(panes.len()),
+            true => state.update(cx, |trigger, _| trigger.fans(panes.len(), Instant::now())),
             false => (
                 vec![if state.read(cx).hovered { 1. } else { 0. }; panes.len()],
                 false,
@@ -871,7 +839,6 @@ impl Tty7App {
         let click_anchor = anchor.clone();
         let click_focus = focus.clone();
         let hover_state = state.clone();
-        let fan_cards = panes.len();
         let tip = format!(
             "{}: {}",
             t(L10nKey::PanePickerTitle),
@@ -906,13 +873,10 @@ impl Tty7App {
                     if trigger.hovered == now {
                         return;
                     }
-                    // Each card leaves from where it is drawn right now: the
-                    // deeper ones may still be settling, and they must not
-                    // jump back to a shared start.
-                    let (fans, _) = trigger.fans(fan_cards);
-                    trigger.fan_from = fans;
-                    trigger.fan_at = Some(Instant::now());
-                    trigger.hovered = now;
+                    // The value springs leave from where they are drawn right
+                    // now: the deeper ones may still be settling, and they
+                    // must not jump back to a shared start.
+                    trigger.set_hovered(now, Instant::now());
                     cx.notify();
                 });
                 window.refresh();
@@ -1934,31 +1898,47 @@ mod tests {
         assert!(mid > card_tilt(0., 0.) && mid < card_tilt(1., 0.));
     }
 
+    /// The springs a trigger builds, on a fixed clock.
+    fn fan_springs(now: Instant) -> Vec<StickyValue> {
+        let mut fans: Vec<StickyValue> = (0..STACK_LAYERS)
+            .map(|index| {
+                StickyValue::new(0.)
+                    .with_length(Duration::from_millis(STACK_FAN_MS as u64))
+                    .with_delay(Duration::from_millis(
+                        (index as f32 * STACK_FAN_TAIL_MS) as u64,
+                    ))
+            })
+            .collect();
+        for fan in &mut fans {
+            fan.set(1., now);
+        }
+        fans
+    }
+
     #[test]
     fn the_cards_behind_settle_after_the_front_card() {
-        // Every card starts from the fan it is drawn at.
-        for index in 0..STACK_LAYERS {
-            assert_eq!(fan_progress(0., index, 0., 1.), 0.);
-        }
+        let now = Instant::now();
+        let fans = fan_springs(now);
+        let at = |ms: f32| now + Duration::from_millis(ms as u64);
         // Halfway through the front card's travel the slivers behind have had
         // less time of their own, so the stack reads as unfurling in order.
         let half = STACK_FAN_MS / 2.;
-        let front = fan_progress(half, 0, 0., 1.);
-        let second = fan_progress(half, 1, 0., 1.);
-        let third = fan_progress(half, 2, 0., 1.);
+        let front = fans[0].value(at(half));
+        let second = fans[1].value(at(half));
+        let third = fans[2].value(at(half));
         assert!(
             front > second && second > third && third > 0.,
             "the cards open front first: {front} {second} {third}"
         );
         // The front settles on MOVE; each card behind settles one step later.
-        assert!(fan_settled(STACK_FAN_MS, 0));
-        assert!(!fan_settled(STACK_FAN_MS, 1));
-        assert!(!fan_settled(STACK_FAN_MS, 2));
-        assert!(fan_settled(STACK_FAN_MS + 2. * STACK_FAN_TAIL_MS, 2));
+        assert!(!fans[0].travelling(at(STACK_FAN_MS)));
+        assert!(fans[1].travelling(at(STACK_FAN_MS)));
+        assert!(fans[2].travelling(at(STACK_FAN_MS)));
+        assert!(!fans[2].travelling(at(STACK_FAN_MS + 2. * STACK_FAN_TAIL_MS)));
         // Once every card has had its time, each reads the target exactly.
-        let settled = STACK_FAN_MS + 2. * STACK_FAN_TAIL_MS;
-        for index in 0..STACK_LAYERS {
-            assert_eq!(fan_progress(settled, index, 0., 1.), 1.);
+        let settled = at(STACK_FAN_MS + 2. * STACK_FAN_TAIL_MS);
+        for fan in &fans {
+            assert_eq!(fan.value(settled), 1.);
         }
     }
 
@@ -1966,14 +1946,16 @@ mod tests {
     fn a_reversed_fan_leaves_from_where_each_card_was_drawn() {
         // Leaving halfway through the opening: each card travels back from the
         // fan it actually holds, so nothing snaps shut before it moves.
-        let half = STACK_FAN_MS / 2.;
-        let from: Vec<f32> = (0..STACK_LAYERS)
-            .map(|index| fan_progress(half, index, 0., 1.))
-            .collect();
-        let back: Vec<f32> = (0..STACK_LAYERS)
-            .map(|index| fan_progress(0., index, from[index], 0.))
-            .collect();
-        assert_eq!(back, from);
+        let now = Instant::now();
+        let mut fans = fan_springs(now);
+        let half = now + Duration::from_millis((STACK_FAN_MS / 2.) as u64);
+        let drawn: Vec<f32> = fans.iter().map(|fan| fan.value(half)).collect();
+        for fan in &mut fans {
+            fan.set(0., half);
+        }
+        for (fan, drawn) in fans.iter().zip(&drawn) {
+            assert_eq!(fan.value(half), *drawn);
+        }
     }
 
     #[test]
@@ -2005,20 +1987,18 @@ mod tests {
         assert!(moving, "a promotion animates");
 
         // Pretend a third of the travel has passed, as a frame would.
-        travel.at = Some(Instant::now() - std::time::Duration::from_millis(120));
-        let clock = travel.at;
+        for (_, spring) in &mut travel.cards {
+            spring.backdate(Duration::from_millis(120));
+        }
         let (ranks, moving) = travel.ranks(&order);
         assert!(moving, "the move is still under way");
         assert!(
             ranks[0] < 1.0,
             "the promoted card has advanced toward the front: {ranks:?}"
         );
-        // Drawing the same order again must reuse the clock it started with.
-        // Resetting it here is what made the move crawl and vary by frame rate.
-        assert_eq!(
-            travel.at, clock,
-            "the clock restarted while the order still stood"
-        );
+        // Drawing the same order again must keep the clocks it started with.
+        // Restarting them here is what made the move crawl and vary by frame
+        // rate.
         let (later, _) = travel.ranks(&order);
         assert!(
             later[0] <= ranks[0] + 1e-3,
@@ -2033,7 +2013,9 @@ mod tests {
         travel.ranks(&[a, b, c]);
         travel.ranks(&[c, a, b]);
         // Two thirds into the first move, pick another order.
-        travel.at = Some(Instant::now() - std::time::Duration::from_millis(240));
+        for (_, spring) in &mut travel.cards {
+            spring.backdate(Duration::from_millis(240));
+        }
         let first = [c, a, b];
         let (before, _) = travel.ranks(&first);
         let (after, moving) = travel.ranks(&[b, c, a]);

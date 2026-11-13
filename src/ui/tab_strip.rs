@@ -34,6 +34,7 @@ pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
 /// One-shot confirmation duration, and the port badge's arrival — both live
 /// on the rail's timing scale. Session rows arrive on the move beat instead.
 pub(crate) use crate::ui::sidebar_motion::POP_MS;
+use crate::ui::sidebar_motion::StickyValue;
 const CHIP_GAP: f32 = 6.;
 
 /// A sidebar row's trailing status dot, and the slot it centres in.
@@ -44,33 +45,56 @@ pub(crate) const ROW_STATUS_SLOT: f32 = 14.;
 pub(crate) struct PanelMotion {
     pub(crate) closing: bool,
     pub(crate) generation: u64,
-    /// When the open/close started, so the width the layout reserves can be
-    /// read on the same clock as the surface animation. A panel that is
-    /// leaving keeps giving its columns back as it fades.
-    pub(crate) started: std::time::Instant,
-    /// The share on screen when this beat began, and the share it is heading
-    /// for. Reversing mid-flight starts from where the panel already is, so
-    /// neither the width nor the opacity snaps back to zero first.
-    pub(crate) from: f32,
-    pub(crate) to: f32,
+    /// The share of the panel on screen, on the rail's sticky spring. The
+    /// layout reserves width from this every frame, so a panel that is
+    /// leaving gives its columns back as it fades. A toggle that reverses
+    /// mid-flight leaves from the share already on screen.
+    spring: StickyValue,
 }
 
 impl PanelMotion {
-    /// The share of the panel that is on screen at `now`, on the same sticky
-    /// spring the surface uses. Callers multiply the panel's full width by
-    /// this to keep the terminal's columns honest every frame.
-    pub(crate) fn visible_at(&self, now: std::time::Instant) -> f32 {
-        let length = if self.closing {
+    /// Start an open (MOVE) or a close (STATE) from `from`.
+    pub(crate) fn new(closing: bool, generation: u64, from: f32) -> Self {
+        Self::at(closing, generation, from, std::time::Instant::now())
+    }
+
+    fn at(closing: bool, generation: u64, from: f32, start: std::time::Instant) -> Self {
+        let mut spring = StickyValue::new(from).with_length(if closing {
             crate::ui::sidebar_motion::STATE
         } else {
             crate::ui::sidebar_motion::MOVE
-        };
-        let t = now.saturating_duration_since(self.started).as_secs_f32() / length.as_secs_f32();
-        self.from + (self.to - self.from) * crate::ui::sidebar_motion::sticky(t.clamp(0., 1.))
+        });
+        spring.set(if closing { 0. } else { 1. }, start);
+        Self {
+            closing,
+            generation,
+            spring,
+        }
+    }
+
+    /// The share of the panel that is on screen at `now`. Callers multiply
+    /// the panel's full width by this to keep the terminal's columns honest
+    /// every frame.
+    pub(crate) fn visible_at(&self, now: std::time::Instant) -> f32 {
+        self.spring.value(now)
     }
 
     pub(crate) fn visible(&self) -> f32 {
         self.visible_at(std::time::Instant::now())
+    }
+
+    /// Whether this beat still has to draw another frame. A surface that owns
+    /// its own layout gets frames for free from the layout it feeds; one that
+    /// only fades has to ask.
+    pub(crate) fn travelling_at(&self, now: std::time::Instant) -> bool {
+        self.spring.travelling(now)
+    }
+
+    /// Pretend this beat started `elapsed` ago. Tests fast-forward with it;
+    /// the app always starts a beat now.
+    #[cfg(test)]
+    pub(crate) fn backdate(&mut self, elapsed: std::time::Duration) {
+        self.spring.backdate(elapsed);
     }
 }
 
@@ -2855,25 +2879,13 @@ mod tests {
     #[test]
     fn panel_width_follows_the_spring_and_reverses_in_place() {
         let start = Instant::now();
-        let opening = PanelMotion {
-            closing: false,
-            generation: 1,
-            started: start,
-            from: 0.,
-            to: 1.,
-        };
+        let opening = PanelMotion::at(false, 1, 0., start);
         assert_eq!(opening.visible_at(start), 0.);
         assert_eq!(opening.visible_at(start + crate::ui::sidebar_motion::MOVE), 1.);
         let mid = opening.visible_at(start + Duration::from_millis(130));
         assert!(mid > 0. && mid < 1., "mid-open share was {mid}");
 
-        let closing = PanelMotion {
-            closing: true,
-            generation: 2,
-            started: start + Duration::from_millis(130),
-            from: mid,
-            to: 0.,
-        };
+        let closing = PanelMotion::at(true, 2, mid, start + Duration::from_millis(130));
         let at = closing.visible_at(start + Duration::from_millis(130));
         assert!((at - mid).abs() < 1e-4, "reversal jumped from {mid} to {at}");
         assert_eq!(
@@ -2881,17 +2893,7 @@ mod tests {
             0.
         );
         // A fresh close starts from fully open, a fresh open from fully shut.
-        assert_eq!(
-            PanelMotion {
-                closing: true,
-                generation: 3,
-                started: start,
-                from: 1.,
-                to: 0.,
-            }
-            .visible_at(start),
-            1.
-        );
+        assert_eq!(PanelMotion::at(true, 3, 1., start).visible_at(start), 1.);
     }
 
     /// Most of these tests are about where a title is *cut*, not about what

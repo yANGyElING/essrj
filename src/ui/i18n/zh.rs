@@ -2093,6 +2093,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarUseCurrentTabFolder => "使用当前标签页的文件夹",
         L10nKey::SidebarClearGroupFolder => "清除文件夹",
         L10nKey::SidebarDeleteGroup => "删除分组",
+        L10nKey::SidebarGroupDiff => "查看分组改动",
         L10nKey::SidebarDropToPin => "拖到此处固定",
         L10nKey::SearchTabs => "搜索标签页…",
         L10nKey::TabContextCloseTab => "关闭标签页",

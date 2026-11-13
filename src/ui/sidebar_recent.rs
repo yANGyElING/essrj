@@ -1,5 +1,5 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, FontWeight, SharedString, Window, div,
+    AnimationExt as _, AnyElement, Context, FontWeight, SharedString, Window, div,
     prelude::*, px, radians,
 };
 use gpui_component::{
@@ -12,7 +12,7 @@ use crate::ui::ideas::{IdeaEntry, IdeaStatus};
 use crate::ui::recent_sessions::{
     EmmaStage, MAX_TAGS, MAX_VISIBLE_PER_BUCKET, RecentBucket, RecentSession, TaskTag, bucket_rows,
 };
-use crate::ui::sidebar_motion::{MOVE, STATE, sticky};
+use crate::ui::sidebar_motion::{MOVE, STATE, sticky_animation};
 use crate::ui::sidebar_rows::{compact_time_ago, row_metrics};
 
 fn stage_label(stage: EmmaStage) -> &'static str {
@@ -526,7 +526,7 @@ impl Tty7App {
                                                 SharedString::from(format!(
                                                     "sidebar-recent-icon-{task_dir}-{icon_path}"
                                                 )),
-                                                Animation::new(STATE).with_easing(sticky),
+                                                sticky_animation(STATE),
                                                 |icon, delta| icon.opacity(0.72 + 0.28 * delta),
                                             ),
                                     )
@@ -638,7 +638,7 @@ impl Tty7App {
                                 SharedString::from(format!(
                                     "sidebar-recent-row-{bucket_gen}-{source_gen}-{task_dir}"
                                 )),
-                                Animation::new(STATE).with_easing(sticky),
+                                sticky_animation(STATE),
                                 |el, delta| el.opacity(delta),
                             )
                             .into_any_element()
@@ -720,7 +720,7 @@ impl Tty7App {
                             .text_color(dim)
                             .with_animation(
                                 ("sidebar-recent-chevron", self.sidebar_recent_gen as usize),
-                                Animation::new(MOVE).with_easing(sticky),
+                                sticky_animation(MOVE),
                                 move |icon, delta| {
                                     let share =
                                         chevron_from + (chevron_target - chevron_from) * delta;
@@ -818,7 +818,7 @@ impl Tty7App {
                 ("sidebar-recent-space", self.sidebar_recent_gen as usize),
                 // Folding away is STATE, unfolding is MOVE: the exit is one
                 // step quicker than the entrance.
-                Animation::new(if collapsed { STATE } else { MOVE }).with_easing(sticky),
+                sticky_animation(if collapsed { STATE } else { MOVE }),
                 move |area, delta| {
                     let share = from + (target - from) * delta;
                     progress.set(share);
@@ -909,7 +909,7 @@ impl Tty7App {
             pill(from_left, from_width)
                 .with_animation(
                     ("sidebar-recent-pill", self.recent_bucket_gen as usize),
-                    Animation::new(MOVE).with_easing(sticky),
+                    sticky_animation(MOVE),
                     move |element, delta| {
                         element
                             .left(px(from_left + (to_left - from_left) * delta))
@@ -924,7 +924,7 @@ impl Tty7App {
         // tests take the destination at once, the way every other transition
         // here does.
         let ink_moves = !cfg!(test) && crate::ui::tab_strip::badge_motion_enabled();
-        let step = Animation::new(STATE).with_easing(sticky);
+        let step = sticky_animation(STATE);
         for index in 0..2 {
             let bucket = if index == 0 {
                 RecentBucket::Open
@@ -1103,7 +1103,7 @@ impl Tty7App {
                         "sidebar-recent-source-pill",
                         self.recent_source_gen as usize,
                     ),
-                    Animation::new(MOVE).with_easing(sticky),
+                    sticky_animation(MOVE),
                     move |element, delta| {
                         element
                             .left(px(from_left + (to_left - from_left) * delta))
@@ -1119,7 +1119,7 @@ impl Tty7App {
         ];
         let mut cells: Vec<AnyElement> = Vec::with_capacity(2);
         let ink_moves = !cfg!(test) && crate::ui::tab_strip::badge_motion_enabled();
-        let step = Animation::new(STATE).with_easing(sticky);
+        let step = sticky_animation(STATE);
         for index in 0..2 {
             let source = if index == 0 {
                 RecentSource::History

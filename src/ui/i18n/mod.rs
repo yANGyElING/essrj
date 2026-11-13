@@ -1250,6 +1250,7 @@ l10n_keys! {
     SidebarUseCurrentTabFolder,
     SidebarClearGroupFolder,
     SidebarDeleteGroup,
+    SidebarGroupDiff,
     SidebarDropToPin,
     SearchTabs,
     TabContextCloseTab,

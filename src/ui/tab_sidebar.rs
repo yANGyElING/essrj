@@ -1,12 +1,11 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Axis, Bounds, Context, Div, ExternalPaths,
-    FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString,
-    Stateful, Window, canvas, deferred, div, linear_color_stop, linear_gradient, prelude::*, px,
-    radians,
+    AnimationExt as _, AnyElement, Axis, Bounds, Context, Div, ExternalPaths, FontWeight,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful,
+    Window, canvas, deferred, div, linear_color_stop, linear_gradient, prelude::*, px, radians,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent};
-use gpui_component::menu::{ContextMenu, ContextMenuExt as _, PopupMenuItem};
+use gpui_component::menu::{ContextMenu, ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -25,10 +24,11 @@ use crate::ui::hints::tab_badge_label;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::reorder::{self, Reorder, Surface};
 use crate::ui::right_panel::RESIZE_HANDLE_WIDTH;
-use crate::ui::sidebar_motion::{MOVE, MOVE_MS, STATE, STATE_MS, TRAVEL_MS, sticky};
+use crate::ui::sidebar_motion::{
+    MOVE, MOVE_MS, STATE, STATE_MS, StickyValue, TRAVEL, sticky, sticky_animation,
+};
 use crate::ui::tab_strip::{
-    DragTab, attention_badge_rgb, badge_motion_enabled, elide_keep_edges, elide_label,
-    measure_text, trailing_slot,
+    DragTab, attention_badge_rgb, badge_motion_enabled, elide_keep_edges, elide_label, measure_text,
 };
 
 pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
@@ -49,7 +49,7 @@ pub(crate) const ROW_GAP: f32 = 2.;
 const PIN_MARK: &str = "icons/pin.svg";
 
 /// The mark's size: the header's 11px text, like a row's branch icon.
-const PIN_MARK_SIZE: f32 = 11.;
+const PIN_MARK_SIZE: f32 = 10.;
 
 /// A 48px block that is not a session row: the empty list's floor and the
 /// divider's drag area.
@@ -69,16 +69,22 @@ const ROW_HEIGHT_SESSION: f32 = 38.;
 /// and `to` are the list's content coordinates — the space an absolutely
 /// positioned child is laid out in — so scrolling carries the pill with the
 /// rows and only a row actually moving changes them.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct PillTravel {
     /// The tab the selection is on.
     tab: Option<tty7_core::core::machine::TabId>,
-    /// Where the pill is drawn and where it is heading, in the list's content
-    /// coordinates.
-    from: f32,
-    to: f32,
-    /// When the current crossing began; `None` once it has landed.
-    at: Option<Instant>,
+    /// Where the pill is and where it is heading, in the list's content
+    /// coordinates, on the TRAVEL beat.
+    spring: StickyValue,
+}
+
+impl Default for PillTravel {
+    fn default() -> Self {
+        Self {
+            tab: None,
+            spring: StickyValue::new(0.).with_length(TRAVEL),
+        }
+    }
 }
 
 impl PillTravel {
@@ -98,49 +104,38 @@ impl PillTravel {
             // it remembers which tab was selected meanwhile, or the selection
             // made under the filter would look like a fresh crossing.
             self.tab = tab;
-            self.from = self.to;
-            self.at = None;
+            self.spring.land(self.spring.target());
             return self;
         };
         let now = Instant::now();
         if !motion {
-            return Self {
-                tab,
-                from: top,
-                to: top,
-                at: None,
-            };
+            self.tab = tab;
+            self.spring = StickyValue::new(top).with_length(TRAVEL);
+            return self;
         }
         if self.tab != tab {
             // A new selection: cross from wherever the old pill was drawn, so
             // a selection switched again mid-crossing continues from the
-            // frame the user saw rather than from the old row.
-            let from = match self.tab {
-                Some(_) => self.drawn(now),
-                None => top,
-            };
-            self = Self {
-                tab,
-                from,
-                to: top,
-                at: ((from - top).abs() > 0.5).then_some(now),
-            };
-        } else if (self.to - top).abs() > 0.01 {
+            // frame the user saw rather than from the old row. The first
+            // selection, and a switch of half a pixel, simply appears.
+            let appeared = self.tab.is_none();
+            let drawn = self.spring.value(now);
+            self.tab = tab;
+            if appeared || (drawn - top).abs() <= 0.5 {
+                self.spring.land(top);
+            } else {
+                self.spring.set(top, now);
+            }
+        } else if (self.spring.target() - top).abs() > 0.01 {
             // The same row was laid out somewhere else (a row above it
             // unfolded, a group folded, a reorder landed). Retarget without
             // touching the clock: restarting it here would reset the crossing
             // on every frame a row is still moving.
-            if self.at.is_none() {
-                self.from = top;
+            if self.spring.travelling(now) {
+                self.spring.retarget(top);
+            } else {
+                self.spring.land(top);
             }
-            self.to = top;
-        }
-        if self
-            .at
-            .is_some_and(|at| now.duration_since(at).as_secs_f32() * 1000. >= TRAVEL_MS as f32)
-        {
-            self.from = self.to;
-            self.at = None;
         }
         self
     }
@@ -148,28 +143,20 @@ impl PillTravel {
     /// Whether the pill still needs frames. A landed travel returns false, so
     /// the rail stops asking for them.
     pub(crate) fn moving(&self) -> bool {
-        self.at.is_some()
+        self.spring.travelling(Instant::now())
     }
 
     /// Where the pill is drawn this frame, in the list's content coordinates.
     pub(crate) fn y(&self) -> f32 {
-        self.drawn(Instant::now())
-    }
-
-    fn drawn(&self, now: Instant) -> f32 {
-        let t = self
-            .at
-            .map(|at| now.duration_since(at).as_secs_f32() * 1000. / TRAVEL_MS as f32)
-            .unwrap_or(1.);
-        self.from + (self.to - self.from) * sticky(t.min(1.))
+        self.spring.value(Instant::now())
     }
 }
 
 /// A small, deliberate separation between group blocks.
-const GROUP_GAP: f32 = 4.;
+const GROUP_GAP: f32 = 12.;
 
 /// Group headers are the primary visual anchor of a grouped sidebar.
-const HEADER_HEIGHT: f32 = 38.;
+const HEADER_HEIGHT: f32 = 30.;
 
 /// Branch and other metadata use the compact mono scale.
 const META_REM: f32 = 0.625;
@@ -180,9 +167,6 @@ const RAIL_INSET: f32 = 8.;
 /// The workspace chip and the search field under the rail's header.
 const HEAD_CONTROL_HEIGHT: f32 = 28.;
 const HEAD_CONTROL_RADIUS: f32 = 7.;
-
-/// What sits between a group's branch and its diff counts.
-const META_SEP_TRIMMED: &str = "·";
 
 /// A session row's second line: always the directory. The panes of a split
 /// session are carried by the stack in the icon slot instead, and a row named
@@ -256,7 +240,7 @@ mod row_metrics {
     pub(super) const HEADER_PAD: f32 = 6. + 6.;
     /// The chevron a header opens with, and the pin that marks a folder
     /// group: both `xsmall` icons, which resolve to 12px.
-    pub(super) const HEADER_ICON: f32 = 12.;
+    pub(super) const HEADER_ICON: f32 = 10.;
 
     /// What a row can spend on text, before the badge is taken out.
     pub(super) const fn text_budget(width: f32) -> f32 {
@@ -279,20 +263,6 @@ const HEADER_NAME_FLOOR: f32 = 40.;
 /// The narrowest a row's title is allowed to get before the controls at the
 /// row's trailing end take their space.
 const ROW_TITLE_FLOOR: f32 = 48.;
-
-/// How a group header divides its line between the heading and the branch its
-/// rows share. The branch takes what it wants up to half the line, and the
-/// heading keeps the rest — so a long branch can no longer crush the name
-/// (flex used to hand the overflow to them in proportion to what each asked
-/// for, which gave the longer string the smaller cut), and a long group name
-/// cannot crush the branch in return. `git_want` is `None` for a header with
-/// no shared branch on it, which then owns the whole line.
-fn header_name_avail(avail: f32, git_want: Option<f32>) -> f32 {
-    match git_want {
-        Some(want) => (avail - want.min(avail * 0.5)).max(HEADER_NAME_FLOOR),
-        None => avail,
-    }
-}
 
 /// What a diff's counts occupy on a line, measured against real glyphs: the
 /// two numbers, the gap between them when both are drawn, and the gap that
@@ -321,13 +291,22 @@ fn counts_width(
     w
 }
 
-/// The branch a whole group shares, lifted off its rows and onto its header.
+/// The branch a whole group shares, lifted off its rows so it does not
+/// repeat under every one of them. The header no longer prints it; its diff
+/// opens from the group menu instead.
 struct SharedGit {
-    status: crate::terminal::git_status::GitStatus,
-    /// Where a click on the counts opens the diff overlay, if the setting
-    /// allows one.
+    /// Where the group menu opens the diff overlay, if the setting allows one.
     click: Option<(crate::ui::host_ops::HostId, PathBuf)>,
     /// Every row the group counts, drawn or folded away.
+    rows: Vec<usize>,
+}
+
+/// The shared branch's diff, handed to the group menu now that the header
+/// carries no git text.
+#[derive(Clone)]
+struct GroupDiff {
+    host: crate::ui::host_ops::HostId,
+    cwd: PathBuf,
     rows: Vec<usize>,
 }
 
@@ -390,7 +369,10 @@ impl Tty7App {
     /// text does not re-elide on every frame of the spring.
     pub(crate) fn sidebar_drawn_px(&self, window: &Window, cx: &gpui::App) -> f32 {
         let full = self.sidebar_px(window, cx);
-        let Some(motion) = self.sidebar_motion.filter(|_| self.sidebar_motion_enabled()) else {
+        let Some(motion) = self
+            .sidebar_motion
+            .filter(|_| self.sidebar_motion_enabled())
+        else {
             return if self.sidebar_open(cx) { full } else { 0. };
         };
         full * motion.visible()
@@ -617,21 +599,60 @@ impl Tty7App {
             .pb(px(8.))
             .gap(px(GROUP_GAP));
 
-        // The caption sits inside the list's own inset, so its first glyph
-        // lines up with every group name below it. It is a label, not a
-        // control: no hover, no click, no trailing slot.
-        let caption_ink = cx.theme().muted_foreground.opacity(0.7);
+        // The section heading names the whole stack and owns its two actions,
+        // the way a grouped sidebar does: new group on the plus, the list's
+        // own commands behind the ellipsis. Its text sits in the leading
+        // column with the marks below it; the group names line up further in,
+        // with the row titles.
+        let caption_ink = cx.theme().muted_foreground;
+        let section_button = |id: &'static str| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .text_color(caption_ink.opacity(0.85))
+        };
+        let section_more = {
+            let app = cx.entity().downgrade();
+            section_button("sidebar-section-more")
+                .icon(Icon::empty().path("icons/ellipsis.svg").size(px(12.)))
+                .tooltip(t(L10nKey::TabTooltipMore))
+                .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _window, _cx| {
+                    let new_tab = app.clone();
+                    let new_group = app.clone();
+                    menu.min_w(px(180.))
+                        .item(PopupMenuItem::new(t(L10nKey::AppMenuNewTab)).on_click(
+                            move |_, window, cx| {
+                                let _ = new_tab.update(cx, |this, cx| this.new_tab(window, cx));
+                            },
+                        ))
+                        .item(PopupMenuItem::new(t(L10nKey::SidebarNewGroup)).on_click(
+                            move |_, window, cx| {
+                                let _ = new_group
+                                    .update(cx, |this, cx| this.new_empty_group(window, cx));
+                            },
+                        ))
+                })
+        };
         list = list.child(
-            div()
+            h_flex()
                 .w_full()
-                .h(px(22.))
+                .h(px(24.))
                 .flex_shrink_0()
-                .flex()
                 .items_center()
-                .text_size(px(0.59375 * window.rem_size().as_f32()))
-                .text_color(caption_ink)
-                .font_family(cx.theme().mono_font_family.clone())
-                .child("EMMA"),
+                .gap_1()
+                .text_size(px(0.6875 * window.rem_size().as_f32()))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(caption_ink.opacity(0.7))
+                .child(div().flex_1().child("EMMA"))
+                .child(
+                    section_button("sidebar-section-add")
+                        .icon(Icon::empty().path("icons/plus.svg").size(px(12.)))
+                        .tooltip(t(L10nKey::SidebarNewGroup))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.new_empty_group(window, cx);
+                        })),
+                )
+                .child(section_more),
         );
 
         // The selected surface, drawn once for the whole list. Absolute in
@@ -720,7 +741,7 @@ impl Tty7App {
             / crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT;
         let rem = window.rem_size().as_f32();
         // Measure with the same interface scale used to paint the header.
-        let header_size = 0.78125 * rem;
+        let header_size = 0.75 * rem;
         // The git lines and the group header paint with `tabular()` figures,
         // which set a `1` as wide as an `8`; measuring them proportionally
         // came out a few pixels short on counts like `+1565 −124`, and the
@@ -933,7 +954,8 @@ impl Tty7App {
                 pointer,
             );
             // A group whose rows all sit on the same branch with the same
-            // diff says so once, on its header, instead of once per row.
+            // diff still suppresses the line under every row. The header no
+            // longer shows it; the group menu opens it instead.
             // Four copies of `pr-818 +94 −26` under one heading describe the
             // repo, not the tabs, and being the only coloured text in the
             // column they were also the loudest thing in it. Read off every
@@ -962,7 +984,6 @@ impl Tty7App {
                 let (first, status) = known.next()?;
                 let same = known.all(|(_, other)| other == status);
                 same.then(|| SharedGit {
-                    status,
                     click: git_click(&self.tabs[first], window, cx),
                     rows: rows.clone(),
                 })
@@ -1789,7 +1810,7 @@ impl Tty7App {
                                     SharedString::from(format!("row-slide-{}", p.generation)),
                                     slot,
                                 ),
-                                Animation::new(MOVE).with_easing(sticky),
+                                sticky_animation(MOVE),
                                 move |el, delta| el.top(px(offset * (1. - delta))),
                             )
                             .into_any_element()
@@ -1853,73 +1874,93 @@ impl Tty7App {
                 })
                 .flatten();
             let header = section.name.clone().map(|name| {
-                // The header packs a heading and the branch its whole group
-                // shares onto one 11px line, and the branch is the unbounded
-                // half of it: beside `fix/rpc-proxy-and-error-classification`,
-                // `DELTA-NEUTRAL-BOT` came out as `DEL…`. Flex splits an
-                // overflow between the two in proportion to how much room each
-                // asked for, which is backwards here — the name is what the
-                // group *is*, the branch only what it happens to be sitting
-                // on. So both are measured against the header's real chrome:
-                // the branch gets what it needs up to half the line, the name
-                // keeps the rest, and each is elided into its share the way a
-                // row already elides its own.
+                // A caption line: the name is measured against the header's
+                // real chrome and elided into it, the way a row elides its own.
                 let ts = window.text_system();
-                let mut avail = row_metrics::header_budget(width);
-                if folded {
-                    avail -= row_metrics::HEADER_ICON + row_metrics::META_GAP;
-                }
-                if pinned {
-                    avail -= PIN_MARK_SIZE + row_metrics::META_GAP;
-                }
+                // The name shares its line with the group's mark, the pin
+                // (a kept group's lock), the count and — on a shut group —
+                // the alert badge. Every one of them is measured out of the
+                // budget, along with the bar's own gaps, so the elided name
+                // cannot run under them or the trailing chevron.
+                const HEADER_GAP: f32 = row_metrics::GAP;
+                // Secondary text one step down from the name: iOS keeps its
+                // counts and metadata at the next size down, not at the
+                // smallest type on screen.
+                let count_size = 0.6875 * rem;
                 let count_label = row_count.to_string();
-                if folded {
-                    avail -= measure_text(&ts, &meta_font, header_size, &count_label)
-                        + row_metrics::META_GAP;
-                    if folded_attention.is_some() {
-                        avail -= 16. + row_metrics::META_GAP;
-                    }
+                let mut avail = row_metrics::header_budget(width)
+                    - row_metrics::AVATAR
+                    - HEADER_GAP
+                    - row_metrics::STATUS
+                    - HEADER_GAP;
+                if pinned {
+                    avail -= PIN_MARK_SIZE + HEADER_GAP;
+                }
+                if row_count > 0 {
+                    avail -= measure_text(&ts, &meta_font, count_size, &count_label) + HEADER_GAP;
+                }
+                if folded_attention.is_some() {
+                    avail -= 16. + HEADER_GAP;
                 }
                 let avail = avail.max(HEADER_NAME_FLOOR);
-                // What the shared branch would take if nothing were in its
-                // way: the branch itself, the `·` before its counts, the
-                // counts, and the gaps the spacer between the name and the
-                // branch sits in.
-                // Drawn as a bare `·` with a gap on either side; the gap before
-                // it is the one `counts_width` already reserves.
-                let sep_w = measure_text(&ts, &meta_font, header_size, META_SEP_TRIMMED)
-                    + row_metrics::META_GAP;
-                let git_want = shared_git.as_ref().map(|shared| {
-                    let counts = counts_width(&ts, &meta_font, header_size, &shared.status);
-                    let sep = if counts > 0. { sep_w } else { 0. };
-                    2. * row_metrics::META_GAP
-                        + measure_text(&ts, &meta_font, header_size, &shared.status.branch)
-                        + sep
-                        + counts
-                });
-                let name_avail = header_name_avail(avail, git_want);
-                let label = elide_label(&ts, &header_font, header_size, &name, name_avail);
-                let name_w = measure_text(&ts, &header_font, header_size, &label);
+                let label = elide_label(&ts, &header_font, header_size, &name, avail);
                 let hover_group = SharedString::from(format!("sidebar-group-{group_ix}"));
-                // The pin / add buttons are chrome for the header's own
-                // hover, so they ride the keyed hover beat rather than
-                // appearing between two frames. Without motion they keep the
-                // static group-hover fallback.
-                let header_hover_key =
-                    SharedString::from(format!("sidebar-group-hover-{group_ix}"));
-                let header_reveal = motion_on.then(|| {
-                    self.sidebar_row_motion
-                        .hover_key(&header_hover_key)
-                        .unwrap_or(0.)
-                });
+                // The chevron closes the line instead of leading it: it
+                // shares the 14px slot a row's status dot centres in, so
+                // every trailing mark in the column stands on one axis.
+                let chevron = {
+                    let chevron =
+                        Icon::new(IconName::ChevronRight).size(px(row_metrics::HEADER_ICON));
+                    let chevron = match (&fold_progress, group_key.clone()) {
+                        (Some(_), Some(key)) if badge_motion_enabled() && !cfg!(test) => {
+                            let from = fold_from;
+                            let target = fold_target;
+                            // Opening is MOVE, closing is STATE: the exit
+                            // is one step quicker than the entrance.
+                            let fold_duration = if target > 0. { MOVE } else { STATE };
+                            chevron
+                                .with_animation(
+                                    (
+                                        SharedString::from(format!(
+                                            "sidebar-group-chevron-{key:?}"
+                                        )),
+                                        fold_gen as usize,
+                                    ),
+                                    sticky_animation(fold_duration),
+                                    move |icon, delta| {
+                                        let share = from + (target - from) * delta;
+                                        icon.rotate(radians(std::f32::consts::FRAC_PI_2 * share))
+                                    },
+                                )
+                                .into_any_element()
+                        }
+                        _ => {
+                            if let Some(progress) = &fold_progress {
+                                progress.set(fold_target);
+                            }
+                            chevron
+                                .rotate(radians(std::f32::consts::FRAC_PI_2 * fold_target))
+                                .into_any_element()
+                        }
+                    };
+                    div()
+                        .flex_shrink_0()
+                        .w(px(row_metrics::STATUS))
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .child(chevron)
+                };
+
                 let bar = h_flex()
                     .id(("sidebar-group", group_ix))
                     .group(hover_group.clone())
                     .relative()
                     .w_full()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(px(row_metrics::GAP))
                     .px_1p5()
+                    .rounded(px(6.))
                     // The air above a heading is the list's `GROUP_GAP`;
                     // the heading itself is one short caption line.
                     .h(px(HEADER_HEIGHT))
@@ -1927,15 +1968,7 @@ impl Tty7App {
                     .text_size(px(header_size))
                     .text_color(cx.theme().muted_foreground)
                     .font_features(tabular())
-                    .hover(|s| s.text_color(cx.theme().foreground))
-                    .on_hover({
-                        let motion = self.sidebar_row_motion.clone();
-                        let key = header_hover_key.clone();
-                        move |hovered, window, _cx| {
-                            motion.set_hover_key(key.clone(), *hovered);
-                            window.refresh();
-                        }
-                    })
+                    .hover(|s| s.bg(gpui::rgb(sf.hover)).text_color(cx.theme().foreground))
                     .on_click(cx.listener({
                         let key = group_key.clone();
                         move |this, _, _window, cx| this.toggle_sidebar_group(key.as_ref(), cx)
@@ -1970,235 +2003,140 @@ impl Tty7App {
                             }
                         })
                     })
-                    // Keep the chevron slot in both states. Rotating the
-                    // right-pointing glyph preserves the demo's 12px slot and
-                    // avoids a header-width jump when rows fold. It turns on
-                    // the same progress the rows shrink on, so the arrow and
-                    // the list move as one gesture.
+                    // The mark says what kind of group this is: a folder for
+                    // a group that keeps a directory (a kept folder, or a
+                    // repo-derived one), an inbox for a kept label, a remote
+                    // machine for a host group. It sits in a row's avatar
+                    // slot, so the name below starts where a row's title does.
                     .child({
-                        let chevron =
-                            Icon::new(IconName::ChevronRight).size(px(row_metrics::HEADER_ICON));
-                        let chevron = match (&fold_progress, group_key.clone()) {
-                            (Some(_), Some(key)) if badge_motion_enabled() && !cfg!(test) => {
-                                let from = fold_from;
-                                let target = fold_target;
-                                // Opening is MOVE, closing is STATE: the exit
-                                // is one step quicker than the entrance.
-                                let fold_duration = if target > 0. { MOVE } else { STATE };
-                                chevron
-                                    .with_animation(
-                                        (
-                                            SharedString::from(format!(
-                                                "sidebar-group-chevron-{key:?}"
-                                            )),
-                                            fold_gen as usize,
-                                        ),
-                                        Animation::new(fold_duration).with_easing(sticky),
-                                        move |icon, delta| {
-                                            let share = from + (target - from) * delta;
-                                            icon.rotate(radians(
-                                                std::f32::consts::FRAC_PI_2 * share,
-                                            ))
-                                        },
-                                    )
-                                    .into_any_element()
-                            }
-                            _ => {
-                                if let Some(progress) = &fold_progress {
-                                    progress.set(fold_target);
-                                }
-                                chevron
-                                    .rotate(radians(std::f32::consts::FRAC_PI_2 * fold_target))
-                                    .into_any_element()
-                            }
+                        let mark = match &auto_key_here {
+                            Some(AutoKey::SshHost(_)) => "icons/machine-remote.svg",
+                            _ if pinned_folder.is_some() => "icons/sidebar-group-folder.svg",
+                            _ if pinned => "icons/sidebar-group-inbox.svg",
+                            _ => "icons/sidebar-group-folder.svg",
                         };
-                        trailing_slot().child(chevron)
-                    })
-                    .children(folded_attention.map(|(status, count)| {
                         div()
                             .flex_shrink_0()
-                            .min_w(px(16.))
-                            .h(px(16.))
-                            .px(px(4.))
+                            .w(px(row_metrics::AVATAR))
+                            .flex()
                             .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(gpui::rgb(attention_badge_rgb(status)))
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(gpui::white())
-                            .child(count.min(9).to_string())
-                            .into_any_element()
-                    }))
-                    // Every kept group carries the mark; it is what sets them
-                    // apart from the derived groups below. On a folder group it
-                    // is also the way to stop keeping it — a click unpins, and
-                    // the folder's tabs fall back to the groups their cwds
-                    // resolve to. A label group's mark is only a mark: without a
-                    // folder there is nothing to fall back on, so letting go of
-                    // it is Delete Group, in its menu, not a stray click.
-                    .when_some(pinned_id, |header, id| {
-                        let mark = div()
-                            .flex_shrink_0()
-                            .child(Icon::empty().path(PIN_MARK).size(px(PIN_MARK_SIZE)));
-                        header.child(match pinned_folder.is_some() {
-                            false => mark.into_any_element(),
-                            true => mark
-                                .id(("sidebar-group-unpin", group_ix))
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(cx.theme().foreground))
-                                .tooltip(|window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(t(
-                                        L10nKey::SidebarUnpinGroup,
-                                    ))
-                                    .build(window, cx)
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    cx.stop_propagation();
-                                    this.delete_group(id, cx);
-                                }))
-                                .into_any_element(),
-                        })
+                            .child(Icon::empty().path(mark).size(px(14.)))
                     })
-                    .child(match renaming_group {
-                        Some(input) => div()
-                            .id(("sidebar-group-rename", group_ix))
-                            .flex_1()
-                            .min_w_0()
-                            // The header folds the group on click, so a click
-                            // landing in the field would shut the very group
-                            // whose name is being typed — and take the focus
-                            // with it.
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            // No inset of its own: the label it replaces starts
-                            // flush, and the field's 12px padding jumped the name
-                            // sideways the moment rename began.
-                            .child(Input::new(&input).appearance(false).px_0())
-                            .into_any_element(),
-                        // Elided above, so the truncation here is only the
-                        // backstop for a face that measures wider than it
-                        // paints; the name no longer gives room to the branch.
-                        None => div()
-                            .id(("sidebar-group-name", group_ix))
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .truncate()
-                            // A caption, not a title: the rows under it are
-                            // what the column is for, so the heading keeps
-                            // the metadata's grey and only a medium weight
-                            // to stand apart from the branch beside it.
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(label)
-                            // A folder group may have been renamed to anything;
-                            // the folder it keeps is what the name stands for.
-                            .when_some(pinned_folder.clone(), |name, folder| {
-                                name.tooltip(move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(folder.clone())
-                                        .build(window, cx)
-                                })
-                            })
-                            .into_any_element(),
-                    })
-                    .when_some(shared_git, |bar, shared| {
-                        let SharedGit {
-                            status,
-                            click,
-                            rows,
-                        } = shared;
-                        let counts_w = counts_width(&ts, &meta_font, header_size, &status);
-                        let sep = if counts_w > 0. { sep_w } else { 0. };
-                        let branch_avail =
-                            (avail - name_w - 2. * row_metrics::META_GAP - sep - counts_w).max(0.);
-                        // Keep both ends: the tail is most of what identifies
-                        // a branch, and so is the leading segment.
-                        let branch = elide_keep_edges(
-                            &ts,
-                            &meta_font,
-                            header_size,
-                            &status.branch,
-                            branch_avail,
+                    // The name and its metadata are one cluster: the pin and
+                    // the count sit against the name the way a lock and a
+                    // count sit against a folder in a grouped sidebar, not
+                    // pushed to the far edge. The cluster takes the free
+                    // width, so a short name leaves its air before the
+                    // chevron rather than between the name and its count.
+                    .child({
+                        let mut cluster = h_flex().flex_1().min_w_0().gap(px(HEADER_GAP)).child(
+                            match renaming_group {
+                                Some(input) => div()
+                                    .id(("sidebar-group-rename", group_ix))
+                                    .flex_1()
+                                    .min_w_0()
+                                    // The header folds the group on click, so a
+                                    // click landing in the field would shut the
+                                    // very group whose name is being typed —
+                                    // and take the focus with it.
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    // No inset of its own: the label it
+                                    // replaces starts flush, and the field's
+                                    // 12px padding jumped the name sideways the
+                                    // moment rename began.
+                                    .child(Input::new(&input).appearance(false).px_0())
+                                    .into_any_element(),
+                                // Elided above, so the truncation here is only
+                                // the backstop for a face that measures wider
+                                // than it paints.
+                                None => div()
+                                    .id(("sidebar-group-name", group_ix))
+                                    .flex_shrink(1.)
+                                    .min_w_0()
+                                    .truncate()
+                                    // A caption, not a title: the rows under it
+                                    // are what the column is for. It keeps the
+                                    // metadata's grey and only the medium weight
+                                    // that lets a caption read as a heading.
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(label)
+                                    // A folder group may have been renamed to
+                                    // anything; the folder it keeps is what the
+                                    // name stands for.
+                                    .when_some(pinned_folder.clone(), |name, folder| {
+                                        name.tooltip(move |window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(folder.clone())
+                                                .build(window, cx)
+                                        })
+                                    })
+                                    .into_any_element(),
+                            },
                         );
-                        let mut line = h_flex()
-                            .id(("sidebar-group-git", group_ix))
-                            .flex_shrink(1.)
-                            .min_w_0()
-                            .items_center()
-                            .gap_1p5()
-                            .child(div().min_w_0().truncate().child(branch));
-                        if status.added > 0 || status.removed > 0 {
-                            line = line.child(
+                        // Every kept group carries the pin; it is what sets
+                        // them apart from the derived groups below. On a
+                        // folder group it is also the way to stop keeping it —
+                        // a click unpins, and the folder's tabs fall back to
+                        // the groups their cwds resolve to. A label group's
+                        // mark is only a mark: without a folder there is
+                        // nothing to fall back on, so letting go of it is
+                        // Delete Group, in its menu, not a stray click.
+                        if let Some(id) = pinned_id {
+                            let mark = div()
+                                .flex_shrink_0()
+                                .child(Icon::empty().path(PIN_MARK).size(px(PIN_MARK_SIZE)));
+                            cluster = cluster.child(match pinned_folder.is_some() {
+                                false => mark.into_any_element(),
+                                true => mark
+                                    .id(("sidebar-group-unpin", group_ix))
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(cx.theme().foreground))
+                                    .tooltip(|window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(t(
+                                            L10nKey::SidebarUnpinGroup,
+                                        ))
+                                        .build(window, cx)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        cx.stop_propagation();
+                                        this.delete_group(id, cx);
+                                    }))
+                                    .into_any_element(),
+                            });
+                        }
+                        if row_count > 0 {
+                            cluster = cluster.child(
                                 div()
                                     .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .child(META_SEP_TRIMMED),
+                                    .text_size(px(count_size))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(cx.theme().muted_foreground.opacity(0.7))
+                                    .child(count_label),
                             );
-                            let mut counts = h_flex()
-                                .id(("sidebar-group-diff", group_ix))
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap_1p5()
-                                .when_some(click, |counts, (host, cwd)| {
-                                    counts
-                                        .cursor_pointer()
-                                        .hover(|s| s.underline())
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, _: &MouseDownEvent, window, cx| {
-                                                    cx.stop_propagation();
-                                                    // The overlay opens over the
-                                                    // active tab; make sure that
-                                                    // is one of this group's,
-                                                    // the same way a row's counts
-                                                    // activate their row first.
-                                                    if !rows.contains(&this.active)
-                                                        && let Some(&first) = rows.first()
-                                                    {
-                                                        this.activate(first, window, cx);
-                                                    }
-                                                    this.toggle_diff_overlay(
-                                                        host,
-                                                        cwd.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        )
-                                });
-                            if status.added > 0 {
-                                counts = counts.child(
-                                    div()
-                                        .text_color(count_ink)
-                                        .child(format!("+{}", status.added)),
-                                );
-                            }
-                            if status.removed > 0 {
-                                counts = counts.child(
-                                    div()
-                                        .text_color(count_ink)
-                                        .child(format!("−{}", status.removed)),
-                                );
-                            }
-                            line = line.child(counts);
                         }
-                        bar.child(div().flex_1()).child(line)
+                        cluster.children(folded_attention.map(|(status, count)| {
+                            div()
+                                .flex_shrink_0()
+                                .min_w(px(16.))
+                                .h(px(16.))
+                                .px(px(4.))
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(gpui::rgb(attention_badge_rgb(status)))
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(gpui::white())
+                                .child(count.min(9).to_string())
+                                .into_any_element()
+                        }))
                     })
-                    // The count is redundant while the rows are on screen; it
-                    // is what a shut group has instead of them.
-                    .when(folded, |bar| {
-                        bar.child(div().flex_shrink_0().child(count_label))
-                    })
-                    .children(self.header_actions(
-                        group_ix,
-                        group_key.clone(),
-                        hover_group,
-                        header_reveal,
-                        rail_fill,
-                        cx,
-                    ));
+                    .child(chevron);
                 // Renaming is offered on a menu rather than a double click:
                 // the first click of a double would fold the group, so the
                 // name would be edited on a box that just shut. An auto group
@@ -2210,6 +2148,10 @@ impl Tty7App {
                 // wrapper changes the element's type and the arms have to
                 // agree.
                 let app = cx.entity().downgrade();
+                let group_diff = shared_git.and_then(|shared| {
+                    let SharedGit { click, rows } = shared;
+                    click.map(|(host, cwd)| GroupDiff { host, cwd, rows })
+                });
                 match (pinned_id, auto_key_here.clone()) {
                     (Some(id), _) => {
                         let has_folder = pinned_folder.is_some();
@@ -2219,6 +2161,7 @@ impl Tty7App {
                                 id,
                                 has_folder,
                                 workspace_is_local,
+                                group_diff.clone(),
                                 &app,
                                 window,
                                 cx,
@@ -2228,7 +2171,7 @@ impl Tty7App {
                     }
                     (None, Some(key)) => bar
                         .context_menu(move |menu, _window, _cx| {
-                            auto_header_menu(menu, key.clone(), &app)
+                            auto_header_menu(menu, key.clone(), group_diff.clone(), &app)
                         })
                         .into_any_element(),
                     (None, None) => bar.into_any_element(),
@@ -2331,7 +2274,7 @@ impl Tty7App {
                                     SharedString::from(format!("sidebar-group-rows-{key:?}")),
                                     fold_gen as usize,
                                 ),
-                                Animation::new(fold_duration).with_easing(sticky),
+                                sticky_animation(fold_duration),
                                 move |area, delta| {
                                     let share = from + (target - from) * delta;
                                     progress.set(share);
@@ -2390,7 +2333,7 @@ impl Tty7App {
                                 SharedString::from(format!("group-slide-{}", p.generation)),
                                 slot,
                             ),
-                            Animation::new(MOVE).with_easing(sticky),
+                            sticky_animation(MOVE),
                             move |el, delta| el.top(px(offset * (1. - delta))),
                         )
                         .into_any_element()
@@ -2826,105 +2769,6 @@ impl Tty7App {
             )
             .child(body)
             .into_any_element()
-    }
-
-    /// The buttons a header shows on hover, laid over its right end: pin for
-    /// an auto group, and "+" to open a tab in the group. `None` for
-    /// Ungrouped, which has neither.
-    ///
-    /// Laid over the branch rather than beside it, the way a row's close
-    /// button covers its badge, so a header does not give up width it would
-    /// only use while the pointer is on it. Acted on at the press, as a row's
-    /// diff counts are: the header folds on click and picks itself up on a
-    /// drag, and swallowing the press is what keeps both from happening too.
-    fn header_actions(
-        &self,
-        group_ix: usize,
-        key: Option<GroupKey>,
-        hover: SharedString,
-        // How far the header's hover has revealed the buttons. `None` means
-        // motion is off and the static group-hover takes over.
-        reveal: Option<f32>,
-        // The rail's own fill, so the buttons cover what they sit over
-        // without a patch of another grey around them.
-        backing: gpui::Hsla,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let key = key?;
-        let mut fade = backing;
-        fade.a = 0.;
-        let muted = cx.theme().muted_foreground;
-        let ink = cx.theme().foreground;
-        let button = |id: &'static str, glyph: AnyElement, tip: L10nKey| {
-            div()
-                .id((id, group_ix))
-                .flex_shrink_0()
-                .p(px(2.))
-                .rounded_sm()
-                .cursor_pointer()
-                .text_color(muted)
-                .hover(move |s| s.text_color(ink))
-                .child(glyph)
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(t(tip)).build(window, cx)
-                })
-        };
-        let mut buttons = h_flex().gap_0p5().bg(backing);
-        if let Some(auto) = key.auto().cloned() {
-            buttons = buttons.child(
-                button(
-                    "sidebar-group-pin",
-                    // The mark the group will carry once kept, the size of
-                    // the icon beside it so the two buttons line up.
-                    Icon::empty().path(PIN_MARK).xsmall().into_any_element(),
-                    L10nKey::SidebarPinGroup,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        cx.stop_propagation();
-                        this.pin_auto_group(auto.clone(), cx);
-                    }),
-                ),
-            );
-        }
-        if !matches!(key, GroupKey::Auto(AutoKey::SshHost(_))) {
-            buttons = buttons.child(
-                button(
-                    "sidebar-group-add",
-                    Icon::empty()
-                        .path("icons/plus.svg")
-                        .xsmall()
-                        .into_any_element(),
-                    L10nKey::SidebarGroupNewTab,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.new_tab_in_group(key.clone(), window, cx);
-                    }),
-                ),
-            );
-        }
-        let actions = h_flex()
-            .absolute()
-            .right(px(4.))
-            // Centred on the heading's line: 16px of buttons in `HEADER_HEIGHT`.
-            .top(px((HEADER_HEIGHT - 16.) / 2.))
-            .child(div().w(px(10.)).h(px(16.)).bg(linear_gradient(
-                90.,
-                linear_color_stop(fade, 0.),
-                linear_color_stop(backing, 1.),
-            )))
-            .child(buttons);
-        Some(match reveal {
-            Some(opacity) => actions.opacity(opacity).into_any_element(),
-            None => actions
-                .opacity(0.)
-                .group_hover(hover, |s| s.opacity(1.))
-                .into_any_element(),
-        })
     }
 
     /// What the sidebar row hid: the full title, the full branch and diff
@@ -3714,6 +3558,32 @@ fn menu_item(
     })
 }
 
+/// The shared branch's diff used to be a click target on the header's
+/// counts. The header now carries no git text, so the same overlay opens
+/// from the group's menu.
+fn group_diff_item(
+    menu: gpui_component::menu::PopupMenu,
+    diff: Option<GroupDiff>,
+    app: &gpui::WeakEntity<Tty7App>,
+) -> gpui_component::menu::PopupMenu {
+    let Some(diff) = diff else {
+        return menu;
+    };
+    menu.item(menu_item(
+        L10nKey::SidebarGroupDiff,
+        app,
+        move |this, window, cx| {
+            if !diff.rows.contains(&this.active)
+                && let Some(&first) = diff.rows.first()
+            {
+                this.activate(first, window, cx);
+            }
+            this.toggle_diff_overlay(diff.host, diff.cwd.clone(), window, cx);
+        },
+    ))
+    .separator()
+}
+
 /// A pinned group's header menu. Everything about a kept group is the
 /// user's to change: its name, the folder it keeps, and whether it is kept at
 /// all. Deleting closes nothing — its tabs go back to auto grouping.
@@ -3726,6 +3596,7 @@ fn pinned_header_menu(
     id: GroupId,
     has_folder: bool,
     local: bool,
+    diff: Option<GroupDiff>,
     app: &gpui::WeakEntity<Tty7App>,
     window: &Window,
     cx: &gpui::App,
@@ -3733,7 +3604,9 @@ fn pinned_header_menu(
     let current = app
         .upgrade()
         .and_then(|a| a.read(cx).active_tab_folder(window, cx));
-    let mut menu = menu.min_w(px(200.)).item(menu_item(
+    let mut menu = menu.min_w(px(200.));
+    menu = group_diff_item(menu, diff, app);
+    menu = menu.item(menu_item(
         L10nKey::SidebarRenameGroup,
         app,
         move |this, w, cx| this.start_group_rename(id, w, cx),
@@ -3792,10 +3665,13 @@ fn pinned_header_menu(
 fn auto_header_menu(
     menu: gpui_component::menu::PopupMenu,
     key: AutoKey,
+    diff: Option<GroupDiff>,
     app: &gpui::WeakEntity<Tty7App>,
 ) -> gpui_component::menu::PopupMenu {
     let pin = key.clone();
-    let mut menu = menu.min_w(px(200.)).item(menu_item(
+    let mut menu = menu.min_w(px(200.));
+    menu = group_diff_item(menu, diff, app);
+    menu = menu.item(menu_item(
         L10nKey::SidebarPinGroup,
         app,
         move |this, _, cx| this.pin_auto_group(pin.clone(), cx),
@@ -5716,30 +5592,6 @@ mod tests {
         let shown = [ids[0], ids[2], ids[3]];
         assert_eq!(reordered_pinned(&ids, &shown, 2, 0), Some(vec![3, 0, 1, 2]));
     }
-
-    /// A header with a long branch on it used to leave the heading as `DEL…`
-    /// while the branch kept thirty characters. The name is the group; the
-    /// branch is what it happens to be sitting on, and it may take at most
-    /// half the line before the heading starts paying for it.
-    #[test]
-    fn a_long_branch_takes_half_the_header_and_no_more() {
-        let avail = 200.;
-        assert_eq!(header_name_avail(avail, Some(400.)), 100.);
-        assert_eq!(header_name_avail(avail, Some(100.)), 100.);
-    }
-
-    #[test]
-    fn a_short_branch_leaves_the_heading_the_rest_of_the_header() {
-        assert_eq!(header_name_avail(200., Some(40.)), 160.);
-        assert_eq!(header_name_avail(200., None), 200.);
-    }
-
-    /// Even a header narrow enough that the branch's half swallows the line
-    /// keeps a readable stub of the name, rather than eliding it away.
-    #[test]
-    fn the_heading_keeps_a_floor_on_a_narrow_sidebar() {
-        assert_eq!(header_name_avail(60., Some(400.)), HEADER_NAME_FLOOR);
-    }
 }
 
 // ---- Shared with the rest of the app -------------------------------------
@@ -6046,21 +5898,19 @@ mod pill_travel_tests {
         let mut pill = PillTravel::default().advance(Some(a), Some(40.), true);
         pill = pill.advance(Some(b), Some(200.), true);
         assert!(pill.moving(), "changing rows crosses the list");
-        let clock = pill.at.expect("the crossing is clocked");
         // Every frame of the crossing asks with the same row: the clock must
         // stand. Restarting it here made the pill crawl and run at the frame
         // rate instead of TRAVEL.
         pill = pill.advance(Some(b), Some(200.), true);
-        assert_eq!(pill.at, Some(clock), "the crossing clock restarted");
-        pill.at = Some(Instant::now() - Duration::from_millis(TRAVEL_MS / 2));
+        assert!(pill.moving(), "the crossing clock restarted");
+        pill.spring.backdate(TRAVEL / 2);
         let mid = pill.y();
         assert!(mid > 40. && mid < 200., "mid-crossing: {mid}");
         // A row re-laid out under a moving pill retargets it without
         // restarting the clock — a fold animates rows above it every frame.
-        let clock = pill.at;
         pill = pill.advance(Some(b), Some(230.), true);
-        assert_eq!(pill.at, clock, "a moving target restarted the crossing");
-        assert_eq!(pill.to, 230.);
+        assert!(pill.moving(), "a moving target restarted the crossing");
+        assert_eq!(pill.spring.target(), 230.);
     }
 
     #[test]
@@ -6078,14 +5928,14 @@ mod pill_travel_tests {
         let (a, b, c) = (tab(), tab(), tab());
         let mut pill = PillTravel::default().advance(Some(a), Some(40.), true);
         pill = pill.advance(Some(b), Some(200.), true);
-        pill.at = Some(Instant::now() - Duration::from_millis(TRAVEL_MS / 2));
+        pill.spring.backdate(TRAVEL / 2);
         let drawn = pill.y();
         pill = pill.advance(Some(c), Some(320.), true);
         assert!(pill.moving());
         assert!(
-            (pill.from - drawn).abs() < 0.5,
+            (pill.y() - drawn).abs() < 0.5,
             "crossing continued from {} instead of the drawn {drawn}",
-            pill.from
+            pill.y()
         );
     }
 

@@ -1,8 +1,6 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, Entity, EventEmitter, MouseButton,
-    MouseDownEvent, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, MouseButton, MouseDownEvent, SharedString,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme as _, IndexPath, h_flex,
@@ -15,7 +13,7 @@ use uuid::Uuid;
 use crate::core::config::{Config, RightPanelTab, TabBarPosition};
 use crate::core::ssh_profile::parse_quick_connect;
 use crate::ui::i18n::{L10nKey, alias_translations, t, t_fmt};
-use crate::ui::sidebar_motion::{MOVE, STATE, sticky};
+use crate::ui::tab_strip::PanelMotion;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum CommandKind {
@@ -1129,10 +1127,6 @@ enum PaletteMenu {
 /// whole motion is this plus opacity, the same pair the footer's menus use.
 const CARD_RISE: f32 = 4.;
 
-/// Identifies one open, so a reopened palette never inherits the finished
-/// animation of the card before it.
-static OPEN_GEN: AtomicU64 = AtomicU64::new(1);
-
 pub struct PaletteView {
     list: Entity<ListState<PaletteDelegate>>,
     root: Vec<Command>,
@@ -1140,24 +1134,20 @@ pub struct PaletteView {
     /// Preset index the theme picker is currently previewing, so the same
     /// theme is not re-applied on every redundant selection event.
     previewing: Option<usize>,
-    /// Whether this open is allowed to animate at all. Decided once, by the
-    /// app, from the same switch the rest of the rail's motion reads.
-    animated: bool,
-    /// Set by [`Self::begin_exit`]: the card is on its way out and is no
-    /// longer a palette anyone can use.
-    closing: bool,
-    /// When the entrance began, and the opacity it had drawn when the exit
-    /// took over. An exit that interrupts the entrance starts from that
-    /// opacity instead of snapping to full first.
-    opened_at: std::time::Instant,
-    exit_from: f32,
-    generation: u64,
-    _sub: Subscription,
+    /// The card's arrival or departure, on the same spring the rail and the
+    /// asides leave on. `None` means no motion: the palette draws at rest and
+    /// nothing has to be timed. The card's opacity *is* this spring's value;
+    /// this view keeps no clock of its own to fall out of step with it.
+    motion: Option<PanelMotion>,
+    /// The list's event channel. Dropped at the exit: a card that is leaving
+    /// still draws, but nothing it draws can change what it is showing or run
+    /// a command, because no event can reach this view any more.
+    _sub: Option<Subscription>,
 }
 
 impl PaletteView {
     pub fn new(commands: Vec<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::seeded(commands, "", true, window, cx)
+        Self::seeded(commands, "", None, window, cx)
     }
 
     /// The palette, opened with something already typed into it.
@@ -1170,10 +1160,13 @@ impl PaletteView {
     /// the reader sees is a palette in the state they would have typed it
     /// into: the text is there, selected rows are ranked against it, and the
     /// next keystroke goes on refining instead of starting over.
+    ///
+    /// `motion` is the entrance the app started, or `None` when the reader has
+    /// asked for no motion.
     pub fn seeded(
         commands: Vec<Command>,
         query: &str,
-        animated: bool,
+        motion: Option<PanelMotion>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1189,29 +1182,40 @@ impl PaletteView {
             root: commands,
             menu: PaletteMenu::Root,
             previewing: None,
-            animated,
-            closing: false,
-            opened_at: std::time::Instant::now(),
-            exit_from: 1.,
-            generation: OPEN_GEN.fetch_add(1, Ordering::Relaxed),
-            _sub,
+            motion,
+            _sub: Some(_sub),
         }
     }
 
     /// Hand the card over to its exit. The app keeps this view alive for one
     /// `STATE` beat afterwards; from here on it draws a picture of a palette
     /// and nothing else.
-    pub(crate) fn begin_exit(&mut self, cx: &mut Context<Self>) {
-        if self.closing {
-            return;
-        }
-        // The exit is its own animation and therefore starts at delta 0; pick
-        // up the opacity the entrance has actually drawn so a close during the
-        // first 300ms fades from there instead of flashing to full.
-        let t = (self.opened_at.elapsed().as_secs_f32() / MOVE.as_secs_f32()).min(1.);
-        self.exit_from = if self.animated { sticky(t) } else { 1. };
-        self.closing = true;
+    pub(crate) fn begin_exit(&mut self, motion: PanelMotion, cx: &mut Context<Self>) {
+        self.motion = Some(motion);
+        self._sub = None;
         cx.notify();
+    }
+
+    /// The share of the card on screen right now. Read by the app when a
+    /// close interrupts an arrival, so the exit leaves from what was drawn
+    /// instead of flashing to full first.
+    pub(crate) fn visible(&self) -> f32 {
+        self.visible_at(std::time::Instant::now())
+    }
+
+    fn visible_at(&self, now: std::time::Instant) -> f32 {
+        self.motion
+            .map(|motion| motion.visible_at(now))
+            .unwrap_or(1.)
+    }
+
+    /// Fast-forward the card's beat. Tests read the share a close would leave
+    /// from without sleeping through the entrance.
+    #[cfg(test)]
+    pub(crate) fn backdate_motion(&mut self, elapsed: std::time::Duration) {
+        if let Some(motion) = self.motion.as_mut() {
+            motion.backdate(elapsed);
+        }
     }
 
     fn build_list(
@@ -1264,14 +1268,14 @@ impl PaletteView {
                 state.scroll_to_selected_item(window, cx);
             });
         }
-        self._sub = cx.subscribe_in(&list, window, Self::on_list_event);
+        self._sub = Some(cx.subscribe_in(&list, window, Self::on_list_event));
         self.list = list;
         cx.notify();
     }
 
     fn show_ssh_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let list = Self::build_list_with_delegate(PaletteDelegate::ssh_connect(), window, cx);
-        self._sub = cx.subscribe_in(&list, window, Self::on_list_event);
+        self._sub = Some(cx.subscribe_in(&list, window, Self::on_list_event));
         self.list = list;
         cx.notify();
     }
@@ -1332,7 +1336,7 @@ impl PaletteView {
                     self.menu = PaletteMenu::Root;
                     let root = self.root.clone();
                     let list = Self::build_root_list(root, window, cx);
-                    self._sub = cx.subscribe_in(&list, window, Self::on_list_event);
+                    self._sub = Some(cx.subscribe_in(&list, window, Self::on_list_event));
                     self.list = list;
                     cx.notify();
                 } else {
@@ -1411,52 +1415,25 @@ impl Render for PaletteView {
                     .max_h(list_max_h),
             );
 
-        let closing = self.closing;
-        let generation = self.generation;
-        let exit_from = self.exit_from;
-        let duration = if closing { STATE } else { MOVE };
-        // One clock for the dim and the card, so they read as one arrival and
-        // one departure. `alpha_at` is what both are worth on this frame, and
-        // the card's lift is its complement: the path in reversed on the way
-        // out, restarted per generation so a reopen replays it. An exit that
-        // interrupts the entrance starts from the opacity already on screen.
-        let alpha_at = move |delta: f32| {
-            if closing {
-                exit_from * (1. - delta)
-            } else {
-                delta
-            }
-        };
+        // The card and the dim are worth the same share of the arrival on
+        // every frame: one spring, read once, spent twice. Nothing here keeps
+        // a second clock, so a close that interrupts an open leaves from
+        // whatever this frame drew.
+        let now = std::time::Instant::now();
+        let share = self.visible_at(now);
+        let closing = self.motion.is_some_and(|motion| motion.closing);
+        if self.motion.is_some_and(|motion| motion.travelling_at(now)) {
+            window.request_animation_frame();
+        }
 
-        // The scrim is its own layer rather than the overlay's background:
-        // it has to fade on the same curve as the card, and the overlay's own
-        // `bg` cannot be animated without taking the card with it.
-        let scrim_layer = div().absolute().inset_0();
-        let scrim_layer = if self.animated {
-            scrim_layer
-                .with_animation(
-                    SharedString::from(format!("palette-scrim-{generation}-{closing}")),
-                    Animation::new(duration).with_easing(sticky),
-                    move |el, delta| el.bg(scrim.opacity(alpha_at(delta))),
-                )
-                .into_any_element()
-        } else {
-            scrim_layer.bg(scrim).into_any_element()
-        };
+        // The scrim is its own layer rather than the overlay's background: it
+        // has to fade with the card, and the overlay's own `bg` would take the
+        // card with it.
+        let scrim_layer = div().absolute().inset_0().bg(scrim.opacity(share));
 
-        let card: AnyElement = if self.animated {
-            card.with_animation(
-                SharedString::from(format!("palette-card-{generation}-{closing}")),
-                Animation::new(duration).with_easing(sticky),
-                move |el, delta| {
-                    let alpha = alpha_at(delta);
-                    el.opacity(alpha).mt(px(-CARD_RISE * (1. - alpha)))
-                },
-            )
-            .into_any_element()
-        } else {
-            card.into_any_element()
-        };
+        // The lift is the share's complement: the path in reversed on the way
+        // out, so the card leaves over the ground it settled on.
+        let card = card.opacity(share).mt(px(-CARD_RISE * (1. - share)));
 
         let content = div()
             .absolute()
@@ -1488,11 +1465,13 @@ impl Render for PaletteView {
                     }),
                 )
         };
-        // Without `occlude` an exiting card lets a click fall past it, which
-        // is what a click aimed at the app did the moment the palette closed
-        // before this fade existed.
+        // A leaving card owns its own pixels — the row a click lands on still
+        // takes that click — but it runs nothing: `begin_exit` dropped the
+        // list's channel, so no event reaches this view. Only the dimmed area
+        // around the card lets a click through to the app, which is what a
+        // click aimed past a palette did the moment it closed.
         let body: AnyElement = if closing {
-            card
+            card.into_any_element()
         } else {
             div().occlude().child(card).into_any_element()
         };
@@ -1883,6 +1862,40 @@ mod gpui_tests {
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _, _| {
             assert!(app.palette_exit.is_none());
+        });
+    }
+
+    /// A close that lands mid-entrance turns the card around where it is. It
+    /// must not flash to full first, and from that moment the card hears
+    /// nothing from its list: the fade is a picture, not a palette.
+    #[gpui::test]
+    fn a_close_during_the_entrance_leaves_from_what_is_drawn(cx: &mut TestAppContext) {
+        use crate::ui::sidebar_motion::MOVE;
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.sidebar_motion_for_test.set(Some(true));
+            app.open_palette("", window, cx);
+            let view = app.palette.clone().expect("the palette opened");
+            view.update(cx, |view, _| view.backdate_motion(MOVE / 2));
+            let drawn = view.read(cx).visible();
+            assert!(
+                (0.5..0.99).contains(&drawn),
+                "half a beat in the card is partway, not full: {drawn}"
+            );
+
+            app.close_palette(window, cx);
+            let ghost = app.palette_exit.clone().expect("the card still draws");
+            let from = ghost.read(cx).visible();
+            assert!(
+                (from - drawn).abs() < 0.05,
+                "the exit leaves from the share on screen: {from} vs {drawn}"
+            );
+            assert!(
+                ghost.read(cx)._sub.is_none(),
+                "a leaving card hears nothing from its list"
+            );
         });
     }
 

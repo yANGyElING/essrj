@@ -14,7 +14,7 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use crate::core::config::Config;
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
-use crate::ui::sidebar_motion::{MOVE, STATE, sticky};
+use crate::ui::sidebar_motion::{MOVE, STATE, sticky, sticky_animation};
 use tty7_core::core::agent_provider::AgentProvider;
 
 /// Stable local pane captured at click time, with an explicit running/startup
@@ -1161,7 +1161,7 @@ impl Tty7App {
                                 SharedString::from(format!("model-provider-chevron-{reveal_gen}")),
                                 pi,
                             ),
-                            Animation::new(MOVE).with_easing(sticky),
+                            sticky_animation(MOVE),
                             move |icon, delta| {
                                 let turn = if open { delta } else { 1. - delta };
                                 icon.rotate(radians(std::f32::consts::FRAC_PI_2 * turn))
@@ -1206,7 +1206,7 @@ impl Tty7App {
                     // The trunk grows in with the rows it carries.
                     .with_animation(
                         (SharedString::from(format!("model-trunk-{reveal_gen}")), pi),
-                        Animation::new(MOVE).with_easing(sticky),
+                        sticky_animation(MOVE),
                         |el, delta| el.opacity(delta),
                     ),
             );
@@ -1573,7 +1573,7 @@ impl Tty7App {
                 SharedString::from(format!("{id}-{}", if entering { "in" } else { "out" })),
                 motion.generation as usize,
             ),
-            Animation::new(if entering { MOVE } else { STATE }).with_easing(sticky),
+            sticky_animation(if entering { MOVE } else { STATE }),
             move |el, delta| {
                 let alpha = if entering {
                     delta
