@@ -1,6 +1,6 @@
 use gpui::{
-    AnimationExt as _, AnyElement, Context, FontWeight, SharedString, Window, div,
-    prelude::*, px, radians,
+    AnimationExt as _, AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
+    radians,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, h_flex, v_flex,

@@ -1455,7 +1455,8 @@ impl TerminalView {
             return;
         }
         let Some(since) = self.input_pending_since.get() else {
-            self.input_pending_since.set(Some(std::time::Instant::now()));
+            self.input_pending_since
+                .set(Some(std::time::Instant::now()));
             return;
         };
         const STUCK: std::time::Duration = std::time::Duration::from_secs(2);
@@ -1533,8 +1534,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let generation = self.terminal.published.snapshot().generation;
-        if delivery.generation != generation || self.input_action_pending != Some(delivery.ticket)
-        {
+        if delivery.generation != generation || self.input_action_pending != Some(delivery.ticket) {
             // Dropping a delivery leaves the barrier closed for good: later
             // input is still admitted and queued, so from the user's side the
             // pane simply stops answering. Say so on the regular log.

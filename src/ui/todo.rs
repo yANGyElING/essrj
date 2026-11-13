@@ -1,12 +1,14 @@
-//! Native Todo board over Emma's user-level idea store.
+//! Native Inbox board over Emma's user-level idea store.
 //!
-//! Read-only: the board mirrors `~/.emma/ideas` and never writes it. It follows
-//! the demo's anatomy — header, filter pills, three-tier columns and cards —
-//! using the demo surface palette in the active light/dark appearance.
+//! The board mirrors `~/.emma/ideas`; the one write is a new pending idea from
+//! the inline composer, which goes through [`crate::ui::ideas::create_idea`] and
+//! takes Emma's own store lock. The anatomy follows the demo — header, filter
+//! pills, three-tier columns and cards — using the demo surface palette in the
+//! active light/dark appearance.
 
 use gpui::{
-    App, BoxShadow, Context, Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, point, prelude::*, px,
+    App, BoxShadow, Context, Div, Focusable as _, FontWeight, Hsla, IntoElement, KeyDownEvent,
+    ParentElement, SharedString, Styled, Window, div, point, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, input::Input, v_flex,
@@ -52,7 +54,7 @@ const COLUMNS: [(&str, &str, &str); 4] = [
     (
         "待办",
         "没有待办",
-        "把想到的事情记成 Emma idea；先澄清目标，确认后再开始。",
+        "点右上角「新建」记下第一件事；它会先以 pending idea 落进 Emma 的 idea store。",
     ),
     (
         "进行中",
@@ -80,12 +82,108 @@ impl Tty7App {
         cx.notify();
     }
 
+    /// Opens the new-item composer in the Pending column and puts the cursor
+    /// in it. Reopening keeps whatever was already typed, so a draft survives
+    /// a glance back at the terminal.
+    pub(crate) fn begin_todo_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.todo_compose_open = true;
+        self.todo_compose_error = None;
+        let handle = self.todo_compose.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_todo_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.todo_compose_open = false;
+        self.todo_compose_error = None;
+        self.todo_compose_kind = None;
+        self.todo_compose_priority = None;
+        self.todo_compose
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        window.focus(&self.todo_focus, cx);
+        cx.notify();
+    }
+
+    /// Writes the composer's text as a pending Emma idea and refreshes the
+    /// board. The write is dispatched to the background executor: the idea
+    /// store takes a lock and touches the disk, neither of which belongs on
+    /// the render thread.
+    pub(crate) fn submit_todo_compose(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.todo_compose_busy {
+            return;
+        }
+        let original = self.todo_compose.read(cx).value().trim().to_string();
+        if original.is_empty() {
+            self.todo_compose_error = Some("先写点内容，再添加".into());
+            cx.notify();
+            return;
+        }
+        let project = self.recent_workspace_key(cx).map(|path| {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            (name, path.display().to_string())
+        });
+        let kind = self.todo_compose_kind;
+        let priority = self.todo_compose_priority;
+        self.todo_compose_busy = true;
+        self.todo_compose_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let project = project
+                        .as_ref()
+                        .map(|(name, path)| (name.as_str(), path.as_str()));
+                    crate::ui::ideas::create_idea(&original, &original, kind, priority, project)
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.todo_compose_busy = false;
+                match result {
+                    Ok(_) => {
+                        app.todo_compose_open = false;
+                        app.todo_compose_kind = None;
+                        app.todo_compose_priority = None;
+                        app.todo_compose
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        // Make sure the new card is actually on screen: a
+                        // filter or a search left over from before the create
+                        // would hide the thing the user just added.
+                        app.todo_project = None;
+                        app.todo_kind = None;
+                        app.todo_search
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        // The input is about to leave the tree; hand focus
+                        // back to the board so Escape and the next click do
+                        // not land on a detached element.
+                        window.focus(&app.todo_focus, cx);
+                        app.refresh_recent_ideas(cx);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        app.todo_compose_error = Some(error.into());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn render_todo(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let now = unix_now();
         let visible = self.todo_visible(cx);
         v_flex()
             .id("todo-workbench")
             .track_focus(&self.todo_focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.todo_compose_open {
+                    cx.stop_propagation();
+                    this.cancel_todo_compose(window, cx);
+                }
+            }))
             .font_family(crate::ui::theme::stock_ui_font(cx))
             .size_full()
             .min_w_0()
@@ -147,13 +245,44 @@ impl Tty7App {
                                 div()
                                     .text_size(px(20.))
                                     .font_weight(FontWeight(650.))
-                                    .child("Todo"),
+                                    .child("Inbox"),
                             )
                             .child(self.todo_summary(cx)),
                     )
-                    .child(self.todo_search_field(cx)),
+                    .child(self.todo_search_field(cx))
+                    .child(self.todo_new_button(cx)),
             )
             .child(self.todo_filters(cx))
+    }
+
+    fn todo_new_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = crate::ui::presets::surface_is_dark(Colors::new(cx).board);
+        let (fill, ink) = if dark {
+            (0xe8e9eeu32, 0x17181cu32)
+        } else {
+            (0x1c1c21u32, 0xf7f7f9u32)
+        };
+        h_flex()
+            .id("todo-new")
+            .flex_shrink_0()
+            .h(px(32.))
+            .px(px(13.))
+            .gap(px(6.))
+            .rounded(px(16.))
+            .items_center()
+            .bg(gpui::rgb(fill))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(gpui::rgb(ink))
+            .cursor_pointer()
+            .hover(|button| button.opacity(0.88))
+            .child(
+                Icon::new(IconName::Plus)
+                    .size(px(13.))
+                    .text_color(gpui::rgb(ink)),
+            )
+            .child("新建")
+            .on_click(cx.listener(|this, _, window, cx| this.begin_todo_compose(window, cx)))
     }
 
     fn todo_summary(&self, cx: &App) -> impl IntoElement {
@@ -313,6 +442,22 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let muted = Colors::new(cx).sub;
+        let compose_open = index == 0 && self.todo_compose_open;
+        let count = ideas.len();
+        let mut body = v_flex()
+            .id(("todo-column", index))
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .p(px(1.))
+            .overflow_y_scroll();
+        if compose_open {
+            body = body.child(self.todo_composer(cx));
+        }
+        if ideas.is_empty() && !compose_open {
+            body = body.child(empty_card(empty_title, empty_body, cx));
+        }
+        body = body.children(ideas.into_iter().map(|idea| self.idea_card(idea, now, cx)));
         v_flex()
             .flex_1()
             .min_w(px(236.))
@@ -343,21 +488,226 @@ impl Tty7App {
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(muted)
-                            .child(ideas.len().to_string()),
+                            .child(count.to_string()),
+                    )
+                    .when(index == 0, |header| {
+                        header.child(div().flex_1()).child(
+                            h_flex()
+                                .id("todo-column-new")
+                                .flex_shrink_0()
+                                .size(px(22.))
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_color(muted)
+                                .hover(|button| {
+                                    button
+                                        .bg(Colors::new(cx).card)
+                                        .text_color(Colors::new(cx).text)
+                                })
+                                .child(Icon::new(IconName::Plus).size(px(13.)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.begin_todo_compose(window, cx)
+                                })),
+                        )
+                    }),
+            )
+            .child(body)
+    }
+
+    /// The inline composer in the Pending column. It is deliberately the same
+    /// card shape as an inbox item: what is typed here appears below as that
+    /// card once the file is written.
+    fn todo_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = Colors::new(cx);
+        let muted = colors.sub;
+        let line = colors.line;
+        let kind = self.todo_compose_kind;
+        let priority = self.todo_compose_priority;
+        // A chip on the composer: unlike the board's filter chips this one sits
+        // on a card, so its selected rung has to be the chip grey rather than
+        // the card colour it is painted on.
+        let compose_chip = move |label: SharedString, active: bool, ink: Option<Hsla>| {
+            let mut chip = h_flex()
+                .h(px(26.))
+                .px(px(11.))
+                .rounded(px(13.))
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .text_size(px(11.5))
+                .cursor_pointer()
+                .when(active, |chip| chip.bg(colors.chip).text_color(colors.text))
+                .when(!active, |chip| {
+                    chip.text_color(muted)
+                        .hover(move |chip| chip.bg(colors.hover).text_color(colors.text))
+                });
+            if let Some(ink) = ink {
+                chip = chip.child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(ink));
+            }
+            chip.child(label)
+        };
+        let kind_chip = |value: IdeaKind, cx: &mut Context<Self>| {
+            let active = kind == Some(value);
+            let ink = kind_ink(value, cx);
+            compose_chip(value.label().into(), active, Some(ink))
+                .id(SharedString::from(format!("todo-compose-kind-{value:?}")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.todo_compose_kind = if this.todo_compose_kind == Some(value) {
+                        None
+                    } else {
+                        Some(value)
+                    };
+                    cx.notify();
+                }))
+        };
+        let priority_chip = |value: IdeaPriority, cx: &mut Context<Self>| {
+            let active = priority == Some(value);
+            let ink = match value {
+                IdeaPriority::High => kind_ink(IdeaKind::Bug, cx),
+                _ => muted,
+            };
+            compose_chip(priority_label(value).into(), active, Some(ink))
+                .id(SharedString::from(format!(
+                    "todo-compose-priority-{value:?}"
+                )))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.todo_compose_priority = if this.todo_compose_priority == Some(value) {
+                        None
+                    } else {
+                        Some(value)
+                    };
+                    cx.notify();
+                }))
+        };
+        let busy = self.todo_compose_busy;
+        v_flex()
+            .id("todo-composer")
+            .flex_shrink_0()
+            .p(px(12.))
+            .rounded(px(14.))
+            .bg(colors.card)
+            .shadow(card_shadow(cx))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .mb(px(9.))
+                    .child(Icon::new(IconName::Plus).size(px(13.)).text_color(muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.text)
+                            .child("新建 Inbox 条目"),
+                    )
+                    .child(
+                        div()
+                            .id("todo-compose-close")
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .text_color(muted)
+                            .hover(|button| button.text_color(Colors::new(cx).text))
+                            .child(Icon::new(IconName::Close).size(px(11.)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_todo_compose(window, cx)
+                            })),
                     ),
             )
             .child(
-                v_flex()
-                    .id(("todo-column", index))
-                    .flex_1()
-                    .min_h_0()
+                div()
+                    .w_full()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(line)
+                    .bg(colors.column)
+                    .px(px(10.))
+                    .py(px(7.))
+                    .child(Input::new(&self.todo_compose).appearance(false).xsmall()),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .mt(px(9.))
+                    .children(IdeaKind::ALL.into_iter().map(|value| kind_chip(value, cx))),
+            )
+            .child(
+                h_flex().flex_wrap().gap(px(5.)).mt(px(5.)).children(
+                    IdeaPriority::ALL
+                        .into_iter()
+                        .map(|value| priority_chip(value, cx)),
+                ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
                     .gap(px(8.))
-                    .p(px(1.))
-                    .overflow_y_scroll()
-                    .when(ideas.is_empty(), |column| {
-                        column.child(empty_card(empty_title, empty_body, cx))
+                    .mt(px(10.))
+                    .when_some(self.todo_compose_error.clone(), |row, error| {
+                        row.child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_size(px(11.))
+                                .text_color(kind_ink(IdeaKind::Bug, cx))
+                                .child(error),
+                        )
                     })
-                    .children(ideas.into_iter().map(|idea| self.idea_card(idea, now, cx))),
+                    .when(self.todo_compose_error.is_none(), |row| {
+                        row.child(div().flex_1())
+                    })
+                    .child(
+                        div()
+                            .id("todo-compose-cancel")
+                            .flex_shrink_0()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .rounded(px(14.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .hover(|button| button.bg(Colors::new(cx).hover))
+                            .child("取消")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_todo_compose(window, cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("todo-compose-submit")
+                            .flex_shrink_0()
+                            .h(px(28.))
+                            .px(px(12.))
+                            .rounded(px(14.))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .bg(cx.theme().accent)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().accent_foreground)
+                            .cursor_pointer()
+                            .when(busy, |button| button.opacity(0.55))
+                            .child(if busy {
+                                "添加中…"
+                            } else {
+                                "添加到 Inbox"
+                            })
+                            .when(!busy, |button| {
+                                button.on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_todo_compose(window, cx)
+                                }))
+                            }),
+                    ),
             )
     }
 

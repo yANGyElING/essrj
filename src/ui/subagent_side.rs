@@ -13,8 +13,7 @@
 //! than from the pane's grid metrics.
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, SharedString, Styled,
-    Window, div, prelude::*, px,
+    AnyElement, App, Context, FontWeight, SharedString, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
@@ -219,7 +218,11 @@ impl Tty7App {
         // The motion record outlives a preference flip; once motion is off,
         // settle to the same open/closed width the rest of the layout uses.
         if !self.aside_motion_enabled() {
-            return if self.subagent_side_open(cx) { full } else { 0. };
+            return if self.subagent_side_open(cx) {
+                full
+            } else {
+                0.
+            };
         }
         full * motion.visible()
     }

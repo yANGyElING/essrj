@@ -1094,6 +1094,15 @@ pub struct Tty7App {
     pub(crate) todo_focus: gpui::FocusHandle,
     pub(crate) todo_search: Entity<InputState>,
     _todo_search_sub: Subscription,
+    /// Whether the new-item composer is open in the Pending column.
+    pub(crate) todo_compose_open: bool,
+    /// The composer's one-line note. Enter submits it.
+    pub(crate) todo_compose: Entity<InputState>,
+    _todo_compose_sub: Subscription,
+    pub(crate) todo_compose_kind: Option<crate::ui::ideas::IdeaKind>,
+    pub(crate) todo_compose_priority: Option<crate::ui::ideas::IdeaPriority>,
+    pub(crate) todo_compose_error: Option<gpui::SharedString>,
+    pub(crate) todo_compose_busy: bool,
     /// The board's project filter; `None` shows every project.
     pub(crate) todo_project: Option<String>,
     /// The board's kind filter; `None` shows every kind.
@@ -1230,6 +1239,11 @@ pub struct Tty7App {
     pub(crate) model_menu_open: bool,
     pub(crate) model_route_states:
         std::collections::HashMap<u64, crate::core::provider_runtime::RouteState>,
+    /// The selection each pane was last asked to use, drawn immediately while
+    /// the running Pi catches up. Entries settle when the pane reports the
+    /// pick, reports a different one, or the intent times out.
+    pub(crate) model_selection_intent:
+        std::collections::HashMap<u64, crate::ui::model_bar::SelectionIntent>,
     /// Bumped on every click that writes a selection. A background poll that
     /// started before the bump must not write its older reading back over it.
     pub(crate) model_route_epoch: u64,
@@ -1787,6 +1801,19 @@ impl Tty7App {
                 cx.notify();
             }
         });
+        let todo_compose =
+            cx.new(|cx| InputState::new(window, cx).placeholder("记下想法，回车添加"));
+        let todo_compose_sub =
+            cx.subscribe_in(&todo_compose, window, |this, _i, ev, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.submit_todo_compose(window, cx),
+                InputEvent::Change => {
+                    // A validation message belongs to the text that produced
+                    // it; the next keystroke retires it.
+                    this.todo_compose_error = None;
+                    cx.notify();
+                }
+                _ => {}
+            });
         let file_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t(crate::ui::i18n::L10nKey::SearchFiles))
         });
@@ -1848,6 +1875,13 @@ impl Tty7App {
             todo_focus: cx.focus_handle(),
             todo_search,
             _todo_search_sub: todo_search_sub,
+            todo_compose_open: false,
+            todo_compose,
+            _todo_compose_sub: todo_compose_sub,
+            todo_compose_kind: None,
+            todo_compose_priority: None,
+            todo_compose_error: None,
+            todo_compose_busy: false,
             todo_project: None,
             todo_kind: None,
             todo_ideas: Vec::new(),
@@ -1924,6 +1958,7 @@ impl Tty7App {
             pane_viewport: Rc::new(Cell::new(None)),
             model_menu_open: false,
             model_route_states: Default::default(),
+            model_selection_intent: Default::default(),
             model_route_epoch: 0,
             pending_pane_commands: Default::default(),
             think_menu_open: false,
@@ -2035,7 +2070,7 @@ impl Tty7App {
         app
     }
 
-    fn recent_workspace_key(&self, cx: &gpui::App) -> Option<std::path::PathBuf> {
+    pub(crate) fn recent_workspace_key(&self, cx: &gpui::App) -> Option<std::path::PathBuf> {
         if !matches!(
             crate::terminal::PaneRoute::for_workspace(self.window_workspace(cx).as_ref()),
             crate::terminal::PaneRoute::Local
@@ -4203,8 +4238,9 @@ impl Tty7App {
             .sidebar_motion
             .map(|motion| motion.visible())
             .unwrap_or(if closing { 1. } else { 0. });
-        self.sidebar_motion =
-            Some(crate::ui::tab_strip::PanelMotion::new(closing, generation, from));
+        self.sidebar_motion = Some(crate::ui::tab_strip::PanelMotion::new(
+            closing, generation, from,
+        ));
         // The rail opens on MOVE and leaves on STATE: the timer must outlive
         // the animation it is clearing, or the last frames paint nothing.
         let duration = if closing {
@@ -4262,8 +4298,9 @@ impl Tty7App {
             .right_panel_motion
             .map(|motion| motion.visible())
             .unwrap_or(if closing { 1. } else { 0. });
-        self.right_panel_motion =
-            Some(crate::ui::tab_strip::PanelMotion::new(closing, generation, from));
+        self.right_panel_motion = Some(crate::ui::tab_strip::PanelMotion::new(
+            closing, generation, from,
+        ));
         let duration = if closing {
             crate::ui::sidebar_motion::STATE_MS
         } else {
@@ -4303,8 +4340,9 @@ impl Tty7App {
             .subagent_side_motion
             .map(|motion| motion.visible())
             .unwrap_or(if closing { 1. } else { 0. });
-        self.subagent_side_motion =
-            Some(crate::ui::tab_strip::PanelMotion::new(closing, generation, from));
+        self.subagent_side_motion = Some(crate::ui::tab_strip::PanelMotion::new(
+            closing, generation, from,
+        ));
         let duration = if closing {
             crate::ui::sidebar_motion::STATE_MS
         } else {
@@ -9984,7 +10022,9 @@ impl Render for Tty7App {
             )
             .into_any_element()
         });
-        let sidebar_motion = self.sidebar_motion.filter(|_| self.sidebar_motion_enabled());
+        let sidebar_motion = self
+            .sidebar_motion
+            .filter(|_| self.sidebar_motion_enabled());
         let sidebar = self.sidebar_present(cx).then(|| {
             let full_w = self.sidebar_px(window, cx);
             // One number drives the width, the fade and the 6px slide, so
@@ -10431,7 +10471,7 @@ impl Render for Tty7App {
             .then(|| self.render_right_panel(window, cx))
             .flatten();
         // These surfaces belong to the terminal; preserve their state while
-        // Todo occupies the workspace.
+        // Inbox occupies the workspace.
         let subagent_side = (!self.todo_open)
             .then(|| self.render_subagent_side(window, cx))
             .flatten();
@@ -15418,10 +15458,12 @@ mod tab_focus_memory_tests {
                 view.terminal.published.request_refresh();
             });
         });
-        wait_for_snapshot(&mut vcx, &right, "history", |snapshot| snapshot.history_size > 100);
+        wait_for_snapshot(&mut vcx, &right, "history", |snapshot| {
+            snapshot.history_size > 100
+        });
 
-        let selector: &'static str = format!("terminal-surface-{}", right.entity_id().as_u64())
-            .leak();
+        let selector: &'static str =
+            format!("terminal-surface-{}", right.entity_id().as_u64()).leak();
         let bounds = vcx
             .debug_bounds(selector)
             .expect("the right pane is on screen");
@@ -15434,7 +15476,9 @@ mod tab_focus_memory_tests {
             delta: ScrollDelta::Lines(point(0., 3.)),
             ..Default::default()
         });
-        wait_for_snapshot(&mut vcx, &right, "offset", |snapshot| snapshot.display_offset > 0);
+        wait_for_snapshot(&mut vcx, &right, "offset", |snapshot| {
+            snapshot.display_offset > 0
+        });
         assert_eq!(
             vcx.update(|_, app| left.read(app).terminal.published.snapshot().display_offset),
             0,
@@ -15452,9 +15496,17 @@ mod tab_focus_memory_tests {
             gpui::MouseButton::Left,
             Modifiers::none(),
         );
-        wait_for_snapshot(&mut vcx, &right, "selection", |snapshot| snapshot.selection.is_some());
+        wait_for_snapshot(&mut vcx, &right, "selection", |snapshot| {
+            snapshot.selection.is_some()
+        });
         assert!(
-            vcx.update(|_, app| left.read(app).terminal.published.snapshot().selection.is_none()),
+            vcx.update(|_, app| left
+                .read(app)
+                .terminal
+                .published
+                .snapshot()
+                .selection
+                .is_none()),
             "the drag selects in the right pane only"
         );
     }
@@ -15474,7 +15526,9 @@ mod tab_focus_memory_tests {
                 view.terminal.published.request_refresh();
             });
         });
-        wait_for_snapshot(vcx, view, "tick", move |snapshot| snapshot.version != before);
+        wait_for_snapshot(vcx, view, "tick", move |snapshot| {
+            snapshot.version != before
+        });
     }
 
     /// A program that turns mouse reporting on owns the mouse exactly like
@@ -15516,8 +15570,8 @@ mod tab_focus_memory_tests {
             snapshot.history_size > 100 && snapshot.mode.intersects(TermMode::MOUSE_MODE)
         });
 
-        let selector: &'static str = format!("terminal-surface-{}", view.entity_id().as_u64())
-            .leak();
+        let selector: &'static str =
+            format!("terminal-surface-{}", view.entity_id().as_u64()).leak();
         let bounds = vcx.debug_bounds(selector).expect("the pane is on screen");
         let center = bounds.center();
         vcx.simulate_mouse_move(center, None, Modifiers::none());
@@ -15542,7 +15596,9 @@ mod tab_focus_memory_tests {
             "a reporting program owns the wheel"
         );
         vcx.simulate_event(wheel(center, shift));
-        wait_for_snapshot(&mut vcx, &view, "shift wheel", |snapshot| snapshot.display_offset > 0);
+        wait_for_snapshot(&mut vcx, &view, "shift wheel", |snapshot| {
+            snapshot.display_offset > 0
+        });
 
         let drag = |vcx: &mut gpui::VisualTestContext, modifiers: Modifiers| {
             vcx.simulate_mouse_down(center, gpui::MouseButton::Left, modifiers);
@@ -15565,11 +15621,19 @@ mod tab_focus_memory_tests {
         }
         tick(&mut vcx, &view);
         assert!(
-            vcx.update(|_, app| view.read(app).terminal.published.snapshot().selection.is_none()),
+            vcx.update(|_, app| view
+                .read(app)
+                .terminal
+                .published
+                .snapshot()
+                .selection
+                .is_none()),
             "the program's drag must not also become tty7's selection"
         );
         drag(&mut vcx, shift);
-        wait_for_snapshot(&mut vcx, &view, "shift drag", |snapshot| snapshot.selection.is_some());
+        wait_for_snapshot(&mut vcx, &view, "shift drag", |snapshot| {
+            snapshot.selection.is_some()
+        });
     }
 
     /// The alternate screen has no scrollback of its own: the grid the pane
@@ -15608,8 +15672,8 @@ mod tab_focus_memory_tests {
                 && snapshot.history_size == 0
         });
 
-        let selector: &'static str = format!("terminal-surface-{}", view.entity_id().as_u64())
-            .leak();
+        let selector: &'static str =
+            format!("terminal-surface-{}", view.entity_id().as_u64()).leak();
         let center = vcx
             .debug_bounds(selector)
             .expect("the pane is on screen")

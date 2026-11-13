@@ -213,10 +213,12 @@ fn two_windows_three_panes_keep_routes_and_reject_stale_ack(cx: &mut gpui::TestA
         assert_eq!(cx.global::<Config>().agent_model.as_deref(), Some("new-a"));
         app.active = 0;
         assert_eq!(app.current_model(cx).as_deref(), Some("new-a"));
-        assert!(
-            app.current_route(&app.provider_rows(cx), cx).is_none(),
-            "pending is not adopted"
-        );
+        let rows = app.provider_rows(cx);
+        let (row, model) = app
+            .current_route(&rows, cx)
+            .expect("a written selection marks the menu before its ACK");
+        assert_eq!(row.id, provider.id);
+        assert_eq!(model, "new-a");
     });
     right.update(&mut right_cx, |app, cx| {
         assert_eq!(app.current_model(cx).as_deref(), Some("c"))
@@ -675,4 +677,160 @@ fn running_pane_without_live_model_never_shows_future_default(cx: &mut gpui::Tes
         assert_eq!(app.current_model(cx), None);
         assert!(app.current_route(&app.provider_rows(cx), cx).is_none());
     });
+}
+
+fn native_state(
+    provider_pi_id: &str,
+    id: &str,
+    sequence: u64,
+    command_id: Option<&str>,
+    status: &str,
+) -> tty7_core::core::client_control::ClientState {
+    tty7_core::core::client_control::ClientState {
+        v: 1,
+        kind: "pi".into(),
+        source: "native".into(),
+        pane_id: 1,
+        instance_id: "native-instance".into(),
+        pid: std::process::id(),
+        sequence,
+        updated_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64,
+        capabilities: vec!["select-model".into()],
+        actual: tty7_core::core::client_control::ClientSelection {
+            provider: provider_pi_id.into(),
+            id: id.into(),
+            thinking: "off".into(),
+        },
+        busy: false,
+        status: status.into(),
+        command_id: command_id.map(str::to_owned),
+        error: None,
+    }
+}
+
+fn put_native_pane(
+    directory: &std::path::Path,
+    pane: u64,
+    state: &tty7_core::core::client_control::ClientState,
+) {
+    put(
+        directory,
+        &format!("client-state-{pane}"),
+        serde_json::to_value(state).unwrap(),
+    );
+    put(
+        directory,
+        &format!("client-owner-{pane}"),
+        serde_json::json!({
+            "v": 1, "paneId": pane, "instanceId": state.instance_id,
+            "pid": state.pid, "active": true,
+        }),
+    );
+}
+
+#[gpui::test]
+fn a_native_click_shows_the_pick_before_pi_reports_it(cx: &mut gpui::TestAppContext) {
+    let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 1);
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let provider = AgentProvider {
+        name: "Native fixture".into(),
+        base_url: "http://127.0.0.1:1234/v1".into(),
+        api_key: "fictional".into(),
+        context: "200k".into(),
+        models: vec!["a".into(), "b".into()],
+        ..Default::default()
+    };
+    app.update(&mut vcx, |app, cx| {
+        cx.global_mut::<Config>().agent_providers = vec![provider.clone()];
+        let pi_id = provider.pi_provider_id();
+        let old = native_state(&pi_id, "a", 4, None, "observed");
+        put_native_pane(dir, 1, &old);
+        app.model_route_states.insert(1, RouteState::Native(old));
+        assert_eq!(app.current_model(cx).as_deref(), Some("a"));
+
+        let target = app.model_instance_target_at(dir, cx).unwrap().unwrap();
+        assert!(target.native.is_some());
+        assert!(
+            app.save_model_selection_at(provider.id, "b", Some(&target), dir, cx)
+                .unwrap()
+        );
+        // The pane still reports `a`, but the footer already shows the click:
+        // no waiting for Pi to make the switch before the sidebar moves.
+        assert_eq!(app.current_model(cx).as_deref(), Some("b"));
+        let rows = app.provider_rows(cx);
+        let (row, model) = app
+            .current_route(&rows, cx)
+            .expect("the picked row is marked immediately");
+        assert_eq!(row.id, provider.id);
+        assert_eq!(model, "b");
+        let command: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("client-command-1")).unwrap()).unwrap();
+        assert_eq!(command["id"], "b");
+
+        // Pi reports the adoption: the optimistic layer now yields to it.
+        let adopted = native_state(&pi_id, "b", 5, command["commandId"].as_str(), "adopted");
+        put_native_pane(dir, 1, &adopted);
+        app.model_route_states
+            .insert(1, runtime::read_state_at(1, dir).unwrap());
+        assert!(
+            app.selection_intent(cx)
+                .expect("intent is still pending")
+                .settled(app.model_route_states.get(&1)),
+            "an adopted matching state settles the intent"
+        );
+    });
+}
+
+#[test]
+fn a_native_intent_yields_to_waiting_adoption_errors_and_native_switches() {
+    let intent = SelectionIntent {
+        provider_uuid: uuid::Uuid::new_v4(),
+        provider_pi_id: "tty7-fixture".into(),
+        model: "b".into(),
+        command_id: Some("cmd".into()),
+        base_sequence: Some(4),
+        at: std::time::Instant::now(),
+    };
+    // The bridge has seen the command but is still applying it.
+    assert!(!intent.settled(Some(&RouteState::Native(native_state(
+        "tty7-fixture",
+        "a",
+        5,
+        Some("cmd"),
+        "waiting",
+    )))));
+    // A heartbeat (same sequence) must not clear the optimistic pick.
+    assert!(!intent.settled(Some(&RouteState::Native(native_state(
+        "tty7-fixture",
+        "a",
+        4,
+        None,
+        "observed",
+    )))));
+    // Adoption, failure, and Pi choosing something else all yield.
+    assert!(intent.settled(Some(&RouteState::Native(native_state(
+        "tty7-fixture",
+        "b",
+        6,
+        Some("cmd"),
+        "adopted",
+    )))));
+    assert!(intent.settled(Some(&RouteState::Native(native_state(
+        "tty7-fixture",
+        "a",
+        6,
+        Some("cmd"),
+        "superseded",
+    )))));
+    assert!(intent.settled(Some(&RouteState::Native(native_state(
+        "tty7-fixture",
+        "c",
+        6,
+        None,
+        "observed",
+    )))));
 }

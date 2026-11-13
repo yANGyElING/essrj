@@ -1858,7 +1858,8 @@ mod gpui_tests {
             );
         });
 
-        vcx.executor().advance_clock(Duration::from_millis(STATE_MS));
+        vcx.executor()
+            .advance_clock(Duration::from_millis(STATE_MS));
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _, _| {
             assert!(app.palette_exit.is_none());

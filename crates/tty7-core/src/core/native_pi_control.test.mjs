@@ -69,38 +69,32 @@ test("idle selection including same-model repetition is explicitly acknowledged 
     assert.equal(f.sets(), 2);
 });
 
-test("sidebar waits for full settlement, newest command wins; native operation invalidates an unseen or queued command", async t => {
+test("sidebar selection applies mid-turn, newest command wins at the next request boundary", async t => {
     const f = bridgeFixture(t);
     await f.emit("session_start");
     f.setIdle(false); await f.emit("agent_start");
+    // A running turn no longer defers the pick: the next request (tool
+    // continuation) follows it while the current stream finishes on the old model.
     f.command("b", "one"); await f.bridge.tick();
-    assert.equal(f.state().status, "waiting"); assert.equal(f.ctx.model.id, "a");
+    assert.equal(f.state().status, "adopted");
+    assert.equal(f.ctx.model.id, "b");
     f.command("c", "two"); await f.bridge.tick();
+    assert.equal(f.ctx.model.id, "c");
+    assert.equal(f.state().commandId, "two");
     f.setIdle(true); await f.emit("agent_settled");
-    assert.equal(f.ctx.model.id, "c"); assert.equal(f.state().commandId, "two");
-    f.setIdle(false); await f.emit("agent_start");
-    f.command("b", "three"); await f.bridge.tick();
-    f.ctx.model = f.models[0]; f.record(f.models[0]); await f.emit("model_select", { model: f.models[0] });
-    f.setIdle(true); await f.emit("agent_settled");
-    assert.equal(f.ctx.model.id, "a");
-    f.command("b", "four"); // Native C arrives before the file poll reads B.
-    f.ctx.model = f.models[2]; f.record(f.models[2]); await f.emit("model_select", { model: f.models[2] });
-    await f.bridge.tick();
-    assert.equal(f.ctx.model.id, "c"); assert.equal(f.state().status, "superseded");
+    assert.equal(f.ctx.model.id, "c");
+    assert.equal(f.sets(), 2);
 });
 
-test("same-model native journal commit invalidates pending and unpolled commands without model_select", async t => {
+test("native model change invalidates a queued or unpolled command without model_select", async t => {
     const f = bridgeFixture(t);
     await f.emit("session_start");
     f.setIdle(false); await f.emit("agent_start");
-    f.command("b", "queued"); await f.bridge.tick();
-    f.record(f.models[0]); // Native successful reselect of A emits no model_select.
-    f.setIdle(true); await f.emit("agent_settled");
-    assert.equal(f.ctx.model.id, "a"); assert.equal(f.sets(), 0);
     f.command("b", "unpolled");
-    f.record(f.models[0]);
+    f.record(f.models[0]); // Native successful reselect of A emits no model_select.
     await f.bridge.tick();
-    assert.equal(f.state().status, "superseded"); assert.equal(f.sets(), 0);
+    assert.equal(f.ctx.model.id, "a"); assert.equal(f.sets(), 0);
+    assert.equal(f.state().status, "superseded");
     await f.emit("session_start"); // Existing journal is a baseline, not a fresh action.
     f.command("b", "after-reload"); await f.bridge.tick();
     assert.equal(f.ctx.model.id, "b"); assert.equal(f.state().status, "adopted");

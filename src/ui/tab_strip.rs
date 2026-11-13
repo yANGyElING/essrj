@@ -2881,15 +2881,22 @@ mod tests {
         let start = Instant::now();
         let opening = PanelMotion::at(false, 1, 0., start);
         assert_eq!(opening.visible_at(start), 0.);
-        assert_eq!(opening.visible_at(start + crate::ui::sidebar_motion::MOVE), 1.);
+        assert_eq!(
+            opening.visible_at(start + crate::ui::sidebar_motion::MOVE),
+            1.
+        );
         let mid = opening.visible_at(start + Duration::from_millis(130));
         assert!(mid > 0. && mid < 1., "mid-open share was {mid}");
 
         let closing = PanelMotion::at(true, 2, mid, start + Duration::from_millis(130));
         let at = closing.visible_at(start + Duration::from_millis(130));
-        assert!((at - mid).abs() < 1e-4, "reversal jumped from {mid} to {at}");
+        assert!(
+            (at - mid).abs() < 1e-4,
+            "reversal jumped from {mid} to {at}"
+        );
         assert_eq!(
-            closing.visible_at(start + Duration::from_millis(130) + crate::ui::sidebar_motion::STATE),
+            closing
+                .visible_at(start + Duration::from_millis(130) + crate::ui::sidebar_motion::STATE),
             0.
         );
         // A fresh close starts from fully open, a fresh open from fully shut.

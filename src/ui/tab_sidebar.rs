@@ -161,12 +161,8 @@ const HEADER_HEIGHT: f32 = 30.;
 /// Branch and other metadata use the compact mono scale.
 const META_REM: f32 = 0.625;
 
-/// The rail's side inset, for its header tiles, controls and rows alike.
+/// The rail's side inset, for its header tiles and controls.
 const RAIL_INSET: f32 = 8.;
-
-/// The workspace chip and the search field under the rail's header.
-const HEAD_CONTROL_HEIGHT: f32 = 28.;
-const HEAD_CONTROL_RADIUS: f32 = 7.;
 
 /// A session row's second line: always the directory. The panes of a split
 /// session are carried by the stack in the icon slot instead, and a row named
@@ -2457,90 +2453,69 @@ impl Tty7App {
                     .on_click(cx.listener(|this, _, _window, cx| this.toggle_left_panel(cx))),
                 ),
             );
-        // The tile inside asks for `w_full`, and a percentage is only a width
-        // while some box above it has a real one. This row used to have none of
-        // its own and borrowed the column's by cross-axis stretch, which did not
-        // always hold; `w_full` here swapped that for a second percentage, and a
-        // row whose width is `Percent` is no longer `auto`, so it lost stretch
-        // as well — on the passes that size the column from its content there
-        // was still nothing to resolve against and the tile fell back to hugging
-        // the workspace name. Hand the row real pixels: the rail is
-        // `w(px(width))` and layout is border-box, so its content is one pixel
-        // narrower than that because of the right border.
-        let search = h_flex()
-            .w_full()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(7.))
-            .h(px(HEAD_CONTROL_HEIGHT))
-            .pl_2()
-            .pr_1()
-            .rounded(px(HEAD_CONTROL_RADIUS))
-            .bg(cx.theme().muted)
-            .child(
-                Icon::new(IconName::Search)
-                    .size(px(12.))
-                    .flex_shrink_0()
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.sidebar_search)
-                        .appearance(false)
-                        .cleanable(true)
-                        .pl_0(),
-                ),
-            );
         let sidebar_family = cx
             .global::<Config>()
             .sidebar_font_family
             .clone()
             .map(gpui::SharedString::from)
             .unwrap_or_else(|| crate::ui::theme::stock_ui_font(cx));
-        let todo_open_count = self
+        // An Inbox badge counts what still needs triage, not everything that
+        // has not closed: running and paused ideas are already in hand.
+        let inbox_count = self
             .todo_ideas
             .iter()
-            .filter(|idea| {
-                !matches!(
-                    idea.status,
-                    crate::ui::ideas::IdeaStatus::Implemented
-                        | crate::ui::ideas::IdeaStatus::Discarded
-                )
-            })
+            .filter(|idea| idea.status == crate::ui::ideas::IdeaStatus::Pending)
             .count();
         let workspace_head = v_flex()
             .w(px(width - 1.))
             .flex_shrink_0()
-            .gap(px(8.))
-            .px(px(RAIL_INSET))
-            .pt(px(4.))
+            .px(px(row_metrics::LIST_PAD))
+            .pt(px(6.))
             .pb(px(8.))
             .child(
-                // The nav row: board glyph, label, and the count of ideas that
-                // have not left the runway. Same 30px row and 6px radius as the
-                // session rows below it, so the two read as one list.
+                // One quiet destination above the session list. It keeps the
+                // list's leading column, row inset and type scale, so the nav
+                // reads as the first row of the rail rather than a tab bolted
+                // onto it: a bare glyph, a medium label and a plain count —
+                // no second pill competing with the session rows below.
                 h_flex()
                     .id("sidebar-todo")
                     .w_full()
-                    .h(px(30. * sidebar_scale))
+                    .h(px(36. * sidebar_scale))
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .rounded(px(6.))
+                    .gap(px(row_metrics::GAP))
+                    .px(px(row_metrics::ROW_PAD))
+                    .rounded(crate::ui::rounding::ROW_RADIUS)
                     .cursor_pointer()
-                    .when(self.todo_open, |row| row.bg(cx.theme().muted))
-                    .hover(|row| row.bg(cx.theme().muted))
+                    .when(self.todo_open, |row| row.bg(gpui::rgb(sf.selected)))
+                    // An open row keeps its selected plate under the pointer:
+                    // the hover rung is darker, and swapping to it would make
+                    // the destination look like it lost its selection.
+                    .when(!self.todo_open, |row| {
+                        row.hover(move |s| s.bg(gpui::rgb(sf.hover)))
+                    })
                     .child(
-                        Icon::empty()
-                            .path("icons/todo-board.svg")
-                            .size(px(14. * sidebar_scale))
+                        // Same 28px leading slot as a session row's card
+                        // stack, with the glyph centred in it: the two columns
+                        // line up even though this mark has no plate.
+                        div()
                             .flex_shrink_0()
-                            .text_color(if self.todo_open {
-                                cx.theme().foreground
-                            } else {
-                                cx.theme().muted_foreground
-                            }),
+                            .w(px(row_metrics::AVATAR))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::empty()
+                                    .path("icons/sidebar-group-inbox.svg")
+                                    .size(px(17. * sidebar_scale))
+                                    .flex_shrink_0()
+                                    .text_color(if self.todo_open {
+                                        cx.theme().foreground
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -2550,29 +2525,28 @@ impl Tty7App {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .font_family(sidebar_family.clone())
-                            .text_size(px(12.5 * sidebar_scale))
+                            .text_size(px(13. * sidebar_scale))
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(cx.theme().foreground)
-                            .child("Todo"),
+                            .child("Inbox"),
                     )
-                    .when(todo_open_count > 0, |row| {
+                    .when(inbox_count > 0, |row| {
                         row.child(
-                            h_flex()
+                            // The demo's list keeps counts as plain figures,
+                            // not a capsule: the row already carries a plate
+                            // when it is open, and two weights of grey chip
+                            // made the nav shout over the sessions.
+                            div()
                                 .flex_shrink_0()
-                                .justify_center()
-                                .min_w(px(22.))
-                                .px(px(7.))
-                                .py(px(1.))
-                                .rounded(px(9.))
-                                .bg(cx.theme().secondary)
+                                .font_family(sidebar_family.clone())
+                                .font_features(tabular())
                                 .text_size(px(11. * sidebar_scale))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(todo_open_count.to_string()),
+                                .text_color(cx.theme().muted_foreground.opacity(0.85))
+                                .child(inbox_count.to_string()),
                         )
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.open_todo(window, cx))),
-            )
-            .child(search);
+            );
 
         let recent_area =
             self.sidebar_recent_area(sidebar_family.clone(), sidebar_scale, window, cx);

@@ -21,7 +21,7 @@ pub(crate) mod row_metrics {
 /// The ink a brand field fades to when its pane is not the one in hand: the
 /// demo's neutral disc, white glyph kept for contrast.
 
-/// The disc a session row leads with: the agent's brand field when one is
+/// The tile a session row leads with: the agent's brand field when one is
 /// driving the pane, a remote mark for an SSH pane, and the plain prompt
 /// otherwise.
 pub(crate) fn session_icon(
@@ -53,7 +53,10 @@ pub(crate) fn session_icon_shaded(
         .items_center()
         .justify_center()
         .size(gpui::px(size))
-        .rounded_full()
+        // The same rounded square as the session stack's cards, not a disc:
+        // the pane header's mark and the sidebar's front card name the same
+        // pane and should not draw it as two different shapes.
+        .rounded(gpui::px(size * crate::ui::sidebar_panes::STACK_RADIUS))
         .when_some(agent, |disc, agent| {
             // Inactive panes keep the brand hue, just washed out, so a split
             // still reads at a glance without competing with the focused one.

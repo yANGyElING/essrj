@@ -484,9 +484,7 @@ impl Tty7App {
     pub(crate) fn right_panel_present(&self, cx: &gpui::App) -> bool {
         !self.tabs.is_empty()
             && (self.right_panel_open(cx)
-                || self
-                    .right_panel_motion
-                    .is_some_and(|motion| motion.closing))
+                || self.right_panel_motion.is_some_and(|motion| motion.closing))
     }
 
     /// The width the panel occupies in the layout right now. The content keeps
@@ -497,7 +495,10 @@ impl Tty7App {
             return 0.;
         }
         let full = self.right_panel_px(window, cx);
-        let Some(motion) = self.right_panel_motion.filter(|_| self.aside_motion_enabled()) else {
+        let Some(motion) = self
+            .right_panel_motion
+            .filter(|_| self.aside_motion_enabled())
+        else {
             return if self.right_panel_open(cx) { full } else { 0. };
         };
         full * motion.visible()
@@ -547,10 +548,7 @@ impl Tty7App {
     pub(crate) fn set_right_panel_tab(&mut self, tab: RightPanelTab, cx: &mut Context<Self>) {
         // The exit beat leaves the panel on screen; a click on one of its
         // fading tabs must not turn that click into a reopen.
-        if self
-            .right_panel_motion
-            .is_some_and(|motion| motion.closing)
-        {
+        if self.right_panel_motion.is_some_and(|motion| motion.closing) {
             return;
         }
         let tab = shown_tab(tab);

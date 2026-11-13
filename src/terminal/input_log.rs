@@ -30,9 +30,8 @@ use gpui::{
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::core::rate_meter::flag_enables(
-            std::env::var("TTY7_INPUT_LOG").ok().as_deref(),
-        );
+        let on =
+            crate::core::rate_meter::flag_enables(std::env::var("TTY7_INPUT_LOG").ok().as_deref());
         if on {
             log::info!(
                 "input: log on (TTY7_INPUT_LOG); every press, drag, release and wheel is \

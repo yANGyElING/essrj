@@ -35,7 +35,11 @@ export function installNativePiBridge(pi, control, { refreshProviders = () => {}
         return native;
     };
     const apply = async () => {
-        if (!pending || busy || !context?.isIdle() || applying) return;
+        // A running turn does not hold the selection back. Pi binds the model when
+        // each request starts, so setting it now sends the next request (including
+        // tool continuations) to the new model while the current stream finishes on
+        // the old one — the behavior the sidebar had before the native bridge.
+        if (!pending || !context || applying) return;
         const command = pending;
         pending = undefined;
         if (command.baseSequence < nativeSequence) { publish("superseded", command.commandId); return; }

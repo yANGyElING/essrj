@@ -135,17 +135,13 @@ impl RankTravel {
     /// frame when motion is off, so it returns at once once it has landed.
     fn land(&mut self, leaves: &[EntityId]) {
         let now = Instant::now();
-        let landed = self.cards.len() == leaves.len()
-            && self
-                .cards
-                .iter()
-                .zip(leaves)
-                .enumerate()
-                .all(|(index, ((id, spring), leaf))| {
-                    id == leaf
-                        && spring.target() == index as f32
-                        && !spring.travelling(now)
-                });
+        let landed =
+            self.cards.len() == leaves.len()
+                && self.cards.iter().zip(leaves).enumerate().all(
+                    |(index, ((id, spring), leaf))| {
+                        id == leaf && spring.target() == index as f32 && !spring.travelling(now)
+                    },
+                );
         if landed {
             return;
         }
@@ -187,8 +183,9 @@ const STACK_FAN_MS: f32 = MOVE_MS as f32;
 const STACK_FAN_TAIL_MS: f32 = 60.;
 /// Cards drawn at most; past that a badge carries the count.
 const STACK_LAYERS: usize = 3;
-/// A card's corner radius, as a share of its side.
-const STACK_RADIUS: f32 = 0.27;
+/// A card's corner radius, as a share of its side. Shared with the pane
+/// header's mark so a session reads as the same shape in both places.
+pub(crate) const STACK_RADIUS: f32 = 0.27;
 /// How far the front card leans, in degrees. Only a split row leans: one card
 /// is the row's own icon and stays upright, so a session that gains a pane is
 /// the only thing that gains the tilt.

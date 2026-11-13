@@ -1,11 +1,16 @@
-//! Read-only view of Emma's user-level `~/.emma/ideas/<uuid>.md` store.
+//! View of Emma's user-level `~/.emma/ideas/<uuid>.md` store.
 //! YAML metadata includes optional `kind` and `priority`; the Markdown body
 //! carries the verbatim original and the clarified understanding. Malformed
-//! metadata or missing text sections skip only that file. This reader never
-//! creates the directory, takes a write lock, or changes an idea.
+//! metadata or missing text sections skip only that file.
+//!
+//! Reads never create or change anything. A new inbox entry is written through
+//! [`create_idea`], which follows the runtime's own file format and takes the
+//! same `.ideas.lock` so a running Emma process never writes the store concurrently.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -63,6 +68,17 @@ impl IdeaKind {
             Self::Docs => "Docs",
         }
     }
+
+    /// The lowercase key Emma's runtime validates in frontmatter.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Feature => "feature",
+            Self::Bug => "bug",
+            Self::Enhance => "enhance",
+            Self::Refactor => "refactor",
+            Self::Docs => "docs",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -71,6 +87,19 @@ pub(crate) enum IdeaPriority {
     High,
     Medium,
     Low,
+}
+
+impl IdeaPriority {
+    /// The lowercase key Emma's runtime validates in frontmatter.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+        }
+    }
+
+    pub(crate) const ALL: [Self; 3] = [Self::High, Self::Medium, Self::Low];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -312,7 +341,7 @@ fn decode_original(original: &str) -> &str {
 }
 
 /// Keep the Recent row's existing title: the original's first non-blank line.
-/// The Todo workbench separately presents the clarified understanding.
+/// The Inbox workbench separately presents the clarified understanding.
 fn idea_title(original: &str) -> String {
     original
         .lines()
@@ -328,6 +357,252 @@ fn file_mtime(path: &std::path::Path) -> Option<u64> {
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
+}
+
+/// Writes a new pending idea into the user-level store and returns the entry
+/// the board can draw. This is the only writer in the module: it follows the
+/// runtime's own format and takes `.ideas.lock` for the whole create, so a
+/// running Emma process and tty7 never interleave.
+///
+/// `project` is `(name, absolute path)`; `None` leaves the idea unbound, which
+/// is how Emma stores an idea that belongs to no project.
+pub(crate) fn create_idea(
+    original: &str,
+    understanding: &str,
+    kind: Option<IdeaKind>,
+    priority: Option<IdeaPriority>,
+    project: Option<(&str, &str)>,
+) -> Result<IdeaEntry, String> {
+    let dir = ideas_dir().ok_or_else(|| "Cannot find the user's home directory".to_string())?;
+    create_idea_in(&dir, original, understanding, kind, priority, project)
+}
+
+fn create_idea_in(
+    dir: &Path,
+    original: &str,
+    understanding: &str,
+    kind: Option<IdeaKind>,
+    priority: Option<IdeaPriority>,
+    project: Option<(&str, &str)>,
+) -> Result<IdeaEntry, String> {
+    if original.trim().is_empty() {
+        return Err("先写点内容，再添加".to_string());
+    }
+    if understanding.trim().is_empty() {
+        return Err("先写点内容，再添加".to_string());
+    }
+    let project = match project {
+        Some((name, path)) => {
+            if name.trim().is_empty() || path.trim().is_empty() {
+                return Err("项目信息不完整".to_string());
+            }
+            if !Path::new(path).is_absolute() {
+                return Err("项目路径必须是绝对路径".to_string());
+            }
+            Some((name, path))
+        }
+        None => None,
+    };
+
+    let root = dir
+        .parent()
+        .ok_or_else(|| "Idea directory has no parent".to_string())?;
+    fs::create_dir_all(dir).map_err(|error| format!("无法创建 idea 目录: {error}"))?;
+    let _lock = IdeaLock::acquire(root)?;
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let created = iso_now();
+    let content = serialize_idea(&created, original, understanding, kind, priority, project);
+    let file = dir.join(format!("{id}.md"));
+    write_atomic(&file, &content)?;
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "Idea file name is not UTF-8".to_string())?;
+    parse_idea_file(&file, name).ok_or_else(|| "新条目写入后无法读取".to_string())
+}
+
+/// Serialize the same shape `ideas.cjs` writes. The original is fenced so a
+/// user's own `## 原文` heading stays data rather than a section boundary.
+fn serialize_idea(
+    created_at: &str,
+    original: &str,
+    understanding: &str,
+    kind: Option<IdeaKind>,
+    priority: Option<IdeaPriority>,
+    project: Option<(&str, &str)>,
+) -> String {
+    let mut front = String::new();
+    match project {
+        Some((name, path)) => {
+            front.push_str("project:\n");
+            front.push_str(&format!("  name: {}\n", yaml_scalar(name)));
+            front.push_str(&format!("  path: {}\n", yaml_scalar(path)));
+        }
+        None => front.push_str("project: null\n"),
+    }
+    front.push_str(&format!("createdAt: {created_at}\n"));
+    front.push_str("status: pending\n");
+    if let Some(kind) = kind {
+        front.push_str(&format!("kind: {}\n", kind.key()));
+    }
+    if let Some(priority) = priority {
+        front.push_str(&format!("priority: {}\n", priority.key()));
+    }
+    front.push_str("implementationSessions: []\n");
+
+    let fence = "`".repeat(longest_backtick_run(original).saturating_add(1).max(3));
+    format!(
+        "---\n{front}---\n\n## 原文\n\n{fence}text\n{original}\n{fence}\n\n## 梳理后的理解\n\n{understanding}\n"
+    )
+}
+
+fn longest_backtick_run(value: &str) -> usize {
+    value.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// Quote only when a plain YAML scalar would not round-trip. Paths and names
+/// are normally plain; a `: ` or a leading indicator character gets quotes.
+fn yaml_scalar(value: &str) -> String {
+    let plain = !value.is_empty()
+        && !value.starts_with([
+            '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%',
+            '@', '`',
+        ])
+        && !value.contains(": ")
+        && !value.contains(" #")
+        && !value.contains(['\n', '\r', '\t'])
+        && !value.ends_with(':');
+    if plain {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "''"))
+    }
+}
+
+/// UTC ISO-8601 with milliseconds, the shape the runtime writes.
+fn iso_now() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    iso_from_unix(now.as_secs() as i64, now.subsec_millis())
+}
+
+fn iso_from_unix(secs: i64, millis: u32) -> String {
+    let days = secs.div_euclid(86_400);
+    let of_day = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = of_day / 3_600;
+    let minute = (of_day % 3_600) / 60;
+    let second = of_day % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+/// Days since 1970-01-01 to a Gregorian calendar date (Howard Hinnant's
+/// `civil_from_days`, the inverse of the day count used in `todo.rs`).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    (year, month as u32, day as u32)
+}
+
+/// Same lock creation and cleanup as `ideas.cjs`: exclusive create, short
+/// retry, and removal by the guard even if the write fails.
+struct IdeaLock {
+    path: PathBuf,
+}
+
+impl IdeaLock {
+    fn acquire(root: &Path) -> Result<Self, String> {
+        let path = root.join(".ideas.lock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let _ = write!(file, "{{\"pid\":{}}}", std::process::id());
+                    return Ok(Self { path });
+                }
+                Err(error) => {
+                    let contended = error.kind() == std::io::ErrorKind::AlreadyExists
+                        || (cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied);
+                    if !contended {
+                        return Err(format!("无法锁定 idea 目录: {error}"));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "Idea store busy. If no Emma writer is running, remove stale lock: {}",
+                            path.display()
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for IdeaLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Write beside the target, then rename — the runtime's atomic pattern. The
+/// Windows retry exists because a reader or scanner may hold the destination
+/// for a few milliseconds.
+fn write_atomic(file: &Path, content: &str) -> Result<(), String> {
+    let dir = file
+        .parent()
+        .ok_or_else(|| "Idea file has no parent".to_string())?;
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("idea.md");
+    let temp = dir.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let write = options
+        .open(&temp)
+        .and_then(|mut file| file.write_all(content.as_bytes()));
+    if let Err(error) = write {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("无法写入 idea: {error}"));
+    }
+    for attempt in 0..=10 {
+        match fs::rename(&temp, file) {
+            Ok(()) => return Ok(()),
+            Err(error) if rename_is_retryable(&error) && attempt < 10 => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("无法保存 idea: {error}"));
+            }
+        }
+    }
+    let _ = fs::remove_file(&temp);
+    Err("无法保存 idea".to_string())
+}
+
+fn rename_is_retryable(error: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5) | Some(32) | Some(33))
 }
 
 #[cfg(test)]
@@ -512,5 +787,67 @@ mod tests {
             assert!(same_project(recorded, recorded));
             assert!(!same_project(recorded, "d:/personal/vibe-coding/essrj"));
         }
+    }
+
+    #[test]
+    fn creates_a_pending_idea_in_the_runtime_format() {
+        let (home, dir) = fixture();
+        let idea = create_idea_in(
+            &dir,
+            "先记一下\n第二行",
+            "先记一下\n第二行",
+            Some(IdeaKind::Bug),
+            Some(IdeaPriority::High),
+            Some(("essrj", "D:/work/essrj")),
+        )
+        .unwrap();
+
+        assert_eq!(idea.title, "先记一下");
+        assert_eq!(idea.original, "先记一下\n第二行");
+        assert_eq!(idea.understanding, "先记一下\n第二行");
+        assert_eq!(idea.status, IdeaStatus::Pending);
+        assert_eq!(idea.kind, Some(IdeaKind::Bug));
+        assert_eq!(idea.priority, Some(IdeaPriority::High));
+        assert_eq!(idea.project_name.as_deref(), Some("essrj"));
+        assert_eq!(idea.project_path.as_deref(), Some("D:/work/essrj"));
+        assert!(idea.created_at > 0);
+
+        let source = fs::read_to_string(dir.join(format!("{}.md", idea.id))).unwrap();
+        assert!(source.starts_with("---\nproject:\n  name: essrj\n  path: D:/work/essrj\n"));
+        assert!(source.contains("\nstatus: pending\nkind: bug\npriority: high\n"));
+        assert!(source.contains("```text\n先记一下\n第二行\n```"));
+        assert!(source.contains("## 梳理后的理解\n\n先记一下\n第二行\n"));
+        assert!(!home.path().join(".emma/.ideas.lock").exists());
+        assert_eq!(scan_ideas_in(&dir, None), vec![idea]);
+    }
+
+    #[test]
+    fn creates_an_unbound_idea_without_optional_metadata() {
+        let (_home, dir) = fixture();
+        let idea = create_idea_in(&dir, "记个想法", "记个想法", None, None, None).unwrap();
+        assert_eq!(idea.project_name, None);
+        assert_eq!(idea.project_path, None);
+        assert_eq!(idea.kind, None);
+        assert_eq!(idea.priority, None);
+        let source = fs::read_to_string(dir.join(format!("{}.md", idea.id))).unwrap();
+        assert!(source.starts_with("---\nproject: null\ncreatedAt: "));
+        assert!(!source.contains("kind:"));
+        assert!(!source.contains("priority:"));
+    }
+
+    #[test]
+    fn refuses_an_empty_idea_and_leaves_no_file_behind() {
+        let (home, dir) = fixture();
+        assert!(create_idea_in(&dir, "  ", "  ", None, None, None).is_err());
+        assert!(!dir.join(".ideas.lock").exists());
+        assert!(!home.path().join(".emma/.ideas.lock").exists());
+        assert!(scan_ideas_in(&dir, None).is_empty());
+    }
+
+    #[test]
+    fn timestamps_are_utc_with_milliseconds() {
+        assert_eq!(iso_from_unix(0, 0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_from_unix(1_709_164_800, 0), "2024-02-29T00:00:00.000Z");
+        assert_eq!(iso_from_unix(1_700_000_000, 5), "2023-11-14T22:13:20.005Z");
     }
 }

@@ -25,6 +25,74 @@ struct ModelSelectionTarget {
     native: Option<tty7_core::core::client_control::ClientState>,
 }
 
+/// The model a click just asked this pane to use, drawn immediately even
+/// though the running Pi has not confirmed it yet. Native Pi only reports a
+/// model after it adopts one, so without this overlay the footer would keep
+/// the previous label until the next poll — the switch would look ignored
+/// exactly while a turn is running.
+pub(crate) struct SelectionIntent {
+    pub(crate) provider_uuid: uuid::Uuid,
+    /// The provider id the native client will report back (`tty7-…`).
+    pub(crate) provider_pi_id: String,
+    pub(crate) model: String,
+    /// The native command this intent is waiting on. `None` once the click has
+    /// been written as a managed route file, where the target is authoritative.
+    pub(crate) command_id: Option<String>,
+    /// Client sequence the click was based on. A state published later that
+    /// names a different model means Pi went its own way; the intent yields.
+    pub(crate) base_sequence: Option<u64>,
+    pub(crate) at: std::time::Instant,
+}
+
+/// Long enough for a busy native turn to reach the next request boundary,
+/// short enough that a dead Pi does not pin a selection forever. Managed
+/// clicks settle on the route target long before this.
+const SELECTION_INTENT_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl SelectionIntent {
+    /// Whether the running pane has caught up (or moved somewhere else), so
+    /// the optimistic display must yield to what the pane actually reports.
+    fn settled(&self, state: Option<&crate::core::provider_runtime::RouteState>) -> bool {
+        use crate::core::provider_runtime::RouteState;
+        if self.at.elapsed() > SELECTION_INTENT_TTL {
+            return true;
+        }
+        match state {
+            None => false,
+            Some(RouteState::Native(client)) => {
+                let matches_pick =
+                    client.actual.provider == self.provider_pi_id && client.actual.id == self.model;
+                if matches_pick {
+                    return true;
+                }
+                // Our command is still waiting its turn: keep showing the pick.
+                if self.command_id.is_some()
+                    && client.command_id == self.command_id
+                    && client.status == "waiting"
+                {
+                    return false;
+                }
+                // Our command lost (bridge reported error/superseded) or Pi
+                // published a different model since the click: Pi's state wins.
+                if self.command_id.is_some() && client.command_id == self.command_id {
+                    return matches!(client.status.as_str(), "error" | "superseded");
+                }
+                match self.base_sequence {
+                    Some(base) => client.sequence > base,
+                    None => false,
+                }
+            }
+            Some(RouteState::Waiting(target) | RouteState::Confirmed(target, _)) => {
+                target.provider_uuid != self.provider_uuid.to_string() || target.id != self.model
+            }
+            Some(RouteState::Startup { provider_uuid, id }) => {
+                provider_uuid != &self.provider_uuid.to_string() || id != &self.model
+            }
+            Some(RouteState::Unmanaged | RouteState::Unavailable) => true,
+        }
+    }
+}
+
 /// One dropdown group, lifted out of the config so the render is not holding a
 /// borrow of it while it builds click handlers that need `cx` mutably.
 ///
@@ -228,8 +296,16 @@ pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
                     for (provider, model) in adoptions {
                         this.adopt_command_selection(&provider, &model, cx);
                     }
+                    // Hand the optimistic pick back to the pane once it reports
+                    // the same model, reports a different one, or times out.
+                    let before = this.model_selection_intent.len();
+                    this.model_selection_intent
+                        .retain(|pane, intent| !intent.settled(states.get(pane)));
+                    let intent_settled = this.model_selection_intent.len() != before;
                     if this.model_route_states != states {
                         this.model_route_states = states;
+                        cx.notify();
+                    } else if intent_settled {
                         cx.notify();
                     }
                 })
@@ -243,6 +319,11 @@ pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
 }
 
 impl Tty7App {
+    /// The active pane's just-made selection, until the pane reports it.
+    fn selection_intent(&self, cx: &gpui::App) -> Option<&SelectionIntent> {
+        self.model_selection_intent.get(&self.active_pane_id(cx)?)
+    }
+
     fn native_client(
         &self,
         cx: &gpui::App,
@@ -333,8 +414,10 @@ impl Tty7App {
                 .find(|provider| provider.id == from && provider.routable())
                 .ok_or_else(|| anyhow::anyhow!("Provider is no longer available"))?;
             let provider_id = provider.pi_provider_id();
+            // A failed write must not leave an earlier optimistic pick on screen.
+            self.model_selection_intent.remove(&client.pane_id);
             crate::core::provider_runtime::publish_providers_at(cx.global::<Config>(), directory)?;
-            tty7_core::core::client_control::select_model_at(
+            let command_id = tty7_core::core::client_control::select_model_at(
                 client,
                 &provider_id,
                 pick,
@@ -345,12 +428,25 @@ impl Tty7App {
                 client.pane_id,
                 crate::core::provider_runtime::read_state_at(client.pane_id, directory)?,
             );
+            self.model_selection_intent.insert(
+                client.pane_id,
+                SelectionIntent {
+                    provider_uuid: from,
+                    provider_pi_id: provider_id,
+                    model: pick.to_owned(),
+                    command_id: Some(command_id),
+                    base_sequence: Some(client.sequence),
+                    at: std::time::Instant::now(),
+                },
+            );
             return Ok(true);
         }
         // Block this pane before any persistent selection/default change. Hold
         // its lifecycle guard until publication so start/close cannot retarget
         // a shell click or let an old click unlock a replacement process.
         let update = if let Some(target) = target {
+            // A native pick from an earlier process must not outlive this click.
+            self.model_selection_intent.remove(&target.pane_id);
             self.model_route_epoch = self.model_route_epoch.wrapping_add(1);
             self.model_route_states.insert(
                 target.pane_id,
@@ -485,6 +581,11 @@ impl Tty7App {
     /// route (see `Config::effective_agent_model`): one left half-filled, key
     /// not typed yet, counts as no selection until the key arrives.
     pub(crate) fn current_model(&self, cx: &gpui::App) -> Option<String> {
+        // The click is the user's answer; show it before the running Pi has
+        // had a chance to adopt it.
+        if let Some(intent) = self.selection_intent(cx) {
+            return Some(intent.model.clone());
+        }
         if let Some(client) = self.native_client(cx) {
             return (!client.actual.id.is_empty()).then(|| client.actual.id.clone());
         }
@@ -527,6 +628,15 @@ impl Tty7App {
         rows: &'a [ProviderRow],
         cx: &gpui::App,
     ) -> Option<(&'a ProviderRow, String)> {
+        // The menu's marker follows the click immediately, exactly like the
+        // trigger label: waiting for adoption would make a running pane look
+        // like the switch was refused.
+        if let Some(intent) = self.selection_intent(cx) {
+            return rows
+                .iter()
+                .find(|row| row.id == intent.provider_uuid)
+                .map(|row| (row, intent.model.clone()));
+        }
         if let Some(client) = self.native_client(cx) {
             return rows
                 .iter()
@@ -536,9 +646,12 @@ impl Tty7App {
         if let Some(pane) = self.active_pane_id(cx)
             && let Some(target) = self.managed_model_target(pane)
         {
-            // A pending selection is not an adopted radio marker.
-            if !matches!(self.model_route_states.get(&pane), Some(crate::core::provider_runtime::RouteState::Confirmed(_, ack)) if ack.status == "adopted")
-            {
+            // A written selection is the pane's answer even before Pi's ACK:
+            // the file is what the next request reads.
+            if matches!(
+                self.model_route_states.get(&pane),
+                Some(crate::core::provider_runtime::RouteState::Unavailable)
+            ) {
                 return None;
             }
             return rows
@@ -596,6 +709,10 @@ impl Tty7App {
         rows: &'a [ProviderRow],
         cx: &gpui::App,
     ) -> Option<&'a ProviderRow> {
+        // The trigger's mark answers the click first, like the label.
+        if let Some(intent) = self.selection_intent(cx) {
+            return rows.iter().find(|row| row.id == intent.provider_uuid);
+        }
         if let Some(client) = self.native_client(cx) {
             return rows.iter().find(|row| row.pi_id == client.actual.provider);
         }
