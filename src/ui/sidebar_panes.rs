@@ -37,28 +37,61 @@ pub(crate) struct PanePicker {
 struct Trigger {
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     focus: FocusHandle,
-    /// Whether the pointer is over the stack, and the fan it was at when
-    /// that last changed: the cards travel from there, so a pointer that
+    /// Whether the pointer is over the stack, and the fan each card was at
+    /// when that last changed: the cards travel from there, so a pointer that
     /// leaves halfway does not snap them shut first.
     hovered: bool,
-    fan_from: f32,
+    fan_from: Vec<f32>,
     fan_at: Option<Instant>,
 }
 
 impl Trigger {
-    /// How far open the fan is, 0 to 1, and whether it is still travelling.
-    fn fan(&self) -> (f32, bool) {
+    /// How far open each drawn card's fan is, 0 to 1, and whether any is
+    /// still travelling.
+    ///
+    /// The cards share a target and a clock, but not a duration: a card deeper
+    /// in the stack keeps travelling after the one in front has settled. That
+    /// trailing settle is what makes the group read as a stack of cards being
+    /// gathered by hand rather than three marks interpolating in lockstep.
+    fn fans(&self, cards: usize) -> (Vec<f32>, bool) {
         let target = if self.hovered { 1. } else { 0. };
         let Some(at) = self.fan_at else {
-            return (target, false);
+            return (vec![target; cards], false);
         };
-        let t = at.elapsed().as_secs_f32() * 1000. / STACK_FAN_MS;
-        if t >= 1. {
-            return (target, false);
-        }
-        let eased = sticky(t);
-        (self.fan_from + (target - self.fan_from) * eased, true)
+        let elapsed = at.elapsed().as_secs_f32() * 1000.;
+        let mut travelling = false;
+        let fans = (0..cards)
+            .map(|index| {
+                let from = self.fan_from.get(index).copied().unwrap_or(target);
+                if !fan_settled(elapsed, index) {
+                    travelling = true;
+                }
+                fan_progress(elapsed, index, from, target)
+            })
+            .collect();
+        (fans, travelling)
     }
+}
+
+/// One card's fan, `elapsed_ms` after the hover changed.
+///
+/// Every card runs the same [`sticky`] curve over [`STACK_FAN_MS`]; card
+/// `index` merely starts `STACK_FAN_TAIL_MS` later per layer, so the front
+/// settles first and the slivers behind finish on the next beats.
+fn fan_progress(elapsed_ms: f32, index: usize, from: f32, target: f32) -> f32 {
+    let t = (elapsed_ms - index as f32 * STACK_FAN_TAIL_MS) / STACK_FAN_MS;
+    if t <= 0. {
+        return from;
+    }
+    if t >= 1. {
+        return target;
+    }
+    from + (target - from) * sticky(t)
+}
+
+/// Whether card `index` has finished its travel.
+fn fan_settled(elapsed_ms: f32, index: usize) -> bool {
+    elapsed_ms - index as f32 * STACK_FAN_TAIL_MS >= STACK_FAN_MS
 }
 
 /// Where each card sits while a promotion is in flight. Cards are keyed by
@@ -178,6 +211,11 @@ const STACK_SHRINK: f32 = 2.;
 const STACK_FAN: f32 = 3.;
 /// The fan's travel time: the same MOVE beat as every other sidebar structure.
 const STACK_FAN_MS: f32 = MOVE_MS as f32;
+/// How much later each card behind the front one starts its travel, so the
+/// cards settle in sequence (300 / 340 / 380ms over three layers) instead of
+/// stopping together. One step is about a tenth of the travel: enough to feel
+/// as a trailing hand of cards, short enough that the stack never looks slow.
+const STACK_FAN_TAIL_MS: f32 = 40.;
 /// Cards drawn at most; past that a badge carries the count.
 const STACK_LAYERS: usize = 3;
 /// A card's corner radius, as a share of its side.
@@ -650,13 +688,17 @@ impl Tty7App {
     /// The stack's cards, centred in the slot: the front card is the pane in
     /// hand, each one behind is smaller by [`STACK_SHRINK`] and ends
     /// [`STACK_STEP`] further right, so only its edge shows.
+    ///
+    /// `fans` holds one opening amount per card, indexed like `panes`; cards
+    /// travel on their own clocks, so the slivers behind can still be
+    /// settling while the front card is done.
     fn stack_body(
         &self,
         tab: TabId,
         panes: &[PaneFace],
         ranks: &[f32],
         surface: &StackSurface,
-        fan: f32,
+        fans: &[f32],
         lean: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -673,6 +715,9 @@ impl Tty7App {
         order.sort_by(|a, b| ranks[*b].total_cmp(&ranks[*a]));
         for i in order {
             let k = ranks[i];
+            // This card's own fan: the cards settle in sequence, so the depth
+            // of the card, not one shared clock, decides how open it is.
+            let fan = fans.get(i).copied().unwrap_or(0.);
             // A travelling card's side is fractional between the two ranks it
             // crosses. Snap the side so the plate and its ring land on whole
             // pixels; left stays continuous, so the card still slides.
@@ -779,7 +824,7 @@ impl Tty7App {
                 .map(PaneFace::tip)
                 .unwrap_or_else(|| t(L10nKey::PanePickerTitle).to_string());
             return self
-                .stack_body(tab, panes, &[0.], surface, 0., false, cx)
+                .stack_body(tab, panes, &[0.], surface, &[], false, cx)
                 .id(SharedString::from(format!("pane-stack-{tab}")))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .into_any_element();
@@ -789,14 +834,17 @@ impl Tty7App {
             anchor: Rc::new(Cell::new(None)),
             focus: cx.focus_handle(),
             hovered: false,
-            fan_from: 0.,
+            fan_from: Vec::new(),
             fan_at: None,
         });
-        let (fan, travelling) = match motion {
+        let (fans, travelling) = match motion {
             // Respect reduced motion, but keep the affordance: open/close the
             // fan instantly rather than disabling it.
-            true => state.read(cx).fan(),
-            false => (if state.read(cx).hovered { 1. } else { 0. }, false),
+            true => state.read(cx).fans(panes.len()),
+            false => (
+                vec![if state.read(cx).hovered { 1. } else { 0. }; panes.len()],
+                false,
+            ),
         };
         // Where each card sits this frame: a pane picked in the stack travels
         // from the rank it held to the front over `STACK_MOVE_MS`.
@@ -823,6 +871,7 @@ impl Tty7App {
         let click_anchor = anchor.clone();
         let click_focus = focus.clone();
         let hover_state = state.clone();
+        let fan_cards = panes.len();
         let tip = format!(
             "{}: {}",
             t(L10nKey::PanePickerTitle),
@@ -832,7 +881,7 @@ impl Tty7App {
                 .collect::<Vec<_>>()
                 .join(" · ")
         );
-        self.stack_body(tab, panes, &ranks, surface, fan, true, cx)
+        self.stack_body(tab, panes, &ranks, surface, &fans, true, cx)
             .id(trigger_id)
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-trigger-{tab}").into())
@@ -857,8 +906,11 @@ impl Tty7App {
                     if trigger.hovered == now {
                         return;
                     }
-                    let (fan, _) = trigger.fan();
-                    trigger.fan_from = fan;
+                    // Each card leaves from where it is drawn right now: the
+                    // deeper ones may still be settling, and they must not
+                    // jump back to a shared start.
+                    let (fans, _) = trigger.fans(fan_cards);
+                    trigger.fan_from = fans;
                     trigger.fan_at = Some(Instant::now());
                     trigger.hovered = now;
                     cx.notify();
@@ -1880,6 +1932,48 @@ mod tests {
         // A card halfway between ranks reads halfway between the lanes.
         let mid = card_tilt(0.5, 0.);
         assert!(mid > card_tilt(0., 0.) && mid < card_tilt(1., 0.));
+    }
+
+    #[test]
+    fn the_cards_behind_settle_after_the_front_card() {
+        // Every card starts from the fan it is drawn at.
+        for index in 0..STACK_LAYERS {
+            assert_eq!(fan_progress(0., index, 0., 1.), 0.);
+        }
+        // Halfway through the front card's travel the slivers behind have had
+        // less time of their own, so the stack reads as unfurling in order.
+        let half = STACK_FAN_MS / 2.;
+        let front = fan_progress(half, 0, 0., 1.);
+        let second = fan_progress(half, 1, 0., 1.);
+        let third = fan_progress(half, 2, 0., 1.);
+        assert!(
+            front > second && second > third && third > 0.,
+            "the cards open front first: {front} {second} {third}"
+        );
+        // The front settles on MOVE; each card behind settles one step later.
+        assert!(fan_settled(STACK_FAN_MS, 0));
+        assert!(!fan_settled(STACK_FAN_MS, 1));
+        assert!(!fan_settled(STACK_FAN_MS, 2));
+        assert!(fan_settled(STACK_FAN_MS + 2. * STACK_FAN_TAIL_MS, 2));
+        // Once every card has had its time, each reads the target exactly.
+        let settled = STACK_FAN_MS + 2. * STACK_FAN_TAIL_MS;
+        for index in 0..STACK_LAYERS {
+            assert_eq!(fan_progress(settled, index, 0., 1.), 1.);
+        }
+    }
+
+    #[test]
+    fn a_reversed_fan_leaves_from_where_each_card_was_drawn() {
+        // Leaving halfway through the opening: each card travels back from the
+        // fan it actually holds, so nothing snaps shut before it moves.
+        let half = STACK_FAN_MS / 2.;
+        let from: Vec<f32> = (0..STACK_LAYERS)
+            .map(|index| fan_progress(half, index, 0., 1.))
+            .collect();
+        let back: Vec<f32> = (0..STACK_LAYERS)
+            .map(|index| fan_progress(0., index, from[index], 0.))
+            .collect();
+        assert_eq!(back, from);
     }
 
     #[test]
