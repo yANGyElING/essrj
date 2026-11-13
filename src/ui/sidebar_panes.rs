@@ -708,7 +708,10 @@ impl Tty7App {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // Picking a card in the stack picks that pane, the
-                        // way picking it in the list does.
+                        // way picking it in the list does. The click stops
+                        // before the row's mouse-up: let the press go here.
+                        this.sidebar_row_motion.set_pressed(tab, false);
+                        window.refresh();
                         cx.stop_propagation();
                         this.choose_picker_pane(tab, leaf, window, cx);
                     })),
@@ -873,35 +876,31 @@ impl Tty7App {
                     cx.stop_propagation();
                 }
             })
-            .on_click(cx.listener({
-                let motion = self.sidebar_row_motion.clone();
-                move |this, _, window, cx| {
-                    // The stack answers the press itself on mouse-down, and
-                    // stops the click before the row's mouse-up listener can
-                    // run: let the press go here.
-                    motion.set_pressed(tab, false);
-                    window.refresh();
-                    cx.stop_propagation();
-                    // Opening the stack of a session that is not on screen
-                    // switches to it first, the way clicking anywhere else on
-                    // the row would. Dismissing the list then returns to that
-                    // session's terminal rather than to this icon.
-                    let switched = this
-                        .tabs
-                        .iter()
-                        .position(|item| item.tree_id.get() == tab)
-                        .filter(|index| *index != this.active)
-                        .map(|index| this.activate(index, window, cx))
-                        .is_some();
-                    this.open_pane_picker_with(
-                        tab,
-                        click_anchor.clone(),
-                        click_focus.clone(),
-                        !switched,
-                        window,
-                        cx,
-                    );
-                }
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // The press was answered on mouse-down; this click stops the
+                // event before the row can release it.
+                this.sidebar_row_motion.set_pressed(tab, false);
+                window.refresh();
+                cx.stop_propagation();
+                // Opening the stack of a session that is not on screen
+                // switches to it first, the way clicking anywhere else on the
+                // row would. Dismissing the list then returns to that
+                // session's terminal rather than to this icon.
+                let switched = this
+                    .tabs
+                    .iter()
+                    .position(|item| item.tree_id.get() == tab)
+                    .filter(|index| *index != this.active)
+                    .map(|index| this.activate(index, window, cx))
+                    .is_some();
+                this.open_pane_picker_with(
+                    tab,
+                    click_anchor.clone(),
+                    click_focus.clone(),
+                    !switched,
+                    window,
+                    cx,
+                );
             }))
             .on_key_down(
                 cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
@@ -1694,6 +1693,18 @@ mod tests {
             assert!(
                 app.pane_picker.is_none(),
                 "a card behind the front promotes, it does not open the list"
+            );
+        });
+        // The stack answers the press on mouse-down and stops the click before
+        // the row's own mouse-up listener can run, so the click itself has to
+        // let the press go: otherwise the row would stay squished forever.
+        std::thread::sleep(std::time::Duration::from_millis(
+            crate::ui::sidebar_motion::PRESS_MS + 20,
+        ));
+        app.update(&mut vcx, |app, _| {
+            assert!(
+                app.sidebar_row_motion.press(tab).is_none(),
+                "the row springs back after a click on its pane stack"
             );
         });
     }

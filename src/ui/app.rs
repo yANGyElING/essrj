@@ -1028,7 +1028,11 @@ pub struct Tty7App {
     _activation_watch: Subscription,
     _git_status_watch: Subscription,
     _appearance_watch: Subscription,
-    palette: Option<Entity<PaletteView>>,
+    pub(crate) palette: Option<Entity<PaletteView>>,
+    /// A palette that was just closed and is drawing its exit: it sits under
+    /// every other overlay and takes no input, and a timer drops it one
+    /// `STATE` beat later. `Some` while the palette is closed.
+    pub(crate) palette_exit: Option<Entity<PaletteView>>,
     palette_sub: Option<Subscription>,
     /// Preset that was live when the palette's theme picker started previewing.
     /// `Some` means the theme on screen is a preview that was never written to
@@ -1231,6 +1235,10 @@ pub struct Tty7App {
     pub(crate) menu_anim_gen: u64,
     pub(crate) model_menu_gen: u64,
     pub(crate) think_menu_gen: u64,
+    /// When each footer menu opened, so an exit that interrupts its rise can
+    /// start from the opacity already on screen.
+    pub(crate) model_menu_at: Option<std::time::Instant>,
+    pub(crate) think_menu_at: Option<std::time::Instant>,
     pub(crate) menu_fades: Vec<crate::ui::menu_fade::MenuFade>,
     pub(crate) model_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) think_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -1804,6 +1812,7 @@ impl Tty7App {
             _git_status_watch: git_status_watch,
             _appearance_watch: appearance_watch,
             palette: None,
+            palette_exit: None,
             palette_sub: None,
             theme_preview_restore: None,
             closed: Vec::new(),
@@ -1919,6 +1928,8 @@ impl Tty7App {
             menu_anim_gen: 0,
             model_menu_gen: 0,
             think_menu_gen: 0,
+            model_menu_at: None,
+            think_menu_at: None,
             menu_fades: Vec::new(),
             model_trigger_bounds: Rc::new(Cell::new(None)),
             think_trigger_bounds: Rc::new(Cell::new(None)),
@@ -6984,7 +6995,11 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         let commands = self.palette_commands(window, cx);
-        let view = cx.new(|cx| PaletteView::seeded(commands, query, window, cx));
+        // A reopen replaces the card that was still fading: two cards on
+        // screen at once would be one palette too many.
+        self.palette_exit = None;
+        let animated = self.sidebar_motion_enabled();
+        let view = cx.new(|cx| PaletteView::seeded(commands, query, animated, window, cx));
         self.palette_sub = Some(cx.subscribe_in(&view, window, Self::on_palette_event));
         self.palette = Some(view);
         cx.notify();
@@ -7019,12 +7034,37 @@ impl Tty7App {
     }
 
     pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
+        let Some(view) = self.palette.take() else {
+            return;
+        };
+        // Dropping the subscription is what makes the exit safe: the card is
+        // still on screen for a `STATE` beat, but nothing it draws can reach a
+        // listener, so a click during the fade runs no command.
         self.palette_sub = None;
         // A previewed theme was never persisted: closing the palette any way
         // other than confirming the pick puts the old one back.
         self.cancel_preset_preview(window, cx);
         self.focus_active(window, cx);
+        if self.sidebar_motion_enabled() {
+            self.palette_exit = Some(view.clone());
+            view.update(cx, |view, cx| view.begin_exit(cx));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::ui::sidebar_motion::STATE)
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    // The entity is the identity: an older timer must not take
+                    // down a card that a later close put there.
+                    if this.palette_exit.as_ref() == Some(&view) {
+                        this.palette_exit = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.palette_exit = None;
+        }
         cx.notify();
     }
 
@@ -9890,10 +9930,12 @@ impl Render for Tty7App {
         let detach_caret = self.detach_caret(window, cx);
         let local_chrome = self.local_window_chrome(cx);
         let strip = self.tab_strip(!vertical, window, cx);
+        // `present`, not `open`: the panel keeps drawing its own chrome band
+        // through its exit, so the terminal must not grow a second one until
+        // the panel has actually let go of the space.
         let terminal_chrome = local_chrome
             && (self.todo_open
-                || (!self.right_panel_open(cx)
-                    && self.document_dock_px(window, cx).is_none()));
+                || (!self.right_panel_present(cx) && self.document_dock_px(window, cx).is_none()));
         let local_leading_controls = (local_chrome && !rail).then(|| {
             let controls = self.collapsed_window_chrome(cx);
             title_bar_drag(
@@ -10808,6 +10850,11 @@ impl Render for Tty7App {
                 .children(bg_image)
                 .child(main_layout)
                 .children(local_leading_controls)
+                // The palette that was just closed, still fading out. Under
+                // every other overlay on purpose: a command run from the
+                // palette can open a panel, and that panel must land above
+                // this ghost rather than beneath it.
+                .when_some(self.palette_exit.clone(), |this, ghost| this.child(ghost))
                 // Window-level because the strip lives in the title bar and the
                 // sidebar down the side: the caret between two tabs is in
                 // neither of the boxes the rest of the drag feedback is drawn

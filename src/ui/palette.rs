@@ -1,6 +1,8 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use gpui::{
-    App, Context, Entity, EventEmitter, MouseButton, MouseDownEvent, SharedString, Subscription,
-    Task, Window, div, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, Context, Entity, EventEmitter, MouseButton,
+    MouseDownEvent, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme as _, IndexPath, h_flex,
@@ -13,6 +15,7 @@ use uuid::Uuid;
 use crate::core::config::{Config, RightPanelTab, TabBarPosition};
 use crate::core::ssh_profile::parse_quick_connect;
 use crate::ui::i18n::{L10nKey, alias_translations, t, t_fmt};
+use crate::ui::sidebar_motion::{MOVE, STATE, sticky};
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum CommandKind {
@@ -1122,6 +1125,14 @@ enum PaletteMenu {
     SshConnect,
 }
 
+/// How far the card settles on the way in, and lifts on the way out. The
+/// whole motion is this plus opacity, the same pair the footer's menus use.
+const CARD_RISE: f32 = 4.;
+
+/// Identifies one open, so a reopened palette never inherits the finished
+/// animation of the card before it.
+static OPEN_GEN: AtomicU64 = AtomicU64::new(1);
+
 pub struct PaletteView {
     list: Entity<ListState<PaletteDelegate>>,
     root: Vec<Command>,
@@ -1129,12 +1140,24 @@ pub struct PaletteView {
     /// Preset index the theme picker is currently previewing, so the same
     /// theme is not re-applied on every redundant selection event.
     previewing: Option<usize>,
+    /// Whether this open is allowed to animate at all. Decided once, by the
+    /// app, from the same switch the rest of the rail's motion reads.
+    animated: bool,
+    /// Set by [`Self::begin_exit`]: the card is on its way out and is no
+    /// longer a palette anyone can use.
+    closing: bool,
+    /// When the entrance began, and the opacity it had drawn when the exit
+    /// took over. An exit that interrupts the entrance starts from that
+    /// opacity instead of snapping to full first.
+    opened_at: std::time::Instant,
+    exit_from: f32,
+    generation: u64,
     _sub: Subscription,
 }
 
 impl PaletteView {
     pub fn new(commands: Vec<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::seeded(commands, "", window, cx)
+        Self::seeded(commands, "", true, window, cx)
     }
 
     /// The palette, opened with something already typed into it.
@@ -1150,6 +1173,7 @@ impl PaletteView {
     pub fn seeded(
         commands: Vec<Command>,
         query: &str,
+        animated: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1165,8 +1189,29 @@ impl PaletteView {
             root: commands,
             menu: PaletteMenu::Root,
             previewing: None,
+            animated,
+            closing: false,
+            opened_at: std::time::Instant::now(),
+            exit_from: 1.,
+            generation: OPEN_GEN.fetch_add(1, Ordering::Relaxed),
             _sub,
         }
+    }
+
+    /// Hand the card over to its exit. The app keeps this view alive for one
+    /// `STATE` beat afterwards; from here on it draws a picture of a palette
+    /// and nothing else.
+    pub(crate) fn begin_exit(&mut self, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        // The exit is its own animation and therefore starts at delta 0; pick
+        // up the opacity the entrance has actually drawn so a close during the
+        // first 300ms fades from there instead of flashing to full.
+        let t = (self.opened_at.elapsed().as_secs_f32() / MOVE.as_secs_f32()).min(1.);
+        self.exit_from = if self.animated { sticky(t) } else { 1. };
+        self.closing = true;
+        cx.notify();
     }
 
     fn build_list(
@@ -1366,31 +1411,97 @@ impl Render for PaletteView {
                     .max_h(list_max_h),
             );
 
-        div()
+        let closing = self.closing;
+        let generation = self.generation;
+        let exit_from = self.exit_from;
+        let duration = if closing { STATE } else { MOVE };
+        // One clock for the dim and the card, so they read as one arrival and
+        // one departure. `alpha_at` is what both are worth on this frame, and
+        // the card's lift is its complement: the path in reversed on the way
+        // out, restarted per generation so a reopen replays it. An exit that
+        // interrupts the entrance starts from the opacity already on screen.
+        let alpha_at = move |delta: f32| {
+            if closing {
+                exit_from * (1. - delta)
+            } else {
+                delta
+            }
+        };
+
+        // The scrim is its own layer rather than the overlay's background:
+        // it has to fade on the same curve as the card, and the overlay's own
+        // `bg` cannot be animated without taking the card with it.
+        let scrim_layer = div().absolute().inset_0();
+        let scrim_layer = if self.animated {
+            scrim_layer
+                .with_animation(
+                    SharedString::from(format!("palette-scrim-{generation}-{closing}")),
+                    Animation::new(duration).with_easing(sticky),
+                    move |el, delta| el.bg(scrim.opacity(alpha_at(delta))),
+                )
+                .into_any_element()
+        } else {
+            scrim_layer.bg(scrim).into_any_element()
+        };
+
+        let card: AnyElement = if self.animated {
+            card.with_animation(
+                SharedString::from(format!("palette-card-{generation}-{closing}")),
+                Animation::new(duration).with_easing(sticky),
+                move |el, delta| {
+                    let alpha = alpha_at(delta);
+                    el.opacity(alpha).mt(px(-CARD_RISE * (1. - alpha)))
+                },
+            )
+            .into_any_element()
+        } else {
+            card.into_any_element()
+        };
+
+        let content = div()
             .absolute()
             .inset_0()
             .flex()
             .items_start()
             .justify_center()
-            .pt(px(top))
-            .bg(scrim)
-            .key_context("Palette")
-            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _window, cx| {
-                let ks = &ev.keystroke;
-                if is_edit_gesture(ks) {
-                    if let Some(edit) = this.selected_edit_command(cx) {
-                        cx.stop_propagation();
-                        cx.emit(PaletteEvent::Confirm(edit));
+            .pt(px(top));
+        // A card on its way out answers to nothing: Escape and the click-away
+        // belong to an open palette, and a second dismissal has nothing to do.
+        let content = if closing {
+            content
+        } else {
+            content
+                .key_context("Palette")
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _window, cx| {
+                    let ks = &ev.keystroke;
+                    if is_edit_gesture(ks) {
+                        if let Some(edit) = this.selected_edit_command(cx) {
+                            cx.stop_propagation();
+                            cx.emit(PaletteEvent::Confirm(edit));
+                        }
                     }
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
-                    cx.emit(PaletteEvent::Dismiss);
-                }),
-            )
-            .child(div().occlude().child(card))
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
+                        cx.emit(PaletteEvent::Dismiss);
+                    }),
+                )
+        };
+        // Without `occlude` an exiting card lets a click fall past it, which
+        // is what a click aimed at the app did the moment the palette closed
+        // before this fade existed.
+        let body: AnyElement = if closing {
+            card
+        } else {
+            div().occlude().child(card).into_any_element()
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .child(scrim_layer)
+            .child(content.child(body))
     }
 }
 
@@ -1684,6 +1795,109 @@ mod gpui_tests {
                     .iter()
                     .any(|c| c.kind == CommandKind::UpdateLocalServer),
                 "this computer's server can still be updated from a remote window"
+            );
+        });
+    }
+
+    /// A close is the palette ceasing to be open, not its card ceasing to be
+    /// on screen: the card keeps drawing for one beat so it has something to
+    /// leave with.
+    #[gpui::test]
+    fn a_closed_palette_keeps_its_card_for_the_exit(cx: &mut TestAppContext) {
+        use crate::ui::sidebar_motion::STATE_MS;
+        use std::time::Duration;
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.sidebar_motion_for_test.set(Some(true));
+            app.open_palette("", window, cx);
+            assert!(app.palette.is_some());
+            app.close_palette(window, cx);
+            assert!(app.palette.is_none(), "the palette stopped being open");
+            assert!(app.palette_exit.is_some(), "but its card is still drawing");
+        });
+        vcx.run_until_parked();
+
+        vcx.executor()
+            .advance_clock(Duration::from_millis(STATE_MS / 2));
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, _| {
+            assert!(
+                app.palette_exit.is_some(),
+                "half a beat in, it is still fading"
+            );
+        });
+
+        // One extra millisecond so the deadline is unambiguously past.
+        vcx.executor()
+            .advance_clock(Duration::from_millis(STATE_MS / 2 + 1));
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, _| {
+            assert!(app.palette_exit.is_none(), "the card left with its fade");
+        });
+    }
+
+    #[gpui::test]
+    fn reopening_replaces_the_card_that_is_still_fading(cx: &mut TestAppContext) {
+        use crate::ui::sidebar_motion::STATE_MS;
+        use std::time::Duration;
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.sidebar_motion_for_test.set(Some(true));
+            app.open_palette("", window, cx);
+            app.close_palette(window, cx);
+            assert!(app.palette_exit.is_some());
+        });
+        vcx.run_until_parked();
+        vcx.executor()
+            .advance_clock(Duration::from_millis(STATE_MS / 2));
+        vcx.run_until_parked();
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.open_palette("", window, cx);
+            assert!(app.palette.is_some());
+            assert!(
+                app.palette_exit.is_none(),
+                "one palette at a time: the ghost goes with the reopen"
+            );
+            app.close_palette(window, cx);
+        });
+        vcx.run_until_parked();
+
+        // The first close's deadline lands here. It must not take down a card
+        // that a later close put on screen.
+        vcx.executor()
+            .advance_clock(Duration::from_millis(STATE_MS / 2 + 1));
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, _| {
+            assert!(
+                app.palette_exit.is_some(),
+                "the second card keeps its own deadline"
+            );
+        });
+
+        vcx.executor().advance_clock(Duration::from_millis(STATE_MS));
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, _| {
+            assert!(app.palette_exit.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn without_motion_the_palette_leaves_at_once(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.sidebar_motion_for_test.set(Some(false));
+            app.open_palette("", window, cx);
+            app.close_palette(window, cx);
+            assert!(app.palette.is_none());
+            assert!(
+                app.palette_exit.is_none(),
+                "no fade means no card to time out"
             );
         });
     }

@@ -2,6 +2,7 @@
 use gpui::Context;
 
 use crate::ui::app::Tty7App;
+use crate::ui::sidebar_motion::{MOVE, sticky};
 
 /// One menu card that has been closed but is still on screen fading out:
 /// which overlay it belongs to, and the animation generation that
@@ -10,6 +11,16 @@ use crate::ui::app::Tty7App;
 pub(crate) struct MenuFade {
     pub(crate) overlay: &'static str,
     pub(crate) generation: u64,
+    /// The opacity the entrance had drawn when the exit took over, so a close
+    /// that interrupts the rise starts from where the card actually was.
+    pub(crate) from: f32,
+}
+
+/// The alpha an entrance has drawn after `at`. A menu with no entrance clock
+/// (opened without motion) is fully drawn.
+pub(crate) fn menu_enter_alpha(at: Option<std::time::Instant>) -> f32 {
+    at.map(|at| sticky((at.elapsed().as_secs_f32() / MOVE.as_secs_f32()).min(1.)))
+        .unwrap_or(1.)
 }
 
 impl Tty7App {
@@ -23,17 +34,24 @@ impl Tty7App {
 
     /// Keep a just-closed menu's card on screen for its exit fade, and
     /// arm the timer that finally drops it.
-    pub(crate) fn start_menu_fade(&mut self, overlay: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn start_menu_fade(
+        &mut self,
+        overlay: &'static str,
+        from: f32,
+        cx: &mut Context<Self>,
+    ) {
         let generation = self.menu_enter_gen();
         self.menu_fades.retain(|fade| fade.overlay != overlay);
         self.menu_fades.push(MenuFade {
             overlay,
             generation,
+            from,
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor()
+                // The footer menus leave on the rail's closing beat.
                 .timer(std::time::Duration::from_millis(
-                    crate::ui::tab_strip::TRANSITION_MS,
+                    crate::ui::sidebar_motion::STATE_MS,
                 ))
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -51,6 +69,14 @@ impl Tty7App {
             .iter()
             .find(|fade| fade.overlay == overlay)
             .map(|fade| fade.generation)
+    }
+
+    /// The opacity an overlay's exit should start from, if it is fading.
+    pub(crate) fn menu_fade_from(&self, overlay: &str) -> Option<f32> {
+        self.menu_fades
+            .iter()
+            .find(|fade| fade.overlay == overlay)
+            .map(|fade| fade.from)
     }
 
     /// Whether an overlay's exit fade is still on screen and should be
@@ -73,7 +99,7 @@ mod tests {
         let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
         vcx.run_until_parked();
         let overlay = "model-menu-overlay";
-        let transition = crate::ui::tab_strip::TRANSITION_MS;
+        let transition = crate::ui::sidebar_motion::STATE_MS;
         let first = app.update(&mut vcx, |app, cx| {
             app.model_menu_open = true;
             app.close_model_menu(cx);

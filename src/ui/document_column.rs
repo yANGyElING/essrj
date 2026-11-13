@@ -156,16 +156,11 @@ impl Tty7App {
     /// the terminal no longer has.
     pub(crate) fn document_body_px(&self, window: &Window, cx: &gpui::App) -> f32 {
         let viewport = window.viewport_size().width.as_f32();
-        let sidebar = if self.sidebar_open(cx) {
-            self.sidebar_px(window, cx)
-        } else {
-            0.
-        };
-        let panel = if self.right_panel_open(cx) {
-            self.right_panel_px(window, cx)
-        } else {
-            0.
-        };
+        // The width actually drawn this frame: while the rail is opening or
+        // closing the dock grows on the same spring, so both surfaces share
+        // the columns being handed back.
+        let sidebar = self.sidebar_drawn_px(window, cx);
+        let panel = self.right_panel_drawn_px(window, cx);
         viewport - sidebar - panel
     }
 
@@ -323,7 +318,10 @@ impl Tty7App {
                         .child(surface),
                 )
                 .when(
-                    self.local_window_chrome(cx) && !self.right_panel_open(cx),
+                    // Wait out the panel's exit: it still draws its own band
+                    // while it fades, and two sets of window controls at once
+                    // is exactly the overlap this band exists to avoid.
+                    self.local_window_chrome(cx) && !self.right_panel_present(cx),
                     |d| d.child(self.local_chrome_band(window, cx)),
                 )
                 .child(handle)

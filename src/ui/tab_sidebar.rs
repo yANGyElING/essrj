@@ -1620,17 +1620,13 @@ impl Tty7App {
                             window.refresh();
                         }
                     })
-                    .on_click(cx.listener({
-                        let motion = motion.clone();
-                        move |this, _, window, cx| {
-                            // The click stops the event before the row's own
-                            // mouse-up listener runs, so the press has to be
-                            // let go here or the row stays squished.
-                            motion.set_pressed(row_id, false);
-                            window.refresh();
-                            cx.stop_propagation();
-                            this.activate(i, window, cx);
-                        }
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // This click stops the event before the row's own
+                        // mouse-up listener runs: let the press go here.
+                        this.sidebar_row_motion.set_pressed(row_id, false);
+                        window.refresh();
+                        cx.stop_propagation();
+                        this.activate(i, window, cx);
                     }))
                     .child(self.pane_stack(
                         tab.tree_id.get(),
@@ -1727,7 +1723,13 @@ impl Tty7App {
                                                 // tab `i` and then activates whichever
                                                 // tab slid into its place.
                                                 .on_click(cx.listener(
-                                                    move |this, _, _window, cx| {
+                                                    move |this, _, window, cx| {
+                                                        // The close click never
+                                                        // reaches the row's
+                                                        // mouse-up: let go here.
+                                                        this.sidebar_row_motion
+                                                            .set_pressed(row_id, false);
+                                                        window.refresh();
                                                         cx.stop_propagation();
                                                         this.ask_before_closing_sidebar_tab(i, cx);
                                                     },
@@ -5901,6 +5903,8 @@ impl Tty7App {
         )
         .tooltip(hint)
         .on_click(cx.listener(move |this, _, window, cx| {
+            this.sidebar_row_motion.set_pressed(tab_id, false);
+            window.refresh();
             cx.stop_propagation();
             this.confirm_sidebar_tab_close(tab_id, window, cx);
         }))
@@ -5920,7 +5924,9 @@ impl Tty7App {
                 .xsmall(),
         )
         .tooltip(t(L10nKey::Keep))
-        .on_click(cx.listener(move |this, _, _window, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.sidebar_row_motion.set_pressed(tab_id, false);
+            window.refresh();
             cx.stop_propagation();
             this.cancel_sidebar_tab_close(tab_id, cx);
         }))

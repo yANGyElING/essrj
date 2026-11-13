@@ -350,17 +350,31 @@ fn write_conout(bytes: &[u8]) -> bool {
     else {
         return false;
     };
-    let mut written = 0_u32;
-    let ok = unsafe {
-        WriteConsoleW(
-            out.as_raw_handle(),
-            wide.as_ptr(),
-            wide.len() as u32,
-            &mut written,
-            std::ptr::null(),
-        )
-    } != 0;
-    ok && written as usize == wide.len()
+    // A console write may take only part of the buffer. Retry the rest here:
+    // once a prefix has reached the console it cannot be unsent, and reporting
+    // failure would let `write_to_controlling_tty` attach to another ancestor
+    // and print the whole payload a second time.
+    let handle = out.as_raw_handle();
+    let mut offset = 0_usize;
+    while offset < wide.len() {
+        let mut written = 0_u32;
+        let ok = unsafe {
+            WriteConsoleW(
+                handle,
+                wide[offset..].as_ptr(),
+                (wide.len() - offset) as u32,
+                &mut written,
+                std::ptr::null(),
+            )
+        } != 0;
+        offset += written as usize;
+        if !ok || written == 0 {
+            // Whatever landed stays landed; say so instead of letting the
+            // caller write it again.
+            return offset > 0;
+        }
+    }
+    true
 }
 
 #[cfg(not(unix))]
