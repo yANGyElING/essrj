@@ -422,6 +422,120 @@ fn create_idea_in(
     parse_idea_file(&file, name).ok_or_else(|| "新条目写入后无法读取".to_string())
 }
 
+/// Rewrite one idea's `status:` line, leaving every other byte alone. The
+/// Inbox uses it for discard and reopen — the two lifecycle moves no agent
+/// session is involved in. Taken under the same lock Emma's writers use.
+pub(crate) fn set_idea_status(id: &str, status: IdeaStatus) -> Result<(), String> {
+    let dir = ideas_dir().ok_or_else(|| "Cannot find the user's home directory".to_string())?;
+    set_idea_status_in(&dir, id, status)
+}
+
+fn set_idea_status_in(dir: &Path, id: &str, status: IdeaStatus) -> Result<(), String> {
+    let name = format!("{id}.md");
+    if !is_idea_file_name(&name) {
+        return Err("无效的条目 id".to_string());
+    }
+    let root = dir
+        .parent()
+        .ok_or_else(|| "Idea directory has no parent".to_string())?;
+    let _lock = IdeaLock::acquire(root)?;
+    let file = dir.join(&name);
+    let contents = fs::read_to_string(&file).map_err(|error| format!("无法读取条目: {error}"))?;
+    let (front, _) =
+        split_frontmatter(&contents).ok_or_else(|| "条目缺少 frontmatter".to_string())?;
+    let word = match status {
+        IdeaStatus::Pending => "pending",
+        IdeaStatus::Running => "running",
+        IdeaStatus::Paused => "paused",
+        IdeaStatus::Implemented => "implemented",
+        IdeaStatus::Discarded => "discarded",
+    };
+    let front_end = front.as_ptr() as usize - contents.as_ptr() as usize + front.len();
+    let mut out = String::with_capacity(contents.len() + 8);
+    let mut replaced = false;
+    let mut offset = 0;
+    for raw in contents.split_inclusive('\n') {
+        let inside = offset < front_end && offset > 0;
+        offset += raw.len();
+        if inside && !replaced && raw.starts_with("status:") {
+            let ending = if raw.ends_with("\r\n") { "\r\n" } else { "\n" };
+            out.push_str(&format!("status: {word}{ending}"));
+            replaced = true;
+        } else {
+            out.push_str(raw);
+        }
+    }
+    if !replaced {
+        return Err("条目缺少 status 字段".to_string());
+    }
+    write_atomic(&file, &out)
+}
+
+/// Bind an idea to a project by rewriting the `project` key of its
+/// frontmatter, leaving every other byte alone. The Inbox uses it for a task
+/// filed without a project: an agent needs one to run in.
+pub(crate) fn set_idea_project(id: &str, name: &str, path: &str) -> Result<(), String> {
+    let dir = ideas_dir().ok_or_else(|| "Cannot find the user's home directory".to_string())?;
+    set_idea_project_in(&dir, id, name, path)
+}
+
+fn set_idea_project_in(dir: &Path, id: &str, name: &str, path: &str) -> Result<(), String> {
+    let file_name = format!("{id}.md");
+    if !is_idea_file_name(&file_name) {
+        return Err("无效的条目 id".to_string());
+    }
+    if name.trim().is_empty() || path.trim().is_empty() {
+        return Err("项目信息不完整".to_string());
+    }
+    if !Path::new(path).is_absolute() {
+        return Err("项目路径必须是绝对路径".to_string());
+    }
+    let root = dir
+        .parent()
+        .ok_or_else(|| "Idea directory has no parent".to_string())?;
+    let _lock = IdeaLock::acquire(root)?;
+    let file = dir.join(&file_name);
+    let contents = fs::read_to_string(&file).map_err(|error| format!("无法读取条目: {error}"))?;
+    let (front, _) =
+        split_frontmatter(&contents).ok_or_else(|| "条目缺少 frontmatter".to_string())?;
+    let front_end = front.as_ptr() as usize - contents.as_ptr() as usize + front.len();
+    let mut out = String::with_capacity(contents.len() + name.len() + path.len() + 24);
+    let mut replaced = false;
+    // True while walking the old value's indented continuation lines.
+    let mut in_old_value = false;
+    let mut offset = 0;
+    for raw in contents.split_inclusive('\n') {
+        let inside = offset < front_end && offset > 0;
+        offset += raw.len();
+        if inside && !replaced && raw.starts_with("project:") {
+            let ending = if raw.ends_with("\r\n") { "\r\n" } else { "\n" };
+            out.push_str(&project_front(Some((name, path))).replace('\n', ending));
+            replaced = true;
+            in_old_value = true;
+        } else if in_old_value && inside && raw.starts_with([' ', '\t']) {
+        } else {
+            in_old_value = false;
+            out.push_str(raw);
+        }
+    }
+    if !replaced {
+        return Err("条目缺少 project 字段".to_string());
+    }
+    write_atomic(&file, &out)
+}
+
+/// The `project` key as `ideas.cjs` writes it, newline-terminated.
+fn project_front(project: Option<(&str, &str)>) -> String {
+    match project {
+        Some((name, path)) => format!(
+            "project:\n  name: {}\n  path: {}\n",
+            yaml_scalar(name),
+            yaml_scalar(path)
+        ),
+        None => "project: null\n".to_string(),
+    }
+}
+
 /// Serialize the same shape `ideas.cjs` writes. The original is fenced so a
 /// user's own `## 原文` heading stays data rather than a section boundary.
 fn serialize_idea(
@@ -432,15 +546,7 @@ fn serialize_idea(
     priority: Option<IdeaPriority>,
     project: Option<(&str, &str)>,
 ) -> String {
-    let mut front = String::new();
-    match project {
-        Some((name, path)) => {
-            front.push_str("project:\n");
-            front.push_str(&format!("  name: {}\n", yaml_scalar(name)));
-            front.push_str(&format!("  path: {}\n", yaml_scalar(path)));
-        }
-        None => front.push_str("project: null\n"),
-    }
+    let mut front = project_front(project);
     front.push_str(&format!("createdAt: {created_at}\n"));
     front.push_str("status: pending\n");
     if let Some(kind) = kind {
@@ -842,6 +948,63 @@ mod tests {
         assert!(!dir.join(".ideas.lock").exists());
         assert!(!home.path().join(".emma/.ideas.lock").exists());
         assert!(scan_ideas_in(&dir, None).is_empty());
+    }
+
+    #[test]
+    fn status_rewrite_touches_only_the_status_line() {
+        let (home, dir) = fixture();
+        let idea = create_idea_in(&dir, "记个想法", "status: 正文里的这行不动", None, None, None)
+            .unwrap();
+        let file = dir.join(format!("{}.md", idea.id));
+        let before = fs::read_to_string(&file).unwrap();
+
+        set_idea_status_in(&dir, &idea.id, IdeaStatus::Discarded).unwrap();
+        let after = fs::read_to_string(&file).unwrap();
+        assert_eq!(after, before.replacen("status: pending", "status: discarded", 1));
+        assert!(after.contains("status: 正文里的这行不动"));
+        assert_eq!(scan_ideas_in(&dir, None)[0].status, IdeaStatus::Discarded);
+
+        set_idea_status_in(&dir, &idea.id, IdeaStatus::Pending).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+        assert!(set_idea_status_in(&dir, "../escape", IdeaStatus::Pending).is_err());
+        assert!(!home.path().join(".emma/.ideas.lock").exists());
+    }
+
+    #[test]
+    fn project_rewrite_touches_only_the_project_key() {
+        let (home, dir) = fixture();
+        let path = if cfg!(windows) { "D:/work/essrj" } else { "/work/essrj" };
+        let other = if cfg!(windows) { "D:/work/other" } else { "/work/other" };
+        let idea =
+            create_idea_in(&dir, "记个想法", "project: 正文里的这行不动", None, None, None).unwrap();
+        let file = dir.join(format!("{}.md", idea.id));
+        let before = fs::read_to_string(&file).unwrap();
+
+        // Unbound → bound: the same bytes a create with that project writes.
+        set_idea_project_in(&dir, &idea.id, "essrj", path).unwrap();
+        let after = fs::read_to_string(&file).unwrap();
+        let block = format!("project:\n  name: essrj\n  path: {path}\n");
+        assert_eq!(after, before.replacen("project: null\n", &block, 1));
+        assert!(after.contains("project: 正文里的这行不动"));
+        let read = &scan_ideas_in(&dir, None)[0];
+        assert_eq!(read.project_name.as_deref(), Some("essrj"));
+        assert_eq!(read.project_path.as_deref(), Some(path));
+
+        // Bound → another project: the old block's lines go with it.
+        set_idea_project_in(&dir, &idea.id, "other: UI", other).unwrap();
+        let again = fs::read_to_string(&file).unwrap();
+        let block = format!("project:\n  name: 'other: UI'\n  path: {other}\n");
+        assert_eq!(again, before.replacen("project: null\n", &block, 1));
+        assert_eq!(
+            scan_ideas_in(&dir, None)[0].project_name.as_deref(),
+            Some("other: UI")
+        );
+
+        assert!(set_idea_project_in(&dir, &idea.id, "essrj", "relative/path").is_err());
+        assert!(set_idea_project_in(&dir, &idea.id, " ", path).is_err());
+        assert!(set_idea_project_in(&dir, "../escape", "essrj", path).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), again);
+        assert!(!home.path().join(".emma/.ideas.lock").exists());
     }
 
     #[test]

@@ -2459,13 +2459,10 @@ impl Tty7App {
             .clone()
             .map(gpui::SharedString::from)
             .unwrap_or_else(|| crate::ui::theme::stock_ui_font(cx));
-        // An Inbox badge counts what still needs triage, not everything that
-        // has not closed: running and paused ideas are already in hand.
-        let inbox_count = self
-            .todo_ideas
-            .iter()
-            .filter(|idea| idea.status == crate::ui::ideas::IdeaStatus::Pending)
-            .count();
+        // The Inbox badge counts what is stuck on the user: failed runs and
+        // runs whose agent is gone. Untouched ideas and work in flight are
+        // not a reason to look.
+        let inbox_count = self.todo_attention(cx);
         let workspace_head = v_flex()
             .w(px(width - 1.))
             .flex_shrink_0()

@@ -1106,8 +1106,9 @@ pub struct Tty7App {
     /// The board's project filter; `None` shows every project.
     pub(crate) todo_project: Option<String>,
     /// The board's kind filter; `None` shows every kind.
-    pub(crate) todo_kind: Option<crate::ui::ideas::IdeaKind>,
     pub(crate) todo_ideas: Vec<crate::ui::ideas::IdeaEntry>,
+    /// Everything the Inbox workbench keeps between frames.
+    pub(crate) todo_ui: crate::ui::todo_state::TodoUi,
     pub(crate) pane_picker: Option<crate::ui::sidebar_panes::PanePicker>,
     /// Whether the home page's cursor block is on this half-second.
     ///
@@ -1883,8 +1884,8 @@ impl Tty7App {
             todo_compose_error: None,
             todo_compose_busy: false,
             todo_project: None,
-            todo_kind: None,
             todo_ideas: Vec::new(),
+            todo_ui: Default::default(),
             pane_picker: None,
             home_cursor_on: true,
             sidebar_activity_phase: Cell::new(0.),
@@ -2179,6 +2180,9 @@ impl Tty7App {
     /// it is not cached per workspace: the scan is cheap (a handful of small
     /// Markdown files) and always reads what the runtime last wrote.
     pub(crate) fn refresh_recent_ideas(&mut self, cx: &mut Context<Self>) {
+        // The Inbox reads the same store; its tasks feed the sidebar badge,
+        // so they are kept current even while the workbench is closed.
+        self.todo_refresh(cx);
         let workspace = self.recent_workspace_key(cx);
         cx.spawn(async move |this, cx| {
             let ideas = cx
@@ -4781,6 +4785,77 @@ impl Tty7App {
                 self.run_when_pane_lands(&slot, launch, window, cx);
             }
         }
+    }
+
+    /// Opens a tab in `cwd` and starts an agent on a one-line prompt. Returns
+    /// the new pane's id so the Inbox can jump back to it; `None` when no tab
+    /// opened (the reason has already been shown).
+    pub(crate) fn launch_inbox_agent(
+        &mut self,
+        cwd: std::path::PathBuf,
+        agent: crate::ui::inbox_tasks::InboxAgent,
+        args: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::EntityId> {
+        let launch = match agent {
+            crate::ui::inbox_tasks::InboxAgent::Pi => ManagedPiLaunch::bundled(args, window, cx)?,
+            crate::ui::inbox_tasks::InboxAgent::Claude => ManagedPiLaunch::external("claude", args),
+        };
+        let before = self.tabs.len();
+        self.new_tab_with_cwd(Some(cwd), Some(managed_pi_default_shell(cx)), window, cx);
+        if self.tabs.len() == before {
+            return None;
+        }
+        let slot = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.pane.leaves().into_iter().next())?;
+        let id = slot.entity_id();
+        self.run_when_pane_lands(&slot, launch, window, cx);
+        Some(id)
+    }
+
+    /// Brings the tab holding `pane` forward and focuses that pane.
+    pub(crate) fn jump_to_pane(
+        &mut self,
+        pane: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let found = self.tabs.iter().enumerate().find_map(|(index, tab)| {
+            tab.pane
+                .leaves()
+                .into_iter()
+                .find(|leaf| leaf.entity_id() == pane)
+                .map(|leaf| (index, leaf))
+        });
+        let Some((index, leaf)) = found else {
+            return false;
+        };
+        self.activate(index, window, cx);
+        self.focus_leaf(&leaf, window, cx);
+        true
+    }
+
+    /// The pane whose agent session carries `session_id`, if one is open.
+    pub(crate) fn pane_for_agent_session(&self, session_id: &str, cx: &App) -> Option<gpui::EntityId> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.pane.terminals())
+            .find(|view| {
+                view.read(cx)
+                    .agent_session()
+                    .is_some_and(|session| session.session_id.as_deref() == Some(session_id))
+            })
+            .map(|view| view.entity_id())
+    }
+
+    /// Whether `pane` is still one of this window's panes.
+    pub(crate) fn has_pane(&self, pane: gpui::EntityId) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| tab.pane.leaves().iter().any(|leaf| leaf.entity_id() == pane))
     }
 
     fn run_when_pane_lands(
@@ -11011,12 +11086,25 @@ impl ManagedPiLaunch {
         }
     }
 
+    /// A program on the user's PATH (the Inbox's Claude hand-off) rather than
+    /// the bundled CLI's `pi` subcommand. A bare name is what tells
+    /// [`Self::command`] the two apart.
+    fn external(program: &str, args: Vec<String>) -> Self {
+        Self {
+            cli: std::path::PathBuf::from(program),
+            args,
+        }
+    }
+
     fn command(&self, shell: Option<&str>, local: bool) -> Result<String, L10nKey> {
         if !local {
             return Err(L10nKey::ModelRouteUnmanaged);
         }
         let program = self.cli.to_str().ok_or(L10nKey::ModelCliUnsafeArgument)?;
-        let args = std::iter::once("pi".to_owned())
+        let bundled = self.cli.components().count() > 1;
+        let args = bundled
+            .then(|| "pi".to_owned())
+            .into_iter()
             .chain(self.args.iter().cloned())
             .collect::<Vec<_>>();
         crate::core::shell_quote::executable_command(program, &args, shell).map_err(|error| {
