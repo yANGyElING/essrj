@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>两侧 aside · 进出动效对齐</title>
+<style>
+  :root{
+    --bg:#151614;--surface:#1d1e1b;--raised:#242520;--line:#34352f;
+    --ink:#e9e6de;--muted:#8d8e84;--faint:#616257;--accent:#d8b26a;
+    --term:#0f100e;--ok:#7fbf8a;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  body{padding:38px 28px 56px}
+  main{max-width:1180px;margin:0 auto}
+  h1{font-size:22px;line-height:1.25;margin:0 0 6px;font-weight:650;letter-spacing:-.01em}
+  .lede{margin:0;color:var(--muted);font-size:13px;max-width:760px}
+  .bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:22px 0 16px}
+  .group{display:flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+  .group button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:12px;
+    padding:5px 11px;border-radius:6px;cursor:pointer}
+  .group button[aria-pressed="true"]{background:var(--raised);color:var(--ink)}
+  .sep{flex:1}
+  .act{border:1px solid var(--line);background:var(--surface);color:var(--ink);font:inherit;
+    font-size:12px;padding:6px 11px;border-radius:8px;cursor:pointer}
+  .act:hover{background:var(--raised)}
+  .act.primary{border-color:#5c5134;background:#2c271a}
+  .stage{--open-ms:300ms;--close-ms:200ms;--ease:cubic-bezier(.22,1,.36,1);
+    border:1px solid var(--line);border-radius:14px;background:var(--surface);
+    padding:10px;box-shadow:0 18px 50px rgba(0,0,0,.28)}
+  .workspace{display:flex;height:420px;border-radius:9px;overflow:hidden;background:var(--term)}
+  .side{flex:none;height:100%;overflow:hidden;opacity:0;transform:translateX(var(--from-x));
+    background:var(--surface)}
+  .side.off{display:none}
+  .side.open{opacity:1;transform:none}
+  .left{--from-x:-6px;width:196px;border-right:1px solid var(--line);padding:10px 8px}
+  .sub{--from-x:6px;width:154px;border-left:1px solid var(--line);padding:9px 9px;background:#191a17}
+  .right{--from-x:6px;width:214px;border-left:1px solid var(--line);padding:9px 9px}
+  .stage[data-scheme="after"] .side{
+    transition:width var(--open-ms) var(--ease),padding var(--open-ms) var(--ease),
+      opacity var(--open-ms) var(--ease),transform var(--open-ms) var(--ease)}
+  .stage[data-scheme="after"] .side:not(.open){
+    width:0;padding-left:0;padding-right:0;border-left-width:0;border-right-width:0}
+  .stage[data-scheme="after"] .side.closing{transition-duration:var(--close-ms)}
+  .stage[data-scheme="before"] .left{
+    transition:opacity 200ms cubic-bezier(.22,1,.36,1),transform 200ms cubic-bezier(.22,1,.36,1)}
+  .stage[data-scheme="before"] .sub,
+  .stage[data-scheme="before"] .right{transition:none}
+  .stage[data-scheme="before"] .right .rp-body{
+    opacity:0;transform:translateX(10px);
+    transition:opacity 220ms cubic-bezier(.22,1,.36,1),transform 220ms cubic-bezier(.22,1,.36,1)}
+  .stage[data-scheme="before"] .right.open .rp-body{opacity:1;transform:none}
+
+  .mark{display:flex;align-items:center;gap:7px;padding:3px 6px 10px;color:var(--accent);
+    font:650 12px/1 ui-monospace,monospace;letter-spacing:.04em}
+  .mark i{width:16px;height:16px;border-radius:4px;background:#2d2a1f;display:grid;place-items:center;
+    font-style:normal;font-size:10px;color:#e8cf96}
+  .lrow{display:flex;align-items:center;gap:7px;height:34px;padding:0 6px;border-radius:6px;color:var(--muted);
+    font-size:12px;white-space:nowrap;overflow:hidden}
+  .lrow.sel{background:#2a2a24;color:var(--ink)}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--faint);flex:none}
+  .lrow.sel .dot{background:var(--ok)}
+  .lrow small{margin-left:auto;color:var(--faint);font:10px/1 ui-monospace,monospace}
+  .cap{margin:12px 6px 5px;font:600 9px/1 ui-monospace,monospace;letter-spacing:.16em;color:var(--faint)}
+  .srch{margin:2px 4px 8px;height:26px;border:1px solid var(--line);border-radius:7px;display:flex;
+    align-items:center;padding:0 8px;color:var(--faint);font-size:11px}
+
+  .term{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--term);
+    padding:12px 14px;font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;color:#b9b8ad}
+  .term .tl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .term .dim{color:#66675e}
+  .term .ok{color:var(--ok)}
+  .term .prompt{margin-top:auto;color:#d8d5c9}
+  .term .cursor{display:inline-block;width:7px;height:14px;background:#c9c6ba;vertical-align:-2px;
+    animation:blink 1.1s steps(1) infinite}
+  @keyframes blink{50%{opacity:0}}
+  .term .cols{margin-top:10px;color:#56574f;font-size:11px}
+
+  .sh{display:flex;align-items:center;justify-content:space-between;color:var(--ink);
+    font:650 9px/1 ui-monospace,monospace;letter-spacing:.14em;margin-bottom:10px}
+  .sh b{font-weight:650;color:var(--ok)}
+  .run{display:flex;align-items:center;gap:6px;font:11px/1.35 ui-monospace,monospace;color:#c6c4b8;
+    padding:5px 0;border-top:1px solid #262720;white-space:nowrap;overflow:hidden}
+  .run i{font-style:normal;color:var(--ok)}
+  .run span{margin-left:auto;color:var(--faint);font-size:10px}
+  .stream{margin-top:8px;border-top:1px solid #262720;padding-top:7px;color:#8f9086;
+    font:10px/1.6 ui-monospace,monospace}
+  .stream b{color:#c9c7ba;font-weight:500}
+
+  .rtabs{display:flex;gap:2px;padding:2px;background:#23241f;border:1px solid var(--line);border-radius:7px;
+    margin-bottom:10px}
+  .rtabs span{flex:1;text-align:center;font-size:10px;padding:4px 0;border-radius:5px;color:var(--muted)}
+  .rtabs span.on{background:#31322b;color:var(--ink)}
+  .rp-body{display:flex;flex-direction:column;gap:7px}
+  .irow{display:flex;align-items:center;justify-content:space-between;height:29px;padding:0 7px;
+    background:#20211c;border:1px solid #2b2c25;border-radius:6px;font-size:11px;color:var(--muted)}
+  .irow b{color:var(--ink);font-weight:500;font:11px/1 ui-monospace,monospace}
+  .irow .add{color:var(--ok)}
+
+  .foot{display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;color:var(--faint);font-size:12px}
+  .foot b{color:var(--muted);font-weight:600}
+  .status{margin-left:auto;color:var(--accent);font-size:12px}
+  @media (max-width:900px){
+    .workspace{height:380px}.left{width:150px}.sub{width:120px}.right{width:170px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    .stage{--open-ms:1ms;--close-ms:1ms}
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>两侧 aside，同一套进出</h1>
+  <p class="lede">左边栏、右侧面板与 subagent 侧条现在共用 MOVE 开 / STATE 合与同一条临界阻尼弹簧：开 300ms、合 200ms、6px 方向位移。修改前，右侧面板只淡内容、关闭直接消失，subagent 侧条则是瞬时出现和消失。</p>
+
+  <div class="bar">
+    <div class="group" role="group" aria-label="动效方案">
+      <button data-scheme="before" aria-pressed="false">修改前</button>
+      <button data-scheme="after" aria-pressed="true">统一后 · iOS 粘滞</button>
+    </div>
+    <button class="act" data-toggle="left" aria-pressed="true">左侧</button>
+    <button class="act" data-toggle="right" aria-pressed="true">右侧面板</button>
+    <button class="act" data-toggle="sub" aria-pressed="true">Subagent</button>
+    <span class="sep"></span>
+    <button class="act primary" data-action="replay">重播</button>
+    <button class="act" data-action="all-off">全部收起</button>
+    <button class="act" data-action="all-on">全部展开</button>
+  </div>
+
+  <section class="stage" data-scheme="after" id="stage">
+    <div class="workspace">
+      <aside class="side left open" data-side="left">
+        <div class="mark"><i>t7</i><span>essrj</span></div>
+        <div class="srch">搜索会话</div>
+        <div class="cap">EMMA</div>
+        <div class="lrow sel"><span class="dot"></span>重构 pane header 高度对齐<small>2m</small></div>
+        <div class="lrow"><span class="dot"></span>右侧面板圆角与边距<small>14m</small></div>
+        <div class="lrow"><span class="dot"></span>梳理 sidebar 行预算<small>1h</small></div>
+        <div class="cap">RECENT</div>
+        <div class="lrow"><span class="dot"></span>侧栏动效统一<small>yd</small></div>
+        <div class="lrow"><span class="dot"></span>subagent live strip<small>yd</small></div>
+      </aside>
+
+      <div class="term">
+        <div class="tl dim">~ essrj · main</div>
+        <div class="tl"><span class="ok">❯</span> cargo test --bin tty7-app sidebar</div>
+        <div class="tl dim">running 111 tests ...</div>
+        <div class="tl"><span class="ok">test result: ok.</span> 111 passed</div>
+        <div class="prompt"><span class="ok">❯</span> <span class="cursor"></span></div>
+        <div class="cols" id="cols">terminal · 104 cols</div>
+      </div>
+
+      <aside class="side sub open" data-side="sub">
+        <div class="sh"><span>SUBAGENTS</span><b>1/2</b></div>
+        <div class="run"><i>✳</i> pane-scan<span>12s</span></div>
+        <div class="run"><i>✓</i> motion-audit<span>48s</span></div>
+        <div class="stream"><b>Grep</b> pane_header::INSET<br><b>Read</b> right_panel.rs<br><b>Edit</b> subagent_side.rs</div>
+      </aside>
+
+      <aside class="side right open" data-side="right">
+        <div class="rtabs"><span class="on">Info</span><span>Changes</span><span>Files</span></div>
+        <div class="rp-body">
+          <div class="irow"><span>branch</span><b>subagent-live-sidebar</b></div>
+          <div class="irow"><span>changes</span><b><span class="add">+142</span> −18</b></div>
+          <div class="irow"><span>cwd</span><b>~/essrj</b></div>
+          <div class="irow"><span>ssh</span><b>local</b></div>
+          <div class="irow"><span>processes</span><b>3 running</b></div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <div class="foot">
+    <span><b>左侧</b> 开 300 / 合 200 · 6px</span>
+    <span><b>右侧面板</b> 开 300 / 合 200 · 6px</span>
+    <span><b>Subagent</b> 开 300 / 合 200 · 6px · 宽度实时</span>
+    <span class="status" id="status">iOS 粘滞 · 0.000, 0.007, 0.027 … 1.000</span>
+  </div>
+</main>
+
+<script>
+  function springRaw(t, zeta, omega) {
+    if (zeta >= 1) return 1 - Math.exp(-omega * t) * (1 + omega * t);
+    const wd = omega * Math.sqrt(1 - zeta * zeta);
+    return 1 - Math.exp(-zeta * omega * t) *
+      (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+  }
+  function makeSpring(zeta, omega) {
+    const end = springRaw(1, zeta, omega);
+    const evalAt = (t) => {
+      if (t <= 0) return 0;
+      if (t >= 1) return 1;
+      return springRaw(t, zeta, omega) / end;
+    };
+    const N = 56;
+    const points = [];
+    for (let i = 0; i <= N; i++) {
+      const t = i / N;
+      const v = i === N ? 1 : evalAt(t);
+      points.push(`${v.toFixed(4)} ${(t * 100).toFixed(2)}%`);
+    }
+    return { eval: evalAt, css: `linear(${points.join(',')})` };
+  }
+
+  const spring = makeSpring(1, 7);
+  const stage = document.getElementById('stage');
+  const status = document.getElementById('status');
+  const sides = [...document.querySelectorAll('[data-side]')];
+  const toggles = [...document.querySelectorAll('[data-toggle]')];
+  const schemes = [...document.querySelectorAll('button[data-scheme]')];
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  stage.style.setProperty('--ease', spring.css);
+  let scheme = 'after';
+
+  const openMs = () => reduced ? 1 : scheme === 'after' ? 300 : 200;
+  const closeMs = (el) => {
+    if (reduced) return 1;
+    if (scheme === 'after') return 200;
+    return el.dataset.side === 'left' ? 200 : 0;
+  };
+  const side = (name) => document.querySelector(`[data-side="${name}"]`);
+  const isOpen = (el) => el.classList.contains('open');
+
+  function syncToggles() {
+    toggles.forEach((b) => b.setAttribute('aria-pressed', String(isOpen(side(b.dataset.toggle)))));
+  }
+
+  function openSide(el, delay = 0) {
+    clearTimeout(el._closeTimer);
+    if (!el.classList.contains('off') && isOpen(el)) return;
+    setTimeout(() => {
+      el.classList.remove('off', 'closing');
+      // Force the closed frame so the transition has somewhere to come from.
+      void el.offsetWidth;
+      el.classList.add('open');
+      syncToggles();
+    }, delay);
+  }
+
+  function closeSide(el, delay = 0) {
+    clearTimeout(el._closeTimer);
+    if (!isOpen(el)) return;
+    setTimeout(() => {
+      el.classList.add('closing');
+      void el.offsetWidth;
+      el.classList.remove('open');
+      const until = closeMs(el);
+      el._closeTimer = setTimeout(() => {
+        el.classList.add('off');
+        el.classList.remove('closing');
+        syncToggles();
+      }, until);
+      syncToggles();
+    }, delay);
+  }
+
+  function toggleSide(el) {
+    if (isOpen(el)) closeSide(el); else openSide(el);
+  }
+
+  function setScheme(next) {
+    scheme = next;
+    stage.dataset.scheme = next;
+    schemes.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.scheme === next)));
+    stage.style.setProperty('--ease', next === 'after' ? spring.css : 'cubic-bezier(.22,1,.36,1)');
+    status.textContent = next === 'after'
+      ? 'iOS 粘滞 · 开 300ms / 合 200ms · 6px'
+      : '修改前 · 左 200ms 淡出，右侧面板只淡内容，subagent 瞬时';
+  }
+
+  schemes.forEach((b) => {
+    b.addEventListener('click', () => setScheme(b.dataset.scheme));
+  });
+  toggles.forEach((b) => b.addEventListener('click', () => toggleSide(side(b.dataset.toggle))));
+
+  document.querySelector('[data-action="all-off"]').addEventListener('click', () => {
+    sides.forEach((el, i) => closeSide(el, i * 40));
+  });
+  document.querySelector('[data-action="all-on"]').addEventListener('click', () => {
+    sides.forEach((el, i) => openSide(el, i * 40));
+  });
+  document.querySelector('[data-action="replay"]').addEventListener('click', () => {
+    sides.forEach((el) => {
+      el.classList.add('off');
+      el.classList.remove('open', 'closing');
+    });
+    syncToggles();
+    setTimeout(() => {
+      openSide(side('left'), 0);
+      openSide(side('right'), 120);
+      openSide(side('sub'), 240);
+      setTimeout(() => closeSide(side('sub')), 1500);
+      setTimeout(() => closeSide(side('right')), 1650);
+      setTimeout(() => closeSide(side('left')), 1800);
+    }, 80);
+  });
+
+  // Keep the column count honest about the strip's reserved width: during the
+  // exit beat the right-hand surfaces still take space.
+  const cols = document.getElementById('cols');
+  function updateCols() {
+    const sub = side('sub');
+    const taken = (!sub.classList.contains('off') && (isOpen(sub) || sub.classList.contains('closing'))) ? 154 : 0;
+    const total = stage.getBoundingClientRect().width - 20 - 196 - 214 - taken;
+    cols.textContent = `terminal · ${Math.max(40, Math.round(total / 7.2))} cols`;
+  }
+  new MutationObserver(updateCols).observe(stage, { subtree: true, attributes: true, attributeFilter: ['class'] });
+  updateCols();
+  syncToggles();
+</script>
+</body>
+</html>

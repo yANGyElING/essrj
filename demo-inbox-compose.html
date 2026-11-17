@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>tty7 · Inbox 新增交互</title>
+<style>
+  :root{
+    --rail:#222429; --pane:#17181c; --fg:#e2e5eb; --muted-fg:#8b8d93;
+    --hover:#26292e; --selected:#2d3035; --muted:#25272c;
+    --board:#17181c; --column:#1e1f24; --card:#26272d; --line:#2a2b31;
+    --text:#ececf0; --sub:#a3a4ad; --accent:#78a8f5; --chip:#31323a;
+    --feature:#6aa6f8; --bug:#f47c7c; --enhance:#45c48d;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:#0d0e11;color:#c9ccd2;padding:26px;
+    font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  h1{font-size:13px;font-weight:600;margin:0 0 14px;color:#8b8d93}
+  .hint{font-size:11.5px;color:#6f7682;margin:0 0 14px}
+  .window{
+    width:1180px;height:680px;display:flex;background:var(--pane);
+    border:1px solid #303239;border-radius:11px;overflow:hidden;
+    box-shadow:0 20px 60px rgba(0,0,0,.35);
+  }
+  /* ---------- rail ---------- */
+  .rail{width:260px;flex:none;background:var(--rail);display:flex;flex-direction:column;
+    border-right:1px solid #303239}
+  .titlebar{height:44px;display:flex;align-items:center;gap:2px;padding:0 8px 0 12px}
+  .titlebar .mark{margin-right:auto;width:22px;height:22px;border-radius:5px;background:#2b2d32;
+    display:grid;place-items:center;font:600 10px/1 ui-monospace,Consolas,monospace;color:var(--fg)}
+  .tile{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--muted-fg)}
+  .tile:hover{background:var(--hover);color:var(--fg)}
+  .head{padding:6px 6px 8px}
+  .inbox-row{height:36px;border-radius:7px;display:flex;align-items:center;gap:6px;padding:0 6px;
+    background:var(--selected);color:var(--fg);font-size:13px;font-weight:500}
+  .inbox-row .icon{width:28px;display:grid;place-items:center;color:var(--fg)}
+  .inbox-row svg{width:17px;height:17px}
+  .inbox-row .count{margin-left:auto;font:11px/1 ui-monospace,Consolas,monospace;color:#a9abb1}
+  .list{padding:4px 6px 8px;display:flex;flex-direction:column;gap:2px}
+  .caption{height:22px;display:flex;align-items:center;padding:0 6px;
+    font:9.5px/1 ui-monospace,Consolas,monospace;letter-spacing:.14em;color:var(--muted-fg);opacity:.7}
+  .session{height:38px;border-radius:7px;display:flex;align-items:center;gap:6px;padding:0 6px;color:#c0c3c8}
+  .session.active{background:var(--selected);color:var(--fg)}
+  .stack{width:28px;height:24px;flex:none;position:relative;display:flex;align-items:center}
+  .card-ic{width:20px;height:20px;border-radius:5.4px;display:grid;place-items:center;
+    font:600 9px/1 ui-monospace,Consolas,monospace;margin-left:1px}
+  .card-ic.claude{background:#d97757;color:#fff4ec}
+  .card-ic.shell{background:#17171a;color:#eceae4;font-size:8px}
+  .session .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500}
+
+  /* ---------- board ---------- */
+  .board-wrap{flex:1;min-width:0;background:var(--board);display:flex;flex-direction:column}
+  .board-head{padding:20px 24px 12px;display:flex;flex-direction:column;gap:16px}
+  .head-line{display:flex;align-items:flex-end;gap:12px}
+  .head-line .title{font-size:20px;font-weight:650;color:var(--text)}
+  .summary{display:flex;align-items:center;gap:12px;margin-top:4px;color:var(--sub);font-size:12px}
+  .summary .dot{width:7px;height:7px;border-radius:50%;background:var(--feature);display:inline-block;margin-right:6px}
+  .spacer{flex:1}
+  .search{height:32px;width:190px;border-radius:16px;border:1px solid var(--line);background:var(--card);
+    display:flex;align-items:center;gap:7px;padding:0 12px;color:var(--sub);font-size:12px}
+  .search svg{width:13px;height:13px;flex:none}
+  .new{height:32px;padding:0 13px;border-radius:16px;background:#e8e9ee;color:#17181c;
+    display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;cursor:pointer}
+  .new svg{width:13px;height:13px}
+  .filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .seg{display:flex;gap:2px;padding:3px;border-radius:15px;background:var(--column)}
+  .chip{height:26px;padding:0 12px;border-radius:13px;display:flex;align-items:center;gap:6px;
+    color:var(--sub);font-size:12px;cursor:pointer}
+  .chip.active{background:var(--card);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.32)}
+  .chip .dot{width:8px;height:8px;border-radius:50%}
+  .vline{width:1px;height:18px;background:var(--line)}
+  .columns{flex:1;min-height:0;display:flex;gap:12px;padding:0 24px 24px;overflow:hidden}
+  .column{flex:1;min-width:236px;max-width:340px;border-radius:18px;background:var(--column);
+    padding:8px;display:flex;flex-direction:column;min-height:0}
+  .col-head{display:flex;align-items:center;gap:8px;padding:8px 8px 12px;font-size:13px;font-weight:600;color:var(--text)}
+  .col-count{min-width:22px;padding:1px 7px;border-radius:9px;background:var(--card);
+    font-size:11px;font-weight:600;color:var(--sub);text-align:center}
+  .col-plus{margin-left:auto;width:22px;height:22px;border-radius:6px;display:grid;place-items:center;
+    color:var(--sub);cursor:pointer}
+  .col-plus:hover{background:var(--card);color:var(--text)}
+  .col-plus svg{width:13px;height:13px}
+  .col-body{display:flex;flex-direction:column;gap:8px;overflow:hidden}
+
+  .composer{padding:12px;border-radius:14px;background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,.32);
+    display:flex;flex-direction:column}
+  .composer-top{display:flex;align-items:center;gap:7px;margin-bottom:9px;color:var(--text)}
+  .composer-top .t{flex:1;font-size:12px;font-weight:600}
+  .composer-top svg{width:13px;height:13px;color:var(--sub)}
+  .composer-top .x{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;color:var(--sub);font-size:13px}
+  .composer-top .x:hover{color:var(--text)}
+  .input{height:32px;border-radius:10px;border:1px solid var(--line);background:var(--column);
+    display:flex;align-items:center;padding:0 10px;color:var(--text);font-size:12px}
+  .input .caret{width:1px;height:14px;background:var(--accent);margin-left:1px;
+    animation:blink 1.05s steps(1) infinite}
+  @keyframes blink{50%{opacity:0}}
+  .composer-chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px}
+  .composer-chips.priority{margin-top:5px}
+  .pchip{height:26px;padding:0 12px;border-radius:13px;display:flex;align-items:center;gap:6px;
+    color:var(--sub);font-size:12px}
+  .pchip.active{background:var(--chip);color:var(--text)}
+  .pchip .dot{width:8px;height:8px;border-radius:50%}
+  .composer-foot{display:flex;align-items:center;gap:8px;margin-top:10px}
+  .composer-foot .grow{flex:1}
+  .btn-cancel{height:28px;padding:0 10px;border-radius:14px;display:flex;align-items:center;
+    color:var(--sub);font-size:12px;cursor:pointer}
+  .btn-cancel:hover{background:var(--hover)}
+  .btn-add{height:28px;padding:0 12px;border-radius:14px;display:flex;align-items:center;gap:5px;
+    background:var(--accent);color:#101726;font-size:12px;font-weight:600;cursor:pointer}
+  .key{font:10px/1 ui-monospace,Consolas,monospace;color:var(--sub);opacity:.8;margin-top:8px}
+
+  .item{padding:12px 14px;border-radius:14px;background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,.32)}
+  .item .tags{display:flex;gap:6px;margin-bottom:10px}
+  .tag{height:22px;padding:0 8px;border-radius:11px;display:flex;align-items:center;font-size:11px;font-weight:600}
+  .tag.feature{background:rgba(106,166,248,.12);color:var(--feature)}
+  .tag.priority{background:var(--chip);color:var(--sub)}
+  .tag.date{background:var(--chip);color:var(--sub);font-weight:400}
+  .item .title{font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px}
+  .item .body{font-size:12px;color:var(--sub)}
+  .item .foot{display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--sub);font-size:11.5px}
+  .avatar{width:22px;height:22px;border-radius:50%;background:var(--chip);display:grid;place-items:center;
+    font-size:10px;font-weight:650;color:var(--text)}
+  .empty{padding:14px;border-radius:14px;background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,.32)}
+  .empty .t{font-size:13.5px;font-weight:600;color:var(--text);margin-bottom:4px}
+  .empty .b{font-size:12px;color:var(--sub);line-height:1.5}
+  .note{margin-top:14px;font-size:12px;color:#8b8d93;line-height:1.7}
+  .note b{color:#c9ccd2;font-weight:600}
+</style>
+
+<h1>Inbox · 新增入口与提交后的结果（按源码实际配色和尺寸绘制）</h1>
+<p class="hint">左侧栏的 Todo 已改名为 Inbox；右上「＋ 新建」和「待办」列头的 ＋ 打开同一个内联 composer。回车或点「添加到 Inbox」写入 ~/.emma/ideas/&lt;uuid&gt;.md。</p>
+
+<div class="window">
+  <aside class="rail">
+    <div class="titlebar"><span class="mark">t7</span><span class="tile">＋</span><span class="tile">◧</span></div>
+    <div class="head">
+      <div class="inbox-row">
+        <span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></span>
+        <span>Inbox</span><span class="count">3</span>
+      </div>
+    </div>
+    <div class="list">
+      <div class="caption">EMMA</div>
+      <div class="session active"><span class="stack"><span class="card-ic claude">C</span></span><span class="name">essrj</span></div>
+      <div class="session"><span class="stack"><span class="card-ic shell">&gt;_</span></span><span class="name">api</span></div>
+      <div class="session"><span class="stack"><span class="card-ic shell">&gt;_</span></span><span class="name">docs</span></div>
+    </div>
+  </aside>
+
+  <main class="board-wrap">
+    <header class="board-head">
+      <div class="head-line">
+        <div>
+          <div class="title">Inbox</div>
+          <div class="summary"><span><span class="dot"></span>2 进行中</span><span>3 待办</span><span>1 已暂停</span></div>
+        </div>
+        <span class="spacer"></span>
+        <div class="search">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="6.2" cy="6.2" r="3.8"/><path d="m9.2 9.2 3 3"/></svg>
+          <span>搜索任务、编号…</span>
+        </div>
+        <div class="new">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 2.5v9M2.5 7h9"/></svg>
+          <span>新建</span>
+        </div>
+      </div>
+      <div class="filters">
+        <div class="seg">
+          <div class="chip active">全部项目</div><div class="chip">essrj</div>
+        </div>
+        <div class="vline"></div>
+        <div class="seg">
+          <div class="chip active">全部类型</div>
+          <div class="chip"><span class="dot" style="background:var(--feature)"></span>Feature</div>
+          <div class="chip"><span class="dot" style="background:var(--bug)"></span>Bug</div>
+          <div class="chip"><span class="dot" style="background:var(--enhance)"></span>Enhance</div>
+        </div>
+      </div>
+    </header>
+
+    <div class="columns">
+      <!-- pending -->
+      <section class="column">
+        <div class="col-head">待办 <span class="col-count">3</span>
+          <span class="col-plus"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 2.5v9M2.5 7h9"/></svg></span>
+        </div>
+        <div class="col-body">
+          <div class="composer">
+            <div class="composer-top">
+              <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 2.5v9M2.5 7h9"/></svg>
+              <span class="t">新建 Inbox 条目</span><span class="x">×</span>
+            </div>
+            <div class="input">给 Inbox 加上新增入口<span class="caret"></span></div>
+            <div class="composer-chips">
+              <div class="pchip active"><span class="dot" style="background:var(--feature)"></span>Feature</div>
+              <div class="pchip"><span class="dot" style="background:var(--bug)"></span>Bug</div>
+              <div class="pchip"><span class="dot" style="background:var(--enhance)"></span>Enhance</div>
+            </div>
+            <div class="composer-chips priority">
+              <div class="pchip active">高</div><div class="pchip">中</div><div class="pchip">低</div>
+            </div>
+            <div class="composer-foot">
+              <span class="grow"></span>
+              <div class="btn-cancel">取消</div>
+              <div class="btn-add">添加到 Inbox</div>
+            </div>
+            <div class="key">Enter 提交 · Esc 取消 · 写入后仍是 Emma 的 pending idea</div>
+          </div>
+
+          <div class="item">
+            <div class="tags"><span class="tag feature">Feature</span><span class="tag date">11月12日</span></div>
+            <div class="title">给 todo 增加按项目筛选</div>
+            <div class="body">在待办列里按 emma 项目分组，切换项目时保留滚动位置。</div>
+            <div class="foot"><span class="avatar">ES</span><span>essrj</span><span style="margin-left:auto">#3f2a9c1e</span></div>
+          </div>
+          <div class="item">
+            <div class="tags"><span class="tag priority" style="color:var(--bug)">Bug · 高</span><span class="tag date">11月11日</span></div>
+            <div class="title">Stash 后 sidebar 行高会跳一下</div>
+            <div class="body">暂停后最近列表重新加载，行高从双行变单行时没有过渡。</div>
+            <div class="foot"><span class="avatar">ES</span><span>essrj</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- running -->
+      <section class="column">
+        <div class="col-head">进行中 <span class="col-count">2</span></div>
+        <div class="col-body">
+          <div class="item">
+            <div class="tags"><span class="tag feature">Feature</span><span class="tag date">11月13日</span></div>
+            <div class="title">Inbox 新增入口</div>
+            <div class="body">写入 ~/.emma/ideas，成功后刷新看板。</div>
+            <div class="foot"><span class="dot" style="width:7px;height:7px;border-radius:50%;background:var(--feature)"></span><span style="color:var(--feature)">进行中</span><span class="avatar" style="margin-left:auto">ES</span><span>essrj</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- paused -->
+      <section class="column">
+        <div class="col-head">已暂停 <span class="col-count">1</span></div>
+        <div class="col-body">
+          <div class="empty"><div class="t">等待继续</div><div class="b">暂停 = Emma stash：pi 写好 handoff 后现场被暂存，可以随时继续。</div></div>
+        </div>
+      </section>
+
+      <!-- closed -->
+      <section class="column">
+        <div class="col-head">已关闭 <span class="col-count">1</span></div>
+        <div class="col-body">
+          <div class="item">
+            <div class="tags"><span class="tag priority">Docs</span><span class="tag date">11月9日</span></div>
+            <div class="title">更新 Inbox 的空状态文案</div>
+            <div class="body">空列不再只说"没有待办"，而是给出新建的下一步。</div>
+            <div class="foot"><span class="avatar">ES</span><span>essrj</span><span style="margin-left:auto;color:#45c48d">已完成</span></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div class="note">
+  <b>提交后：</b>composer 关闭，输入清空，看板 refresh；新 idea 以 <code>status: pending</code> 出现在「待办」最上方，文件路径是 <code>~/.emma/ideas/&lt;uuid&gt;.md</code>，Emma 的 <code>/idea list</code> 可以立即看到。<br>
+  <b>写入冲突：</b>和 Emma 一样先拿 <code>~/.emma/.ideas.lock</code>（5 秒重试），再临时文件 + rename 原子落盘；失败时 composer 保留草稿并显示错误。
+</div>
+</html>

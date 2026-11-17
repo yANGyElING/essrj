@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>分屏叠放 · 歪着的一张卡，点一下就上来</title>
+<style>
+*{box-sizing:border-box}
+:root{--tilt:4deg;--ease:cubic-bezier(.22,1,.36,1)}
+html,body{height:100%}
+body{--page:#111214;--base:#191b20;--hover:#26292e;--sel:#2d3035;--text:#c0c3c8;--text-sel:#e2e5eb;--muted:#81848a;--border:#2f3238;--chip:#2a2d33;
+ --done:#43E6A0;--waiting:#FFD23F;--hair:rgba(255,255,255,.08);--term:#0d0e10;
+ margin:0;background:var(--page);color:var(--text-sel);font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;padding:30px 36px 40px}
+body.light{--page:#f3f3f5;--base:#fff;--hover:#ececed;--sel:#e1e1e2;--text:#2c3134;--text-sel:#0f1419;--muted:#737678;--border:#e3e5e8;--chip:#eceef1;--term:#fff;--hair:rgba(0,0,0,.08)}
+header{max-width:960px;margin-bottom:16px}
+h1{font-size:21px;font-weight:600;margin:0 0 6px}
+header p{color:var(--muted);margin:0}
+.toolbar{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:14px 0 18px}
+.seg{display:inline-flex;background:var(--chip);border-radius:7px;padding:2px}
+.seg button{font:12px system-ui,"Microsoft YaHei",sans-serif;color:var(--text);background:none;border:0;border-radius:5px;padding:5px 10px;cursor:pointer}
+.seg button.on{background:var(--base);color:var(--text-sel);box-shadow:0 1px 2px rgba(0,0,0,.18)}
+.btn{font:12px system-ui,"Microsoft YaHei",sans-serif;color:var(--text);background:var(--chip);border:0;border-radius:6px;padding:6px 11px;cursor:pointer}
+.btn:hover{color:var(--text-sel)}
+.hint{color:var(--muted);font-size:12px}
+
+.layout{display:flex;gap:26px;align-items:flex-start;flex-wrap:wrap}
+.rail{width:262px;background:var(--base);border:1px solid var(--border);border-radius:10px;padding:6px;flex:none}
+.rail .label{display:flex;justify-content:space-between;padding:8px 8px 10px;color:var(--muted);font-size:11px;letter-spacing:.06em}
+.row{--surface:var(--base);position:relative;display:flex;align-items:center;gap:8px;height:46px;padding:0 6px;margin-bottom:2px;border-radius:6px;background:var(--surface);cursor:pointer;transition:background .12s}
+.row:hover{--surface:var(--hover)}
+.row.sel{--surface:var(--sel)}
+.text{min-width:0;flex:1}
+.title{font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.sel .title{color:var(--text-sel)}
+.sub{font-size:11px;color:var(--muted);margin-top:2px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--done);flex:none}
+.dot.wait{background:var(--waiting)}
+
+/* ---------- the stack ---------- */
+.slot{position:relative;flex:none;width:28px;height:24px}
+.stack{position:relative;width:28px;height:24px}
+.stack[data-multi="0"]{--tilt:0deg}
+.card{position:absolute;top:50%;left:0;width:var(--size);height:var(--size);margin-top:calc(var(--size) / -2);
+ border-radius:calc(var(--size) * .27);background:var(--bg);color:var(--fg);display:grid;place-items:center;
+ box-shadow:0 0 0 1px var(--surface);
+ transform:rotate(var(--rot));
+ transition:left .26s var(--ease),width .26s var(--ease),height .26s var(--ease),
+   margin-top .26s var(--ease),transform .26s var(--ease),opacity .2s var(--ease),box-shadow .12s linear;
+ cursor:pointer}
+.card:hover{filter:brightness(1.05)}
+.card[data-d="0"]{--size:20px;--rot:calc(var(--tilt) * -1);left:0;z-index:30;opacity:1}
+.card[data-d="1"]{--size:18px;--rot:calc(var(--tilt) * .75);left:8px;z-index:20;opacity:1}
+.card[data-d="2"]{--size:16px;--rot:calc(var(--tilt) * 2);left:15px;z-index:10;opacity:1}
+.card[data-out]{--size:14px;--rot:calc(var(--tilt) * 2.5);left:19px;z-index:5;opacity:0;pointer-events:none}
+/* the fan: the slivers lean out and move right, so each gets a wider target */
+.stack:hover .card[data-d="0"],.stack.force-hover .card[data-d="0"]{--rot:calc(var(--tilt) * -1.5)}
+.stack:hover .card[data-d="1"],.stack.force-hover .card[data-d="1"]{--rot:calc(var(--tilt) * 1.6);left:11px}
+.stack:hover .card[data-d="2"],.stack.force-hover .card[data-d="2"]{--rot:calc(var(--tilt) * 3.1);left:19px}
+
+.c-claude{--bg:#D97757;--fg:#FFF4EC}
+.c-codex{--bg:#F4F4F2;--fg:#111214}
+.c-pi{--bg:#F4F4F2;--fg:#111214}
+.c-terminal{--bg:#17171A;--fg:#ECEAE4;box-shadow:0 0 0 1px var(--surface),inset 0 0 0 1px var(--hair)}
+body.light .c-terminal{--bg:#17171A}
+
+.mk{display:block;width:calc(var(--size) * var(--g,.62));height:calc(var(--size) * var(--g,.62))}
+.mk svg{width:100%;height:100%;display:block}
+.mk.term{position:absolute;left:21.38%;top:20%;width:37.24%;height:60%}
+.c-codex .mk{--g:.60}.c-pi .mk{--g:.50}.c-claude .mk{--g:.62}
+
+.more{position:absolute;z-index:40;right:-6px;bottom:-4px;min-width:13px;height:13px;padding:0 3px;border-radius:7px;
+ background:var(--chip);color:var(--text-sel);font:600 9px/13px system-ui,sans-serif;text-align:center;
+ box-shadow:0 0 0 1.5px var(--surface);cursor:pointer}
+
+/* picker for the 4th pane and beyond */
+.pop{position:absolute;z-index:60;left:6px;top:42px;width:210px;padding:4px;border-radius:8px;background:var(--base);
+ border:1px solid var(--border);box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.pop .it{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:5px;font-size:12px;color:var(--text);cursor:pointer}
+.pop .it:hover{background:var(--hover);color:var(--text-sel)}
+.pop .it b{margin-left:auto;font-weight:500;font-size:10px;color:var(--muted)}
+.mini{width:14px;height:14px;flex:none;display:block}
+.mini svg{width:100%;height:100%;display:block}
+
+/* ---------- the panes on the right ---------- */
+.work{flex:1;min-width:520px;background:var(--base);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.workbar{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-bottom:1px solid var(--border);font-size:12px;color:var(--muted)}
+.workbar b{color:var(--text-sel);font-weight:500}
+.panes{display:flex;height:330px;background:var(--term)}
+.pane{flex:1;min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--border)}
+.pane:last-child{border-right:0}
+.ph{display:flex;align-items:center;gap:7px;height:30px;padding:0 10px;font-size:11px;color:var(--muted);background:var(--base);cursor:pointer}
+.pane.on .ph{background:var(--sel);color:var(--text-sel)}
+.pane.on{box-shadow:inset 0 0 0 1px var(--edge)}
+.ph i{width:7px;height:7px;border-radius:50%;background:var(--dot);flex:none}
+.ph span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.body{flex:1;padding:10px 12px;font:12px/1.9 ui-monospace,Consolas,monospace;color:#8b8f98;overflow:hidden;white-space:pre}
+body.light .body{color:#71757d}
+.body .cmd{color:#c9ccd3}
+body.light .body .cmd{color:#2b2f35}
+.body .ok{color:#5fbf92}
+
+/* ---------- magnifier ---------- */
+.zoomrow{display:flex;gap:26px;flex-wrap:wrap;margin-top:26px}
+.pane.lensfig{border:0;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.lens{position:relative;width:190px;height:156px;border:1px solid var(--border);border-radius:9px;background:var(--sel);overflow:hidden;display:grid;place-items:center}
+.lens .zoom{transform:scale(6);transform-origin:center}
+.lensfig figcaption{font-size:11px;color:var(--muted)}
+
+.notes{width:300px;font-size:12px;color:var(--muted);line-height:1.7}
+.notes h3{font-size:12px;color:var(--text-sel);font-weight:600;margin:14px 0 3px}
+.notes h3:first-child{margin-top:0}
+.notes p{margin:0}
+</style>
+<body>
+<header>
+  <h1>分屏叠放 · 歪着的一张卡，点一下就上来</h1>
+  <p>只在出现分屏时生效：前卡微微歪着，后卡顺着歪；划过时后卡再让开一点；点哪张，哪张滑到最前，右边的分屏跟着激活。</p>
+</header>
+
+<div class="toolbar">
+  <div class="seg"><button data-tilt="2">2°</button><button data-tilt="4" class="on">4°</button><button data-tilt="6">6°</button></div>
+  <button class="btn" id="theme">切换明暗</button>
+  <span class="hint">倾斜幅度 · 点叠放里的任一张卡试试</span>
+</div>
+
+<div class="layout">
+  <div class="rail" id="rail"></div>
+  <div class="work">
+    <div class="workbar"><span>工作区</span><b id="worktitle"></b><span id="workmeta"></span></div>
+    <div class="panes" id="panes"></div>
+  </div>
+  <aside class="notes">
+    <h3>只有分屏才歪</h3>
+    <p>单分屏保持正立，和目录里的普通图标一个语气；一旦有第二个分屏，前卡歪 −T°，后卡 +0.75T° / +2T°，像随手放的一叠卡，而不是对称扇形。</p>
+    <h3>悬停让可点的边变宽</h3>
+    <p>后卡在悬停时再歪一点、往右挪 3px，露出的边从 6px 变成 9px；卡片本身还是 16–18px，不会把行撑开。</p>
+    <h3>点哪张，哪张上来</h3>
+    <p>点击叠放里的任意一张 = 把那个分屏切到前面，260ms 回到前卡位置；右边的分屏同时激活。超过 3 个分屏时，前 3 张照旧，第 4 张起收进右下角的数字，点数字弹出列表。</p>
+    <h3>右边点，左边跟着</h3>
+    <p>反过来也成立：直接点右侧某个分屏，左侧的卡片同样升到前面。</p>
+    <h3>减少动态</h3>
+    <p>系统开启“减少动态效果”时，卡片直接到位，不播放旋转和位移。</p>
+  </aside>
+</div>
+
+<div class="zoomrow">
+  <figure class="lensfig"><div class="lens"><div class="zoom" id="lens-rest"></div></div><figcaption>静止 · 前卡 −T°，后卡顺着歪</figcaption></figure>
+  <figure class="lensfig"><div class="lens"><div class="zoom" id="lens-hover"></div></div><figcaption>悬停 · 后卡再让开，露出可点的边</figcaption></figure>
+</div>
+
+<script src="design/session-icon-stack/icons.js"></script>
+<script>
+const NAMES = { claude: 'Claude Code', codex: 'Codex', pi: 'Pi', terminal: 'Terminal' };
+const EDGE = { claude: '#D97757', codex: '#8b9099', pi: '#8b9099', terminal: '#565a63' };
+const MAX = 3;
+
+const ROWS = [
+  { title: '优化 Sidebar 分屏展示', dir: 'essrj', panes: ['claude', 'claude'], focus: 0 },
+  { title: '修复终端渲染', dir: 'terminal-engine', panes: ['claude'], focus: 0 },
+  { title: '检查构建与测试', dir: 'essrj', panes: ['claude', 'terminal'], focus: 0, wait: true },
+  { title: 'Codex 复核 PR #42', dir: 'essrj', panes: ['codex', 'claude', 'terminal'], focus: 0 },
+  { title: '重构 Session 状态管理', dir: 'essrj', panes: ['claude', 'claude', 'pi', 'terminal'], focus: 0 },
+  { title: 'zsh', dir: '~/sites', panes: ['terminal'], focus: 0 },
+];
+const state = { rows: ROWS, sel: 0, open: -1 };
+
+const CHEV = '<svg viewBox="20.5 38.5 18 29" fill="none"><path d="M24 42 L35 53 L24 64" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+function mark(agent) {
+  return agent === 'terminal' ? '<span class="mk term">' + CHEV + '</span>' : '<span class="mk">' + ICONS[agent] + '</span>';
+}
+function order(row) {
+  return [row.focus, ...row.panes.map((_, i) => i).filter((i) => i !== row.focus)];
+}
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/* --- rail: built once, then only the depth attribute moves, so the cards
+       animate between positions instead of being replaced --- */
+const rail = document.getElementById('rail');
+function buildRail() {
+  rail.innerHTML = '<div class="label"><span>SESSIONS</span><span>＋</span></div>' +
+    state.rows.map((r, i) => `
+      <div class="row" data-row="${i}">
+        <div class="slot"><div class="stack" data-multi="${r.panes.length > 1 ? 1 : 0}" data-stack="${i}">
+          ${r.panes.map((a, p) => `<div class="card c-${a}" data-pane="${p}">${mark(a)}</div>`).join('')}
+          ${r.panes.length > MAX ? `<span class="more" data-more="${i}">${r.panes.length}</span>` : ''}
+        </div></div>
+        <div class="text"><div class="title">${esc(r.title)}</div><div class="sub">${esc(r.dir)}</div></div>
+        <span class="dot${r.wait ? ' wait' : ''}"></span>
+      </div>`).join('');
+  syncRail();
+}
+function syncRail() {
+  state.rows.forEach((r, i) => {
+    const rowEl = rail.querySelector(`.row[data-row="${i}"]`);
+    rowEl.classList.toggle('sel', i === state.sel);
+    const ord = order(r);
+    rowEl.querySelectorAll('.card').forEach((c) => {
+      const p = Number(c.dataset.pane);
+      const k = ord.indexOf(p);
+      c.dataset.d = Math.min(k, MAX);
+      if (k >= MAX) c.setAttribute('data-out', ''); else c.removeAttribute('data-out');
+      c.title = `${NAMES[r.panes[p]]} · 分屏 ${p + 1}${p === r.focus ? ' · 当前' : ''}`;
+    });
+    const more = rowEl.querySelector('.more');
+    if (more) more.textContent = r.panes.length;
+  });
+}
+
+/* --- right side: the split, one pane per tab --- */
+const panesEl = document.getElementById('panes');
+function paneHtml(agent, p, on) {
+  return `<div class="pane${on ? ' on' : ''}" data-pane="${p}" style="--edge:${EDGE[agent]};--dot:${EDGE[agent]}">
+    <div class="ph"><i></i><span>${NAMES[agent]} · 分屏 ${p + 1}</span></div>
+    <div class="body">$ ps -x · tty7
+<span class="cmd">$ cargo run --release</span>
+   Compiling tty7-app v26.9.3
+   Finished release [optimized]
+<span class="ok">✓ ready</span> · 点击左边卡片可切换</div>
+  </div>`;
+}
+function renderWork() {
+  const r = state.rows[state.sel];
+  document.getElementById('worktitle').textContent = r.title;
+  document.getElementById('workmeta').textContent = `· ${r.panes.length} 个分屏`;
+  panesEl.innerHTML = r.panes.map((a, p) => paneHtml(a, p, p === r.focus)).join('');
+}
+
+/* --- interaction --- */
+function activate(row, pane) {
+  state.sel = row;
+  state.rows[row].focus = pane;
+  state.open = -1;
+  syncRail();
+  renderWork();
+}
+function picker(i) {
+  const rowEl = rail.querySelector(`.row[data-row="${i}"]`);
+  const old = rowEl.querySelector('.pop');
+  if (old) { old.remove(); return; }
+  const r = state.rows[i];
+  const pop = document.createElement('div');
+  pop.className = 'pop';
+  pop.innerHTML = r.panes.map((a, p) =>
+    `<div class="it" data-pane="${p}"><span class="mini">${a === 'terminal' ? CHEV : ICONS[a]}</span>
+      <span>${NAMES[a]} · 分屏 ${p + 1}</span>${p === r.focus ? '<b>当前</b>' : ''}</div>`).join('');
+  rowEl.appendChild(pop);
+}
+rail.addEventListener('click', (e) => {
+  const rowEl = e.target.closest('.row');
+  if (!rowEl) return;
+  const i = Number(rowEl.dataset.row);
+  const more = e.target.closest('.more');
+  if (more) { e.stopPropagation(); picker(i); return; }
+  const item = e.target.closest('.pop .it');
+  if (item) { activate(i, Number(item.dataset.pane)); return; }
+  const card = e.target.closest('.card');
+  if (card) activate(i, Number(card.dataset.pane));
+  else { state.sel = i; state.open = -1; rail.querySelectorAll('.pop').forEach((p) => p.remove()); syncRail(); renderWork(); }
+});
+panesEl.addEventListener('click', (e) => {
+  const pane = e.target.closest('.pane');
+  if (pane) activate(state.sel, Number(pane.dataset.pane));
+});
+document.querySelectorAll('.seg button').forEach((b) => b.onclick = () => {
+  document.documentElement.style.setProperty('--tilt', b.dataset.tilt + 'deg');
+  document.querySelectorAll('.seg button').forEach((x) => x.classList.toggle('on', x === b));
+});
+document.getElementById('theme').onclick = () => document.body.classList.toggle('light');
+
+/* --- magnifier: a three-pane stack, at rest and forced open --- */
+function lensStack(hover) {
+  const panes = ['codex', 'claude', 'terminal'];
+  return `<div class="stack${hover ? ' force-hover' : ''}" data-multi="1">
+    ${panes.map((a, k) => `<div class="card c-${a}" data-d="${k}">${mark(a)}</div>`).join('')}
+  </div>`;
+}
+document.getElementById('lens-rest').innerHTML = lensStack(false);
+document.getElementById('lens-hover').innerHTML = lensStack(true);
+
+buildRail();
+renderWork();
+</script>
+</body>
+</html>

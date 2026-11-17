@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tty7 · Sidebar Session 分组标题重设计</title>
+<style>
+  :root{
+    --bg:#16171b; --rail:#1c1d22; --hover:#26272d; --active:#2c2d34;
+    --line:#2a2b31; --text:#e4e4e8; --muted:#9a9ba3; --dim:#6c6d75;
+    --row-ink:#cfd0d6;
+    --wash:rgba(255,255,255,.045); --wash2:rgba(255,255,255,.075);
+    --card:rgba(255,255,255,.028); --cardline:rgba(255,255,255,.055);
+    --pill:rgba(255,255,255,.06);
+    --add:#7ad9a0; --del:#f08d8d;
+    --done:#22c55e; --working:#3b82f6; --waiting:#f59e0b;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"]{
+    --bg:#eef0f3; --rail:#f8f9fb; --hover:#eceef2; --active:#e4e7ec;
+    --line:#e1e3e8; --text:#1c1c1e; --muted:#6b6f78; --dim:#9a9da5;
+    --row-ink:#3a3d42;
+    --wash:rgba(0,0,0,.045); --wash2:rgba(0,0,0,.075);
+    --card:rgba(0,0,0,.021); --cardline:rgba(0,0,0,.06);
+    --pill:rgba(0,0,0,.055);
+    --add:#1f9d55; --del:#d24d4d;
+    color-scheme: light;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; padding:26px 28px 44px; background:var(--bg); color:var(--text);
+    font-family:"Segoe UI",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:13px; -webkit-font-smoothing:antialiased;
+  }
+  .page{display:flex;justify-content:space-between;gap:24px;align-items:flex-start;flex-wrap:wrap;margin-bottom:24px}
+  h1{font-size:16px;font-weight:600;margin:0 0 6px;letter-spacing:-.01em}
+  .sub{margin:0;color:var(--muted);font-size:12.5px;line-height:1.65;max-width:760px}
+  .sub b{color:var(--text);font-weight:600}
+  .controls{display:flex;gap:8px;align-items:center}
+  .seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--pill)}
+  .seg button{font:inherit;font-size:12px;color:var(--muted);border:0;background:none;padding:4px 11px;border-radius:6px;cursor:pointer}
+  .seg button[aria-pressed="true"]{background:var(--wash2);color:var(--text)}
+  .btn{font:inherit;font-size:12px;color:var(--text);background:var(--pill);border:0;border-radius:8px;padding:6px 12px;cursor:pointer}
+  .btn:hover{background:var(--wash2)}
+
+  .stage{display:flex;gap:32px;align-items:flex-start;flex-wrap:wrap}
+  .col{width:268px}
+  .col h2{font-size:13px;font-weight:600;color:var(--text);margin:0 0 2px}
+  .col h2 span{color:var(--dim);font-weight:500;font-size:11.5px;margin-left:5px}
+  .col .spec{color:var(--dim);font-size:11px;line-height:1.65;margin:10px 0 0;min-height:56px}
+  .col .spec b{color:var(--muted);font-weight:500}
+
+  .rail{
+    height:524px;background:var(--rail);border:1px solid var(--line);border-radius:12px;
+    display:flex;flex-direction:column;overflow:hidden;
+    box-shadow:0 1px 0 rgba(255,255,255,.02) inset;
+  }
+  .rail-head{
+    display:flex;justify-content:space-between;align-items:center;height:34px;padding:0 12px;
+    font-size:10px;letter-spacing:.09em;color:var(--dim);text-transform:uppercase;
+    border-bottom:1px solid var(--line);flex-shrink:0;
+  }
+  .rail-tools{display:flex;gap:4px;letter-spacing:0}
+  .tools-ico{width:18px;height:18px;display:grid;place-items:center;border-radius:5px;color:var(--dim);font-size:13px}
+  .groups{flex:1;padding:6px 0;overflow:hidden}
+  .rail-foot{height:40px;border-top:1px solid var(--line);display:flex;align-items:center;padding:0 12px;color:var(--dim);font-size:11px;flex-shrink:0}
+
+  /* ---------- rows (unchanged in every variant) ---------- */
+  .row{
+    display:flex;align-items:center;gap:8px;height:30px;margin:0 6px;padding:0 8px;
+    border-radius:6px;color:var(--row-ink);cursor:pointer;
+  }
+  .row:hover{background:var(--hover)}
+  .row.on{background:var(--active);color:var(--text)}
+  .row .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--c);flex-shrink:0}
+  .time{font-size:10px;color:var(--dim);font-variant-numeric:tabular-nums;flex-shrink:0}
+  .unread{
+    height:14px;min-width:14px;padding:0 4px;border-radius:7px;background:var(--waiting);
+    color:#fff;font-size:9.5px;font-weight:700;display:grid;place-items:center;flex-shrink:0;
+  }
+
+  /* ---------- shared header skeleton ---------- */
+  .g-head{
+    display:flex;align-items:center;width:auto;font-variant-numeric:tabular-nums;
+    cursor:pointer;user-select:none;position:relative;text-align:left;
+    transition:background-color .12s ease,color .12s ease,transform .12s ease;
+  }
+  .g-head:focus-visible{outline:2px solid var(--working);outline-offset:-2px}
+  .chev{width:12px;height:12px;flex-shrink:0;color:var(--dim);transform-origin:50% 50%}
+  .pin{width:11px;height:11px;flex-shrink:0;color:var(--dim);opacity:.85}
+  .name{flex-shrink:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .meta{display:flex;align-items:center;gap:4px;margin-left:auto;min-width:0;color:var(--dim);flex-shrink:1}
+  .meta .branch{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .meta .add{color:var(--add);flex-shrink:0}
+  .meta .del{color:var(--del);flex-shrink:0}
+  .meta .sep{font-style:normal;opacity:.55;flex-shrink:0}
+  .count{display:none;flex-shrink:0}
+  .group.folded .count{display:inline-flex;align-items:center;justify-content:center;gap:4px}
+  .attn{
+    display:none;height:14px;min-width:14px;padding:0 4px;border-radius:7px;
+    background:var(--waiting);color:#fff;font-size:9px;font-weight:700;place-items:center;
+  }
+  .group.folded .attn{display:grid}
+  .hact{
+    width:16px;height:16px;display:grid;place-items:center;border-radius:4px;color:var(--dim);
+    opacity:0;transition:opacity .12s,background-color .12s;flex-shrink:0;font-size:12px;line-height:1;
+  }
+  .g-head:hover .hact{opacity:1}
+  .hact:hover{background:var(--wash2);color:var(--muted)}
+  .g-body{overflow:hidden;height:0}
+  .g-inner{will-change:height}
+
+  /* ---------- A · current ---------- */
+  .p-current .g-head{height:38px;padding:0 6px;gap:7px;font-size:12.5px;color:var(--muted)}
+  .p-current .g-head:hover{color:var(--text)}
+  .p-current .name{font-weight:500}
+  .p-current .meta{font-size:12.5px;gap:5px}
+  .p-current .count{font-size:12.5px;color:var(--dim)}
+
+  /* ---------- B · caption (iPadOS sidebar) ---------- */
+  .p-caption .g-head{height:26px;margin:2px 6px 0;padding:0 8px 0 6px;border-radius:6px;gap:5px;color:var(--muted)}
+  .p-caption .g-head:hover{background:var(--wash);color:var(--text)}
+  .p-caption .chev{width:9px;height:9px;opacity:.75}
+  .p-caption .pin{width:10px;height:10px}
+  .p-caption .name{font-size:11.5px;font-weight:600;letter-spacing:.01em}
+  .p-caption .meta{font-size:10px;gap:3px}
+  .p-caption .count{
+    height:16px;min-width:16px;padding:0 5px;border-radius:8px;background:var(--pill);
+    font-size:10px;font-weight:600;color:var(--muted);
+  }
+  .p-caption .hact{width:14px;height:14px;font-size:11px}
+
+  /* ---------- C · inset card ---------- */
+  .p-card .group{
+    background:var(--card);border:1px solid var(--cardline);border-radius:12px;
+    margin:8px 4px;overflow:hidden;
+  }
+  .p-card .g-head{height:40px;padding:0 10px;gap:7px;color:var(--text)}
+  .p-card .g-head:hover{background:var(--wash)}
+  .p-card .g-head:active{background:var(--wash2)}
+  .p-card .chev{width:11px;height:11px;color:var(--muted);opacity:.9}
+  .p-card .name{font-size:13px;font-weight:600;letter-spacing:-.005em}
+  .p-card .meta{font-size:10.5px;color:var(--dim)}
+  .p-card .count{
+    height:18px;min-width:18px;padding:0 6px;border-radius:9px;background:var(--pill);
+    font-size:10.5px;font-weight:600;color:var(--muted);
+  }
+  .p-card .row{
+    height:36px;margin:0;padding:0 10px;border-radius:0;
+    border-top:1px solid var(--cardline);
+  }
+  .p-card .row:hover{background:var(--wash)}
+  .p-card .row.on{background:var(--wash2);color:var(--text)}
+  .p-card .row .grow{font-size:12.5px}
+
+  /* ---------- D · title row ---------- */
+  .p-title .g-head{height:32px;margin:2px 6px 0;padding:0 8px;border-radius:8px;gap:8px;color:var(--text)}
+  .p-title .g-head:hover{background:var(--wash)}
+  .p-title .g-head:active{transform:scale(.992);background:var(--wash2)}
+  .p-title .name{font-size:12.5px;font-weight:600;letter-spacing:-.005em;flex-shrink:1;margin-right:auto}
+  /* group-chat avatar: the group's own conversations, 2x2 */
+  .p-title .g-avatar{
+    width:26px;height:26px;border-radius:8px;padding:3px;flex-shrink:0;position:relative;
+    display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:1px;
+    background:transparent;border:1px dashed color-mix(in srgb,var(--dim) 85%,transparent);
+  }
+  .p-title .g-avatar .m{
+    display:grid;place-items:center;border-radius:2px;overflow:hidden;
+    font-size:7px;font-weight:700;line-height:1;color:#fff;
+  }
+  .p-title .m-a{background:#c96442}
+  .p-title .m-b{background:#7a6bd8}
+  .p-title .m-c{background:#4a7dbd}
+  .p-title .g-avatar[data-count="2"] .m-2{grid-column:2;grid-row:2}
+  .p-title .g-avatar .m:only-of-type{grid-area:1/1/3/3;border-radius:4px;font-size:10px}
+  .p-title .pinbadge{
+    position:absolute;right:-3px;bottom:-3px;width:12px;height:12px;border-radius:50%;
+    background:var(--rail);border:1px solid var(--cardline);display:grid;place-items:center;color:var(--muted);
+  }
+  .p-title .pinbadge svg{width:8px;height:8px}
+  /* chevron: trailing 20px circle, right edge on the rows' 8px inset */
+  .p-title .chev{
+    order:9;width:20px;height:20px;padding:5px;margin-right:-5px;border-radius:50%;
+    color:var(--muted);background:transparent;transition:background-color .12s;
+  }
+  .p-title .g-head:hover .chev{background:var(--wash2)}
+  .p-title .count{font-size:10.5px;color:var(--muted)}
+
+  .note{margin:26px 0 0;color:var(--dim);font-size:11.5px;line-height:1.7}
+  .note b{color:var(--muted);font-weight:500}
+
+  @media (prefers-reduced-motion: reduce){
+    .g-head{transition:none}
+  }
+</style>
+</head>
+<body>
+
+<div class="page">
+  <div>
+    <h1>Sidebar · Session 分组标题重设计</h1>
+    <p class="sub">
+      只改 <b>group header</b>：行、滚动区、筛选不动。点击标题折叠／展开，用的是和 app 相同的
+      iOS 临界阻尼弹簧（展开 300ms · 收起 200ms，无过冲）；亮色/暗色都看一遍。
+    </p>
+  </div>
+  <div class="controls">
+    <div class="seg" role="group" aria-label="主题">
+      <button data-theme-set="dark" aria-pressed="true">深色</button>
+      <button data-theme-set="light" aria-pressed="false">浅色</button>
+    </div>
+    <button class="btn" id="reset">全部展开</button>
+  </div>
+</div>
+
+<main class="stage">
+
+  <!-- ============ A · 现状 ============ -->
+  <section class="col p-current">
+    <h2>现状 <span>38px · 12.5px/500</span></h2>
+    <div class="rail">
+      <div class="rail-head"><span>Sessions</span><span class="rail-tools"><span class="tools-ico">＋</span><span class="tools-ico">⋯</span></span></div>
+      <div class="groups" data-panel>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="name">essrj</span>
+            <span class="meta"><span class="branch">main</span><i class="sep">·</i><span class="add">+12</span><span class="del">−3</span></span>
+            <span class="count">3</span>
+            <span class="hact" title="新建">＋</span>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row on"><span class="dot" style="--c:var(--working)"></span><span class="grow">fix pane drop target on split</span><span class="time">now</span></div>
+            <div class="row"><span class="dot" style="--c:var(--done)"></span><span class="grow">rpc proxy classification</span><span class="time">2m</span></div>
+            <div class="row"><span class="dot" style="--c:var(--dim)"></span><span class="grow">sidebar motion pass</span><span class="time">14m</span></div>
+          </div></div>
+        </section>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="pin" viewBox="0 0 12 12" fill="none"><path d="M7.2 1.8 10.2 4.8M8.1 2.7 4.6 5.1 2.9 4.5 1.6 5.8 6.2 10.4 7.5 9.1 6.9 7.4 9.3 3.9Z" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round" stroke-linecap="round"/></svg>
+            <span class="name">DELTA-NEUTRAL-BOT</span>
+            <span class="meta"><span class="branch">fix/rpc-proxy-and-error-classification</span><i class="sep">·</i><span class="add">+94</span><span class="del">−26</span></span>
+            <span class="count">2</span><span class="attn">2</span>
+            <span class="hact" title="新建">＋</span>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row"><span class="dot" style="--c:var(--waiting)"></span><span class="grow">hooks: utf-16 console events</span><span class="unread">2</span><span class="time">now</span></div>
+            <div class="row"><span class="dot" style="--c:var(--done)"></span><span class="grow">review branch diff</span><span class="time">9m</span></div>
+          </div></div>
+        </section>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="name">worktree</span>
+            <span class="meta"><span class="branch">feat/aside-columns</span><i class="sep">·</i><span class="add">+7</span><span class="del">−1</span></span>
+            <span class="count">2</span>
+            <span class="hact" title="新建">＋</span>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row"><span class="dot" style="--c:var(--working)"></span><span class="grow">tty7/feat-aside-columns</span><span class="time">1m</span></div>
+            <div class="row"><span class="dot" style="--c:var(--dim)"></span><span class="grow">tty7/fix-interrupted-exit</span><span class="time">22m</span></div>
+          </div></div>
+        </section>
+
+      </div>
+      <div class="rail-foot">7 sessions</div>
+    </div>
+    <p class="spec">名称、分支、计数、pin 全挤在一条 12.5px 同灰度的线上；38px 高但字号很小；没有悬停底色和按压反馈，chevron 只有 12px。</p>
+  </section>
+
+  <!-- ============ B · caption ============ -->
+  <section class="col p-caption">
+    <h2>B · Caption <span>26px · 11.5px/600</span></h2>
+    <div class="rail">
+      <div class="rail-head"><span>Sessions</span><span class="rail-tools"><span class="tools-ico">＋</span><span class="tools-ico">⋯</span></span></div>
+      <div class="groups" data-panel>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="name">essrj</span>
+            <span class="meta"><span class="branch">main</span><i class="sep">·</i><span class="add">+12</span><span class="del">−3</span></span>
+            <span class="count">3</span>
+            <span class="hact" title="新建">＋</span>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row on"><span class="dot" style="--c:var(--working)"></span><span class="grow">fix pane drop target on split</span><span class="time">now</span></div>
+            <div class="row"><span class="dot" style="--c:var(--done)"></span><span class="grow">rpc proxy classification</span><span class="time">2m</span></div>
+            <div class="row"><span class="dot" style="--c:var(--dim)"></span><span class="grow">sidebar motion pass</span><span class="time">14m</span></div>
+          </div></div>
+        </section>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="pin" viewBox="0 0 12 12" fill="none"><path d="M7.2 1.8 10.2 4.8M8.1 2.7 4.6 5.1 2.9 4.5 1.6 5.8 6.2 10.4 7.5 9.1 6.9 7.4 9.3 3.9Z" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round" stroke-linecap="round"/></svg>
+            <span class="name">DELTA-NEUTRAL-BOT</span>
+            <span class="meta"><span class="branch">fix/rpc-proxy-and-error-classification</span><i class="sep">·</i><span class="add">+94</span><span class="del">−26</span></span>
+            <span class="count">2</span><span class="attn">2</span>
+            <span class="hact" title="新建">＋</span>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row"><span class="dot" style="--c:var(--waiting)"></span><span class="grow">hooks: utf-16 console events</span><span class="unread">2</span><span class="time">now</span></div>
+            <div class="row"><span class="dot" style="--c:var(--done)"></span><span class="grow">review branch diff</span><span class="time">9m</span></div>
+          </div></div>
+        </section>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="name">worktree</span>
+            <span class="meta"><span class="branch">feat/aside-columns</span><i class="sep">·</i><span class="add">+7</span><span class="del">−1</span></span>
+            <span class="count">2</span>
+            <span class="hact" title="新建">＋</span>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row"><span class="dot" style="--c:var(--working)"></span><span class="grow">tty7/feat-aside-columns</span><span class="time">1m</span></div>
+            <div class="row"><span class="dot" style="--c:var(--dim)"></span><span class="grow">tty7/fix-interrupted-exit</span><span class="time">22m</span></div>
+          </div></div>
+        </section>
+
+      </div>
+      <div class="rail-foot">7 sessions</div>
+    </div>
+    <p class="spec">收成一条 iOS 侧栏式小标题：11.5px/600 降低存在感，计数变 10px 胶囊，chevron 缩到 9px；悬停出现 6px 圆角底色，行完全不动。</p>
+  </section>
+
+  <!-- ============ C · card ============ -->
+  <section class="col p-card">
+    <h2>C · Inset Card <span>40px · 13px/600</span></h2>
+    <div class="rail">
+      <div class="rail-head"><span>Sessions</span><span class="rail-tools"><span class="tools-ico">＋</span><span class="tools-ico">⋯</span></span></div>
+      <div class="groups" data-panel>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="name">essrj</span>
+            <span class="meta"><span class="branch">main</span><i class="sep">·</i><span class="add">+12</span><span class="del">−3</span></span>
+            <span class="count">3</span>
+            <span class="hact" title="新建">＋</span>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row on"><span class="dot" style="--c:var(--working)"></span><span class="grow">fix pane drop target on split</span><span class="time">now</span></div>
+            <div class="row"><span class="dot" style="--c:var(--done)"></span><span class="grow">rpc proxy classification</span><span class="time">2m</span></div>
+            <div class="row"><span class="dot" style="--c:var(--dim)"></span><span class="grow">sidebar motion pass</span><span class="time">14m</span></div>
+          </div></div>
+        </section>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="pin" viewBox="0 0 12 12" fill="none"><path d="M7.2 1.8 10.2 4.8M8.1 2.7 4.6 5.1 2.9 4.5 1.6 5.8 6.2 10.4 7.5 9.1 6.9 7.4 9.3 3.9Z" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round" stroke-linecap="round"/></svg>
+            <span class="name">DELTA-NEUTRAL-BOT</span>
+            <span class="meta"><span class="branch">fix/rpc-proxy-and-error-classification</span><i class="sep">·</i><span class="add">+94</span><span class="del">−26</span></span>
+            <span class="count">2</span><span class="attn">2</span>
+            <span class="hact" title="新建">＋</span>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row"><span class="dot" style="--c:var(--waiting)"></span><span class="grow">hooks: utf-16 console events</span><span class="unread">2</span><span class="time">now</span></div>
+            <div class="row"><span class="dot" style="--c:var(--done)"></span><span class="grow">review branch diff</span><span class="time">9m</span></div>
+          </div></div>
+        </section>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="name">worktree</span>
+            <span class="meta"><span class="branch">feat/aside-columns</span><i class="sep">·</i><span class="add">+7</span><span class="del">−1</span></span>
+            <span class="count">2</span>
+            <span class="hact" title="新建">＋</span>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row"><span class="dot" style="--c:var(--working)"></span><span class="grow">tty7/feat-aside-columns</span><span class="time">1m</span></div>
+            <div class="row"><span class="dot" style="--c:var(--dim)"></span><span class="grow">tty7/fix-interrupted-exit</span><span class="time">22m</span></div>
+          </div></div>
+        </section>
+
+      </div>
+      <div class="rail-foot">7 sessions</div>
+    </div>
+    <p class="spec">最接近 iOS 设置页：分组本身变成 12px 圆角的 inset card，标题 13px/600 提升为主文字，行内嵌并用发丝线分隔；折叠时整张卡收合。</p>
+  </section>
+
+  <!-- ============ D · title ============ -->
+  <section class="col p-title">
+    <h2>D · 群聊头像 <span>32px · 12.5px/600</span></h2>
+    <div class="rail">
+      <div class="rail-head"><span>Sessions</span><span class="rail-tools"><span class="tools-ico">＋</span><span class="tools-ico">⋯</span></span></div>
+      <div class="groups" data-panel>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <span class="g-avatar" data-count="3" aria-hidden="true"><span class="m m-1 m-a">✳</span><span class="m m-2 m-b">π</span><span class="m m-3 m-c">›</span></span>
+            <span class="name">essrj</span>
+            <span class="count">3</span>
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row on"><span class="dot" style="--c:var(--working)"></span><span class="grow">fix pane drop target on split</span><span class="time">now</span></div>
+            <div class="row"><span class="dot" style="--c:var(--done)"></span><span class="grow">rpc proxy classification</span><span class="time">2m</span></div>
+            <div class="row"><span class="dot" style="--c:var(--dim)"></span><span class="grow">sidebar motion pass</span><span class="time">14m</span></div>
+          </div></div>
+        </section>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <span class="g-avatar" data-count="2" aria-hidden="true"><span class="m m-1 m-a">✳</span><span class="m m-2 m-c">›</span><span class="pinbadge"><svg viewBox="0 0 12 12" fill="none"><path d="M7.2 1.8 10.2 4.8M8.1 2.7 4.6 5.1 2.9 4.5 1.6 5.8 6.2 10.4 7.5 9.1 6.9 7.4 9.3 3.9Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></svg></span></span>
+            <span class="name">DELTA-NEUTRAL-BOT</span>
+            <span class="count">2</span><span class="attn">2</span>
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row"><span class="dot" style="--c:var(--waiting)"></span><span class="grow">hooks: utf-16 console events</span><span class="unread">2</span><span class="time">now</span></div>
+            <div class="row"><span class="dot" style="--c:var(--done)"></span><span class="grow">review branch diff</span><span class="time">9m</span></div>
+          </div></div>
+        </section>
+
+        <section class="group" data-group>
+          <div class="g-head" role="button" tabindex="0">
+            <span class="g-avatar" data-count="2" aria-hidden="true"><span class="m m-1 m-b">π</span><span class="m m-2 m-c">›</span></span>
+            <span class="name">worktree</span>
+            <span class="count">2</span>
+            <svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <div class="g-body"><div class="g-inner">
+            <div class="row"><span class="dot" style="--c:var(--working)"></span><span class="grow">tty7/feat-aside-columns</span><span class="time">1m</span></div>
+            <div class="row"><span class="dot" style="--c:var(--dim)"></span><span class="grow">tty7/fix-interrupted-exit</span><span class="time">22m</span></div>
+          </div></div>
+        </section>
+
+      </div>
+      <div class="rail-foot">7 sessions</div>
+    </div>
+    <p class="spec">最左侧是群聊式头像：组内会话的图标按 2×2 拼进 26px 圆角框——1px 虚线外框、3px 内边距、透明底，比方底更轻（pin 组在角上加小徽标）；<b>去掉 git 信息</b>，名字独占一行；chevron 收进 20px 圆形热区，右缘与行尾同一 8px 内缩。</p>
+  </section>
+
+</main>
+
+<p class="note"><b>选定 D：</b>群聊式头像复用组内会话的图标；去掉 git 分支与计数；chevron 的 13px 槽中心与行尾对齐（glyph 右缘、行尾时间右缘同为 8px 内缩）。A / B / C 留作对照。</p>
+
+<script>
+  const OMEGA = 7;
+  const NORM = 1 - (1 + OMEGA) * Math.exp(-OMEGA);
+  const sticky = t => {
+    t = Math.max(0, Math.min(1, t));
+    return (1 - (1 + OMEGA * t) * Math.exp(-OMEGA * t)) / NORM;
+  };
+
+  const groups = [];
+
+  function setupGroup(g) {
+    const head = g.querySelector('.g-head');
+    const body = g.querySelector('.g-body');
+    const inner = g.querySelector('.g-inner');
+    const chev = g.querySelector('.chev');
+    const st = { open: g.dataset.open !== 'false', p: 0, from: 0, t0: 0, dur: 300, raf: 0, h: 0 };
+    st.p = st.open ? 1 : 0;
+
+    const measure = () => { st.h = inner.scrollHeight; };
+    const apply = () => {
+      body.style.height = (st.h * st.p) + 'px';
+      body.style.opacity = Math.min(1, Math.max(0, st.p * 1.04));
+      if (chev) chev.style.transform = 'rotate(' + (90 * st.p) + 'deg)';
+      g.classList.toggle('folded', !st.open);
+      g.classList.toggle('open', st.p > 0.5);
+      g.classList.toggle('animating', st.p > 0.001 && st.p < 0.999);
+    };
+    const tick = ts => {
+      const t = Math.min(1, (ts - st.t0) / st.dur);
+      st.p = st.from + ((st.open ? 1 : 0) - st.from) * sticky(t);
+      apply();
+      if (t < 1) st.raf = requestAnimationFrame(tick);
+      else { st.raf = 0; st.p = st.open ? 1 : 0; apply(); }
+    };
+    const toggle = () => {
+      measure();
+      cancelAnimationFrame(st.raf);
+      st.from = st.p;
+      st.open = !st.open;
+      st.dur = st.open ? 300 : 200;
+      st.t0 = performance.now();
+      st.raf = requestAnimationFrame(tick);
+    };
+
+    head.addEventListener('click', e => {
+      if (e.target.closest('.hact')) { e.stopPropagation(); return; }
+      toggle();
+    });
+    head.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+    });
+
+    requestAnimationFrame(() => {
+      measure();
+      apply();
+      g.style.setProperty('--h', st.h + 'px');
+    });
+    groups.push({ g, st, measure, apply, setOpen(v) {
+      if (st.open !== v) toggle();
+    }});
+    return st;
+  }
+
+  document.querySelectorAll('[data-group]').forEach(setupGroup);
+
+  document.querySelectorAll('[data-theme-set]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.documentElement.dataset.theme = btn.dataset.themeSet;
+      document.querySelectorAll('[data-theme-set]').forEach(b =>
+        b.setAttribute('aria-pressed', String(b === btn)));
+    });
+  });
+
+  document.getElementById('reset').addEventListener('click', () => {
+    groups.forEach(x => x.setOpen(true));
+  });
+
+  let rt = 0;
+  window.addEventListener('resize', () => {
+    cancelAnimationFrame(rt);
+    rt = requestAnimationFrame(() => groups.forEach(x => { x.measure(); x.apply(); }));
+  });
+</script>
+</body>
+</html>

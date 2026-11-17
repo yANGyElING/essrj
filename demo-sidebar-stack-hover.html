@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>essrj · 分屏图标堆叠的划过动效 · 候选</title>
+<style>
+/* ── tokens：与 design/current-ui 同一套 ─────────────────────────────────── */
+:root[data-theme="dark"]{
+  --bg:#0d0e11; --page-ink:#c9ccd2; --page-muted:#7d8189;
+  --rail:#222429; --row:#222429;
+  --muted-fg:#8b8d93; --resting:#c0c3c8;
+  --hairline:#3a3d42;
+  --claude-card:#d97757; --claude-ink:#fff4ec;
+  --codex-card:#f4f4f2; --codex-ink:#111214;
+  --shell-card:#17171a; --shell-ink:#eceae4;
+  --card-hair:rgba(255,255,255,.10);
+  --bench-shadow:0 20px 52px rgba(0,0,0,.38);
+  --grid:rgba(255,255,255,.05);
+}
+:root[data-theme="light"]{
+  --bg:#e7e8ea; --page-ink:#3a3d42; --page-muted:#71757c;
+  --rail:#f4f4f5; --row:#f4f4f5;
+  --muted-fg:#737678; --resting:#2c3134;
+  --hairline:#d9d9da;
+  --claude-card:#d97757; --claude-ink:#fff4ec;
+  --codex-card:#202124; --codex-ink:#f4f4f2;
+  --shell-card:#f7f7f5; --shell-ink:#222426;
+  --card-hair:rgba(0,0,0,.07);
+  --bench-shadow:0 18px 44px rgba(48,52,58,.14);
+  --grid:rgba(0,0,0,.045);
+}
+
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg);color:var(--page-ink);
+  font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif;
+  padding:28px 24px 56px;-webkit-font-smoothing:antialiased;
+}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button:focus-visible{outline:2px solid #78a8f5;outline-offset:2px}
+svg{display:block}
+
+.page{max-width:1120px;margin:0 auto}
+.bench-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-bottom:18px}
+.bench-head h1{font-size:21px;line-height:1.25;letter-spacing:-.02em;margin:0 0 6px;font-weight:600}
+.bench-head p{margin:0;max-width:720px;font-size:12.5px;line-height:1.65;color:var(--page-muted)}
+.bench-tools{display:flex;align-items:center;gap:8px;flex:none}
+.seg{display:inline-flex;padding:2px;border-radius:8px;background:color-mix(in srgb,var(--page-ink) 8%,transparent)}
+.seg button{padding:5px 10px;border-radius:6px;font-size:12px;color:var(--page-muted)}
+.seg button[aria-pressed="true"]{background:color-mix(in srgb,var(--page-ink) 14%,transparent);color:var(--page-ink)}
+.btn{padding:6px 12px;border-radius:7px;border:1px solid color-mix(in srgb,var(--page-ink) 16%,transparent);
+  font-size:12px;color:var(--page-ink);background:color-mix(in srgb,var(--page-ink) 4%,transparent)}
+.btn:hover{background:color-mix(in srgb,var(--page-ink) 9%,transparent)}
+.btn.primary{background:#78a8f5;border-color:transparent;color:#fff}
+.btn.primary:hover{filter:brightness(1.06)}
+.tail{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--page-muted)}
+.tail input{width:88px;accent-color:#78a8f5}
+.tail b{font-weight:600;color:var(--page-ink);min-width:38px;text-align:right}
+
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:880px){.grid{grid-template-columns:1fr}}
+
+.bench{
+  border:1px solid var(--hairline);border-radius:14px;overflow:hidden;
+  background:var(--rail);box-shadow:var(--bench-shadow);
+}
+.bench-top{display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+  padding:12px 16px 0}
+.bench-top h2{font-size:13.5px;margin:0;font-weight:600;letter-spacing:-.01em}
+.bench-top .tag{font-size:11px;color:var(--page-muted);white-space:nowrap}
+.bench-note{margin:5px 16px 0;font-size:11.5px;line-height:1.6;color:var(--page-muted);min-height:37px}
+
+/* 2× 只是放大观察；1× 是真实尺寸 */
+.zoom{zoom:var(--zoom,2)}
+.rail-mini{padding:10px 8px 12px}
+.row{
+  display:flex;align-items:center;gap:6px;height:40px;padding:0 6px;border-radius:7px;
+  position:relative;user-select:none;
+}
+.row + .row{margin-top:2px}
+.slot{width:28px;height:24px;position:relative;flex:none;cursor:pointer}
+.stack{position:absolute;inset:0}
+.card{
+  position:absolute;border-radius:27%;
+  box-shadow:0 0 0 1px var(--row), inset 0 0 0 1px var(--card-hair);
+  will-change:left,top,width,height,transform;
+  transform-origin:50% 50%;
+}
+.card .mark{position:absolute;inset:22%;display:flex;align-items:center;justify-content:center}
+.card .mark svg{width:100%;height:100%}
+.row-copy{min-width:0;display:flex;flex-direction:column;gap:1px;line-height:15px}
+.row-title{font-size:12.5px;color:var(--resting);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-dir{font-size:11px;color:var(--muted-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.hint{display:flex;align-items:center;gap:7px;padding:0 16px 13px;font-size:11px;color:var(--page-muted)}
+.hint .dot{width:5px;height:5px;border-radius:50%;background:color-mix(in srgb,var(--page-ink) 28%,transparent)}
+.hint kbd{font:inherit;padding:1px 5px;border-radius:4px;border:1px solid color-mix(in srgb,var(--page-ink) 18%,transparent)}
+
+.foot{margin-top:22px;font-size:12px;line-height:1.75;color:var(--page-muted);max-width:860px}
+.foot code{font-size:11.5px;padding:1px 5px;border-radius:4px;background:color-mix(in srgb,var(--page-ink) 7%,transparent)}
+@media (prefers-reduced-motion:reduce){ .card{will-change:auto} }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="bench-head">
+    <div>
+      <h1>分屏图标堆叠 · 划过动效候选</h1>
+      <p>一行四个实验台，同一组卡片几何（20px 前卡、每层 −2px / 右移 4px、静止倾角 −4°/+3°/+8°），
+         只有“用什么速度打开”不同。每个实验台的第一行是多分屏（三张卡、带倾斜），第二行是单分屏
+         （一张卡、始终立正，和 app 里一致）。把指针划过任意一个图标堆即可对比；或点“同步演示”让四个同时开合。</p>
+    </div>
+    <div class="bench-tools">
+      <label class="tail" title="后排每层比前排晚多少开始收尾">
+        滞尾
+        <input id="tail" type="range" min="0" max="120" step="10" value="60">
+        <b id="tailVal">60ms</b>
+      </label>
+      <div class="seg" role="group" aria-label="倍率">
+        <button id="z1" data-zoom="1">1×</button>
+        <button id="z2" data-zoom="2" aria-pressed="true">2×</button>
+      </div>
+      <button class="btn" id="theme">切换明暗</button>
+      <button class="btn primary" id="sync">同步演示</button>
+    </div>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <p class="foot">
+    弹簧与 <code>sidebar_motion::sticky</code> 同一条曲线：临界阻尼、无回弹、长尾（归一化后 t=0.5 时约 87%）。
+    曲线和时长不再写在本页里：<code>demo-motion.js</code> 提供 <code>ESSRJ_MOTION.sticky</code> 与 <code>ms</code>，
+    <code>demo-motion.css</code> 把同一条曲线做成 <code>--ease-sticky</code>（CSS <code>linear()</code>）给 transitions 用。
+    A 是上一版（三张卡共用 300ms 一条曲线）；B/C 让后排依次晚 60ms 起步（300 / 360 / 420ms），
+    前排停住时后排还在走，也就是 iOS 卡片堆那种“跟着走”的余量；C 同时把展开量从 3px 提到 5px、
+    后排各下沉 1px；D 的倾斜跟随指针横向位置（磁吸），同样用无回弹的阻尼跟随。
+    顶部的“滞尾”滑块可实时改这个 60ms，看多明显才刚好而不显慢。
+    <br>提示：把倍率切到 1× 看真实尺寸，2× 只是放大观察。
+  </p>
+</div>
+
+<script src="demo-motion.js"></script>
+<script>
+/* ── the shared motion definition (demo-motion.js ↔ sidebar_motion.rs) ─── */
+const { sticky, ms } = window.ESSRJ_MOTION;
+
+/* ── geometry, shared by every variant ─────────────────────────────────── */
+const SLOT_W = 28, SLOT_H = 24, TILE = 20;
+const STEP = 4, SHRINK = 2, TILT = 4;
+const MOVE_MS = ms.move;
+let TAIL_MS = 60;   // the drag between layers; the slider below changes it live
+
+function cardLeft(i, fan, fanAmt, rise){
+  return i * (STEP + SHRINK + fanAmt * fan);
+}
+function cardTop(i, size, fan, rise){
+  const centred = (SLOT_H - size) / 2;
+  return centred + rise * fan * i;
+}
+function cardTilt(i, fan){
+  const lane = (still, open) => (still + (open - still) * fan) * TILT;
+  const front = -lane(1.0, 1.5);
+  const second = lane(0.75, 1.6);
+  const third = lane(2.0, 3.1);
+  if (i <= 0) return front;
+  if (i <= 1) return front + (second - front) * i;
+  return second + (third - second) * (i - 1);
+}
+
+/* ── variants ──────────────────────────────────────────────────────────── */
+const VARIANTS = [
+  {
+    id:'now', name:'A · 现状（对照）', tag:'300ms 一条曲线',
+    note:'三张卡共用同一条 300ms 曲线，同时打开、同时停住。作为基线，不改任何几何。',
+    fanAmt:3, rise:0, stagger:0, magnetic:false,
+  },
+  {
+    id:'cascade', name:'B · 级联收尾（推荐）', tag:'300 / 360 / 420ms',
+    note:'前排先到位，后两层各晚一步继续走：前排停住时后排还在动，这就是“粘滞”的来源。展开量不变。',
+    fanAmt:3, rise:0, stagger:TAIL_MS, magnetic:false,
+  },
+  {
+    id:'wide', name:'C · 级联 + 更明显的展开', tag:'fan 5px · 后排下沉 1px',
+    note:'同样的级联节奏，展开量 3→5px，后排各下沉 1px：三张卡第一次真正读成“一叠”。',
+    fanAmt:5, rise:1, stagger:TAIL_MS, magnetic:false,
+  },
+  {
+    id:'magnet', name:'D · 磁吸倾斜', tag:'指针位置驱动 · 阻尼跟随',
+    note:'卡片的倾斜和横向偏移跟着指针在槽内的位置走，用无回弹的阻尼跟随收尾；从上划过和从下划过方向不同。',
+    fanAmt:3, rise:0, stagger:TAIL_MS, magnetic:true,
+  },
+];
+
+/* ── marks (simple stand-ins for the agent plates) ─────────────────────── */
+const MARKS = {
+  claude: `<svg viewBox="0 0 20 20"><g stroke="#fff4ec" stroke-width="1.7" stroke-linecap="round">
+      <path d="M10 3.4v13.2M4.3 6.7l11.4 6.6M15.7 6.7 4.3 13.3"/></g></svg>`,
+  codex: `<svg viewBox="0 0 20 20"><rect x="5.2" y="5.2" width="9.6" height="9.6" rx="2.6"
+      fill="none" stroke="#111214" stroke-width="1.7"/><circle cx="10" cy="10" r="1.5" fill="#111214"/></svg>`,
+  shell: `<svg viewBox="0 0 20 20"><path d="M7.2 6.6 11.4 10l-4.2 3.4" fill="none"
+      stroke="#eceae4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+};
+const FACES = [
+  {key:'claude', card:'var(--claude-card)', ink:'var(--claude-ink)'},
+  {key:'codex',  card:'var(--codex-card)',  ink:'var(--codex-ink)'},
+  {key:'shell',  card:'var(--shell-card)',  ink:'var(--shell-ink)'},
+];
+
+/* ── one stack ─────────────────────────────────────────────────────────── */
+class Stack {
+  constructor(root, variant, faces){
+    this.root = root;
+    this.variant = variant;
+    this.faces = faces;
+    this.hovered = false;
+    this.lean = 0;          // −1..1, pointer within the slot
+    this.leanNow = 0;
+    this.cards = faces.map((face, i) => {
+      const el = document.createElement('div');
+      el.className = 'card';
+      el.style.background = face.card;
+      el.style.zIndex = String(FACES.length - i);
+      const mark = document.createElement('div');
+      mark.className = 'mark';
+      mark.innerHTML = MARKS[face.key];
+      el.appendChild(mark);
+      root.appendChild(el);
+      return {
+        i, el,
+        fan: 0, from: 0, start: 0, dur: 0, target: 0, running: false,
+      };
+    });
+    this.frame = 0;
+    this.bind();
+    this.draw();           // settle without animating
+  }
+
+  /** fan each card is at right now, from its own clock */
+  fanNow(card){
+    if (!card.running) return card.target;
+    const t = (performance.now() - card.start) / card.dur;
+    if (t >= 1){ card.running = false; return card.target; }
+    return card.from + (card.target - card.from) * sticky(t);
+  }
+
+  setHover(next){
+    if (next === this.hovered) return;
+    this.hovered = next;
+    const now = performance.now();
+    for (const card of this.cards){
+      const current = this.fanNow(card);
+      card.from = current;
+      card.target = next ? 1 : 0;
+      card.start = now;
+      // The tail grows with depth: the front card leads, the slivers behind
+      // keep travelling after it has stopped.
+      card.dur = MOVE_MS + card.i * this.variant.stagger;
+      card.running = Math.abs(card.target - current) > 0.001;
+    }
+    this.tick();
+  }
+
+  setLean(x){
+    if (!this.variant.magnetic) return;
+    const r = this.root.getBoundingClientRect();
+    this.lean = Math.max(-1, Math.min(1, ((x - r.left) / r.width) * 2 - 1));
+    this.tick();
+  }
+
+  tick(){
+    if (this.frame) return;
+    const step = () => {
+      this.frame = 0;
+      this.draw();
+      const busy = this.cards.some(c => c.running) ||
+        Math.abs(this.lean - this.leanNow) > 0.001;
+      if (busy) this.frame = requestAnimationFrame(step);
+    };
+    this.frame = requestAnimationFrame(step);
+  }
+
+  draw(){
+    const now = performance.now();
+    if (this.variant.magnetic){
+      // no overshoot: same damping language as the spring, per frame
+      const dt = Math.min(0.05, (now - (this.last || now)) / 1000);
+      this.last = now;
+      this.leanNow += (this.lean - this.leanNow) * (1 - Math.exp(-dt / 0.085));
+    } else {
+      this.leanNow = 0;
+    }
+    for (const card of this.cards){
+      const fan = this.fanNow(card);
+      const size = Math.round(TILE - card.i * SHRINK);
+      const left = cardLeft(card.i, fan, this.variant.fanAmt, this.variant.rise)
+        + this.leanNow * (2.0 + card.i * 0.6);
+      const top = cardTop(card.i, size, fan, this.variant.rise);
+      // Only a split row leans: a session with one pane is the row's own
+      // icon, and it stands upright exactly as the app draws it.
+      let tilt = this.variant.lean === false ? 0 : cardTilt(card.i, fan);
+      if (this.variant.magnetic && this.variant.lean !== false){
+        tilt += this.leanNow * (card.i === 0 ? -6 : 3.5);
+      }
+      card.el.style.width = size + 'px';
+      card.el.style.height = size + 'px';
+      card.el.style.left = (left - 1) + 'px';
+      card.el.style.top = (top - 1) + 'px';
+      card.el.style.transform = 'rotate(' + tilt.toFixed(3) + 'deg)';
+    }
+  }
+
+  bind(){
+    this.root.addEventListener('pointerenter', e => {
+      if (e.pointerType === 'touch') return;
+      this.setHover(true);
+      this.setLean(e.clientX);
+    });
+    this.root.addEventListener('pointerleave', () => { this.setHover(false); });
+    this.root.addEventListener('pointermove', e => this.setLean(e.clientX));
+  }
+}
+
+/* ── benches ───────────────────────────────────────────────────────────── */
+const grid = document.getElementById('grid');
+const stacks = [];
+
+function rowHtml(title, dir){
+  return `
+    <div class="slot"><div class="stack"></div></div>
+    <div class="row-copy">
+      <span class="row-title">${title}</span>
+      <span class="row-dir">${dir}</span>
+    </div>`;
+}
+
+for (const variant of VARIANTS){
+  const bench = document.createElement('section');
+  bench.className = 'bench';
+  bench.innerHTML = `
+    <div class="bench-top"><h2>${variant.name}</h2><span class="tag">${variant.tag}</span></div>
+    <p class="bench-note">${variant.note}</p>
+    <div class="zoom">
+      <div class="rail-mini">
+        <div class="row" data-split>${rowHtml('essrj · agent 对话', '~/code/essrj')}</div>
+        <div class="row" data-single>${rowHtml('tty7 · shell', '~/code/tty7')}</div>
+      </div>
+    </div>
+    <div class="hint"><span class="dot"></span>把指针划过图标堆 · 单击图标会打开分屏列表（此处不模拟）</div>`;
+  grid.appendChild(bench);
+  const split = bench.querySelector('[data-split] .stack');
+  const single = bench.querySelector('[data-single] .stack');
+  const s = new Stack(split, variant, FACES);
+  // A session with one pane is one upright card — the same front card.
+  new Stack(single, {...variant, fanAmt:0, stagger:0, magnetic:false, lean:false}, [FACES[0]]);
+  stacks.push({variant, stack:s});
+}
+// Handy when the page is inspected from a console: the four live stacks.
+window.__stacks = stacks;
+
+/* theme */
+const themeBtn = document.getElementById('theme');
+function setTheme(name){
+  document.documentElement.dataset.theme = name;
+  themeBtn.textContent = name === 'dark' ? '浅色' : '深色';
+}
+setTheme('dark');
+themeBtn.onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+
+/* zoom */
+const z1 = document.getElementById('z1'), z2 = document.getElementById('z2');
+function setZoom(z){
+  document.documentElement.style.setProperty('--zoom', z);
+  z1.setAttribute('aria-pressed', z === '1');
+  z2.setAttribute('aria-pressed', z === '2');
+}
+setZoom('2');
+z1.onclick = () => setZoom('1');
+z2.onclick = () => setZoom('2');
+
+/* the drag between layers, live */
+const tailInput = document.getElementById('tail');
+const tailVal = document.getElementById('tailVal');
+function setTail(ms){
+  TAIL_MS = ms;
+  tailVal.textContent = ms + 'ms';
+  const benchB = document.querySelector('.bench:nth-child(2) .tag');
+  if (benchB) benchB.textContent = `${MOVE_MS} / ${MOVE_MS + ms} / ${MOVE_MS + 2 * ms}ms`;
+  for (const {variant} of stacks){
+    if (variant.id !== 'now') variant.stagger = ms;
+  }
+}
+tailInput.oninput = () => setTail(Number(tailInput.value));
+setTail(60);
+
+/* sync demo: all four stacks open and close together, twice */
+const syncBtn = document.getElementById('sync');
+let syncTimer = null;
+syncBtn.onclick = () => {
+  if (syncTimer){ stopSync(); return; }
+  let round = 0, open = true;
+  const beat = () => {
+    for (const {stack} of stacks) stack.setHover(open);
+    syncBtn.textContent = open ? '同步演示 · 收起' : '同步演示 · 展开';
+    open = !open;
+    if (!open) round++;
+    if (round >= 3){ stopSync(); return; }
+    syncTimer = setTimeout(beat, open ? 900 : 1100);
+  };
+  syncBtn.textContent = '停止演示';
+  beat();
+};
+function stopSync(){
+  clearTimeout(syncTimer);
+  syncTimer = null;
+  syncBtn.textContent = '同步演示';
+  for (const {stack} of stacks) stack.setHover(false);
+}
+</script>
+</body>
+</html>

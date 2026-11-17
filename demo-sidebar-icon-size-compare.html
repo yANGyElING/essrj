@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sidebar · Session icon 尺寸对比</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#171819;color:#ededed;font:14px/1.5 'Segoe UI','Microsoft YaHei',sans-serif;padding:32px}
+h1{font-size:21px;font-weight:600;margin:0 0 8px}
+.intro{color:#b6b8bc;margin:0 0 24px}
+.compare{display:flex;gap:40px;flex-wrap:wrap}
+section{width:300px}
+h2{font-size:15px;margin:0 0 8px;font-weight:600}
+.note{font-size:12px;min-height:44px;color:#b6b8bc}
+.sidebar{width:280px;background:#202123;border:1px solid #393a3d;padding:12px 6px 18px;min-height:300px}
+.heading{font-size:11px;color:#b6b8bc;padding:8px 6px}
+.row{height:48px;padding:0 6px;display:flex;align-items:center;gap:8px;border-radius:6px;margin:2px 0}
+.row.active{background:#353639}
+.avatar{width:28px;height:28px;flex:none;display:flex;align-items:center;justify-content:center;color:#d49378}
+.avatar svg{width:100%;height:100%}
+.labels{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.title{font-size:14px;line-height:17px;color:#ededed;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.path{font-size:12px;line-height:15px;color:#b6b8bc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.loader{width:15px;height:15px;flex:none;color:#f59e0b;animation:spin 1s linear infinite;filter:drop-shadow(0 0 3px rgba(245,158,11,.25))}
+.before .avatar{width:28px;height:28px}
+.after .avatar{width:24px;height:24px}
+.after .avatar svg{width:100%;height:100%}
+.after .ssh-dot{width:6px;height:6px;right:-2px;bottom:-2px}
+.ssh{position:relative}
+.ssh-dot{position:absolute;width:7px;height:7px;right:-3px;bottom:-3px;border-radius:50%;background:#5fd18a;border:1px solid #202123}
+.shell svg{color:#b8bdc4;width:80%;height:80%}
+@keyframes spin{to{transform:rotate(360deg)}}
+button{margin-top:24px;padding:8px 14px;background:#343639;color:#ededed;border:1px solid #62656a;border-radius:5px;cursor:pointer}
+button:focus-visible{outline:2px solid #b4c9ea;outline-offset:3px}
+footer{margin-top:18px;color:#b6b8bc;font-size:12px;max-width:680px}
+::selection{background:#4d6078;color:white}
+@media(prefers-reduced-motion:reduce){.loader{animation:none!important}}
+</style>
+<h1>Sidebar Session icon 尺寸对比</h1>
+<p class="intro">相同侧栏宽度 280px、行高 48px、文字和间距不变，只比较 28px 与 24px icon。</p>
+<div class="compare">
+<section><h2>当前实现</h2><div class="note">外框 28px · glyph 约 19.3px<br>SSH 状态点 7px</div><div class="sidebar before"></div></section>
+<section><h2>候选调整</h2><div class="note">外框 24px · glyph 约 16.6px<br>SSH 状态点 6px · 上下留白更多</div><div class="sidebar after"></div></section>
+</div>
+<button type="button" id="replay">重新播放旋转动画</button>
+<footer>这是 HTML 比例预览，字体渲染与原生 GPUI 存在差异。两组均保留 48px 行高、8px 文字间距、17px / 15px 两行文字和橙色持续 loading；右侧仅缩小 session icon 与 SSH 状态点。</footer>
+<script>
+const mark='<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M16 3v26M3 16h26M6.8 6.8l18.4 18.4M6.8 25.2L25.2 6.8M11 4l10 24M4 11l24 10M4 21l24-10M11 28L21 4"/></svg>';
+const terminal='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m7 0h5"/></svg>';
+const loader='<svg class="loader" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5" stroke-opacity=".2"/><path stroke-dasharray="16 38" d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/><circle cx="12" cy="3.5" r="1.2" fill="currentColor" stroke="none"/></svg>';
+function render(){document.querySelectorAll('.sidebar').forEach(el=>{el.innerHTML='<div class="heading">Sessions</div>'+[['essrj','优化 sidebar 的显示效果',true,false],['projects/agent-workspace','整理任务状态与运行提示',true,true],['terminal-tools','修复 Windows 安装程序',false,false],['essrj','PowerShell',false,false]].map(([path,title,run,ssh],i)=>`<div class="row ${i===0?'active':''}"><div class="avatar ${i===3?'shell':''} ${ssh?'ssh':''}">${i===3?terminal:mark}${ssh?'<span class="ssh-dot"></span>':''}</div><div class="labels"><div class="title">${title}</div><div class="path">${path.split('/').filter(Boolean).pop()}</div></div>${run?loader:''}</div>`).join('')})}
+render();document.getElementById('replay').onclick=render;
+</script>
+</html>

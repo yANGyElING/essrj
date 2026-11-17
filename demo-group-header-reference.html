@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tty7 · 参考 linear 的 group 设计</title>
+<style>
+  :root{
+    --bg:#16171b; --rail:#1c1d22; --hover:rgba(255,255,255,.045);
+    --line:#2a2b31; --text:#e4e4e8; --muted:#9a9ba3; --dim:#6c6d75;
+    --row-ink:#cfd0d6; --pill:rgba(255,255,255,.07);
+    --done:#22c55e; --working:#3b82f6; --waiting:#f59e0b; --badge:#8b5cf6;
+    color-scheme:dark;
+  }
+  :root[data-theme="light"]{
+    --bg:#eef0f3; --rail:#f8f9fb; --hover:rgba(0,0,0,.045);
+    --line:#e1e3e8; --text:#1c1c1e; --muted:#6b6f78; --dim:#9a9da5;
+    --row-ink:#3a3d42; --pill:rgba(0,0,0,.06);
+    color-scheme:light;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;padding:28px 30px 48px;background:var(--bg);color:var(--text);
+    font-family:"Segoe UI",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:13px;-webkit-font-smoothing:antialiased;
+  }
+  .page{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;margin-bottom:26px}
+  h1{font-size:16px;font-weight:600;margin:0 0 6px;letter-spacing:-.01em}
+  .sub{margin:0;color:var(--muted);font-size:12.5px;line-height:1.7;max-width:760px}
+  .sub b{color:var(--text);font-weight:600}
+  .seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--pill)}
+  .seg button{font:inherit;font-size:12px;color:var(--muted);border:0;background:none;padding:4px 11px;border-radius:6px;cursor:pointer}
+  .seg button[aria-pressed="true"]{background:rgba(127,127,127,.18);color:var(--text)}
+
+  .stage{display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap}
+  .col{width:264px}
+  .col h2{font-size:13px;font-weight:600;margin:0 0 10px}
+  .col h2 span{color:var(--dim);font-weight:500;font-size:11.5px;margin-left:5px}
+  .note{margin:24px 0 0;color:var(--dim);font-size:11.5px;line-height:1.75;max-width:860px}
+  .note b{color:var(--muted);font-weight:500}
+
+  .rail{height:430px;background:var(--rail);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+
+  /* list: 6px inset, 12px between groups */
+  .list{padding:6px 6px 8px;display:flex;flex-direction:column;gap:12px}
+
+  /* section heading: "Captains" + two actions */
+  .section{height:24px;display:flex;align-items:center;gap:4px;padding:0 6px;color:var(--muted);opacity:.72}
+  .section .sname{flex:1;font-size:11px;font-weight:600;letter-spacing:.05em}
+  .sbtn{width:20px;height:20px;display:grid;place-items:center;border-radius:5px;color:var(--dim)}
+  .sbtn:hover{color:var(--text);background:var(--hover)}
+  .sbtn svg{width:12px;height:12px}
+
+  /* group header: 30px, glyph in a row's avatar slot */
+  .g-head{height:30px;display:flex;align-items:center;gap:6px;padding:0 6px;border-radius:6px;color:var(--muted)}
+  .g-head:hover{background:var(--hover);color:var(--text)}
+  .lead{width:28px;flex:0 0 28px;display:flex;align-items:center;color:var(--dim)}
+  .lead svg{width:14px;height:14px}
+  .gname{font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .pin{width:10px;height:10px;flex:0 0 10px;color:var(--dim)}
+  .count{font-size:11px;font-weight:400;color:var(--dim);font-variant-numeric:tabular-nums}
+  .cluster{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+  .chev{width:14px;flex:0 0 14px;display:grid;place-items:center;color:var(--dim)}
+  .chev svg{width:10px;height:10px;transform:rotate(90deg)}
+  .chev.shut svg{transform:none}
+
+  /* rows: avatar slot 28px, then title */
+  .row{height:38px;display:flex;align-items:center;gap:6px;padding:0 6px;border-radius:6px;color:var(--row-ink)}
+  .row:hover{background:var(--hover)}
+  .avs{width:28px;flex:0 0 28px;display:flex;align-items:center}
+  .av{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:9px;font-weight:700;box-shadow:0 0 0 1.5px var(--rail)}
+  .av + .av{margin-left:-6px}
+  .rtitle{flex:1;min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--c)}
+  .gbadge{min-width:16px;height:16px;padding:0 4px;border-radius:99px;background:var(--badge);color:#fff;font-size:10px;font-weight:700;display:grid;place-items:center}
+</style>
+</head>
+<body>
+
+<div class="page">
+  <div>
+    <h1>参考示例图的 group 语言</h1>
+    <p class="sub">
+      只取两处：<b>分区标题</b>（Captains 式：名字在左，<b>+ / ⋯</b> 在右）和
+      <b>group 头</b>（Customers 式：文件夹图标占行头像那一列，名字退到行标题那一列，
+      pin / 计数贴着名字，不再顶到最右）。chevron 仍留在行尾，负责折叠。
+    </p>
+  </div>
+  <div class="seg" role="group" aria-label="主题">
+    <button data-theme-set="dark" aria-pressed="true">深色</button>
+    <button data-theme-set="light" aria-pressed="false">浅色</button>
+  </div>
+</div>
+
+<main class="stage">
+  <section class="col">
+    <h2>展开 <span>30px header · 12px/500</span></h2>
+    <div class="rail">
+      <div class="list">
+        <div class="section">
+          <span class="sname">EMMA</span>
+          <span class="sbtn" title="New Group">${PLUS}</span>
+          <span class="sbtn" title="More">${DOTS}</span>
+        </div>
+
+        <section>
+          <div class="g-head">
+            <span class="lead">${FOLDER}</span>
+            <span class="cluster"><span class="gname">essrj</span><span class="count">3</span></span>
+            <span class="chev"><svg viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          </div>
+          ${ROWS1}
+        </section>
+
+        <section>
+          <div class="g-head">
+            <span class="lead">${INBOX}</span>
+            <span class="cluster"><span class="gname">DELTA-NEUTRAL-BOT</span>${PIN}<span class="count">2</span></span>
+            <span class="chev"><svg viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          </div>
+          ${ROWS2}
+        </section>
+
+        <section>
+          <div class="g-head">
+            <span class="lead">${FOLDER}</span>
+            <span class="cluster"><span class="gname">worktree</span><span class="count">4</span></span>
+            <span class="chev shut"><svg viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          </div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <section class="col">
+    <h2>对齐 <span>group 名 = 行标题</span></h2>
+    <div class="rail">
+      <div class="list">
+        <div class="section">
+          <span class="sname">EMMA</span>
+          <span class="sbtn">${PLUS}</span>
+          <span class="sbtn">${DOTS}</span>
+        </div>
+        <section>
+          <div class="g-head">
+            <span class="lead">${FOLDER}</span>
+            <span class="cluster"><span class="gname">essrj</span><span class="count">3</span></span>
+            <span class="chev"><svg viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          </div>
+          ${ROWS1}
+        </section>
+      </div>
+    </div>
+  </section>
+</main>
+
+<p class="note">
+  <b>和上一版的差别：</b>分区不再是一个 9.5px 的单字标签，而是带头像列对齐的 section header；
+  group 头从“纯 caption + 右侧箭头”变成“图标 + caption + 贴着名字的 pin/计数 + 行尾箭头”。
+  组内行数与 pin 都变成常驻信息，不再只在折叠时出现。
+</p>
+
+<script>
+  const PLUS = '<svg viewBox="0 0 12 12" fill="none"><path d="M6 2v8M2 6h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+  const DOTS = '<svg viewBox="0 0 12 12" fill="currentColor"><circle cx="2.4" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="9.6" cy="6" r="1"/></svg>';
+  const FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+  const INBOX = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>';
+  const PIN = '<svg class="pin" viewBox="0 0 12 12" fill="none"><path d="M7.2 1.8 10.2 4.8M8.1 2.7 4.6 5.1 2.9 4.5 1.6 5.8 6.2 10.4 7.5 9.1 6.9 7.4 9.3 3.9Z" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+  const row = ([t, c], i) => `<div class="row"><span class="avs"><span class="av" style="background:${['#c96442','#7a6bd8','#4a7dbd','#3f9d6b'][i%4]}">${['✳','π','›','⌁'][i%4]}</span></span><span class="rtitle">${t}</span><span class="dot" style="--c:${c}"></span></div>`;
+  const ROWS1 = [
+    ['fix pane drop target on split', 'var(--working)'],
+    ['rpc proxy classification', 'var(--done)'],
+    ['sidebar motion pass', 'var(--dim)'],
+  ].map(row).join('');
+  const ROWS2 = [
+    ['hooks: utf-16 console events', 'var(--waiting)'],
+    ['review branch diff', 'var(--done)'],
+  ].map(row).join('');
+
+  document.body.innerHTML = document.body.innerHTML
+    .replaceAll('${PLUS}', PLUS).replaceAll('${DOTS}', DOTS)
+    .replaceAll('${FOLDER}', FOLDER).replaceAll('${INBOX}', INBOX)
+    .replaceAll('${PIN}', PIN)
+    .replaceAll('${ROWS1}', ROWS1).replaceAll('${ROWS2}', ROWS2);
+
+  document.querySelectorAll('[data-theme-set]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.documentElement.dataset.theme = btn.dataset.themeSet;
+      document.querySelectorAll('[data-theme-set]').forEach(b =>
+        b.setAttribute('aria-pressed', String(b === btn)));
+    });
+  });
+</script>
+</body>
+</html>

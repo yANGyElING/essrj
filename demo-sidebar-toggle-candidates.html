@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sidebar Toggle · 三种动效候选</title>
+<style>
+  :root{
+    --bg:#151614;--surface:#1e1f1b;--raised:#25261f;--line:#34352d;--ink:#e9e6de;
+    --muted:#92938a;--faint:#64655b;--accent:#d8b26a;--term:#0e0f0d;--ok:#7fbf8a;
+    --sticky:linear(0,1);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  body{padding:36px 24px 60px}
+  main{max-width:1320px;margin:0 auto}
+  h1{font-size:21px;line-height:1.25;margin:0 0 6px;font-weight:650;letter-spacing:-.01em}
+  .lede{margin:0;color:var(--muted);font-size:13px;max-width:880px}
+  .bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:20px 0 18px}
+  .act{border:1px solid var(--line);background:var(--surface);color:var(--ink);font:inherit;
+    font-size:12px;padding:6px 12px;border-radius:8px;cursor:pointer}
+  .act:hover{background:var(--raised)}
+  .act.primary{border-color:#5b5033;background:#2b2619}
+  .sep{flex:1}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:1000px){.grid{grid-template-columns:1fr}}
+  .card{border:1px solid var(--line);border-radius:13px;background:#191a17;padding:13px 13px 12px;
+    display:flex;flex-direction:column;gap:10px;min-width:0}
+  .card header{display:flex;align-items:center;gap:8px}
+  .card h2{font-size:13px;margin:0;font-weight:650;letter-spacing:.01em}
+  .badge{font:600 9px/1 ui-monospace,monospace;letter-spacing:.08em;padding:4px 7px;border-radius:5px;
+    background:#24251f;color:var(--muted);border:1px solid var(--line)}
+  .badge.rec{color:#e5cf9b;border-color:#5a4f32;background:#2a2519}
+  .card .spec{margin-left:auto;color:var(--faint);font:10px/1.4 ui-monospace,monospace;text-align:right}
+  .mini{display:flex;height:250px;border:1px solid var(--line);border-radius:9px;overflow:hidden;
+    background:var(--term);position:relative}
+  .slot{width:250px;flex:none;overflow:hidden;position:relative}
+  .side{width:250px;height:100%;background:var(--surface);border-right:1px solid var(--line);
+    position:relative;overflow:hidden;flex:none}
+  .term{flex:1;min-width:0;padding:10px 12px;font:11px/1.65 ui-monospace,Consolas,monospace;
+    color:#b7b6ab;overflow:hidden}
+  .term .dim{color:#686960}
+  .term .ok{color:var(--ok)}
+  .term .line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .term .cursor{display:inline-block;width:6px;height:12px;background:#c6c3b7;vertical-align:-1px;
+    animation:blink 1.1s steps(1) infinite}
+  @keyframes blink{50%{opacity:0}}
+  .card footer{display:flex;align-items:center;gap:8px}
+  .card footer button{border:1px solid var(--line);background:var(--raised);color:var(--ink);
+    font:inherit;font-size:11.5px;padding:5px 10px;border-radius:7px;cursor:pointer}
+  .card footer small{color:var(--faint);font-size:11px;margin-left:auto}
+  .opt{display:inline-flex;align-items:center;gap:5px;color:var(--muted);font-size:11px;cursor:pointer;
+    user-select:none}
+  .opt input{accent-color:var(--accent);margin:0}
+  .verdict{margin:0;color:var(--muted);font-size:12px;line-height:1.55}
+  .verdict b{color:var(--ink);font-weight:600}
+
+  /* ── the sidebar chrome inside every card ─────────────────────────── */
+  .rail{position:absolute;inset:0;width:56px;display:flex;flex-direction:column;align-items:center;
+    gap:9px;padding-top:11px}
+  .rail i{width:24px;height:24px;border-radius:6px;background:#2c2d25;display:grid;place-items:center;
+    color:#a9a99a;font:600 11px/1 ui-monospace,monospace;font-style:normal}
+  .rail i.on{background:#3a3a2d;color:#e6d3a2}
+  .full{position:absolute;inset:0;width:250px;padding:11px 9px}
+  .mark{display:flex;align-items:center;gap:7px;color:var(--accent);font:650 11px/1 ui-monospace,monospace;
+    padding:1px 4px 9px;letter-spacing:.05em}
+  .mark b{width:16px;height:16px;border-radius:4px;background:#2f2b1e;display:grid;place-items:center;
+    font-size:9px;color:#efd9a6;font-weight:650}
+  .srch{height:24px;border:1px solid var(--line);border-radius:6px;display:flex;align-items:center;
+    padding:0 7px;color:var(--faint);font-size:10.5px;margin:0 3px 8px}
+  .cap{margin:9px 5px 4px;font:600 8.5px/1 ui-monospace,monospace;letter-spacing:.16em;color:var(--faint)}
+  .row{display:flex;align-items:center;gap:6px;height:28px;padding:0 5px;border-radius:5px;
+    color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row.sel{background:#2b2b24;color:var(--ink)}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--faint);flex:none}
+  .row.sel .dot{background:var(--ok)}
+
+  /* ── 0 · current: fade + 6px, sticky ──────────────────────────────── */
+  .m-sticky .slot{width:0}
+  .m-sticky.open .slot,.m-sticky.closing .slot{width:250px}
+  .m-sticky .side{opacity:0;transform:translateX(-6px)}
+  .m-sticky.open .side{opacity:1;transform:none;
+    transition:opacity 300ms var(--sticky),transform 300ms var(--sticky)}
+  .m-sticky.closing .side{opacity:0;transform:translateX(-6px);
+    transition:opacity 200ms var(--sticky),transform 200ms var(--sticky)}
+  .m-sticky .rail{display:none}
+
+  /* ── 1 · morph: width + radius + rail/content cross-fade ──────────── */
+  .m-morph{--morph-open-dur:350ms;--morph-close-dur:250ms;
+    --morph-ease:cubic-bezier(.34,1.25,.64,1);--morph-close-ease:cubic-bezier(.22,1,.36,1);
+    --morph-fade-dur:200ms;--morph-slide:28px;--morph-blur:2px;--morph-scale:.97}
+  .m-morph .slot{display:none}
+  .m-morph .side{width:56px;border-radius:18px;margin:6px;height:calc(100% - 12px);
+    transition:width var(--morph-close-dur) var(--morph-close-ease),
+      border-radius var(--morph-close-dur) var(--morph-close-ease)}
+  .m-morph.open .side{width:250px;border-radius:11px;
+    transition:width var(--morph-open-dur) var(--morph-ease),
+      border-radius var(--morph-open-dur) var(--morph-ease)}
+  .m-morph .rail{opacity:1;transform:none;filter:blur(0);
+    transition:opacity var(--morph-fade-dur) var(--morph-close-ease),
+      transform var(--morph-open-dur) var(--morph-close-ease),
+      filter var(--morph-fade-dur) var(--morph-close-ease)}
+  .m-morph.open .rail{opacity:0;transform:translateX(calc(-1 * var(--morph-slide))) scale(var(--morph-scale));
+    filter:blur(var(--morph-blur));pointer-events:none}
+  .m-morph .full{opacity:0;transform:translateX(var(--morph-slide)) scale(var(--morph-scale));
+    filter:blur(var(--morph-blur));pointer-events:none;
+    transition:opacity var(--morph-fade-dur) var(--morph-close-ease),
+      transform var(--morph-open-dur) var(--morph-close-ease),
+      filter var(--morph-fade-dur) var(--morph-close-ease)}
+  .m-morph.open .full{opacity:1;transform:none;filter:blur(0);pointer-events:auto}
+
+  /* ── 2 · toast: fade + X slide + scale + blur ─────────────────────── */
+  .m-toast{--toast-open:350ms;--toast-close:250ms;--toast-distance:16px;--toast-blur:2px;
+    --toast-scale:.97;--toast-ease:cubic-bezier(.22,1,.36,1)}
+  .m-toast .slot{width:0}
+  .m-toast.open .slot,.m-toast.closing .slot{width:250px}
+  .m-toast .side{opacity:0;transform:translateX(calc(-1 * var(--toast-distance))) scale(var(--toast-scale));
+    filter:blur(var(--toast-blur));
+    transition:opacity var(--toast-close) var(--toast-ease),
+      transform var(--toast-close) var(--toast-ease),
+      filter var(--toast-close) var(--toast-ease)}
+  .m-toast.open .side{opacity:1;transform:none;filter:blur(0);
+    transition:opacity var(--toast-open) var(--toast-ease),
+      transform var(--toast-open) var(--toast-ease),
+      filter var(--toast-open) var(--toast-ease)}
+  /* The optional live-width reading: the slot is a 0fr ↔ 1fr grid, so the
+     terminal gives/takes the columns on every frame instead of after the
+     surface has finished. */
+  .m-toast.live-width .slot{width:auto;display:grid;grid-template-columns:1fr;
+    overflow:hidden;transition:grid-template-columns 200ms var(--sticky)}
+  .m-toast.live-width:not(.open) .slot{grid-template-columns:0fr}
+  .m-toast.live-width.open .slot{grid-template-columns:1fr;transition-duration:300ms}
+  .m-toast.live-width .slot-inner{min-width:0;overflow:hidden}
+  .m-toast .rail{display:none}
+
+  /* ── 3 · accordion: grid 0fr ↔ 1fr (columns for a sidebar) ────────── */
+  .m-acc{--acc-dur:250ms;--acc-ease:cubic-bezier(.22,1,.36,1)}
+  .m-acc .slot{width:auto;display:grid;grid-template-columns:1fr;
+    transition:grid-template-columns var(--acc-dur) var(--acc-ease)}
+  .m-acc:not(.open) .slot{grid-template-columns:0fr}
+  .m-acc .slot-inner{min-width:0;overflow:hidden;opacity:1;filter:blur(0);
+    transition:opacity var(--acc-dur) var(--acc-ease),filter var(--acc-dur) var(--acc-ease)}
+  .m-acc:not(.open) .slot-inner{opacity:0;filter:blur(2px)}
+  .m-acc .side{width:250px}
+  .m-acc .rail{display:none}
+  .chev{display:inline-grid;place-items:center;width:16px;height:16px;color:var(--muted);
+    transform:scaleX(1);transform-origin:center;transition:transform var(--acc-dur) var(--acc-ease)}
+  .m-acc:not(.open) .chev{transform:scaleX(-1)}
+
+  @media (prefers-reduced-motion:reduce){
+    .side,.side *,.slot,.rail,.full,.chev{transition:none !important}
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sidebar Toggle，三种动效候选</h1>
+  <p class="lede">同一份侧栏、同一个开合按钮，只替换运动配方。三种都来自 Transitions.dev；为了能用在“整条侧栏”上，Morph 取宽度 + 交叉淡入，Toast 的 Y 位移改成 X 位移，Accordion 的高度方向改成宽度方向。第四张是现在代码里的基线；第二张可以勾选“宽度实时”，对比终端每帧跟手与“淡完再让位”的差别。</p>
+
+  <div class="bar">
+    <button class="act primary" data-action="play">播放对比</button>
+    <button class="act" data-action="all-off">全部收起</button>
+    <button class="act" data-action="all-on">全部展开</button>
+    <span class="sep"></span>
+    <span class="badge rec">推荐：Toast surface + 宽度实时 · sticky</span>
+  </div>
+
+  <div class="grid" id="grid">
+    <article class="card m-sticky open" data-mode="sticky">
+      <header><h2>0 · 现在的统一</h2><span class="badge rec">基线</span>
+        <span class="spec">开 300 / 合 200<br>sticky · 6px</span></header>
+      <div class="mini">
+        <div class="slot"><aside class="side" data-side>
+          <div class="rail"></div>
+          <div class="full">
+            <div class="mark"><b>t7</b><span>essrj</span></div>
+            <div class="srch">搜索会话</div>
+            <div class="cap">EMMA</div>
+            <div class="row sel"><span class="dot"></span>重构 pane header 高度对齐</div>
+            <div class="row"><span class="dot"></span>右侧面板圆角与边距</div>
+            <div class="row"><span class="dot"></span>梳理 sidebar 行预算</div>
+            <div class="cap">RECENT</div>
+            <div class="row"><span class="dot"></span>侧栏动效统一</div>
+          </div>
+        </aside></div>
+        <div class="term">
+          <div class="line dim">~ essrj · main</div>
+          <div class="line"><span class="ok">❯</span> cargo test sidebar</div>
+          <div class="line dim">running 111 tests …</div>
+          <div class="line"><span class="ok">test result: ok.</span></div>
+          <div class="line" style="margin-top:8px"><span class="ok">❯</span> <span class="cursor"></span></div>
+        </div>
+      </div>
+      <footer><button data-toggle>收起侧栏</button><small>只动 surface，布局不动</small></footer>
+      <p class="verdict"><b>现在的做法。</b>整面淡入 + 6px 方向位移；关闭期间宽度保留，动画结束才让终端拿回空间。没有回弹，文字始终清晰。</p>
+    </article>
+
+    <article class="card m-morph" data-mode="morph">
+
+      <header><h2>1 · Morph</h2><span class="badge">宽度变身</span>
+        <span class="spec">开 350 / 合 250<br>.34,1.25,.64,1</span></header>
+      <div class="mini">
+        <aside class="side" data-side>
+          <div class="rail"><i class="on">t7</i><i>⌕</i><i>≡</i><i>+</i></div>
+          <div class="full">
+            <div class="mark"><b>t7</b><span>essrj</span></div>
+            <div class="srch">搜索会话</div>
+            <div class="cap">EMMA</div>
+            <div class="row sel"><span class="dot"></span>重构 pane header 高度对齐</div>
+            <div class="row"><span class="dot"></span>右侧面板圆角与边距</div>
+            <div class="row"><span class="dot"></span>梳理 sidebar 行预算</div>
+            <div class="cap">RECENT</div>
+            <div class="row"><span class="dot"></span>侧栏动效统一</div>
+          </div>
+        </aside>
+        <div class="term">
+          <div class="line dim">~ essrj · main</div>
+          <div class="line"><span class="ok">❯</span> cargo test sidebar</div>
+          <div class="line dim">running 111 tests …</div>
+          <div class="line"><span class="ok">test result: ok.</span></div>
+          <div class="line" style="margin-top:8px"><span class="ok">❯</span> <span class="cursor"></span></div>
+        </div>
+      </div>
+      <footer><button data-toggle>展开侧栏</button><small>图标轨道 ↔ 完整侧栏</small></footer>
+      <p class="verdict"><b>好看，但不适合整栏。</b>宽度和圆角每帧变化会让终端持续重排；开场的 1.25 回弹也和现在的 iOS 粘滞相反。它更像“悬浮按钮变身菜单”，适合 40px 的 FAB。</p>
+    </article>
+
+    <article class="card m-toast live-width" data-mode="toast">
+      <header><h2>2 · Toast</h2><span class="badge rec">推荐</span>
+        <span class="spec">surface 350 / 250<br>宽度 300 / 200 · sticky</span></header>
+      <div class="mini">
+        <div class="slot"><div class="slot-inner"><aside class="side" data-side>
+          <div class="rail"></div>
+          <div class="full">
+            <div class="mark"><b>t7</b><span>essrj</span></div>
+            <div class="srch">搜索会话</div>
+            <div class="cap">EMMA</div>
+            <div class="row sel"><span class="dot"></span>重构 pane header 高度对齐</div>
+            <div class="row"><span class="dot"></span>右侧面板圆角与边距</div>
+            <div class="row"><span class="dot"></span>梳理 sidebar 行预算</div>
+            <div class="cap">RECENT</div>
+            <div class="row"><span class="dot"></span>侧栏动效统一</div>
+          </div>
+        </aside></div></div>
+        <div class="term">
+          <div class="line dim">~ essrj · main</div>
+          <div class="line"><span class="ok">❯</span> cargo test sidebar</div>
+          <div class="line dim">running 111 tests …</div>
+          <div class="line"><span class="ok">test result: ok.</span></div>
+          <div class="line" style="margin-top:8px"><span class="ok">❯</span> <span class="cursor"></span></div>
+        </div>
+      </div>
+      <footer><button data-toggle>展开侧栏</button>
+        <label class="opt"><input type="checkbox" data-live checked> 宽度实时</label><small>surface + 布局</small></footer>
+      <p class="verdict"><b>骨架最合适，宽度可以跟着走。</b>勾上“宽度实时”后，槽宽用同一条 sticky 弹簧开 300 / 合 200，终端每一帧都拿到新宽度；surface 自己仍然淡入淡出。取消勾选就是刚才那种“先淡完、最后再让位”的延迟版。</p>
+    </article>
+
+    <article class="card m-acc" data-mode="acc">
+      <header><h2>3 · Accordion</h2><span class="badge">给内部用</span>
+        <span class="spec">开 250 / 合 250<br>.22,1,.36,1</span></header>
+      <div class="mini">
+        <div class="slot"><div class="slot-inner"><aside class="side" data-side>
+          <div class="rail"></div>
+          <div class="full">
+            <div class="mark"><b>t7</b><span>essrj</span></div>
+            <div class="srch">搜索会话</div>
+            <div class="cap">EMMA</div>
+            <div class="row sel"><span class="dot"></span>重构 pane header 高度对齐</div>
+            <div class="row"><span class="dot"></span>右侧面板圆角与边距</div>
+            <div class="row"><span class="dot"></span>梳理 sidebar 行预算</div>
+            <div class="cap">RECENT</div>
+            <div class="row"><span class="dot"></span>侧栏动效统一</div>
+          </div>
+        </aside></div></div>
+        <div class="term">
+          <div class="line dim">~ essrj · main</div>
+          <div class="line"><span class="ok">❯</span> cargo test sidebar</div>
+          <div class="line dim">running 111 tests …</div>
+          <div class="line"><span class="ok">test result: ok.</span></div>
+          <div class="line" style="margin-top:8px"><span class="ok">❯</span> <span class="cursor"></span></div>
+        </div>
+      </div>
+      <footer><button data-toggle><span class="label-text">展开侧栏</span><span class="chev">‹</span></button><small>0fr ↔ 1fr</small></footer>
+      <p class="verdict"><b>方向不对。</b>它天生是“内容高度展开”，用整栏上就是每帧改宽度、终端连续重排。但这个配方放在<em>侧栏内部</em>的 Recent / 分组折叠上正合适——现在代码里已经是这个思路。</p>
+    </article>
+  </div>
+</main>
+
+<script>
+  function springRaw(t, zeta, omega) {
+    if (zeta >= 1) return 1 - Math.exp(-omega * t) * (1 + omega * t);
+    const wd = omega * Math.sqrt(1 - zeta * zeta);
+    return 1 - Math.exp(-zeta * omega * t) *
+      (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+  }
+  function makeSpring(zeta, omega) {
+    const end = springRaw(1, zeta, omega);
+    const at = (t) => t <= 0 ? 0 : t >= 1 ? 1 : springRaw(t, zeta, omega) / end;
+    const N = 56, points = [];
+    for (let i = 0; i <= N; i++) {
+      const t = i / N;
+      points.push(`${(i === N ? 1 : at(t)).toFixed(4)} ${(t * 100).toFixed(2)}%`);
+    }
+    return `linear(${points.join(',')})`;
+  }
+  document.documentElement.style.setProperty('--sticky', makeSpring(1, 7));
+
+  const cards = [...document.querySelectorAll('.card')];
+  const durations = {
+    sticky: { open: 300, close: 200 },
+    morph: { open: 350, close: 250 },
+    toast: { open: 350, close: 250 },
+    acc: { open: 250, close: 250 },
+  };
+
+  function isOpen(card) { return card.classList.contains('open'); }
+
+  function label(card) {
+    const btn = card.querySelector('[data-toggle]');
+    const text = btn.querySelector('.label-text') || btn;
+    text.textContent = isOpen(card) ? '收起侧栏' : '展开侧栏';
+  }
+
+  function open(card) {
+    clearTimeout(card._closeTimer);
+    card.classList.remove('closing', 'settled');
+    card.classList.add('open');
+    label(card);
+    // Sticky/Toast keep the slot at full width while mounted; the terminal
+    // gives the space back only after the close beat.
+    requestAnimationFrame(() => card.classList.remove('settled'));
+  }
+
+  function close(card) {
+    if (!isOpen(card)) return;
+    clearTimeout(card._closeTimer);
+    const mode = card.dataset.mode;
+    const ms = durations[mode].close;
+    card.classList.add('closing');
+    card.classList.remove('open');
+    label(card);
+    card._closeTimer = setTimeout(() => {
+      card.classList.remove('closing');
+      card.classList.add('settled');
+    }, ms);
+  }
+
+  cards.forEach((card) => {
+    card.querySelector('[data-toggle]').addEventListener('click', () => {
+      isOpen(card) ? close(card) : open(card);
+    });
+    const live = card.querySelector('[data-live]');
+    if (live) {
+      live.addEventListener('change', () => card.classList.toggle('live-width', live.checked));
+    }
+    card.classList.add('settled');
+    label(card);
+  });
+
+  document.querySelector('[data-action="all-on"]').addEventListener('click', () => cards.forEach(open));
+  document.querySelector('[data-action="all-off"]').addEventListener('click', () => cards.forEach(close));
+  document.querySelector('[data-action="play"]').addEventListener('click', () => {
+    cards.forEach(close);
+    setTimeout(() => cards.forEach(open), 700);
+  });
+</script>
+</body>
+</html>

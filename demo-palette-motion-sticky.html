@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tty7 · 命令面板：硬切 / CSS 曲线 / iOS 粘滞统一</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#0f1114;color:#d8dce3;font:14px/1.55 system-ui,-apple-system,"Microsoft YaHei",sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+code{font:11.5px ui-monospace,SFMono-Regular,Consolas,monospace;color:#9fb4c9}
+
+.page{max-width:1340px;margin:0 auto;padding:28px 24px 60px}
+h1{font-size:19px;font-weight:600;margin:0 0 8px;letter-spacing:.2px}
+.lede{margin:0;color:#8b929d;max-width:92ch}
+.lede b{color:#cbd2db;font-weight:600}
+
+.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:20px 0 14px}
+.act{background:#232830;border:1px solid #333a45;color:#e3e8ef;padding:7px 12px;border-radius:7px;font-size:13px}
+.act:hover{background:#2a303a;border-color:#3d454f}
+.act.primary{background:#2b3a4d;border-color:#3f566f;color:#dce9f7}
+.act.primary:hover{background:#324559}
+.seg{display:flex;border:1px solid #333a45;border-radius:7px;overflow:hidden}
+.seg button{padding:6px 10px;font-size:12px;color:#8b929d}
+.seg button+button{border-left:1px solid #333a45}
+.seg button.on{background:#2a303a;color:#e3e8ef}
+.toggle{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#8b929d;margin-left:2px}
+.toggle input{accent-color:#6ea8dc;margin:0}
+.hint{color:#626a75;font-size:12px}
+.hint kbd{font:11px ui-monospace,monospace;border:1px solid #333a45;border-radius:4px;padding:1px 5px;color:#9aa3af}
+
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:8px}
+.card{background:#171a1f;border:1px solid #2b3038;border-radius:10px;overflow:hidden;min-width:0;display:flex;flex-direction:column}
+.card>header{display:flex;align-items:baseline;gap:8px;padding:11px 13px;border-bottom:1px solid #2b3038;flex-wrap:wrap}
+.card>header b{font-size:13px;font-weight:600;color:#e3e8ef}
+.card>header span{font:10.5px ui-monospace,monospace;color:#6a717c}
+
+.stage{position:relative;height:400px;background:#14171b;overflow:hidden}
+.chrome{height:32px;display:flex;align-items:center;gap:5px;padding:0 9px;border-bottom:1px solid #23272e;background:#171a1f}
+.chrome i{width:8px;height:8px;border-radius:50%;background:#2c323b;display:block}
+.chrome i:first-child{background:#3a2f31}
+.chrome .sp{flex:1}
+.tabpill{font:11px ui-monospace,monospace;color:#78818d;padding:3px 7px;border-radius:5px}
+.tabpill.on{background:#232830;color:#cfd6df}
+.term{font:11.5px/1.85 ui-monospace,Consolas,monospace;color:#7d8794;padding:11px 12px;white-space:pre}
+.term .p{color:#7fb2e6}
+.term .ok{color:#6aa88a}
+
+.overlay{position:absolute;inset:0;display:none}
+.overlay.on{display:block}
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.55)}
+.pcard{position:absolute;left:50%;width:min(400px,calc(100% - 32px));
+  background:#23262c;border:1px solid rgba(255,255,255,.09);border-radius:10px;
+  box-shadow:0 24px 64px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.45);overflow:hidden;
+  transform:translateX(-50%) translateY(0);opacity:1;will-change:transform,opacity}
+.pfield{display:flex;align-items:center;gap:7px;padding:10px 11px;border-bottom:1px solid #2c3138;color:#98a1ad;font-size:12px}
+.pfield small{font:10px ui-monospace,monospace;color:#6a717c;border:1px solid #353b44;border-radius:4px;padding:1px 5px}
+.pfield .sp{flex:1}
+.plabel{font:10px ui-monospace,monospace;letter-spacing:.7px;color:#656d78;padding:8px 12px 3px}
+.prow{display:flex;align-items:center;gap:8px;height:30px;padding:0 12px;color:#c2c9d3;font-size:12px}
+.prow .ico{width:12px;text-align:center;color:#7b8490}
+.prow .key{margin-left:auto;font:10px ui-monospace,monospace;color:#6a717c}
+.prow.sel{background:#2b3542;color:#e7ecf3}
+.prow.sel .key{color:#8fa4b8}
+
+.curve{display:flex;align-items:center;gap:10px;padding:9px 13px 0}
+.plot{position:relative;flex:1;height:44px}
+.plot svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.plot .cur{position:absolute;left:0;top:100%;width:5px;height:5px;border-radius:50%;background:#7fb2e6;transform:translate(-50%,-50%);box-shadow:0 0 0 2px rgba(127,178,230,.16)}
+.curve .lbl{font:10px ui-monospace,monospace;color:#6a717c;white-space:nowrap}
+.meter{display:flex;align-items:center;gap:8px;padding:6px 13px 11px;font:10.5px ui-monospace,monospace;color:#8b929d}
+.meter .status{margin-left:auto;color:#8b929d}
+.meter .dot{width:6px;height:6px;border-radius:50%;background:#4a5461;flex:none}
+
+.notes{margin-top:22px;display:grid;grid-template-columns:1fr 1fr;gap:14px 26px;max-width:1200px}
+.notes div{font-size:12.5px;color:#8b929d;line-height:1.65}
+.notes b{display:block;color:#cbd2db;font-weight:600;font-size:12.5px;margin-bottom:2px}
+.notes strong{color:#dde3ea;font-weight:600}
+
+@media(max-width:1100px){
+  .grid{grid-template-columns:1fr}
+  .notes{grid-template-columns:1fr}
+  .stage{height:380px}
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <h1>如果模态统一走 iOS 粘滞：硬切 / CSS 曲线 / 粘滞统一</h1>
+  <p class="lede">
+    三块面板用同一套视觉词汇——卡片淡入 + 从上方 4px 落定——只有<b>曲线和时长</b>不同，
+    所以看到的差别就是曲线本身的差别。<b>左</b>：现在的硬切。<b>中</b>：transitions.dev 原版曲线，
+    250ms 进 / 150ms 出，<code>cubic-bezier(0.22,1,0.36,1)</code>。<b>右</b>：“粘滞统一”，
+    也就是仓库的 <code>sticky</code> 弹簧（ζ=1、ω=7、无回弹），进场走 <code>MOVE_MS=300</code>、
+    退场走 <code>STATE_MS=200</code>，模态不再自带一套 250/150。
+    曲线图里的小圆点是当前进度，下面的百分比是半程完成度。
+  </p>
+
+  <div class="controls">
+    <button class="act primary" id="open">三边一起打开</button>
+    <button class="act" id="close">三边一起关闭</button>
+    <div class="seg" id="speed">
+      <button data-speed="1" class="on">1×</button>
+      <button data-speed="0.5">0.5×</button>
+      <button data-speed="0.25">0.25×</button>
+    </div>
+    <label class="toggle"><input type="checkbox" id="reduced"> 模拟「减少动态效果」</label>
+    <span class="hint"><kbd>⌘K</kbd> 打开 · <kbd>Esc</kbd> 关闭 · 点 scrim 关单边</span>
+  </div>
+
+  <section class="grid">
+    <article class="card" data-kind="now">
+      <header><b>现在：硬切</b><span>无过渡 · 0ms</span></header>
+      <div class="stage" data-kind="now"><div class="overlay"><div class="scrim"></div><div class="pcard"></div></div></div>
+      <div class="curve"><div class="plot"><svg viewBox="0 0 120 44" preserveAspectRatio="none"></svg><i class="cur"></i></div><span class="lbl">t=50% → 100%</span></div>
+      <div class="meter"><span class="dot"></span><span>硬切</span><span class="status">已关闭</span></div>
+    </article>
+
+    <article class="card" data-kind="css">
+      <header><b>CSS 曲线</b><span>250 / 150ms · cubic-bezier(.22,1,.36,1)</span></header>
+      <div class="stage" data-kind="css"><div class="overlay"><div class="scrim"></div><div class="pcard"></div></div></div>
+      <div class="curve"><div class="plot"><svg viewBox="0 0 120 44" preserveAspectRatio="none"></svg><i class="cur"></i></div><span class="lbl">t=50% → —</span></div>
+      <div class="meter"><span class="dot"></span><span>quint</span><span class="status">已关闭</span></div>
+    </article>
+
+    <article class="card" data-kind="sticky">
+      <header><b>粘滞统一</b><span>300 / 200ms · sticky spring</span></header>
+      <div class="stage" data-kind="sticky"><div class="overlay"><div class="scrim"></div><div class="pcard"></div></div></div>
+      <div class="curve"><div class="plot"><svg viewBox="0 0 120 44" preserveAspectRatio="none"></svg><i class="cur"></i></div><span class="lbl">t=50% → —</span></div>
+      <div class="meter"><span class="dot"></span><span>sticky</span><span class="status">已关闭</span></div>
+    </article>
+  </section>
+
+  <section class="notes">
+    <div><b>两条曲线差在哪</b>
+      半程时 quint 已经走完 <strong>96%</strong>，粘滞只有 <strong>87%</strong>；到六成时 quint 是 98%、粘滞 93%。quint 是“一下弹到位”，粘滞是“先匀速起来、最后黏着落定”。1× 下看不太出来，按 0.25× 会很明显。</div>
+    <div><b>“统一”具体统的是什么</b>
+      一套曲线（<code>sticky</code>）+ 两个时长（<code>MOVE 300</code> / <code>STATE 200</code>），模态不再自带 250/150。这样它和底部菜单、侧栏行、选中胶囊用同一套时间语言；<code>src/ui/sidebar_motion.rs:49-62</code> 是唯一定义处。</div>
+    <div><b>为什么进场用 300 而不是 250</b>
+      250 会让面板比底部菜单（300）还快，同一屏里两种速度会被看出来。退场 200 小于进场 300，CSS 那个“进慢出快”的关系保住了。</div>
+    <div><b>这个 demo 为什么不带 scale</b>
+      浏览器能做 <code>scale(0.96)</code>，这份 gpui 不行（只有 SVG 有 <code>with_transformation</code>）。三块都去掉 scale，才是同一把尺子量曲线；要单独看原版 scale 效果，去看 <code>demo-palette-motion-before-after.html</code>。</div>
+    <div><b>退场为什么更容易显出区别</b>
+      退场只有 200ms，粘滞那条尾巴被压进更短的时间里，黏滞感比进场弱很多；如果你希望关闭也“黏”一下，得把退场抬到 250–300，代价是关闭变慢、和底部菜单的离场节奏脱节。</div>
+    <div><b>减少动态效果</b>
+      勾上后两块动画一起变硬切，对应 <code>badge_motion_enabled()</code>（<code>src/ui/tab_strip.rs:1052-1106</code>）。</div>
+  </section>
+</main>
+
+<script>
+/* ---- 仓库里的 sticky：spring(t, zeta=1, omega=7)，归一化到 f(1)=1 ---- */
+const OMEGA = 7;
+function springRaw(t, zeta, omega) {
+  if (zeta >= 1) return 1 - Math.exp(-omega * t) * (1 + omega * t);
+  const wd = omega * Math.sqrt(1 - zeta * zeta);
+  return 1 - Math.exp(-zeta * omega * t) *
+    (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+}
+function spring(t, zeta, omega) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return springRaw(t, zeta, omega) / springRaw(1, zeta, omega);
+}
+const sticky = t => spring(t, 1, OMEGA);
+
+/* ---- CSS 的 cubic-bezier(0.22, 1, 0.36, 1)，二分求解 x→t ---- */
+function bezier(x1, y1, x2, y2) {
+  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+  const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+  const sx = t => ((ax * t + bx) * t + cx) * t;
+  const sy = t => ((ay * t + by) * t + cy) * t;
+  return x => {
+    let lo = 0, hi = 1, t = x;
+    for (let i = 0; i < 40; i++) {
+      const v = sx(t);
+      if (Math.abs(v - x) < 1e-7) break;
+      if (v < x) lo = t; else hi = t;
+      t = (lo + hi) / 2;
+    }
+    return sy(t);
+  };
+}
+const quint = bezier(0.22, 1, 0.36, 1);
+
+const KINDS = {
+  now:    { easing: null,   enter: 0,   exit: 0 },
+  css:    { easing: quint,  enter: 250, exit: 150 },
+  sticky: { easing: sticky, enter: 300, exit: 200 },
+};
+const OFFSET = 4;
+let speed = 1;
+let reduced = false;
+
+const CARD_HTML = `
+  <div class="pfield"><span>⌕</span><span>搜索命令、标签页、ssh…</span><span class="sp"></span><small>esc</small></div>
+  <div class="plabel">最近</div>
+  <div class="prow"><span class="ico">▸</span><span>继续 tty7 会话</span><span class="key">⌘⇧T</span></div>
+  <div class="prow"><span class="ico">▸</span><span>打开 ~/vibe-coding/essrj</span></div>
+  <div class="plabel">命令</div>
+  <div class="prow sel"><span class="ico">▸</span><span>新建标签页</span><span class="key">⌘T</span></div>
+  <div class="prow"><span class="ico">▸</span><span>拆分窗格向右</span><span class="key">⌘D</span></div>
+  <div class="prow"><span class="ico">▸</span><span>切换主题</span><span class="key">…</span></div>
+  <div class="prow"><span class="ico">▸</span><span>更新 tty7 server</span></div>`;
+
+const TERM_HTML = `
+  <div class="chrome"><i></i><i></i><i></i><span class="sp"></span><span class="tabpill on">tty7</span><span class="tabpill">api</span></div>
+  <div class="term"><span class="p">➜</span> essrj --workspace current
+Starting managed session…
+<span class="ok">✓ Connected to local runtime</span>
+<span class="p">➜</span> cargo check
+<span class="ok">Finished dev [unoptimized]</span>
+<span class="p">➜</span> ▍</div>`;
+
+/* 曲线图：静态轨迹 + 跟着进度走的点 */
+function drawCurve(p) {
+  const easing = KINDS[p.kind].easing;
+  const svg = p.card.querySelector('.curve svg');
+  const NS = 'http://www.w3.org/2000/svg';
+  let d;
+  if (!easing) {
+    d = 'M0 44 L0 5 L120 5';
+  } else {
+    const pts = [];
+    for (let i = 0; i <= 60; i++) {
+      const t = i / 60;
+      pts.push(`${(t * 120).toFixed(2)} ${(44 - easing(t) * 39).toFixed(2)}`);
+    }
+    d = 'M' + pts.join(' L');
+  }
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', d);
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', '#3d4a59');
+  path.setAttribute('stroke-width', '1.2');
+  path.setAttribute('vector-effect', 'non-scaling-stroke');
+  const base = document.createElementNS(NS, 'line');
+  base.setAttribute('x1', 0); base.setAttribute('y1', 44);
+  base.setAttribute('x2', 120); base.setAttribute('y2', 44);
+  base.setAttribute('stroke', '#262b33');
+  base.setAttribute('stroke-width', '1');
+  base.setAttribute('vector-effect', 'non-scaling-stroke');
+  svg.replaceChildren(base, path);
+  p.dot = p.card.querySelector('.curve .cur');
+  p.curveEasing = easing;
+  const at50 = easing ? Math.round(easing(0.5) * 100) + '%' : '100%';
+  p.card.querySelector('.curve .lbl').textContent = `t=50% → ${at50}`;
+}
+
+function makePanel(stage) {
+  const kind = stage.dataset.kind;
+  const p = {
+    kind,
+    stage,
+    card: stage.closest('.card'),
+    overlay: stage.querySelector('.overlay'),
+    face: stage.querySelector('.pcard'),
+    status: stage.closest('.card').querySelector('.status'),
+    dot: null,
+    curveEasing: null,
+    open: false,
+    tween: null,
+  };
+  stage.insertAdjacentHTML('afterbegin', TERM_HTML);
+  p.face.innerHTML = CARD_HTML;
+  drawCurve(p);
+  p.overlay.addEventListener('mousedown', () => closePanel(p));
+  p.face.addEventListener('mousedown', e => e.stopPropagation());
+  p.place = () => {
+    const top = Math.min(120, Math.max(16, stage.clientHeight * 0.16));
+    p.face.style.top = top + 'px';
+  };
+  p.place();
+  return p;
+}
+
+const panels = [...document.querySelectorAll('.stage')].map(makePanel);
+addEventListener('resize', () => panels.forEach(p => p.place()));
+
+function paint(p, opacity, dy) {
+  p.face.style.opacity = opacity;
+  p.face.style.transform = `translateX(-50%) translateY(${dy}px)`;
+}
+
+function setDot(p, t, d) {
+  if (!p.dot) return;
+  p.dot.style.left = (t * 100).toFixed(2) + '%';
+  /* 路径 y = 44 - d*39，viewBox 高 44，所以纵向位置按 44 归一 */
+  p.dot.style.top = ((44 - d * 39) / 44 * 100).toFixed(2) + '%';
+}
+
+function openPanel(p) {
+  if (p.open) return;
+  p.open = true;
+  p.overlay.classList.add('on');
+  const spec = KINDS[p.kind];
+  if (!spec.easing || reduced) {
+    paint(p, 1, 0);
+    setDot(p, 1, 1);
+    p.status.textContent = spec.easing ? '已打开 · 硬切' : '已打开 · 无过渡';
+    p.tween = null;
+    return;
+  }
+  paint(p, 0, -OFFSET);
+  setDot(p, 0, 0);
+  p.tween = { t0: performance.now(), dur: spec.enter / speed, kind: 'in' };
+  requestTick();
+}
+
+function closePanel(p) {
+  if (!p.open) return;
+  p.open = false;
+  const spec = KINDS[p.kind];
+  if (!spec.easing || reduced) {
+    p.overlay.classList.remove('on');
+    paint(p, 0, 0);
+    setDot(p, 0, 0);
+    p.status.textContent = spec.easing ? '已关闭 · 硬切' : '已关闭';
+    p.tween = null;
+    return;
+  }
+  p.tween = { t0: performance.now(), dur: spec.exit / speed, kind: 'out' };
+  requestTick();
+}
+
+let raf = null;
+function requestTick() {
+  if (raf === null) raf = requestAnimationFrame(tick);
+}
+
+function tick(now) {
+  raf = null;
+  let busy = false;
+  for (const p of panels) {
+    const tw = p.tween;
+    if (!tw) continue;
+    const spec = KINDS[p.kind];
+    const t = Math.min(1, Math.max(0, (now - tw.t0) / tw.dur));
+    const d = spec.easing(t);
+    const entering = tw.kind === 'in';
+    paint(p, entering ? d : 1 - d, entering ? -OFFSET * (1 - d) : -OFFSET * d);
+    setDot(p, t, d);
+    p.status.textContent =
+      (entering ? '打开 ' : '关闭 ') + (entering ? spec.enter : spec.exit) + 'ms · ' +
+      Math.round(t * tw.dur) + 'ms';
+    if (t >= 1) {
+      p.tween = null;
+      if (entering) {
+        paint(p, 1, 0);
+        setDot(p, 1, 1);
+        p.status.textContent = '已打开 · ' + spec.enter + 'ms';
+      } else {
+        p.overlay.classList.remove('on');
+        setDot(p, 0, 0);
+        p.status.textContent = '已关闭 · ' + spec.exit + 'ms';
+      }
+    } else {
+      busy = true;
+    }
+  }
+  if (busy) raf = requestAnimationFrame(tick);
+}
+
+document.getElementById('open').onclick = () => { panels.forEach(openPanel); scheduleAutoClose(); };
+document.getElementById('close').onclick = () => panels.forEach(closePanel);
+
+let autoClose = null;
+function scheduleAutoClose() {
+  clearTimeout(autoClose);
+  autoClose = setTimeout(() => panels.forEach(closePanel), Math.max(300, 300 / speed) + 900);
+}
+
+document.querySelectorAll('#speed button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#speed button').forEach(b => b.classList.toggle('on', b === btn));
+    speed = Number(btn.dataset.speed);
+  };
+});
+
+document.getElementById('reduced').onchange = e => {
+  reduced = e.target.checked;
+  panels.forEach(p => {
+    if (!p.open) return;
+    p.tween = null;
+    paint(p, 1, 0);
+    setDot(p, 1, 1);
+    p.status.textContent = KINDS[p.kind].easing ? '已打开 · 硬切' : '已打开 · 无过渡';
+  });
+};
+
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') panels.forEach(closePanel);
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    panels.forEach(openPanel);
+    scheduleAutoClose();
+  }
+});
+</script>
+</body>
+</html>

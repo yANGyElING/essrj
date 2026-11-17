@@ -1,0 +1,1272 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sidebar 动效诊断 · 四个问题</title>
+<style>
+  :root{
+    --page:#0d0e11; --card:#14161a; --card2:#181a1f; --line:#2a2d34;
+    --ink:#e6e8ec; --dim:#9aa0a8; --muted:#6f757e;
+    --rail:#191b20; --row-hover:#26292e; --row-sel:#2d3035; --row-press:#3a3d43;
+    --claude:#d97757; --claude-ink:#fff4ec;
+    --codex:#f4f4f2; --codex-ink:#111214;
+    --shell:#17171a; --shell-ink:#eceae4;
+    --accent:#7aa2ff; --warn:#ffb86b; --danger:#ff5f73; --ok:#43e6a0;
+    --mono:"Cascadia Code","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+    color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--page);color:var(--ink)}
+  body{font:14px/1.65 "PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;padding-bottom:80px}
+  .page{max-width:1180px;margin:0 auto;padding:44px 28px 0}
+  .eyebrow{font:600 11px/1 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--accent);margin-bottom:12px}
+  h1{font-size:28px;line-height:1.25;letter-spacing:-.01em;margin:0 0 12px;font-weight:650}
+  .lead{color:var(--dim);max-width:860px;margin:0 0 18px}
+  .refs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:30px}
+  code{font-family:var(--mono);font-size:.92em;color:#b9c2d0}
+  .refs code{font:11px/1 var(--mono);color:#b9c2d0;background:#181b21;border:1px solid var(--line);
+    border-radius:6px;padding:6px 9px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;
+    margin-bottom:20px;box-shadow:0 1px 0 rgba(255,255,255,.025) inset}
+  .panel-head{display:flex;gap:16px;align-items:flex-start;margin-bottom:18px}
+  .num{flex:none;width:38px;height:38px;border-radius:11px;background:#1e2229;border:1px solid var(--line);
+    display:grid;place-items:center;font:700 12px/1 var(--mono);color:var(--accent)}
+  .panel-head h2{font-size:18px;line-height:1.4;margin:0 0 4px;font-weight:640;letter-spacing:-.005em}
+  .panel-head p{margin:0;color:var(--dim);font-size:13px}
+  .verdict{display:flex;gap:9px;align-items:flex-start;background:#1a1d23;border:1px solid var(--line);
+    border-left:3px solid var(--warn);border-radius:0 9px 9px 0;padding:11px 14px;margin:14px 0 18px;
+    font-size:13px;color:#cfd5de}
+  .verdict b{color:var(--ink);font-weight:600}
+  .verdict.ok{border-left-color:var(--ok)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media (max-width:840px){.grid2{grid-template-columns:1fr}}
+  .model-card{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:16px 16px 14px}
+  .model-card h3{margin:0 0 2px;font-size:13.5px;font-weight:600}
+  .model-card .sub{font-size:12px;color:var(--muted);margin:0 0 8px}
+  .tag{display:inline-block;font:600 10px/1 var(--mono);letter-spacing:.06em;padding:4px 6px;border-radius:5px;
+    vertical-align:1px;margin-left:8px}
+  .tag.bad{background:rgba(255,95,115,.14);color:#ff8896}
+  .tag.good{background:rgba(67,230,160,.12);color:#67ecb4}
+  .tag.neutral{background:rgba(122,162,255,.13);color:#9dbaff}
+
+  /* ---------- stack ---------- */
+  .stack-stage{height:86px;display:flex;align-items:center;margin:6px 0 4px;padding-left:8px;
+    border-radius:8px;background:linear-gradient(180deg,#1a1c21,#171920);border:1px solid #23262d}
+  .stack-anchor{position:relative;flex:none}
+  .mini-card{position:absolute;display:grid;place-items:center;font:700 12px/1 var(--mono);
+    box-shadow:0 0 0 1px var(--rail);will-change:transform,left,top,width,height;contain:layout paint}
+  .readout{display:flex;flex-wrap:wrap;gap:6px 14px;font:11.5px/1.7 var(--mono);color:var(--dim);margin-top:6px}
+  .readout b{color:var(--ink);font-weight:600}
+  .readout .warn{color:var(--warn)}
+  .readout .ok{color:var(--ok)}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0 12px}
+  .btn{font:12.5px/1 inherit;color:var(--ink);background:#1c1f25;border:1px solid #30343c;border-radius:8px;
+    padding:8px 12px;cursor:pointer;transition:background .12s ease,border-color .12s ease}
+  .btn:hover{background:#23262e;border-color:#3d424c}
+  .btn.primary{background:#20304f;border-color:#3a5a94;color:#dfe9ff}
+  .btn.primary:hover{background:#263a61}
+  .btn:active{transform:translateY(.5px)}
+  .switch{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--dim);cursor:pointer;
+    user-select:none;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:#171920}
+  .switch input{accent-color:var(--accent)}
+  .trace-wrap{background:#101216;border:1px solid var(--line);border-radius:10px;padding:10px 12px 6px;margin-top:4px}
+  .trace-head{display:flex;justify-content:space-between;align-items:center;gap:12px;
+    font:11.5px/1.4 var(--mono);color:var(--muted);margin-bottom:4px}
+  .legend{display:flex;gap:12px}
+  .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+  #trace{display:block;width:100%;height:190px}
+  .fps-table{width:100%;border-collapse:collapse;margin:12px 0 0;font:11.5px/1.6 var(--mono)}
+  .fps-table th,.fps-table td{padding:6px 9px;border-bottom:1px solid #23262d;text-align:left;white-space:nowrap}
+  .fps-table th{color:var(--muted);font-weight:500}
+  .fps-table td.bad{color:#ff9aa6}
+  .fps-table td.ok{color:#67ecb4}
+  .scroll-x{overflow-x:auto}
+
+  pre.code{background:#0f1115;border:1px solid #24272e;border-radius:9px;padding:12px 14px;
+    overflow:auto;font:11.5px/1.7 var(--mono);color:#c5ccd8;margin:12px 0 0}
+  pre.code .cm{color:#6b7280}
+  pre.code .hl{color:#ffcf8a}
+  pre.code .bad{color:#ff8b98}
+  pre.code .good{color:#78e3b0}
+
+  /* ---------- rail / pill ---------- */
+  .rail{width:100%;max-width:330px;background:var(--rail);border:1px solid var(--line);border-radius:11px;
+    padding:8px;box-shadow:0 12px 34px rgba(0,0,0,.28)}
+  .rail-head{display:flex;align-items:center;justify-content:space-between;padding:2px 7px 8px;
+    font:600 10.5px/1 var(--mono);letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
+  .rail-head span{color:#575d66;font-weight:500;letter-spacing:.04em}
+  .list{position:relative;display:flex;flex-direction:column;gap:4px;padding:0 0 4px}
+  .srow{position:relative;display:flex;align-items:center;gap:9px;height:38px;padding:0 8px;
+    border-radius:7px;cursor:pointer;color:#c0c3c8;flex:none}
+  .srow > .sicon,.srow > .slabels,.srow > .smeta{position:relative}
+  .sicon{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;flex:none;
+    background:var(--f);color:var(--g);font:700 11px/1 var(--mono);
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.09)}
+  .slabels{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;line-height:1.18}
+  .stitle{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sdir{font-size:10.5px;color:#7d838c}
+  .smeta{font:10.5px/1 var(--mono);color:#7d838c;flex:none}
+  .srow.active{color:#e8ebf0}
+  .srow.active .stitle{font-weight:600}
+  .srow:hover:not(.active){background:var(--row-hover)}
+  .row-pill{position:absolute;left:0;right:0;top:0;bottom:0;border-radius:7px;
+    background:var(--row-sel);opacity:.92;pointer-events:none}
+  .list-pill{position:absolute;left:0;right:0;top:0;height:38px;border-radius:7px;
+    background:var(--row-sel);opacity:.92;pointer-events:none;will-change:transform}
+  .z-note{font:12px/1.7 var(--mono);color:var(--dim);margin-top:12px;background:#101216;
+    border:1px solid var(--line);border-radius:8px;padding:9px 12px;min-height:44px}
+  .z-note b{color:var(--ink)}
+  .xray .row-pill,.xray .list-pill{outline:1.5px dashed var(--warn);outline-offset:0;opacity:.34}
+  .xray .srow::before{content:attr(data-paint);position:absolute;right:4px;top:-2px;z-index:5;
+    font:600 9px/1 var(--mono);color:#0d0e11;background:#98a2b3;border-radius:3px;padding:2px 4px}
+  .xray .srow.active::before{background:var(--warn)}
+  .pill-caption{font:11px/1.5 var(--mono);color:var(--muted);margin-top:8px}
+
+  /* ---------- card geometry ---------- */
+  .geo-card{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .geo-card canvas{display:block;width:100%;height:214px;border-radius:8px;
+    background:linear-gradient(180deg,#1a1c21,#171920);border:1px solid #23262d}
+  .geo-card h3{font-size:13px;margin:0 0 8px;font-weight:600}
+  .geo-notes{font-size:12px;color:var(--dim);margin:9px 0 0;padding-left:18px}
+  .geo-notes li{margin:3px 0}
+  .sliders{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:14px 0 4px}
+  .slider{display:flex;align-items:center;gap:9px;font:12px/1 var(--mono);color:var(--dim)}
+  .slider input[type=range]{width:130px;accent-color:var(--accent)}
+  .slider output{color:var(--ink);min-width:38px;text-align:right}
+
+  /* ---------- press ---------- */
+  .press-demo{display:flex;flex-direction:column;gap:6px;max-width:640px}
+  .press-row{position:relative;display:flex;align-items:center;gap:10px;height:46px;padding:0 10px;
+    border-radius:8px;cursor:pointer;background:#1b1d22;border:1px solid #262a31;
+    user-select:none;transition:none}
+  .press-row .picon{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;flex:none;
+    background:var(--claude);color:var(--claude-ink);font:700 13px/1 var(--mono)}
+  .press-row .plabel{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.25}
+  .press-row .plabel b{font-size:12.5px;font-weight:600}
+  .press-row .plabel small{font-size:11px;color:var(--muted)}
+  .press-row .pstate{font:11px/1 var(--mono);color:#8b929c;background:#23262d;border-radius:5px;
+    padding:5px 7px;white-space:nowrap}
+  .press-row .pstate.miss{color:#ff9aa6;background:rgba(255,95,115,.12)}
+  .press-row .pstate.ok{color:#67ecb4;background:rgba(67,230,160,.1)}
+  .press-row.is-pressed{background:var(--row-press)}
+  .press-row.design.is-pressed{background:var(--row-press);transform:scale(.985);
+    transition:transform 90ms ease,background-color 90ms ease}
+  .press-row.design{transition:transform 90ms ease,background-color 90ms ease}
+  .press-row.active-demo{background:var(--row-sel)}
+  .press-row.active-demo .stitle{font-weight:600}
+  #pressLog{font:11.5px/1.7 var(--mono);color:var(--dim);margin-top:12px;background:#101216;
+    border:1px solid var(--line);border-radius:8px;padding:9px 12px;min-height:42px}
+  #pressLog b{color:var(--ink);font-weight:600}
+  footer{max-width:1180px;margin:8px auto 0;padding:0 28px;color:var(--muted);font-size:12px}
+  footer code{font:11px var(--mono);color:#aab3c0}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="eyebrow">Sidebar motion · diagnosis</div>
+  <h1>左侧栏的四个问题：先看代码，再看现场</h1>
+  <p class="lead">
+    下面每一节都按“实际代码怎么做”来复现，不是凭空画的理想效果。左侧是可以对着代码核对的现场，
+    右侧/下文是判断和修法。所有缓动都是仓库里的 <code>sticky()</code>（临阻尼弹簧，ω=7），
+    时间取自 <code>sidebar_motion.rs</code> 的 MOVE 300 / TRAVEL 380。
+  </p>
+  <div class="refs">
+    <code>sidebar_panes.rs:73-104 · RankTravel::ranks</code>
+    <code>sidebar_panes.rs:344-416 · stack_card</code>
+    <code>tab_sidebar.rs:354-377 / 1242-1266 · 选中 pill</code>
+    <code>tab_sidebar.rs:1273-1295 · 按下样式</code>
+  </div>
+
+  <!-- ============================= 1 ============================= -->
+  <section class="panel" id="sec-rank">
+    <div class="panel-head">
+      <span class="num">01</span>
+      <div>
+        <h2>分屏切换：图标卡不是“慢”，是动画时钟每帧归零</h2>
+        <p>切换分屏 → <code>tab_pane_faces()</code> 把聚焦 pane 排到最前 → <code>RankTravel</code> 开始搬运卡片。
+           问题出在时钟，不在时长。</p>
+      </div>
+    </div>
+
+    <div class="verdict">
+      <span>⚑</span>
+      <div><b>判断：</b><code>ranks()</code> 每帧先把 <code>start</code> 覆写成“此刻画面位置”，紧接着
+        <code>self.at = (!already).then(Instant::now)</code>。于是每帧只走 <code>sticky(16ms / 380ms)</code>
+        那一小段，然后时钟重新归零——弹簧退化成一次“每帧约 4% 剩余量”的指数爬行。
+        <code>moving</code> 因此长期为 true，侧栏每帧都被重绘（<code>request_animation_frame()</code>），
+        越高的刷新率反而越慢。</div>
+    </div>
+
+    <div class="grid2">
+      <div class="model-card">
+        <h3>当前实现 <span class="tag bad">clock resets every frame</span></h3>
+        <p class="sub">点 A/B/C 切聚焦；看右边曲线和下方耗时。</p>
+        <div class="stack-stage" id="stageBuggy"></div>
+        <div class="readout" id="readBuggy">
+          <span>状态 <b class="warn">等待切换</b></span>
+          <span>耗时 <b>—</b></span>
+          <span>帧数 <b>—</b></span>
+        </div>
+      </div>
+      <div class="model-card">
+        <h3>只修时钟 <span class="tag good">stable start / start-at</span></h3>
+        <p class="sub">同样的 380ms、同样的 <code>sticky()</code>，只在新目标到来时记一次 <code>at</code>。</p>
+        <div class="stack-stage" id="stageFixed"></div>
+        <div class="readout" id="readFixed">
+          <span>状态 <b class="ok">等待切换</b></span>
+          <span>耗时 <b>—</b></span>
+          <span>帧数 <b>—</b></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="btn primary" data-focus="c">聚焦第 3 个 pane（C）</button>
+      <button class="btn" data-focus="b">聚焦 B</button>
+      <button class="btn" data-focus="a">聚焦 A</button>
+      <span class="switch" style="margin-left:auto">
+        <span>鼠标悬停图标区可看 fan（300ms）</span>
+      </span>
+    </div>
+
+    <div class="trace-wrap">
+      <div class="trace-head">
+        <span>被聚焦卡片的 rank 随时间（0 = 最前）</span>
+        <span class="legend">
+          <span><i style="background:#ffb86b"></i>当前实现</span>
+          <span><i style="background:#43e6a0"></i>修时钟后</span>
+          <span><i style="background:#4b5563"></i>380ms</span>
+        </span>
+      </div>
+      <canvas id="trace"></canvas>
+    </div>
+
+    <div class="scroll-x">
+      <table class="fps-table" id="fpsTable">
+        <thead><tr><th>刷新率</th><th>当前实现：落到目标</th><th>帧数</th><th>只修时钟</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p style="font:11.5px/1.6 var(--mono);color:var(--muted);margin:8px 0 0">
+      阈值与代码一致：每张卡 <code>|rank − 目标| &lt; 0.001</code> 才算 <code>land()</code>。
+      表里的每一帧都对应一次侧栏重绘请求。
+    </p>
+
+    <pre class="code"><span class="cm">// src/ui/sidebar_panes.rs:82-99 —— 每帧都会走到这里</span>
+let from = self.drawn(leaves);                 <span class="cm">// 上一帧画到哪</span>
+self.start = leaves.iter().copied().zip(from).collect();
+self.goal  = leaves.to_vec();
+let already = (0..leaves.len()).all(|i| (self.start[i].1 - i as f32).abs() &lt; 0.001);
+self.at = (!already).then(Instant::now);       <span class="bad">// ← 每帧重置！</span>
+let t = self.at.map(|at| at.elapsed()... ).unwrap_or(1.);
+let eased = sticky(t.min(1.));                 <span class="bad">// t≈0 → 几乎不动</span>
+let ranks = ... from + (i as f32 - from) * eased;
+if t &gt;= 1. { self.land(leaves); }              <span class="cm">// 要爬很久才到这里</span></pre>
+  </section>
+
+  <!-- ============================= 2 ============================= -->
+  <section class="panel" id="sec-pill">
+    <div class="panel-head">
+      <span class="num">02</span>
+      <div>
+        <h2>上下切换不一样：pill 住在目标行里，绘制层级随方向翻转</h2>
+        <p>同一个 380ms、同一条 <code>sticky()</code>；不同的是“谁后画谁在上面”。</p>
+      </div>
+    </div>
+
+    <div class="verdict">
+      <span>⚑</span>
+      <div><b>判断：</b>当前 pill 是 <b>目标行的一个 absolute 子元素</b>（<code>tab_sidebar.rs:1242</code>）。
+        往下切（1→4）时目标行后绘制，pill 盖住第 2/3 行；往上切（4→1）时目标行先绘制，
+        第 2/3 行盖住 pill。<b>几何是镜像的，感官不是。</b>另外旧 pill 瞬间消失、中途改选会跳回
+        上一活动行的 top，而不是从 pill 当前位置续上。</div>
+    </div>
+
+    <div class="grid2">
+      <div class="model-card">
+        <h3>当前实现 <span class="tag bad">pill 属于目标行</span></h3>
+        <p class="sub">和 <code>.when(is_active)</code> 里创建子 pill 的结构一致。</p>
+        <div class="rail">
+          <div class="rail-head">任务 <span>essrj</span></div>
+          <div class="list" id="railCurrent"></div>
+        </div>
+        <div class="pill-caption">pill 是第 N 行的子元素：谁后绘制，谁就在上面。</div>
+      </div>
+      <div class="model-card">
+        <h3>按设计 <span class="tag good">list 级单 pill</span></h3>
+        <p class="sub">与 <code>demo-sidebar-motion-before-after.html</code> 的 <code>.sel-pill</code> 一致：
+          一个元素跨行平移。</p>
+        <div class="rail">
+          <div class="rail-head">任务 <span>essrj</span></div>
+          <div class="list" id="railDesign"></div>
+        </div>
+        <div class="pill-caption">pill 在列表层，先于所有行绘制；内容永远在它上面，两个方向对称。</div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="btn primary" data-select="down">1 → 4</button>
+      <button class="btn primary" data-select="up">4 → 1</button>
+      <button class="btn" data-select="retarget">1 → 4，300ms 后改点 6</button>
+      <button class="btn" data-select="reset">复位</button>
+      <label class="switch" style="margin-left:auto">
+        <input type="checkbox" id="xray"> <span>透视层级（x-ray）</span>
+      </label>
+    </div>
+    <div class="z-note" id="zNote">点一个方向，观察左右两侧“跨过的行”与 pill 的关系。</div>
+
+    <pre class="code"><span class="cm">// src/ui/tab_sidebar.rs:1242-1266</span>
+.when(is_active, |s| {
+    let pill = div().absolute().inset_0().bg(selected).opacity(0.92);
+    pill.with_animation((format!("sidebar-session-pill-{}", tab), generation),
+        Animation::new(TRAVEL).with_easing(sticky),
+        move |el, delta| {
+            let travel = selection_offset * (1. - delta);
+            el.top(px(travel)).bottom(px(-travel))   <span class="bad">// 行内溢出</span>
+        })
+})
+<span class="cm">// 目标行画得晚 → 盖住中间行；目标行画得早 → 被中间行盖住</span></pre>
+  </section>
+
+  <!-- ============================= 3 ============================= -->
+  <section class="panel" id="sec-geo">
+    <div class="panel-head">
+      <span class="num">03</span>
+      <div>
+        <h2>图标粗糙：旋转的光栅 sprite 装在没旋转的 ring 里</h2>
+        <p>一张卡其实由 4 个东西叠出来：ring div + plate sprite + edge sprite + mark sprite。</p>
+      </div>
+    </div>
+
+    <div class="verdict">
+      <span>⚑</span>
+      <div><b>判断：</b><code>stack_card</code> 的 ring 是布局 div
+        （<code>.bg(surface.fill).rounded(radius + 1)</code>），<b>不跟着卡片旋转</b>；
+        而 plate / edge / mark 是三个各自 <code>Transformation::rotate</code> 的 SVG。
+        GPUI 会先把每个 SVG 光栅化成 sprite（2×）再贴图（<code>vendor/gpui/src/window.rs:3988</code>），
+        所以小尺寸 + 4° 旋转 + 0.5–0.8 缩放会采样发虚；ring 的圆角和卡片的圆角对不齐，
+        前一张卡的 ring 又是轴对齐的，叠在倾斜的后卡上就是一条直切的“割裂线”。
+        travel 中 <code>k</code> 是小数，<code>size/left</code> 也跟着是小数，进一步抖。</div>
+    </div>
+
+    <div class="grid2">
+      <div class="geo-card">
+        <h3>当前画法 <span class="tag bad">sprite + 轴对齐 ring</span></h3>
+        <canvas id="geoNow"></canvas>
+        <ul class="geo-notes">
+          <li>ring 是 size+2 的圆角矩形，半径 +1，但保持正向</li>
+          <li>plate/edge/mark 各自旋转，各自光栅化</li>
+          <li>后卡的可见边被前卡的正向 ring 直切</li>
+        </ul>
+      </div>
+      <div class="geo-card">
+        <h3>矢量画法 <span class="tag good">一个形状 + 随卡旋转的 ring</span></h3>
+        <canvas id="geoFix"></canvas>
+        <ul class="geo-notes">
+          <li>ring 与 plate 共用同一个旋转矩阵</li>
+          <li>边框是描边，不是“底下一块大矩形”</li>
+          <li>刻度对齐设备像素，边缘不发虚</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="sliders">
+      <label class="slider">travel k <input type="range" id="geoK" min="0" max="2" step="0.01" value="2">
+        <output id="geoKOut">2.00</output></label>
+      <label class="slider">倾斜 <input type="range" id="geoTilt" min="0" max="1.6" step="0.05" value="1">
+        <output id="geoTiltOut">4.0°</output></label>
+      <label class="switch"><input type="checkbox" id="geoSnap"> <span>对齐整像素</span></label>
+      <span style="font:11.5px var(--mono);color:var(--muted)">放大 6.4×，实际卡片 20px</span>
+    </div>
+
+    <pre class="code"><span class="cm">// src/ui/sidebar_panes.rs:392-415</span>
+div().absolute()
+    .left(px(left - 1.)).top(px((STACK_HEIGHT - size) / 2. - 1.))
+    .size(px(size + 2.))
+    .rounded(px(radius + 1.))
+    .bg(gpui::rgb(surface.fill))     <span class="bad">// ring：布局盒，不旋转</span>
+    .child(plate_rotated)            <span class="cm">// sprite：旋转</span>
+    .children(edge_rotated)          <span class="cm">// sprite：旋转</span>
+    .child(mark_rotated_and_scaled)  <span class="cm">// sprite：旋转 + 缩放</span></pre>
+  </section>
+
+  <!-- ============================= 4 ============================= -->
+  <section class="panel" id="sec-press">
+    <div class="panel-head">
+      <span class="num">04</span>
+      <div>
+        <h2>按下反馈：图标区把事件吞了，整行只剩瞬时换色</h2>
+        <p>设计稿里有 90ms 的 <code>scale(.985)</code>；现在既没有动画，按图标时连 pressed 状态都不会出现。</p>
+      </div>
+    </div>
+
+    <div class="verdict">
+      <span>⚑</span>
+      <div><b>判断：</b>① <code>sidebar_panes.rs:772</code> 在图标子元素上
+        <code>on_mouse_down(stop_propagation())</code>；GPUI 的冒泡按注册逆序派发
+        （<code>vendor/gpui/src/window.rs:4656-4666</code>），子元素的 stop 先跑，
+        行的 active 状态处理器（<code>div.rs:2786</code>）根本没机会标记 pressed。
+        ② 按文字虽然会变底色，但 <code>.active()</code> 是瞬时样式，没有 90ms 过渡，也不是 <code>scale</code>。
+        ③ 选中行被 <code>!is_active</code> 排除在 pressed 之外。
+        ④ GPUI 的布局 div 不支持 transform，所以设计的 scale 要用“内层 wash 缩 1–2px”来近似。</div>
+    </div>
+
+    <div class="press-demo">
+      <div class="press-row" id="prIcon">
+        <span class="picon">✳</span>
+        <span class="plabel"><b>当前 · 按图标区（28×24 栈）</b>
+          <small>子元素 on_mouse_down(stop_propagation) 先执行</small></span>
+        <span class="pstate">试试点住</span>
+      </div>
+      <div class="press-row" id="prText">
+        <span class="picon" style="background:var(--codex);color:var(--codex-ink)">◆</span>
+        <span class="plabel"><b>当前 · 按文字</b>
+          <small>.active() 瞬时换色；没有 90ms，也没有 scale</small></span>
+        <span class="pstate">试试点住</span>
+      </div>
+      <div class="press-row active-demo" id="prActive">
+        <span class="picon" style="background:var(--shell);color:var(--shell-ink);font-size:10px">&gt;_</span>
+        <span class="plabel"><b>当前 · 已选中的行</b>
+          <small>pressed: (!is_active).then_some(...) → None</small></span>
+        <span class="pstate">试试点住</span>
+      </div>
+      <div class="press-row design" id="prDesign">
+        <span class="picon">✳</span>
+        <span class="plabel"><b>设计 · 整行（含图标、含选中行）</b>
+          <small>按下 90ms：scale(.985) + pressed 底色</small></span>
+        <span class="pstate ok">试试点住</span>
+      </div>
+    </div>
+    <div id="pressLog">按住任意一行不放，松开看状态。</div>
+
+    <pre class="code"><span class="cm">// 图标自己先吃掉了按下事件（sidebar_panes.rs:772）</span>
+.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+<span class="cm">// 行上的 pressed 样式（tab_sidebar.rs:1277-1295）</span>
+.when(!is_active, |s| s.text_color(resting)
+    .active(|s| s.bg(sf.pressed)))          <span class="cm">// 瞬时；且选中行不参与</span>
+<span class="cm">// 设计稿：demo-sidebar-session-item.css:88-89</span>
+.v-next .row { transition: background-color 120ms ease, transform 90ms ease }
+.v-next .row:active { transform: scale(.985) }</pre>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <span class="num">→</span>
+      <div>
+        <h2>修复方向（按收益排序）</h2>
+        <p>四条都可以独立落地；第 1、2 条改的是“同一个动画为什么看起来不对”。</p>
+      </div>
+    </div>
+    <div class="verdict ok">
+      <span>✓</span>
+      <div>
+        <b>1. RankTravel：</b>只在目标 order 变化时把 <code>at</code> 设为 <code>Instant::now</code>，
+        动画中不要再覆写 <code>start</code>/<code>at</code>；用固定的 start→goal 计算
+        <code>sticky(elapsed / 380ms)</code>，完成后再 <code>land()</code>。重定向时只从
+        <code>drawn()</code> 取样一次作为新 start，时钟仍从此刻起。<br>
+        <b>2. 选中 pill：</b>改成列表级单 pill（像 demo 的 <code>.sel-pill</code>），或至少给 pill 固定
+        <code>z-index</code>、保留 outgoing pill；用内容坐标而不是 window 坐标，重定向从当前绘制位置续上。<br>
+        <b>3. 卡片：</b>用一个 <code>canvas()</code> 矢量画整张卡（圆角矩形 + 描边 + 字形），
+        让 ring 和卡片共享同一旋转矩阵；或把 plate/edge/mark 烘成一张 SVG。travel 时把
+        size/left snap 到设备像素。<br>
+        <b>4. 按下：</b>不要在图标上 stop mouse-down（改在 <code>on_click</code> 里 stop）；
+        用行级 pressed 状态驱动一个 90ms 的 inset/缩放近似，选中行也参与。
+      </div>
+    </div>
+  </section>
+</div>
+
+<footer>
+  demo-sidebar-motion-diagnosis.html · 数值来自 src/ui/sidebar_motion.rs、sidebar_panes.rs、tab_sidebar.rs；
+  缓动为 sticky()（临界阻尼弹簧 ω=7）。放大图仅用于展示 20px 卡片的几何与采样差异。
+</footer>
+
+<script>
+/* ============================================================
+   shared spring — mirrors src/ui/sidebar_motion.rs::sticky
+   ============================================================ */
+const OMEGA = 7;
+function sticky(t) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const end = 1 - Math.exp(-OMEGA) * (1 + OMEGA);
+  return (1 - Math.exp(-OMEGA * t) * (1 + OMEGA * t)) / end;
+}
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+/* ============================================================
+   1 · RankTravel
+   ============================================================ */
+(function rankDemo() {
+  const PANES = [
+    { id: 'a', name: 'Claude', field: '#d97757', ink: '#fff4ec', glyph: '✳' },
+    { id: 'b', name: 'Codex',  field: '#f4f4f2', ink: '#111214', glyph: '◆' },
+    { id: 'c', name: 'shell',  field: '#17171a', ink: '#eceae4', glyph: '>_' },
+  ];
+  const TRAVEL = 380;
+  const MOVE = 300;
+  const S = 2.4;
+  const TILE = 20 * S, HEIGHT = 24 * S, SLOT = 28 * S;
+  const STEP = 4 * S, SHRINK = 2 * S, FAN_PX = 3 * S;
+
+  const stBuggy = makeStage($('#stageBuggy'));
+  const stFixed = makeStage($('#stageFixed'));
+
+  function makeStage(host) {
+    const anchor = document.createElement('div');
+    anchor.className = 'stack-anchor';
+    anchor.style.width = SLOT + 'px';
+    anchor.style.height = HEIGHT + 'px';
+    const cards = PANES.map(p => {
+      const el = document.createElement('div');
+      el.className = 'mini-card';
+      el.textContent = p.glyph;
+      el.style.background = p.field;
+      el.style.color = p.ink;
+      anchor.appendChild(el);
+      return el;
+    });
+    host.appendChild(anchor);
+    const st = { anchor, cards, hovered: false, fanFrom: 0, fanAt: null };
+    host.addEventListener('mouseenter', () => {
+      st.hovered = true; st.fanFrom = fanNow(st); st.fanAt = performance.now(); kick();
+    });
+    host.addEventListener('mouseleave', () => {
+      st.hovered = false; st.fanFrom = fanNow(st); st.fanAt = performance.now(); kick();
+    });
+    return st;
+  }
+
+  function fanNow(st) {
+    const target = st.hovered ? 1 : 0;
+    if (st.fanAt == null) return target;
+    const t = (performance.now() - st.fanAt) / MOVE;
+    if (t >= 1) return target;
+    return st.fanFrom + (target - st.fanFrom) * sticky(t);
+  }
+
+  function tiltFor(k, fan) {
+    const lane = (still, open) => (still + (open - still) * fan) * 4;
+    const front = -lane(1, 1.5);
+    const second = lane(0.75, 1.6);
+    const third = lane(2, 3.1);
+    if (k <= 0) return front;
+    if (k <= 1) return front + (second - front) * k;
+    return second + (third - second) * (k - 1);
+  }
+
+  function renderStack(st, ranks, order) {
+    const fan = fanNow(st);
+    const sorted = ranks.map((k, i) => ({ k, i })).sort((a, b) => b.k - a.k);
+    for (const el of st.cards) el.style.display = 'none';
+    for (const { k, i } of sorted) {
+      const opacity = clamp(3 - k, 0, 1);
+      if (opacity <= 0) continue;
+      const pane = PANES.find(p => p.id === order[i]);
+      const size = TILE - k * SHRINK;
+      const left = k * (STEP + SHRINK + FAN_PX * fan);
+      const el = st.cards[i];
+      el.style.display = 'grid';
+      el.style.width = size + 'px';
+      el.style.height = size + 'px';
+      el.style.left = left + 'px';
+      el.style.top = ((HEIGHT - size) / 2) + 'px';
+      el.style.borderRadius = (size * 0.27) + 'px';
+      el.style.opacity = opacity;
+      el.style.transform = `rotate(${tiltFor(k, fan)}deg)`;
+      el.style.zIndex = String(Math.round(100 - k * 10));
+      el.style.background = pane.field;
+      el.style.color = pane.ink;
+      el.textContent = pane.glyph;
+    }
+  }
+
+  /* --- current code: ranks() resets the clock every frame --- */
+  class Buggy {
+    constructor(order) {
+      this.leaves = order.slice();
+      this.start = order.map((l, i) => [l, i]);
+      this.goal = order.slice();
+      this.at = null;
+      this.moving = false;
+      this.frames = 0;
+      this.settled = null;
+    }
+    setOrder(order) { this.leaves = order.slice(); }
+    same(a, b) { return a.length === b.length && a.every((v, i) => v === b[i]); }
+    rankOf(leaf) { const f = this.start.find(([l]) => l === leaf); return f ? f[1] : undefined; }
+    drawn(now) {
+      const eased = this.at == null ? null : sticky(Math.min((now - this.at) / TRAVEL, 1));
+      return this.leaves.map((leaf, i) => {
+        const from = this.rankOf(leaf);
+        if (eased == null) return from == null ? i : from;
+        const at = this.goal.indexOf(leaf);
+        const to = at < 0 ? i : at;
+        return from + (to - from) * eased;
+      });
+    }
+    frame(now) {
+      if (this.at == null && this.same(this.goal, this.leaves)) {
+        this.moving = false;
+        return this.leaves.map((_, i) => i);
+      }
+      const from = this.drawn(now);
+      this.start = this.leaves.map((leaf, i) => [leaf, from[i]]);
+      this.goal = this.leaves.slice();
+      const already = this.start.every(([, rank], i) => Math.abs(rank - i) < 0.001);
+      this.at = already ? null : now;            // ← the bug: reset every frame
+      this.moving = !already;
+      return from;                               // sticky(0) === 0
+    }
+    land() { this.start = this.leaves.map((l, i) => [l, i]); this.goal = this.leaves.slice(); this.at = null; }
+  }
+
+  /* --- intended: keep the clock until the goal changes --- */
+  class Fixed {
+    constructor(order) {
+      this.leaves = order.slice();
+      this.start = order.map((l, i) => [l, i]);
+      this.goal = order.slice();
+      this.at = null;
+      this.moving = false;
+      this.frames = 0;
+      this.settled = null;
+    }
+    setOrder(order) { this.leaves = order.slice(); }
+    same(a, b) { return a.length === b.length && a.every((v, i) => v === b[i]); }
+    rankOf(leaf) { const f = this.start.find(([l]) => l === leaf); return f ? f[1] : undefined; }
+    drawn(now) {
+      if (this.at == null) return this.leaves.map((leaf, i) => {
+        const r = this.rankOf(leaf); return r == null ? i : r;
+      });
+      const eased = sticky(Math.min((now - this.at) / TRAVEL, 1));
+      return this.leaves.map((leaf, i) => {
+        const from = this.rankOf(leaf) ?? i;
+        const at = this.goal.indexOf(leaf);
+        const to = at < 0 ? i : at;
+        return from + (to - from) * eased;
+      });
+    }
+    frame(now) {
+      const sameGoal = this.same(this.goal, this.leaves);
+      if (!sameGoal) {
+        const from = this.drawn(now);
+        this.start = this.leaves.map((leaf, i) => [leaf, from[i]]);
+        this.goal = this.leaves.slice();
+        this.at = now;                           // only a new goal starts a clock
+      }
+      if (this.at == null) { this.moving = false; return this.leaves.map((_, i) => i); }
+      const t = (now - this.at) / TRAVEL;
+      const eased = sticky(clamp(t, 0, 1));
+      const ranks = this.leaves.map((leaf, i) => {
+        const from = this.rankOf(leaf) ?? i;
+        return from + (i - from) * eased;
+      });
+      this.moving = t < 1;
+      if (!this.moving) this.land();
+      return ranks;
+    }
+    land() { this.start = this.leaves.map((l, i) => [l, i]); this.goal = this.leaves.slice(); this.at = null; }
+  }
+
+  let order = PANES.map(p => p.id);
+  const buggy = new Buggy(order);
+  const fixed = new Fixed(order);
+  let focus = 'a';
+
+  const trace = $('#trace');
+  const tctx = trace.getContext('2d');
+  const WINDOW_MS = 4200;   // x-axis of the trace
+  const RUN_MS = 6000;      // how long the live comparison keeps running
+  let samples = [];
+  let t0 = 0;
+  let until = 0;
+  let raf = null;
+
+  function fitTrace() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = trace.getBoundingClientRect();
+    trace.width = Math.max(1, Math.round(rect.width * dpr));
+    trace.height = Math.max(1, Math.round(rect.height * dpr));
+  }
+
+  function drawTrace() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = trace.width / dpr, h = trace.height / dpr;
+    tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    tctx.clearRect(0, 0, w, h);
+    const pad = { l: 34, r: 12, t: 12, b: 22 };
+    const X = t => pad.l + (clamp(t, 0, WINDOW_MS) / WINDOW_MS) * (w - pad.l - pad.r);
+    const Y = r => pad.t + (clamp(r, 0, 2) / 2) * (h - pad.t - pad.b);
+
+    tctx.font = '10px "Cascadia Code", Consolas, monospace';
+    tctx.lineWidth = 1;
+    for (const r of [0, 0.5, 1, 1.5, 2]) {
+      tctx.strokeStyle = '#252932';
+      tctx.beginPath(); tctx.moveTo(pad.l, Y(r)); tctx.lineTo(w - pad.r, Y(r)); tctx.stroke();
+      tctx.fillStyle = '#6f757e';
+      tctx.textAlign = 'right'; tctx.textBaseline = 'middle';
+      tctx.fillText(r.toFixed(1), pad.l - 8, Y(r));
+    }
+    tctx.fillStyle = '#6f757e'; tctx.textAlign = 'center'; tctx.textBaseline = 'top';
+    for (const ms of [0, 1000, 2000, 3000, 4000]) {
+      if (ms > WINDOW_MS) continue;
+      tctx.fillText(ms + 'ms', X(ms), h - pad.b + 6);
+    }
+    // 380ms marker
+    tctx.strokeStyle = '#4b5563';
+    tctx.setLineDash([3, 4]);
+    tctx.beginPath(); tctx.moveTo(X(380), pad.t); tctx.lineTo(X(380), h - pad.b); tctx.stroke();
+    tctx.setLineDash([]);
+
+    if (!samples.length) {
+      tctx.fillStyle = '#4c545f'; tctx.textAlign = 'center'; tctx.textBaseline = 'middle';
+      tctx.font = '11px "Cascadia Code", Consolas, monospace';
+      tctx.fillText('点上方按钮，记录 4.2s', w / 2, h / 2);
+      return;
+    }
+    const path = (key, color) => {
+      tctx.strokeStyle = color; tctx.lineWidth = 2; tctx.beginPath();
+      samples.forEach((s, i) => {
+        const x = X(s.t), y = Y(s[key]);
+        if (i === 0) tctx.moveTo(x, y); else tctx.lineTo(x, y);
+      });
+      tctx.stroke();
+    };
+    path('b', '#ffb86b');
+    path('f', '#43e6a0');
+  }
+
+  function readout(el, model, elapsed) {
+    let st, secs;
+    if (model.settled != null) {
+      st = '<b class="ok">已停</b>';
+      secs = (model.settled / 1000).toFixed(2) + 's';
+    } else if (model.moving && elapsed >= RUN_MS) {
+      st = '<b class="warn">6.0s 仍未到目标</b>';
+      secs = '&gt;6.00s';
+    } else if (model.moving) {
+      st = '<b class="warn">moving · 每帧要求重绘</b>';
+      secs = '—';
+    } else {
+      st = '<b>—</b>';
+      secs = '—';
+    }
+    el.innerHTML =
+      '<span>状态 ' + st + '</span>' +
+      '<span>耗时 <b>' + secs + '</b></span>' +
+      '<span>帧数 <b>' + model.frames + '</b></span>';
+  }
+
+  function tick(now) {
+    const rb = buggy.frame(now);
+    const rf = fixed.frame(now);
+    if (buggy.moving) buggy.frames++;
+    if (fixed.moving) fixed.frames++;
+    if (!buggy.moving && buggy.settled == null) buggy.settled = now - t0;
+    if (!fixed.moving && fixed.settled == null) fixed.settled = now - t0;
+
+    renderStack(stBuggy, rb, buggy.leaves);
+    renderStack(stFixed, rf, fixed.leaves);
+    const elapsed = now - t0;
+    readout($('#readBuggy'), buggy, elapsed);
+    readout($('#readFixed'), fixed, elapsed);
+
+    if (elapsed <= WINDOW_MS) samples.push({ t: elapsed, b: rb[0], f: rf[0] });
+    drawTrace();
+
+    const fanning = [stBuggy, stFixed].some(st => st.fanAt != null && now - st.fanAt < MOVE + 20);
+    if (elapsed < RUN_MS || fanning) raf = requestAnimationFrame(tick);
+    else raf = null;
+  }
+
+  function kick() {
+    if (raf == null) raf = requestAnimationFrame(tick);
+  }
+
+  function switchFocus(id) {
+    if (id === focus && fixed.at == null && !buggy.moving) return;
+    focus = id;
+    order = [id, ...PANES.map(p => p.id).filter(x => x !== id)];
+    buggy.setOrder(order);
+    fixed.setOrder(order);
+    buggy.frames = 0; fixed.frames = 0;
+    buggy.settled = null; fixed.settled = null;
+    t0 = performance.now();
+    until = t0 + RUN_MS;
+    samples = [];
+    kick();
+  }
+
+  $$('[data-focus]').forEach(btn => btn.addEventListener('click', () => switchFocus(btn.dataset.focus)));
+
+  /* frame-rate table: the reset-clock model is frame-rate dependent by construction */
+  function settleTime(fps) {
+    const dt = 1000 / fps;
+    const per = sticky(dt / TRAVEL);
+    if (per <= 0) return Infinity;
+    // ranks() stops when the remaining two-rank gap is under 0.001,
+    // i.e. a residual fraction of 0.0005.
+    const frames = Math.ceil(Math.log(0.0005) / Math.log(1 - per));
+    return { frames, ms: frames * dt };
+  }
+  const tbody = $('#fpsTable tbody');
+  [30, 60, 90, 120, 240].forEach(fps => {
+    const s = settleTime(fps);
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td>' + fps + ' Hz</td>' +
+      '<td class="bad">' + (s.ms / 1000).toFixed(2) + ' s</td>' +
+      '<td>' + s.frames + ' 帧</td>' +
+      '<td class="ok">0.38 s / 380ms</td>';
+    tbody.appendChild(tr);
+  });
+
+  new ResizeObserver(() => { fitTrace(); drawTrace(); }).observe(trace);
+  fitTrace();
+  drawTrace();
+  renderStack(stBuggy, [0, 1, 2], order);
+  renderStack(stFixed, [0, 1, 2], order);
+  // auto demo once, after layout settles
+  setTimeout(() => switchFocus('c'), 450);
+})();
+
+/* ============================================================
+   2 · selection pill z-order
+   ============================================================ */
+(function pillDemo() {
+  const ROWS = [
+    { title: '重构 sidebar 动效', dir: 'essrj', meta: '12m', field: '#d97757', ink: '#fff4ec', glyph: '✳' },
+    { title: '对齐完成菜单描述', dir: 'essrj', meta: '18m', field: '#d97757', ink: '#fff4ec', glyph: '✳' },
+    { title: '修 tabs 分屏重命名', dir: 'essrj', meta: '31m', field: '#f4f4f2', ink: '#111214', glyph: '◆' },
+    { title: '模型切换器布局', dir: 'essrj', meta: '45m', field: '#d97757', ink: '#fff4ec', glyph: '✳' },
+    { title: '迁移 todo 面板', dir: 'essrj', meta: '1h', field: '#17171a', ink: '#eceae4', glyph: '>_' },
+    { title: 'Emma 会话同步', dir: 'essrj', meta: '2h', field: '#f4f4f2', ink: '#111214', glyph: '◆' },
+  ];
+  const listA = $('#railCurrent');
+  const listB = $('#railDesign');
+  const TRAVEL = 380;
+
+  function rowEl(item, i, extra) {
+    const row = document.createElement('div');
+    row.className = 'srow';
+    row.dataset.idx = String(i);
+    row.dataset.paint = i < 3 ? '先画' : '后画';
+    row.innerHTML =
+      '<span class="sicon" style="--f:' + item.field + ';--g:' + item.ink + '">' + item.glyph + '</span>' +
+      '<span class="slabels"><span class="stitle">' + item.title + '</span>' +
+      '<span class="sdir">' + item.dir + '</span></span>' +
+      '<span class="smeta">' + item.meta + '</span>' + (extra || '');
+    return row;
+  }
+  ROWS.forEach((r, i) => listA.appendChild(rowEl(r, i)));
+  ROWS.forEach((r, i) => listB.appendChild(rowEl(r, i)));
+  const pillB = document.createElement('div');
+  pillB.className = 'list-pill';
+  listB.prepend(pillB);
+
+  const rowsA = () => $$('.srow', listA);
+  const rowsB = () => $$('.srow', listB);
+  const zNote = $('#zNote');
+
+  const A = { active: 0, y: 0, from: 0, to: 0, t0: 0, raf: null, pill: null };
+  const B = { active: 0, y: 0, from: 0, to: 0, t0: 0, raf: null };
+
+  function selectA(idx, animate) {
+    const rows = rowsA();
+    const oldActive = A.active;
+    const oldTop = oldActive >= 0 ? rows[oldActive].offsetTop : rows[idx].offsetTop;
+    const top = rows[idx].offsetTop;
+    const offset = animate ? oldTop - top : 0;
+
+    const oldPill = $('.row-pill', listA);
+    if (oldPill) oldPill.remove();
+    rows.forEach(r => r.classList.toggle('active', Number(r.dataset.idx) === idx));
+    A.active = idx;
+
+    const pill = document.createElement('div');
+    pill.className = 'row-pill';
+    pill.style.top = offset + 'px';
+    pill.style.bottom = (-offset) + 'px';
+    rows[idx].prepend(pill);
+    A.pill = pill;
+    if (!animate) { pill.style.top = '0px'; pill.style.bottom = '0px'; return; }
+
+    A.from = offset; A.t0 = performance.now();
+    if (A.raf == null) A.raf = requestAnimationFrame(stepA);
+  }
+
+  function stepA(now) {
+    if (!A.pill) { A.raf = null; return; }
+    const t = Math.min((now - A.t0) / TRAVEL, 1);
+    const travel = A.from * (1 - sticky(t));
+    A.pill.style.top = travel + 'px';
+    A.pill.style.bottom = (-travel) + 'px';
+    if (t < 1) A.raf = requestAnimationFrame(stepA);
+    else A.raf = null;
+  }
+
+  function selectB(idx, animate) {
+    const rows = rowsB();
+    rows.forEach(r => r.classList.toggle('active', Number(r.dataset.idx) === idx));
+    B.active = idx;
+    const to = rows[idx].offsetTop;
+    if (!animate) {
+      B.y = to; B.from = to; B.to = to;
+      pillB.style.height = rows[idx].offsetHeight + 'px';
+      pillB.style.transform = 'translateY(' + to + 'px)';
+      return;
+    }
+    // Continues from the pill's current drawn position, even mid-flight.
+    B.from = B.y;
+    B.to = to;
+    B.t0 = performance.now();
+    pillB.style.height = rows[idx].offsetHeight + 'px';
+    if (B.raf == null) B.raf = requestAnimationFrame(stepB);
+  }
+
+  function stepB(now) {
+    const rows = rowsB();
+    const t = Math.min((now - B.t0) / TRAVEL, 1);
+    B.y = B.from + (B.to - B.from) * sticky(t);
+    pillB.style.height = rows[B.active].offsetHeight + 'px';
+    pillB.style.transform = 'translateY(' + B.y + 'px)';
+    if (t < 1) B.raf = requestAnimationFrame(stepB);
+    else B.raf = null;
+  }
+
+  function select(idx, animate = true) {
+    selectA(idx, animate);
+    selectB(idx, animate);
+  }
+
+  function noteFor(kind, from, to) {
+    if (kind === 'down') {
+      zNote.innerHTML = '<b>' + (from + 1) + ' → ' + (to + 1) + '：</b>' +
+        'pill 住在第 ' + (to + 1) + ' 行 → 该行晚于中间行绘制 → <b>pill 盖在中间行标题上</b>。' +
+        '（左侧的标题会几乎消失；右侧不会。）';
+    } else if (kind === 'up') {
+      zNote.innerHTML = '<b>' + (from + 1) + ' → ' + (to + 1) + '：</b>' +
+        'pill 住在第 ' + (to + 1) + ' 行 → 该行早于中间行绘制 → <b>中间行标题盖住 pill</b>。' +
+        '（同样是 380ms，观感却相反。）';
+    } else if (kind === 'retarget') {
+      zNote.innerHTML = '<b>中途改选：</b>当前实现按“上一活动行的 top”重算 offset，' +
+        'pill 会跳一下再出发；右侧单 pill 从当前绘制位置继续。';
+    } else {
+      zNote.textContent = '点一个方向，观察左右两侧“跨过的行”与 pill 的关系。';
+    }
+  }
+
+  $$('[data-select]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.select;
+      if (kind === 'down') { select(3); noteFor('down', 0, 3); }
+      else if (kind === 'up') { select(0); noteFor('up', 3, 0); }
+      else if (kind === 'retarget') {
+        select(3); noteFor('retarget');
+        setTimeout(() => select(5), 300);
+      } else {
+        select(0, false);
+        noteFor('reset');
+      }
+    });
+  });
+
+  $('#xray').addEventListener('change', e => {
+    $('#sec-pill').classList.toggle('xray', e.target.checked);
+  });
+
+  select(0, false);
+})();
+
+/* ============================================================
+   3 · card geometry (zoomed)
+   ============================================================ */
+(function geoDemo() {
+  const SLOT_W = 28, SLOT_H = 24;
+  const ROW_SURFACE = '#191b20';
+  const AGENT = { field: '#d97757', ink: '#fff4ec', glyph: '✳' };
+  const geoTilt = $('#geoTilt');
+  const geoK = $('#geoK');
+  const geoSnap = $('#geoSnap');
+
+  function roundRect(ctx, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function hexToRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+  function mix(a, b, t) {
+    const A = hexToRgb(a), B = hexToRgb(b);
+    const c = k => Math.round(A[k] + (B[k] - A[k]) * t);
+    return 'rgb(' + c('r') + ',' + c('g') + ',' + c('b') + ')';
+  }
+  function edgeColor(field) {
+    const { r, g, b } = hexToRgb(field);
+    const luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    if (luma > 0.8) return mix(field, '#000000', 0.09); // light card on dark rail
+    return mix(field, '#ffffff', 0.11);                  // dark card on dark rail
+  }
+  function tiltFor(k, scale) {
+    const front = -4 * scale, second = 3 * scale, third = 8 * scale;
+    if (k <= 0) return front;
+    if (k <= 1) return front + (second - front) * k;
+    return second + (third - second) * (k - 1);
+  }
+
+  function fit(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w: rect.width, h: rect.height };
+  }
+
+  function makeSprite(size) {
+    const scale = 2; // GPUI's SMOOTH_SVG_SCALE_FACTOR
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.ceil(size * scale));
+    c.height = Math.max(1, Math.ceil(size * scale));
+    const x = c.getContext('2d');
+    x.scale(scale, scale);
+    const r = size * 0.27;
+    roundRect(x, 0, 0, size, size, r);
+    x.fillStyle = AGENT.field;
+    x.fill();
+    const u = size / 24;
+    roundRect(x, 0.6 * u, 0.6 * u, 22.8 * u, 22.8 * u, 6.4 * u);
+    x.strokeStyle = edgeColor(AGENT.field);
+    x.lineWidth = 1.2 * u;
+    x.stroke();
+    x.fillStyle = AGENT.ink;
+    x.font = '700 ' + (size * 0.62) + 'px "Cascadia Code", Consolas, monospace';
+    x.textAlign = 'center';
+    x.textBaseline = 'middle';
+    x.fillText(AGENT.glyph, size / 2, size / 2 + size * 0.03);
+    return c;
+  }
+
+  function drawNow(ctx, w, h, ranks, tiltScale, snap) {
+    const zoom = Math.min((w - 34) / SLOT_W, (h - 26) / SLOT_H, 7.2);
+    const ox = (w - SLOT_W * zoom) / 2;
+    const oy = h / 2;
+    const sorted = ranks.map((k, i) => ({ k, i })).sort((a, b) => b.k - a.k);
+    for (const { k } of sorted) {
+      let size = 20 - 2 * k;
+      let left = 6 * k;
+      if (snap) { size = Math.round(size); left = Math.round(left); }
+      const cx = ox + (left + size / 2) * zoom;
+      const cy = oy;
+      const tilt = tiltFor(k, tiltScale) * Math.PI / 180;
+      const r = (size * 0.27 + 1) * zoom;
+      const ringW = (size + 2) * zoom, ringH = ringW;
+      // ring: an axis-aligned layout box, exactly like the code
+      ctx.fillStyle = ROW_SURFACE;
+      roundRect(ctx, cx - ringW / 2, cy - ringH / 2, ringW, ringH, r);
+      ctx.fill();
+      // plate + edge + mark: one rasterized sprite, then rotated
+      const sprite = makeSprite(size);
+      const drawSize = size * zoom;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(tilt);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'low';
+      ctx.drawImage(sprite, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
+      ctx.restore();
+    }
+    ruler(ctx, w, h, zoom);
+  }
+
+  function ruler(ctx, w, h, zoom) {
+    const x = 16, y = h - 16;
+    ctx.save();
+    ctx.strokeStyle = '#4c545f';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, y); ctx.lineTo(x + 20, y);
+    ctx.moveTo(x, y - 3); ctx.lineTo(x, y + 3);
+    ctx.moveTo(x + 20, y - 3); ctx.lineTo(x + 20, y + 3);
+    ctx.stroke();
+    ctx.fillStyle = '#6f757e';
+    ctx.font = '10px "Cascadia Code", Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('20px · 实际尺寸', x + 28, y);
+    ctx.textAlign = 'right';
+    ctx.fillText('放大 ×' + zoom.toFixed(1), w - 14, y);
+    ctx.restore();
+  }
+
+  function drawFix(ctx, w, h, ranks, tiltScale, snap) {
+    const zoom = Math.min((w - 34) / SLOT_W, (h - 26) / SLOT_H, 7.2);
+    const ox = (w - SLOT_W * zoom) / 2;
+    const oy = h / 2;
+    const sorted = ranks.map((k, i) => ({ k, i })).sort((a, b) => b.k - a.k);
+    for (const { k } of sorted) {
+      let size = 20 - 2 * k;
+      let left = 6 * k;
+      if (snap) { size = Math.round(size); left = Math.round(left); }
+      const cx = ox + (left + size / 2) * zoom;
+      const cy = oy;
+      const tilt = tiltFor(k, tiltScale) * Math.PI / 180;
+      const s = size * zoom;
+      const r = size * 0.27 * zoom;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(tilt);
+      // ring and plate share the same transform
+      ctx.fillStyle = ROW_SURFACE;
+      roundRect(ctx, -s / 2 - zoom, -s / 2 - zoom, s + 2 * zoom, s + 2 * zoom, r + zoom);
+      ctx.fill();
+      ctx.fillStyle = AGENT.field;
+      roundRect(ctx, -s / 2, -s / 2, s, s, r);
+      ctx.fill();
+      // hairline drawn inside the same rotated shape
+      const u = size / 24 * zoom;
+      ctx.strokeStyle = edgeColor(AGENT.field);
+      ctx.lineWidth = 1.2 * u;
+      roundRect(ctx, -s / 2 + 0.6 * u, -s / 2 + 0.6 * u, s - 1.2 * u, s - 1.2 * u, Math.max(1, r - 0.6 * u));
+      ctx.stroke();
+      // mark: vector, drawn at output resolution
+      ctx.fillStyle = AGENT.ink;
+      ctx.font = '700 ' + (size * 0.62 * zoom) + 'px "Cascadia Code", Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(AGENT.glyph, 0, size * 0.62 * zoom * 0.03);
+      ctx.restore();
+    }
+    ruler(ctx, w, h, zoom);
+  }
+
+  const cNow = $('#geoNow');
+  const cFix = $('#geoFix');
+
+  function render() {
+    const k = parseFloat(geoK.value);
+    const tiltScale = parseFloat(geoTilt.value);
+    const snap = geoSnap.checked;
+    $('#geoKOut').textContent = k.toFixed(2);
+    $('#geoTiltOut').textContent = (4 * tiltScale).toFixed(1) + '°';
+    // ranks: front 0, second 1, third travels between 1 and 2
+    const ranks = [0, 1, Math.max(1, k)];
+    const a = fit(cNow);
+    drawNow(a.ctx, a.w, a.h, ranks, tiltScale, snap);
+    const b = fit(cFix);
+    drawFix(b.ctx, b.w, b.h, ranks, tiltScale, snap);
+  }
+
+  [geoK, geoTilt, geoSnap].forEach(el => el.addEventListener('input', render));
+  new ResizeObserver(render).observe(cNow);
+  new ResizeObserver(render).observe(cFix);
+  render();
+  // animate k once so the difference is visible without input
+  let dir = 1, kv = 1.0;
+  const t0 = performance.now();
+  (function intro(now) {
+    const p = (now - t0) / 1200;
+    if (p < 1) {
+      kv = 1 + 1 * (1 - Math.cos(p * Math.PI)) / 2;
+      geoK.value = String(kv);
+      render();
+      requestAnimationFrame(intro);
+    }
+  })(t0);
+})();
+
+/* ============================================================
+   4 · press feedback
+   ============================================================ */
+(function pressDemo() {
+  const log = $('#pressLog');
+  const stateOf = row => row.querySelector('.pstate');
+
+  function reset(row) {
+    row.classList.remove('is-pressed');
+  }
+
+  // Current: pressing the leading icon. The child stops the press before
+  // the row's active state ever gets marked — mirroring gpui bubble order.
+  const iconRow = $('#prIcon');
+  iconRow.querySelector('.picon').addEventListener('pointerdown', e => {
+    e.stopPropagation();
+    const s = stateOf(iconRow);
+    s.textContent = '按下：无反馈';
+    s.className = 'pstate miss';
+    log.innerHTML = '<b>按图标：</b>pointerdown 在子元素上 stopPropagation() → ' +
+      '行的 active 处理器没执行 → <b>没有 pressed</b>。' +
+      '（GPUI 冒泡按注册逆序，子元素先跑；sidebar_panes.rs:772）';
+  });
+  iconRow.addEventListener('pointerdown', () => {
+    iconRow.classList.add('is-pressed'); // never reached when the icon stops it
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev =>
+    iconRow.addEventListener(ev, () => reset(iconRow)));
+
+  // Current: pressing the text. Instant colour swap, no easing, no scale.
+  const textRow = $('#prText');
+  textRow.addEventListener('pointerdown', () => {
+    textRow.classList.add('is-pressed');
+    const s = stateOf(textRow);
+    s.textContent = '瞬时换色';
+    s.className = 'pstate miss';
+    log.innerHTML = '<b>按文字：</b>行拿到 active → 底色立刻切换（transition:none）。' +
+      '设计稿是 90ms 的 scale(.985) + 换色，这里两者都没有。';
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev =>
+    textRow.addEventListener(ev, () => {
+      reset(textRow);
+      if (stateOf(textRow).classList.contains('miss')) {
+        stateOf(textRow).textContent = '再试一次';
+      }
+    }));
+
+  // Current: the row is already selected. pressed is gated on !is_active.
+  const activeRow = $('#prActive');
+  activeRow.addEventListener('pointerdown', () => {
+    const s = stateOf(activeRow);
+    s.textContent = 'is_active → None';
+    s.className = 'pstate miss';
+    log.innerHTML = '<b>按已选中行：</b><code>pressed: (!is_active).then_some(...)</code> ' +
+      '直接给 None → 选中行按住没有任何反馈。';
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev =>
+    activeRow.addEventListener(ev, () => {
+      stateOf(activeRow).textContent = '再试一次';
+      stateOf(activeRow).className = 'pstate';
+    }));
+
+  // Design: the whole row, including the icon and the selected row.
+  const designRow = $('#prDesign');
+  designRow.addEventListener('pointerdown', () => {
+    designRow.classList.add('is-pressed');
+    const s = stateOf(designRow);
+    s.textContent = '按下 · 90ms';
+    s.className = 'pstate ok';
+    log.innerHTML = '<b>设计：</b>整行 scale(.985) + pressed 底色，90ms ease；' +
+      '图标区和选中行都参与。GPUI 的布局 div 不能 transform，' +
+      '可用内层 wash 缩 1–2px 做等价近似。';
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev =>
+    designRow.addEventListener(ev, () => {
+      reset(designRow);
+      stateOf(designRow).textContent = '再试一次';
+    }));
+})();
+</script>
+</body>
+</html>

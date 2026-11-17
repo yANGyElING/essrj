@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tty7 · Tab 补全菜单：现在 vs 建议</title>
+<style>
+@font-face{font-family:HackDemo;src:url("assets/fonts/hack/Hack-Regular.ttf") format("truetype")}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:#d9dee7;background:#101216}
+:root{
+  /* 取自截图像素：#191b20 终端底 / #25272c 菜单 / #404348 描边 / #8b8d93 解释 / #264369 选中 / #e2e5eb 正文 */
+  --term:#191b20;--pop:#25272c;--line:#404348;--muted:#8b8d93;--sel:#264369;--fg:#e2e5eb;
+  --panel:#1d2026;--cardline:#31363f;--dim:#6d7683;--ok:#4fbf8a;--bad:#e5726b;
+  --mono:HackDemo,ui-monospace,"Cascadia Mono",Consolas,monospace;
+}
+.page{max-width:1380px;margin:0 auto;padding:26px 24px 64px}
+h1{font-size:20px;font-weight:600;margin:0 0 8px;letter-spacing:.2px}
+h2{font-size:14px;font-weight:600;margin:34px 0 10px;color:#e6eaf1}
+.lede{color:#a7afbb;margin:0;max-width:82ch}
+.lede b{color:#e6eaf1;font-weight:600}
+.lede code,td code,li code{font:12px var(--mono);color:#a8b2c0;background:#1b1f25;border:1px solid #2b313a;border-radius:4px;padding:0 4px}
+
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:22px}
+@media (max-width:1180px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--cardline);border-radius:10px;overflow:hidden;min-width:0}
+.card>header{display:flex;align-items:baseline;gap:8px;padding:12px 15px;border-bottom:1px solid var(--cardline)}
+.card>header b{font-size:13px}
+.card>header span{color:var(--dim);font-size:11px;font-family:var(--mono)}
+.card>header .tag{margin-left:auto;font:10px var(--mono);color:var(--dim);letter-spacing:.4px}
+.card.before>header b{color:#e5726b}
+.card.after>header b{color:var(--ok)}
+.stage{position:relative;background:var(--term);height:190px;padding:14px 0 0 16px;overflow:hidden}
+.caption{padding:9px 15px 11px;border-top:1px solid var(--cardline);color:var(--dim);font:11.5px/1.6 var(--mono)}
+
+/* ---- 终端里那一行 ---- */
+.promptline{display:flex;align-items:center;font:13.6px/17.6px var(--mono);color:var(--muted);white-space:pre}
+.promptline .cwd{color:#8b8d93}
+.promptline .dot{color:#c9a227;margin:0 6px}
+.promptline .cmd{color:var(--fg)}
+.promptline .caret{display:inline-block;width:1px;height:15px;background:var(--fg);margin-left:1px;animation:blink 1.15s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+
+/* =========== 现在：src/terminal/view.rs 的几何还原 =========== */
+.menu{position:absolute;left:0;top:0;background:var(--pop);border:1px solid var(--line);font:13.6px/17.6px var(--mono)}
+.menu .row{display:flex;align-items:center;white-space:nowrap;overflow:hidden}
+.menu .label{flex:none}
+.menu .desc{color:var(--muted);white-space:nowrap;overflow:hidden}
+
+/* 现在：h(lh)=17.6 / px_2=8 / gap_1p5=6 / 图标槽 16 / 解释 ml_2=8 / 菜单 py_1=4 / 宽上限 480 / 圆角 6 */
+.menu.now{width:480px;padding:4px 0;border-radius:6px}
+.menu.now .row{height:17.6px;gap:6px;padding:0 8px;color:var(--muted)}
+.menu.now .row.on{background:var(--sel);color:var(--fg)}
+.menu.now .slot{flex:none;width:16px;display:flex;justify-content:center;align-items:center}
+.menu.now .slot svg{width:14px;height:14px;display:block;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.menu.now .desc{margin-left:8px}
+
+/* =========== 建议 =========== */
+/* 行高 30 / 行内边距 12 / 菜单内边距 6、4 / 名字列固定宽 / 列间距 16 / 圆角 8、5
+   宽度按内容取（名字列 + 16 + 最长解释），上限只是兜底 */
+.menu.next{width:max-content;max-width:560px;padding:6px 4px;border-radius:8px}
+.menu.next .row{height:30px;padding:0 8px;border-radius:5px;color:#e2e5eb}
+.menu.next .row.on{background:var(--sel);color:var(--fg)}
+.menu.next .slot{flex:none;width:16px;margin-right:8px;display:flex;justify-content:center;align-items:center;color:var(--muted);font-size:12.6px}
+.menu.next .row.on .slot{color:var(--fg)}
+.menu.next .label{width:calc(var(--namecells) * 1ch)}
+.menu.next .desc{margin-left:16px}
+.menu.next.noicon .slot{display:none}
+
+/* ---- 标尺 ---- */
+.guide{position:absolute;top:0;bottom:0;width:0;border-left:1px solid #ff8d84;pointer-events:none;z-index:3}
+.guide.ok{border-left-color:var(--ok)}
+body:not(.guides) .guide{display:none}
+
+/* ---- 控件 ---- */
+.controls{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-top:18px;padding:10px 12px;background:var(--panel);border:1px solid var(--cardline);border-radius:8px}
+.controls .grp{display:flex;align-items:center;gap:7px}
+.controls .grp>u{text-decoration:none;color:var(--dim);font-size:11.5px}
+.seg{display:flex;border:1px solid var(--cardline);border-radius:6px;overflow:hidden}
+.seg button{font:12px system-ui,"Microsoft YaHei",sans-serif;color:#a7afbb;background:none;border:0;padding:4px 11px;cursor:pointer}
+.seg button+button{border-left:1px solid var(--cardline)}
+.seg button[aria-pressed="true"]{background:#2b313b;color:#e6eaf1}
+.chk{display:flex;align-items:center;gap:6px;font-size:12px;color:#a7afbb;cursor:pointer;user-select:none}
+
+/* ---- 数值表 ---- */
+table{width:100%;border-collapse:collapse;margin-top:6px;font-size:12.5px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #262c35;vertical-align:top}
+th{color:var(--dim);font-weight:500;font-size:11.5px;letter-spacing:.3px}
+td:first-child{color:#c2c9d4;width:22%;white-space:nowrap}
+td.was{color:#b0908c;font:12px var(--mono);width:34%}
+td.now{color:#8fc8ac;font:12px var(--mono)}
+tfoot td{color:var(--dim);border:0;padding-top:10px;font-size:11.5px}
+
+ul.plain{margin:6px 0 0;padding-left:20px;color:#a7afbb;font-size:12.8px}
+ul.plain li{margin:5px 0}
+ul.plain b{color:#dfe4ec;font-weight:600}
+ol.ask{margin:6px 0 0;padding-left:20px;color:#a7afbb;font-size:12.8px}
+ol.ask li{margin:7px 0}
+ol.ask b{color:#dfe4ec;font-weight:600}
+.pick{display:inline-block;margin-left:6px;font:10.5px var(--mono);color:var(--ok);border:1px solid #2f4a3d;background:#16241d;border-radius:4px;padding:0 5px}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Tab 补全菜单：我读到的三个问题</h1>
+  <p class="lede">
+    截图里的菜单，行高就一个终端行（<code>h(lh)</code> ≈ 17.6px，截图里是 22 个物理像素），行和行贴着；
+    每行抬头那个方框图标是 <code>IconName::SquareTerminal</code>，所有命令候选都一样，不携带任何信息；
+    解释文字用 <code>ml_2</code> 紧贴在名字后面，所以<strong>解释的左边缘跟着名字长度跑</strong>——截图里
+    <code>checkout</code> 的解释起于 x=438，<code>cherry-pick</code> 的起于 x=469，同一列差了 31px。
+    三件事对应三个改法：加行高与内边距、换/去图标、把「名字」做成固定宽度的列。
+  </p>
+
+  <div class="controls">
+    <div class="grp"><u>图标</u>
+      <div class="seg" id="iconseg">
+        <button data-v="A" aria-pressed="true">A 去掉（推荐）</button>
+        <button data-v="B" aria-pressed="false">B 换成 ❯</button>
+      </div>
+    </div>
+    <label class="chk"><input type="checkbox" id="guides" checked> 显示解释列的对齐标尺</label>
+    <div class="grp" style="margin-left:auto"><u>同一组候选</u><code style="font:11.5px var(--mono);color:#8b8d93">git ch</code></div>
+  </div>
+
+  <div class="grid">
+    <section class="card before">
+      <header><b>现在</b><span>480px</span><span class="tag">src/terminal/view.rs:10728</span></header>
+      <div class="stage">
+        <div class="promptline" style="margin-bottom:28px"><span class="cwd">subagent-live-sidebar</span><span class="dot">●</span><span class="cmd">git ch</span><span class="caret"></span></div>
+        <div class="menu now" id="menu-now">
+          <div class="row on">
+            <span class="slot"><svg viewBox="0 0 24 24"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span>
+            <span class="label">checkout</span>
+            <span class="desc">Switch branches or restore working tree fi…</span>
+          </div>
+          <div class="row">
+            <span class="slot"><svg viewBox="0 0 24 24"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span>
+            <span class="label">cherry-pick</span>
+            <span class="desc">Apply the changes introduced by some ex…</span>
+          </div>
+          <div class="row">
+            <span class="slot"><svg viewBox="0 0 24 24"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span>
+            <span class="label">cherry</span>
+            <span class="desc">Find commits yet to be applied upstream</span>
+          </div>
+        </div>
+      </div>
+      <div class="caption" id="cap-now">解释列起点：测量中…</div>    </section>
+
+    <section class="card after">
+      <header><b>建议</b><span id="w-next">按内容</span><span class="tag">同名函数，几何换过</span></header>
+      <div class="stage">
+        <div class="promptline" style="margin-bottom:28px"><span class="cwd">subagent-live-sidebar</span><span class="dot">●</span><span class="cmd">git ch</span><span class="caret"></span></div>
+        <div class="menu next" id="menu-next" style="--namecells:11">
+          <div class="row on">
+            <span class="slot">❯</span>
+            <span class="label">checkout</span>
+            <span class="desc">Switch branches or restore working tree files</span>
+          </div>
+          <div class="row">
+            <span class="slot">❯</span>
+            <span class="label">cherry-pick</span>
+            <span class="desc">Apply the changes introduced by existing commits</span>
+          </div>
+          <div class="row">
+            <span class="slot">❯</span>
+            <span class="label">cherry</span>
+            <span class="desc">Find commits yet to be applied upstream</span>
+          </div>
+        </div>
+      </div>
+      <div class="caption" id="cap-next">解释列起点：测量中…</div>
+    </section>
+  </div>
+
+  <h2>数值上到底改了什么</h2>
+  <table>
+    <thead><tr><th>项目</th><th>现在</th><th>建议</th></tr></thead>
+    <tbody>
+      <tr><td>行高</td><td class="was">17.6px = 一个终端行</td><td class="now">30px（内容 18 + 上下各 6）</td></tr>
+      <tr><td>行左右内边距</td><td class="was">px_2 = 8px</td><td class="now">12px</td></tr>
+      <tr><td>菜单内边距</td><td class="was">py_1 = 4px，左右 0</td><td class="now">上下 6px，左右 4px</td></tr>
+      <tr><td>圆角</td><td class="was">6px（行不圆，选中铺满到边）</td><td class="now">菜单 8px，选中行内缩 4px 的 5px pill</td></tr>
+      <tr><td>图标</td><td class="was">16px 槽 + SquareTerminal，每行相同</td><td class="now">去掉；或换 ❯，仅当候选真带图标时用真图标</td></tr>
+      <tr><td>名字与解释的间距</td><td class="was">ml_2 = 8px，从名字末尾起算</td><td class="now">16px，从名字列右缘起算</td></tr>
+      <tr><td>名字列宽度</td><td class="was">无（flex_shrink_0，各行不一）</td><td class="now">固定 = 可见行里最长的名字（本例 11 格）</td></tr>
+      <tr><td>解释的截断预算</td><td class="was">每行按自己的名字扣宽度</td><td class="now">全菜单按最长名字扣一次</td></tr>
+      <tr><td>未选中的名字颜色</td><td class="was">与解释同为 muted #8b8d93</td><td class="now">正文色 theme.foreground；解释留 muted</td></tr>
+      <tr><td>宽度上限</td><td class="was">COMPLETION_MENU_MAX_W = 480</td><td class="now">560，只当兜底；宽度按内容取</td></tr>
+    </tbody>
+    <tfoot><tr><td colspan="3">名字和解释现在同一个颜色，也是「糊成一团」的原因之一：位置分开之外，颜色也要分开——名字用正文色（主题自己校验过对比度），解释用 muted。</td></tr></tfoot>
+  </table>
+
+  <h2>不只想改样式，这几处要跟着动</h2>
+  <ul class="plain">
+    <li><b>名字列宽要算一次、全菜单共用。</b>现在 <code>description_budget(cell, label.chars().count(), menu_w)</code>（<code>view.rs:10777</code>）是逐行算的；改成先求 <code>label_cells = max(可见行的名字格数)</code>，行里给名字 <code>px(label_cells * cell)</code> 固定宽，预算也用它。</li>
+    <li><b>名字列宽得有上限。</b>路径补全会出现很长的名字，列宽不能跟着长到把解释挤没：旁边有解释时列宽最多占半行，没有解释（比如纯路径补全）时可以用满整行——否则长路径会为了一个根本不存在解释列白白截断。超上限的名字自己截断，解释仍从上限处对齐。</li>
+    <li><b>menu_layout 现在按「网格行数」算能不能放下</b>（<code>view.rs:11953</code>），行高一变就失真；<code>menu_h = line_height * line_count + 10</code>（<code>:10816</code>）也一样。改成按像素行高算，<code>MAX_ROWS</code> 保持 10 不变——放得下几行由面板高度决定，不该由行高改革顺手砍掉两个候选。</li>
+    <li><b>图标列是「整个菜单有或都没有」。</b>如果按行给——有图标的行名字右移、没有的不移——列对齐又被破坏；所以只要可见候选里有一个真图标，全菜单都留 16px 槽。<code>completion_row_icon</code>（<code>:11834</code>）里按 kind 兜底的那一段整段删掉。</li>
+    <li><b>测试会跟着红。</b><code>the_description_budget_is_what_the_name_leaves_of_the_menu</code>（<code>:14097</code>）、<code>menu_layout_*</code>（<code>:14114</code> 起）都是拿旧几何写死的断言。</li>
+    <li><b>历史搜索菜单（<code>:10863</code>）用的是同一套行写法</b>，这次不动它的话，两个菜单会长得不一样。要不要同一趟对齐，你定。</li>
+  </ul>
+
+  <h2>已拍板的三件</h2>
+  <ol class="ask">
+    <li>图标：<b>去掉</b> / 换成 <b>❯</b>。我倾向前者——参考图里没有图标列，名字本身已经把话说完。<span class="pick">已采用 A</span></li>
+    <li>选中行：整行铺满，还是<b>内缩的圆角 pill</b>。我倾向 pill，和参考图一致，也让「行是一块」成立。<span class="pick">已采用 pill</span></li>
+    <li>宽度上限：480 → <b>560</b>，宽度交给内容决定（名字列 + 16px + 最长解释），这一组在 tty7 里算下来约 530px，正好放得下全部解释。<span class="pick">已采用 560</span></li>
+  </ol>
+
+  <p style="color:var(--dim);font-size:11.5px;margin-top:30px">本页是设计对照：左栏按改动前的几何用 CSS 还原，右栏是已经落地的几何。改动在 <code style="font:11.5px var(--mono)">src/terminal/view.rs</code>，两张菜单一起。</p>
+</div>
+
+<script>
+const nowMenu = document.getElementById('menu-now');
+const nextMenu = document.getElementById('menu-next');
+
+function guides() {
+  document.getElementById('w-next').textContent = Math.round(nextMenu.getBoundingClientRect().width) + 'px';
+  [ [nowMenu, 'cap-now', false], [nextMenu, 'cap-next', true] ].forEach(([menu, capId, ok]) => {
+    menu.querySelectorAll('.guide').forEach(g => g.remove());
+    const mr = menu.getBoundingClientRect();
+    const xs = [];
+    menu.querySelectorAll('.desc').forEach(d => {
+      const x = Math.round(d.getBoundingClientRect().left - mr.left);
+      if (!xs.includes(x)) xs.push(x);
+      const g = document.createElement('div');
+      g.className = 'guide' + (ok ? ' ok' : '');
+      g.style.left = x + 'px';
+      menu.appendChild(g);
+    });
+    const cap = document.getElementById(capId);
+    cap.textContent = (xs.length === 1 ? '本页实测 · 解释列起点：' + xs[0] + 'px —— 三行同一个 x'
+      : '本页实测 · 解释列起点：' + xs.join(' / ') + ' px —— ' + xs.length + ' 个不同的 x（差 ' + (Math.max(...xs) - Math.min(...xs)) + 'px）');
+  });
+}
+
+document.getElementById('guides').addEventListener('change', (e) => {
+  document.body.classList.toggle('guides', e.target.checked);
+  guides();
+});
+
+document.querySelectorAll('#iconseg button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#iconseg button').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    const variant = btn.dataset.v;
+    nextMenu.classList.toggle('noicon', variant === 'A');
+    guides();
+  });
+});
+
+// 默认 A：去掉图标；默认开标尺
+nextMenu.classList.add('noicon');
+document.body.classList.add('guides');
+guides();
+// 字体加载完成后字宽会变，标尺与宽度要重算一次
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(guides);
+window.addEventListener('resize', guides);
+</script>
+</body>
+</html>

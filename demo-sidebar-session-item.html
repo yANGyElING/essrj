@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sidebar · 会话条目优化建议</title>
+<link rel="stylesheet" href="demo-sidebar-session-item.css">
+</head>
+<body>
+<h1>左侧 Sidebar 会话条目 · 当前 vs 建议</h1>
+<p class="lead">侧栏宽 265px，字号、颜色、动画时长都取自现有代码。两边共用一份数据：点一下行、关掉一行，两边会同步变化，方便对比。</p>
+
+<div class="controls">
+  <button type="button" id="theme">切换 亮色 / 暗色</button>
+  <button type="button" id="advance">推进 Agent 状态</button>
+  <button type="button" id="add">新增会话</button>
+  <label><input type="checkbox" id="split"> 建议侧：分屏数放到第二行（可选项 ⑥）</label>
+</div>
+
+<div class="stage">
+  <section class="col">
+    <h2>当前</h2>
+    <p class="sub">行高 48 · 行间距 0 · 等待中整行呼吸底色</p>
+    <div class="rail v-current" data-variant="current">
+      <div class="search"></div>
+      <div class="list"><div class="pill"></div></div>
+    </div>
+  </section>
+
+  <section class="col">
+    <h2>建议</h2>
+    <p class="sub">行高 46 + 间距 2（节奏仍是 48）· 过渡更细</p>
+    <div class="rail v-next" data-variant="next">
+      <div class="search"></div>
+      <div class="list"><div class="pill"></div></div>
+    </div>
+  </section>
+
+  <section class="notes">
+    <h2>建议改动</h2>
+    <div class="note"><b>① 等待状态改轻</b><span class="tag must">建议做</span>
+      <p>现在整行琥珀色底色在 4%–32% 之间呼吸，两三个 Agent 同时等你时，侧栏会一起闪；在选中行上还会和选中块叠成一片脏色。改成左侧 3px 琥珀竖条 + 很淡的静态底色，空心圆点向外扩一圈提示。醒目程度不变，但不再闪。</p></div>
+    <div class="note"><b>② 行与行之间留 2px</b><span class="tag must">建议做</span>
+      <p>现在行间距为 0，悬停块会直接贴住选中块，两块连成一个大色块。改为行高 46 + 间距 2，每行占的高度不变，列表能放的条数不变。</p></div>
+    <div class="note"><b>③ 第二行不重复</b><span class="tag must">建议做</span>
+      <p>没有任务标题时，标题会退回目录名，第二行还是目录名，比如“essrj / essrj”。这时第二行改显示进程或主机：PowerShell、deploy@prod-01。有任务标题时仍显示目录。</p></div>
+    <div class="note"><b>④ 悬停、按下、关闭按钮加过渡</b><span class="tag must">建议做</span>
+      <p>悬停底色 120ms 渐变；关闭按钮 140ms 淡入并左移 4px；按下时缩到 0.985 给手感。现在这三处都是瞬间切换。</p></div>
+    <div class="note"><b>⑤ 新增 / 关闭 / 状态切换有动画</b><span class="tag must">建议做</span>
+      <p>新会话 180ms 展开；关闭 160ms 收起，下面的行平滑上移，而不是整列瞬间跳上去；状态点变化时 220ms 缩放淡入。</p></div>
+    <div class="note"><b>⑥ 分屏数挪到第二行</b><span class="tag opt">可选</span>
+      <p>尾部只留状态点一列，标题能多出约 30px 宽度。代价是分屏数不再是单独可点的按钮（打开分屏列表要改成点第二行或右键）。</p></div>
+    <p class="keep">保持不变：24px 图标、两行字号层级（13 / 11px）、选中块 280ms 滑动动画、状态点配色（沿用你上次定的色板）。</p>
+  </section>
+</div>
+
+<footer>HTML 预览，字体渲染和原生 GPUI 有差异；Agent 图标形状和品牌色只是示意。开启“减少动态效果”时所有动画静止，对应代码里的 badge_motion_enabled。</footer>
+<script src="demo-sidebar-session-item.js"></script>
+</body>
+</html>

@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inbox · tty7</title>
+<style>
+:root{
+  color-scheme:dark;
+  --canvas:#09090b;--window:#141416;--side:#101012;--surface:#1c1c1f;--raised:#242428;
+  --line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.14);
+  --text:#f2f2f4;--muted:#a1a1a8;--faint:#8a8a92;
+  --accent:#0a84ff;--accent-ink:#fff;--accent-soft:rgba(10,132,255,.16);
+  --wait:#ff9f0a;--wait-soft:rgba(255,159,10,.13);--wait-ink:#1a1000;
+  --done:#30d158;--danger:#ff453a;
+  --feature:#64a8ff;--bug:#ff6961;--enhance:#5ed4c8;--refactor:#b79cff;--docs:#c9c9d1;
+  --track:rgba(255,255,255,.12);
+  --spring:cubic-bezier(.2,.9,.25,1.08);--out:cubic-bezier(.16,1,.3,1);
+  --shadow:0 18px 50px rgba(0,0,0,.5);
+}
+:root[data-theme=light]{
+  color-scheme:light;
+  --canvas:#e9e9ee;--window:#fff;--side:#f4f4f7;--surface:#f6f6f8;--raised:#fff;
+  --line:rgba(0,0,0,.08);--line-strong:rgba(0,0,0,.16);
+  --text:#17171a;--muted:#5c5c66;--faint:#6e6e78;
+  --accent:#0066d6;--accent-soft:rgba(0,102,214,.1);
+  --wait:#b25e00;--wait-soft:rgba(255,159,10,.16);--wait-ink:#fff;
+  --done:#1a8f3c;--danger:#d92c20;
+  --feature:#1463c9;--bug:#c92a20;--enhance:#0b7d72;--refactor:#6a45c9;--docs:#55555e;
+  --track:rgba(0,0,0,.12);--shadow:0 18px 50px rgba(0,0,0,.16);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--canvas);color:var(--text);
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;display:grid;place-items:center;padding:24px;font-variant-numeric:tabular-nums}
+::selection{background:var(--accent-soft)}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+*{scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+
+.app{width:min(1280px,100%);height:min(780px,calc(100vh - 48px));background:var(--window);border:1px solid var(--line);
+  border-radius:20px;overflow:hidden;display:grid;grid-template-columns:228px 1fr;position:relative;box-shadow:var(--shadow)}
+.side{background:var(--side);border-right:1px solid var(--line);padding:16px 10px;display:flex;flex-direction:column;gap:2px}
+.brand{display:flex;align-items:center;justify-content:space-between;padding:2px 8px 14px;font-weight:650;letter-spacing:-.01em}
+.icon-btn{width:28px;height:28px;border:0;border-radius:8px;background:none;color:var(--muted);display:grid;place-items:center}
+.icon-btn:hover{background:var(--surface);color:var(--text)}
+.nav{display:flex;align-items:center;gap:9px;height:32px;padding:0 8px;border-radius:8px;border:0;background:none;color:var(--muted);text-align:left;width:100%}
+.nav:hover{background:var(--surface);color:var(--text)}
+.nav[aria-current]{background:var(--accent-soft);color:var(--text)}
+.nav svg{flex:none}
+.nav span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav b{font-weight:600;font-size:12px;color:var(--wait-ink);background:var(--wait);border-radius:9px;min-width:18px;height:18px;display:grid;place-items:center;padding:0 5px}
+.side h2{font-size:12px;font-weight:500;color:var(--faint);margin:16px 8px 4px}
+
+.main{overflow:auto;min-width:0}
+.inner{max-width:880px;margin:0 auto;padding:28px 28px 60px}
+.head{display:flex;align-items:baseline;gap:10px;margin-bottom:16px}
+h1{font-size:22px;font-weight:650;letter-spacing:-.02em;margin:0}
+.head span{color:var(--faint);font-size:14px}
+
+.composer{display:flex;gap:8px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:6px 6px 6px 14px;transition:border-color .18s}
+.composer:focus-within{border-color:var(--accent)}
+.composer input{flex:1;min-width:0;background:none;border:0;outline:0;height:32px}
+.composer input::placeholder{color:var(--faint)}
+select{appearance:none;background:var(--raised);border:1px solid var(--line);border-radius:8px;height:30px;padding:0 10px;font-size:13px}
+.btn{height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--line-strong);background:var(--raised);font-size:13px;font-weight:550;white-space:nowrap;transition:transform .15s var(--out),background .15s}
+.btn:hover{background:var(--surface)}
+.btn:active{transform:scale(.96)}
+.btn[disabled]{opacity:.45;cursor:default}
+.btn.primary{background:#0071e3;border-color:transparent;color:var(--accent-ink)}
+.btn.wait{background:var(--wait);border-color:transparent;color:var(--wait-ink)}
+.btn.danger{color:var(--danger)}
+.btn.ghost{border-color:transparent;background:none;color:var(--muted)}
+.btn.ghost:hover{background:var(--surface);color:var(--text)}
+
+.group{margin-top:26px}
+.group-head{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;padding:0 4px 8px;font-size:13px;font-weight:600;color:var(--muted);text-align:left}
+.group-head i{font-style:normal;font-weight:400;color:var(--faint)}
+.group-head svg{transition:transform .22s var(--out)}
+.group-head[aria-expanded=false] svg{transform:rotate(-90deg)}
+.group.is-wait .group-head{color:var(--wait)}
+.rows{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.group.is-wait .rows{border:1px solid color-mix(in srgb,var(--wait) 35%,transparent);background:var(--wait-soft);border-radius:12px;overflow:hidden}
+.row{display:grid;grid-template-columns:44px minmax(0,1fr) 62px 30px 128px 66px 132px;align-items:center;gap:12px;min-height:46px;padding:0 8px 0 10px;border-bottom:1px solid var(--line);cursor:default;position:relative}
+.group.is-wait .row:last-child{border-bottom:0}
+.row:hover{background:color-mix(in srgb,var(--text) 4%,transparent)}
+.row[aria-selected=true]{background:var(--accent-soft)}
+.row.fresh{animation:drop .42s var(--spring)}
+@keyframes drop{from{opacity:0;transform:translateY(-8px)}}
+.kind{font-size:12px;font-weight:600}
+.k-feature{color:var(--feature)}.k-bug{color:var(--bug)}.k-enhance{color:var(--enhance)}.k-refactor{color:var(--refactor)}.k-docs{color:var(--docs)}
+.title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:none;border:0;padding:0;text-align:left;height:44px}
+.row.closed .title{color:var(--faint);text-decoration:line-through;text-decoration-color:var(--line-strong)}
+.proj{font-size:13px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prio{font-size:12px;font-weight:600;color:var(--faint)}
+.prio.high{color:var(--danger)}.prio.medium{color:var(--text)}
+.track{display:grid;grid-template-columns:repeat(4,1fr);gap:3px}
+.track u{height:4px;border-radius:2px;background:var(--track)}
+.track u.on{background:var(--accent)}
+.track u.live{background:var(--accent);animation:breathe 1.6s ease-in-out infinite}
+.track.wait u.on,.track.wait u.live{background:var(--wait);animation:none}
+.track.done u{background:var(--done)}
+.track.paused u.on,.track.paused u.live{background:var(--faint);animation:none}
+.track.opaque{grid-template-columns:1fr}
+.track.opaque u{background:linear-gradient(90deg,var(--track),var(--accent),var(--track));background-size:200% 100%;animation:slide 1.8s linear infinite}
+@keyframes breathe{50%{opacity:.35}}
+@keyframes slide{to{background-position:-200% 0}}
+.state{font-size:13px;color:var(--muted);white-space:nowrap}
+.state.wait{color:var(--wait);font-weight:600}.state.done{color:var(--done)}
+.acts{display:flex;justify-content:flex-end;gap:6px}
+.err{grid-column:2/-1;font-size:13px;color:var(--danger);padding:0 0 10px}
+
+.blank{margin-top:56px;text-align:center;color:var(--muted)}
+.blank p{margin:0 0 14px}
+
+.panel{position:absolute;top:0;right:0;bottom:0;width:380px;background:var(--window);border-left:1px solid var(--line);box-shadow:var(--shadow);
+  display:flex;flex-direction:column;transform:translateX(102%);transition:transform .46s var(--spring);visibility:hidden}
+.panel.open{transform:none;visibility:visible}
+.panel header{display:flex;gap:8px;align-items:flex-start;padding:18px 14px 12px 20px}
+.panel h2{flex:1;font-size:17px;font-weight:650;letter-spacing:-.01em;margin:2px 0 0;text-wrap:balance}
+.panel .body{flex:1;overflow:auto;padding:0 20px 20px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:13px;color:var(--muted);margin-bottom:14px}
+.panel .track{margin:4px 0 6px}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;font-size:12px;color:var(--faint);margin-bottom:18px}
+.steps .cur{color:var(--text);font-weight:600}
+.panel h3{font-size:12px;font-weight:600;color:var(--faint);margin:20px 0 6px}
+.panel p{margin:0;color:var(--muted);white-space:pre-wrap}
+.panel textarea{width:100%;min-height:96px;resize:vertical;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px;line-height:1.5}
+.panel textarea:focus{outline:0;border-color:var(--accent)}
+.sync{font-size:12px;color:var(--wait);margin-top:6px;min-height:18px}
+.sess{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 8px 8px 12px;font-size:13px}
+.sess code{flex:1;font:12px ui-monospace,"SF Mono",Consolas,monospace;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
+.ask{background:var(--wait-soft);border:1px solid color-mix(in srgb,var(--wait) 35%,transparent);border-radius:10px;padding:10px 12px;color:var(--text);margin-bottom:6px}
+.panel footer{display:flex;gap:8px;padding:12px 20px;border-top:1px solid var(--line)}
+.panel footer .sp{flex:1}
+
+.toast{position:absolute;left:50%;bottom:20px;transform:translate(-50%,80px);background:var(--raised);border:1px solid var(--line-strong);border-radius:12px;
+  padding:8px 8px 8px 14px;display:flex;align-items:center;gap:12px;font-size:13px;box-shadow:var(--shadow);transition:transform .42s var(--spring);visibility:hidden}
+.toast.on{transform:translate(-50%,0);visibility:visible}
+
+.inner{max-width:980px}
+.inner.wide{max-width:none}
+.head{align-items:center}
+.head .sp{flex:1}
+.search{width:180px;height:30px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:0 10px;font-size:13px;outline:0}
+.search:focus{border-color:var(--accent)}
+.search::placeholder{color:var(--faint)}
+.seg{display:flex;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:2px}
+.seg button{border:0;background:none;height:24px;padding:0 10px;border-radius:7px;font-size:13px;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--raised);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.nav i{font-style:normal;font-size:12px;color:var(--faint)}
+input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--accent)}
+.row{grid-template-columns:18px 36px minmax(0,1fr) 52px 18px 72px 84px 56px 112px;gap:10px}
+.row.picked{background:var(--accent-soft)}
+.track{grid-template-columns:repeat(3,1fr)}
+.time{font-size:13px;color:var(--faint);white-space:nowrap}
+.state.bad{color:var(--wait);font-weight:600}
+.track.bad u.on,.track.bad u.live{background:var(--wait);animation:none}
+
+[hidden]{display:none!important}
+.board{display:grid;grid-template-columns:repeat(5,minmax(172px,1fr));gap:10px;margin-top:22px;overflow-x:auto;padding-bottom:8px}
+.col h3{font-size:13px;font-weight:600;color:var(--muted);margin:0 2px 8px}
+.col h3 i{font-style:normal;font-weight:400;color:var(--faint);margin-left:6px}
+.col ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:grid;gap:8px}
+.card.picked,.card[aria-selected=true]{border-color:var(--accent)}
+.card .top,.card .bot{display:flex;align-items:center;gap:8px}
+.card .top .time{margin-left:auto}
+.card .title{height:auto;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.4}
+.card .bot .acts{margin-left:auto}
+.card .track{width:48px;flex:none}.kind,.card .time,.card .prio{white-space:nowrap;flex:none}.card .top{min-width:0}
+.col-empty{height:44px;border:1px dashed var(--line);border-radius:12px}
+
+.bulk{position:absolute;left:50%;bottom:20px;transform:translate(-50%,90px);background:var(--raised);border:1px solid var(--line-strong);border-radius:14px;
+  padding:8px 8px 8px 16px;display:flex;align-items:center;gap:8px;font-size:13px;box-shadow:var(--shadow);transition:transform .42s var(--spring);visibility:hidden;white-space:nowrap;z-index:2}
+.bulk.on{transform:translate(-50%,0);visibility:visible}
+.bulk.on ~ .toast{bottom:78px}
+.bulk b{font-weight:600;margin-right:6px}
+
+.panel{width:420px}
+.kv{display:grid;grid-template-columns:64px 1fr;gap:6px 12px;font-size:13px;margin:0 0 14px}
+.kv dt{color:var(--faint)}.kv dd{margin:0}
+.sess{margin-top:6px}
+.sess div{flex:1;min-width:0}
+.sess code{display:block}
+.prd summary{cursor:pointer;font-size:13px;color:var(--accent);margin-top:8px}
+.prd pre{margin:8px 0 0;font:13px/1.6 inherit;white-space:pre-wrap;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px}
+.commit{display:grid;grid-template-columns:62px 1fr auto;gap:10px;font-size:13px;padding:6px 0;border-bottom:1px solid var(--line)}
+.commit code{font:12px ui-monospace,"SF Mono",Consolas,monospace;color:var(--accent)}
+.commit span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tag{font-size:12px;font-weight:600;color:var(--done)}
+.prompt{font:12px/1.6 ui-monospace,"SF Mono",Consolas,monospace;white-space:pre-wrap;color:var(--muted);background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0}
+@media (max-width:1080px){.row{grid-template-columns:18px 36px minmax(0,1fr) 52px 72px 60px 56px 112px}.prio{display:none}}
+@media (max-width:820px){
+  body{padding:0}.app{grid-template-columns:1fr;height:100vh;border-radius:0;border:0}.side{display:none}
+  .inner{padding:20px 16px 60px}.panel{width:100%}
+  .row{grid-template-columns:18px 36px minmax(0,1fr) auto;row-gap:0;padding:6px 6px 8px 10px}
+  .prio,.proj,.time{display:none}.card .proj,.card .time{display:inline}.track{grid-column:2/4;grid-row:2}.state{grid-column:4;grid-row:2;text-align:right}.acts{grid-column:4;grid-row:1}
+  .search{width:110px}.err{grid-row:3;padding-top:6px}.bulk{max-width:calc(100% - 16px);overflow-x:auto}
+  .composer{flex-wrap:wrap}.composer input{flex-basis:100%}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="side" aria-label="导航">
+    <div class="brand"><span>t7</span>
+      <button class="icon-btn" id="theme" aria-label="切换明暗">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11A5.5 5.5 0 0 0 8 2.5z" fill="currentColor"/></svg>
+      </button>
+    </div>
+    <button class="nav" data-proj="" aria-current="page">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2 9l1.6-5.5h8.8L14 9v3.5H2z"/><path d="M2 9h3.5l.8 1.6h3.4l.8-1.6H14"/></svg>
+      <span>Inbox</span><b id="badge" hidden></b>
+    </button>
+    <h2>项目</h2>
+    <button class="nav" data-proj="essrj"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 5.5L6.5 8 4 10.5M8.5 10.5H12"/></svg><span>essrj</span><i></i></button>
+    <button class="nav" data-proj="api"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 5.5L6.5 8 4 10.5M8.5 10.5H12"/></svg><span>api</span><i></i></button>
+  </aside>
+  <main class="main"><div class="inner" id="inner">
+    <div class="head"><h1>Inbox</h1><span id="count"></span><span class="sp"></span>
+      <input class="search" id="search" type="search" placeholder="搜索" aria-label="搜索任务" autocomplete="off">
+      <div class="seg" role="group" aria-label="视图"><button data-view="list">列表</button><button data-view="board">看板</button></div>
+    </div>
+    <form class="composer" id="composer">
+      <input id="new-text" placeholder="记下一个想法" aria-label="原始要求" autocomplete="off">
+      <select id="new-proj" aria-label="项目"><option>essrj</option><option>api</option></select>
+      <select id="new-kind" aria-label="类型"><option value="feature">功能</option><option value="bug">缺陷</option><option value="enhance">改进</option><option value="refactor">重构</option><option value="docs">文档</option></select>
+      <select id="new-prio" aria-label="优先级"><option value="high">高</option><option value="medium" selected>中</option><option value="low">低</option></select>
+      <button class="btn primary">添加</button>
+    </form>
+    <div id="view"></div>
+  </div></main>
+  <aside class="panel" id="panel" aria-label="任务详情"></aside>
+  <div class="bulk" id="bulk" role="toolbar" aria-label="批量操作"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+<script>
+const PREF_KEY = 'tty7.inbox.demo.v2';
+const Q = new URLSearchParams(location.search);
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const KIND = {feature:'功能', bug:'缺陷', enhance:'改进', refactor:'重构', docs:'文档'};
+const PRIO = {high:'高', medium:'中', low:'低'};
+const AGENT = {pi:'Pi', claude:'Claude'};
+const STATUS = {todo:'待办', designing:'设计中', designed:'待实现', building:'实现中', done:'已完成', failed:'需处理', discarded:'已舍弃'};
+const GROUPS = [
+  ['failed', '需处理', t => t.status === 'failed'],
+  ['running', '进行中', t => t.status === 'designing' || t.status === 'building'],
+  ['designed', '待实现', t => t.status === 'designed'],
+  ['todo', '待办', t => t.status === 'todo'],
+  ['done', '已完成', t => t.status === 'done'],
+  ['discarded', '已舍弃', t => t.status === 'discarded'],
+];
+const COLS = [
+  ['待办', t => t.status === 'todo'],
+  ['设计中', t => t.status === 'designing'],
+  ['待实现', t => t.status === 'designed'],
+  ['实现中', t => t.status === 'building' || t.status === 'failed'],
+  ['已完成', t => t.status === 'done'],
+];
+const MIN = 60e3, HOUR = 36e5, DAY = 864e5;
+const now = () => Date.now();
+const rel = t => { const d = now() - t; return d < MIN ? '刚刚' : d < HOUR ? Math.floor(d / MIN) + ' 分钟前' : d < DAY ? Math.floor(d / HOUR) + ' 小时前' : Math.floor(d / DAY) + ' 天前'; };
+const stamp = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+const hex = n => Array.from({length: n}, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');
+const slug = t => 'inbox-' + t.id;
+const root = t => t.proj === 'api' ? 'D:/Personal/api' : 'D:/Personal/vibe-coding/essrj';
+
+const prdOf = t => ({
+  path: `${root(t)}/.emma/prd/${slug(t)}.md`,
+  body: `# ${t.text}\n\n## 目标\n${t.text}，不改变现有行为的其他部分。\n\n## 范围\n- 交互与状态\n- 边界与失败处理\n- 不包含：无关重构\n\n## 验收\n1. 主路径可用\n2. 键盘可达\n3. 现有测试全部通过`,
+});
+const sessionOf = t => {
+  const id = hex(8);
+  return {id, path: t.agent === 'claude' ? `~/.claude/projects/${t.proj}/${id}.jsonl` : `${root(t)}/.emma/sessions/20261114${hex(6).replace(/[a-f]/g, '0')}_${id}/status.json`};
+};
+const shipOf = t => {
+  const scope = t.kind === 'bug' ? 'fix' : t.kind === 'docs' ? 'docs' : t.kind === 'refactor' ? 'refactor' : 'feat';
+  return {
+    commits: [
+      {hash: hex(8), msg: `${scope}(${t.proj}): ${t.text}`, at: now() - 2 * MIN},
+      {hash: hex(8), msg: `test(${t.proj}): cover ${slug(t)}`, at: now() - MIN},
+    ],
+    pr: {num: 18 + Math.floor(Math.random() * 40), title: `${scope}: ${t.text}`, state: '待合并', branch: `${scope}/${slug(t)}`},
+  };
+};
+const designPrompt = t => `项目：${t.proj}（${root(t)}）\n类型：${KIND[t.kind]}　优先级：${PRIO[t.prio]}\n原始要求：${t.text}\n\n只做设计，不写代码。\n产出 PRD：目标、范围、验收标准，保存到 ${prdOf(t).path}`;
+const buildPrompt = t => `项目：${t.proj}（${root(t)}）\n原始要求：${t.text}\n${t.prd ? 'PRD：' + t.prd.path : '无 PRD，先补一份再实现'}\n\n按 PRD 实现，自动推进，不等待确认。\n完成后以用户视角逐条验收，全部通过再提交并开 PR。`;
+
+let seq = 100;
+function seed() {
+  if (Q.has('empty')) return [];
+  const mk = (text, proj, kind, prio, status, ago, extra = {}) => {
+    const t = {id: ++seq, text, proj, kind, prio, status, created: now() - ago, updated: now() - ago / 3, agent: null, step: null, prd: null, session: null, commits: [], pr: null, err: '', ...extra};
+    if (status !== 'todo' && status !== 'discarded') { t.agent = t.agent || 'pi'; t.session = sessionOf(t); }
+    if (['designed', 'building', 'done', 'failed'].includes(status)) t.prd = prdOf(t);
+    if (status === 'done') { Object.assign(t, shipOf(t)); t.pr.state = extra.merged ? '已合并' : '待合并'; }
+    return t;
+  };
+  const a = [
+    mk('分屏后滚轮偶尔滚到错误的窗格', 'essrj', 'bug', 'high', 'building', 5 * HOUR, {step: 'verify'}),
+    mk('侧栏会话按最近活跃排序', 'essrj', 'enhance', 'medium', 'designing', 2 * HOUR, {agent: 'claude'}),
+    mk('命令面板支持模糊搜索项目', 'essrj', 'feature', 'medium', 'designed', DAY),
+    mk('请求重试加指数退避', 'api', 'enhance', 'high', 'designed', 2 * DAY, {agent: 'claude'}),
+    mk('会话标题生成失败时自动重试', 'essrj', 'bug', 'medium', 'todo', 40 * MIN),
+    mk('把鉴权中间件拆成独立模块', 'api', 'refactor', 'low', 'todo', 3 * HOUR),
+    mk('补充分屏快捷键文档', 'essrj', 'docs', 'low', 'todo', 4 * DAY),
+    mk('模型切换器显示上次使用的模型', 'essrj', 'feature', 'medium', 'done', 3 * DAY, {merged: true}),
+    mk('限流响应返回 Retry-After', 'api', 'bug', 'high', 'done', 6 * DAY),
+  ];
+  if (Q.has('fail')) a.unshift(mk('想法输入框回车后保留类型选择', 'essrj', 'bug', 'high', 'failed', 90 * MIN, {step: 'verify', err: '验收 2/3 通过：键盘路径下类型被重置'}));
+  return a;
+}
+
+let pref = {};
+try { pref = JSON.parse(localStorage.getItem(PREF_KEY) || '{}'); } catch {}
+const savePref = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(pref)); } catch {} };
+const state = {
+  items: seed(), view: Q.get('view') || pref.view || 'list', proj: '', q: '', sel: new Set(), open: null, cursor: null,
+  agent: pref.agent || 'pi', menu: null, collapsed: {done: true, discarded: true}, prdOpen: false, fresh: null,
+};
+const byId = id => state.items.find(t => t.id === +id);
+const visible = () => state.items.filter(t => (!state.proj || t.proj === state.proj) && (!state.q || (t.text + t.proj + KIND[t.kind]).toLowerCase().includes(state.q.toLowerCase())));
+
+const running = t => t.status === 'designing' || t.status === 'building';
+const stateWord = t => t.status === 'building' ? (t.step === 'verify' ? '验收中' : '实现中') : t.status === 'failed' ? '验收未通过' : STATUS[t.status];
+function track(t) {
+  const n = {todo: 0, designing: 0, designed: 1, building: t.step === 'verify' ? 2 : 1, done: 3, failed: 3, discarded: 0}[t.status];
+  const c = t.status === 'done' ? ' done' : t.status === 'failed' ? ' bad' : '';
+  return `<span class="track${c}" role="img" aria-label="${stateWord(t)}">${[0, 1, 2].map(i => `<u class="${i < n ? 'on' : i === n && running(t) ? 'live' : ''}"></u>`).join('')}</span>`;
+}
+function actions(t) {
+  const b = (act, label, c = '', extra = '') => `<button class="btn ${c}" data-act="${act}" data-id="${t.id}" ${extra}>${label}</button>`;
+  if (state.menu && state.menu.id === t.id) return b('go', 'Pi', 'primary', 'data-agent="pi"') + b('go', 'Claude', '', 'data-agent="claude"');
+  if (t.status === 'todo') return b('menu', '设计', 'primary', 'data-mode="design"');
+  if (t.status === 'designed') return b('menu', '实现', 'primary', 'data-mode="build"');
+  if (running(t)) return b('jump', '跳转');
+  if (t.status === 'done') return b('open', '查看');
+  if (t.status === 'failed') return b('menu', '重试', 'wait', 'data-mode="build"');
+  return b('reopen', '重开');
+}
+const check = t => `<input type="checkbox" data-act="pick" data-id="${t.id}" aria-label="选择 ${esc(t.text)}" ${state.sel.has(t.id) ? 'checked' : ''}>`;
+const kindTag = t => `<span class="kind k-${t.kind}">${KIND[t.kind]}</span>`;
+const cls = t => [state.sel.has(t.id) && 'picked', (t.status === 'done' || t.status === 'discarded') && 'closed', state.fresh === t.id && 'fresh'].filter(Boolean).join(' ');
+const isSel = t => state.open === t.id || state.cursor === t.id;
+const stCls = t => t.status === 'failed' ? 'bad' : t.status === 'done' ? 'done' : '';
+
+function rowHtml(t) {
+  return `<li class="row ${cls(t)}" data-id="${t.id}" aria-selected="${isSel(t)}">
+    ${check(t)}${kindTag(t)}
+    <button class="title" data-act="open" data-id="${t.id}">${esc(t.text)}</button>
+    <span class="proj">${esc(t.proj)}</span><span class="prio ${t.prio}" title="优先级">${PRIO[t.prio]}</span>
+    <span class="time" title="${stamp(t.created)}">${rel(t.created)}</span>
+    ${track(t)}<span class="state ${stCls(t)}">${stateWord(t)}</span>
+    <span class="acts">${actions(t)}</span>
+    ${t.status === 'failed' && t.err ? `<span class="err">${esc(t.err)}</span>` : ''}
+  </li>`;
+}
+function cardHtml(t) {
+  return `<li class="card ${cls(t)}" data-id="${t.id}" aria-selected="${isSel(t)}">
+    <div class="top">${check(t)}${kindTag(t)}<span class="proj">${esc(t.proj)}</span><span class="prio ${t.prio}">${PRIO[t.prio]}</span><span class="time">${rel(t.created)}</span></div>
+    <button class="title" data-act="open" data-id="${t.id}">${esc(t.text)}</button>
+    <div class="bot">${track(t)}<span class="state ${stCls(t)}">${stateWord(t)}</span><span class="acts">${actions(t)}</span></div>
+  </li>`;
+}
+const chev = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 3.5l3 3 3-3"/></svg>';
+function renderView() {
+  const items = visible();
+  $('#inner').classList.toggle('wide', state.view === 'board');
+  if (!items.length) return `<div class="blank"><p>${state.items.length ? '没有匹配的任务' : '还没有任务'}</p>${state.items.length ? '<button class="btn" data-act="clear">清除筛选</button>' : '<button class="btn primary" data-act="compose">记下第一个想法</button>'}</div>`;
+  if (state.view === 'board') return `<div class="board">${COLS.map(([name, f]) => { const a = items.filter(f); return `<section class="col"><h3>${name}<i>${a.length}</i></h3>${a.length ? `<ul>${a.map(cardHtml).join('')}</ul>` : '<div class="col-empty"></div>'}</section>`; }).join('')}</div>`;
+  return GROUPS.map(([key, name, f]) => {
+    const a = items.filter(f); if (!a.length) return '';
+    const open = !state.collapsed[key];
+    return `<section class="group ${key === 'failed' ? 'is-wait' : ''}"><button class="group-head" data-act="fold" data-key="${key}" aria-expanded="${open}">${chev}${name}<i>${a.length}</i></button>${open ? `<ul class="rows">${a.map(rowHtml).join('')}</ul>` : ''}</section>`;
+  }).join('');
+}
+
+function renderPanel() {
+  const t = byId(state.open), el = $('#panel');
+  el.classList.toggle('open', !!t);
+  if (!t) { el.innerHTML = ''; return; }
+  const scroll = el.querySelector('.body')?.scrollTop || 0;
+  const sec = (title, html) => html ? `<h3>${title}</h3>${html}` : '';
+  const btn = (act, label, c = '', extra = '') => `<button class="btn ${c}" data-act="${act}" data-id="${t.id}" ${extra}>${label}</button>`;
+  const copy = text => `<button class="btn" data-act="copy" data-text="${esc(text)}">复制路径</button>`;
+  const mode = t.status === 'todo' || t.status === 'designing' ? 'design' : 'build';
+  const verb = mode === 'design' ? '设计' : '实现';
+  const closed = t.status === 'done' || t.status === 'discarded';
+  const foot = running(t) ? btn('jump', `跳转到 ${AGENT[t.agent]} 窗口`, 'primary') + btn('stop', '停止')
+    : closed ? btn('reopen', '重开')
+    : btn('go', `交给 Pi ${verb}`, 'primary', `data-mode="${mode}" data-agent="pi"`) + btn('go', `交给 Claude ${verb}`, '', `data-mode="${mode}" data-agent="claude"`);
+  el.innerHTML = `<header><h2>${esc(t.text)}</h2><button class="icon-btn" data-act="close" aria-label="关闭"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 3l8 8M11 3l-8 8"/></svg></button></header>
+  <div class="body">
+    ${track(t)}
+    <div class="steps" style="grid-template-columns:repeat(3,1fr)"><span>设计</span><span>实现</span><span>验收</span></div>
+    <dl class="kv">
+      <dt>状态</dt><dd class="state ${stCls(t)}">${stateWord(t)}</dd>
+      <dt>项目</dt><dd>${esc(t.proj)}</dd>
+      <dt>类型</dt><dd>${kindTag(t)}</dd>
+      <dt>优先级</dt><dd>${PRIO[t.prio]}</dd>
+      <dt>创建</dt><dd>${stamp(t.created)}</dd>
+      <dt>更新</dt><dd>${rel(t.updated)}</dd>
+      ${t.agent ? `<dt>Agent</dt><dd>${AGENT[t.agent]}</dd>` : ''}
+    </dl>
+    ${t.status === 'failed' && t.err ? `<div class="ask">${esc(t.err)}</div>` : ''}
+    ${sec('原始要求', `<p>${esc(t.text)}</p>`)}
+    ${sec('PRD', t.prd && `<div class="sess"><div><code>${esc(t.prd.path)}</code></div>${copy(t.prd.path)}</div><details class="prd" ${state.prdOpen ? 'open' : ''}><summary>查看内容</summary><pre>${esc(t.prd.body)}</pre></details>`)}
+    ${sec('会话', t.session && `<div class="sess"><div>${AGENT[t.agent]} · ${t.session.id}<code>${esc(t.session.path)}</code></div>${copy(t.session.path)}</div>`)}
+    ${sec('提交', t.commits.length && t.commits.map(c => `<div class="commit"><code>${c.hash}</code><span title="${esc(c.msg)}">${esc(c.msg)}</span><span class="time">${rel(c.at)}</span></div>`).join(''))}
+    ${sec('PR', t.pr && `<div class="sess"><div>#${t.pr.num} ${esc(t.pr.title)}<code>${esc(t.pr.branch)} → main</code></div><span class="tag" ${t.pr.state === '待合并' ? 'style="color:var(--accent)"' : ''}>${t.pr.state}</span></div>`)}
+    ${sec(verb + ' Prompt', !closed && `<pre class="prompt">${esc(mode === 'design' ? designPrompt(t) : buildPrompt(t))}</pre>`)}
+  </div>
+  <footer>${foot}<span class="sp"></span>${t.status === 'todo' ? btn('go', '直接实现', 'ghost', `data-mode="build" data-agent="${state.agent}"`) : ''}${!closed && !running(t) ? btn('discard', '舍弃', 'ghost danger') : ''}</footer>`;
+  el.querySelector('.body').scrollTop = scroll;
+}
+
+function renderBulk() {
+  const a = [...state.sel].map(byId).filter(Boolean);
+  const d = a.filter(t => t.status === 'todo').length, b = a.filter(t => ['todo', 'designed', 'failed'].includes(t.status)).length;
+  $('#bulk').classList.toggle('on', a.length > 0);
+  if (!a.length) return;
+  $('#bulk').innerHTML = `<b>已选 ${a.length}</b>
+    <div class="seg" role="group" aria-label="Agent">${Object.keys(AGENT).map(k => `<button data-act="agent" data-agent="${k}" aria-pressed="${state.agent === k}">${AGENT[k]}</button>`).join('')}</div>
+    <button class="btn" data-act="bulk" data-mode="design" ${d ? '' : 'disabled'}>开始设计${d ? ' ' + d : ''}</button>
+    <button class="btn primary" data-act="bulk" data-mode="build" ${b ? '' : 'disabled'}>开始实现${b ? ' ' + b : ''}</button>
+    <button class="btn ghost danger" data-act="bulk-discard">舍弃</button>
+    <button class="btn ghost" data-act="unpick">取消</button>`;
+}
+
+function render() {
+  const f = document.activeElement, key = f && f.dataset && f.dataset.act && f.dataset.id ? `[data-act="${f.dataset.act}"][data-id="${f.dataset.id}"]` : null;
+  $('#view').innerHTML = renderView();
+  renderPanel(); renderBulk();
+  const live = state.items.filter(t => t.status !== 'done' && t.status !== 'discarded');
+  $('#count').textContent = live.length ? `${live.length} 项未完成` : '';
+  const bad = state.items.filter(t => t.status === 'failed').length;
+  $('#badge').hidden = !bad; $('#badge').textContent = bad;
+  document.querySelectorAll('.nav[data-proj]').forEach(n => {
+    n.dataset.proj === state.proj ? n.setAttribute('aria-current', 'page') : n.removeAttribute('aria-current');
+    const i = n.querySelector('i'); if (i) i.textContent = live.filter(t => t.proj === n.dataset.proj).length || '';
+  });
+  document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === state.view));
+  if (key && !document.activeElement?.dataset?.act) document.querySelector(key)?.focus();
+  state.fresh = null;
+}
+
+let toastFn = null, toastTimer = 0;
+function toast(msg, label, fn) {
+  const el = $('#toast');
+  toastFn = fn || null;
+  el.innerHTML = `<span>${esc(msg)}</span>${label ? `<button class="btn" data-act="toast">${label}</button>` : ''}`;
+  el.style.paddingRight = label ? '' : '14px';
+  el.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('on'), fn ? 5000 : 2600);
+}
+
+const SPEED = +Q.get('speed') || 1;
+const touch = t => { t.updated = now(); };
+function schedule(t) {
+  clearTimeout(t.timer);
+  if (t.status === 'designing') t.timer = setTimeout(() => {
+    t.status = 'designed'; t.prd = prdOf(t); touch(t); render();
+    toast(`PRD 已生成：${t.text}`, '查看', () => { state.open = t.id; state.prdOpen = true; render(); });
+  }, 4200 / SPEED);
+  else if (t.status === 'building' && t.step !== 'verify') t.timer = setTimeout(() => {
+    t.step = 'verify'; t.prd = t.prd || prdOf(t); touch(t); render(); schedule(t);
+  }, 4200 / SPEED);
+  else if (t.status === 'building') t.timer = setTimeout(() => {
+    if (Q.has('verifyfail') && !t.retried) {
+      t.retried = true; t.status = 'failed'; t.err = '验收 2/3 通过：键盘路径未通过';
+      touch(t); render(); toast(`验收未通过：${t.text}`, '查看', () => { state.open = t.id; render(); });
+      return;
+    }
+    t.status = 'done'; t.step = null; t.err = ''; Object.assign(t, shipOf(t)); touch(t); render();
+    toast(`已完成并开 PR #${t.pr.num}：${t.text}`, '查看', () => { state.open = t.id; render(); });
+  }, 3200 / SPEED);
+}
+function launch(t, mode, agent) {
+  t.agent = agent; t.session = sessionOf(t); t.err = '';
+  t.status = mode === 'design' ? 'designing' : 'building';
+  t.step = mode === 'design' ? null : 'impl';
+  touch(t); schedule(t);
+}
+function discard(list) {
+  const prev = list.map(t => [t, t.status]);
+  list.forEach(t => { clearTimeout(t.timer); t.status = 'discarded'; state.sel.delete(t.id); if (state.open === t.id) state.open = null; touch(t); });
+  render();
+  toast(list.length > 1 ? `已舍弃 ${list.length} 个任务` : '已舍弃', '撤销', () => { prev.forEach(([t, s]) => { t.status = s; schedule(t); }); render(); });
+}
+
+const ACT = {
+  open(t) { state.open = state.open === t.id ? null : t.id; state.cursor = t.id; state.prdOpen = false; },
+  close() { state.open = null; },
+  pick(t) { state.sel.has(t.id) ? state.sel.delete(t.id) : state.sel.add(t.id); },
+  unpick() { state.sel.clear(); },
+  menu(t, el) { state.menu = {id: t.id, mode: el.dataset.mode}; return () => document.querySelector(`[data-act="go"][data-id="${t.id}"]`)?.focus(); },
+  go(t, el) {
+    const mode = el.dataset.mode || state.menu?.mode || 'design', agent = el.dataset.agent;
+    launch(t, mode, agent);
+    toast(`已交给 ${AGENT[agent]} ${mode === 'design' ? '设计' : '实现'}`, '跳转', () => ACT.jump(t));
+  },
+  jump(t) { toast(`已跳转到 ${AGENT[t.agent]} 窗口 · ${t.session.id}`); },
+  stop(t) { clearTimeout(t.timer); t.status = t.status === 'designing' ? 'todo' : t.prd ? 'designed' : 'todo'; t.step = null; touch(t); toast('已停止'); },
+  reopen(t) { t.status = t.prd ? 'designed' : 'todo'; t.commits = []; t.pr = null; touch(t); },
+  discard(t) { discard([t]); },
+  'bulk-discard'() { discard([...state.sel].map(byId).filter(t => t && t.status !== 'discarded')); },
+  bulk(_, el) {
+    const mode = el.dataset.mode, ok = mode === 'design' ? ['todo'] : ['todo', 'designed', 'failed'];
+    const list = [...state.sel].map(byId).filter(t => t && ok.includes(t.status));
+    list.forEach(t => launch(t, mode, state.agent));
+    state.sel.clear();
+    toast(`已交给 ${AGENT[state.agent]}：${list.length} 个任务开始${mode === 'design' ? '设计' : '实现'}`);
+  },
+  agent(_, el) { state.agent = pref.agent = el.dataset.agent; savePref(); },
+  fold(_, el) { state.collapsed[el.dataset.key] = !state.collapsed[el.dataset.key]; },
+  clear() { state.q = ''; state.proj = ''; $('#search').value = ''; },
+  compose() { $('#new-text').focus(); },
+  copy(_, el) { navigator.clipboard?.writeText(el.dataset.text).catch(() => {}); toast('已复制路径'); },
+  toast() { const f = toastFn; toastFn = null; $('#toast').classList.remove('on'); f && f(); },
+};
+document.addEventListener('click', e => {
+  const v = e.target.closest('[data-view]'), p = e.target.closest('.nav[data-proj]'), el = e.target.closest('[data-act]');
+  if (v) { state.view = pref.view = v.dataset.view; savePref(); }
+  if (p) { state.proj = p.dataset.proj; if (state.proj) $('#new-proj').value = state.proj; }
+  if (!el && !v && !p && !state.menu) return;
+  const act = el?.dataset.act;
+  const after = act && ACT[act] ? ACT[act](byId(el.dataset.id), el) : null;
+  if (act !== 'menu') state.menu = null;
+  render();
+  typeof after === 'function' && after();
+});
+$('#panel').addEventListener('toggle', e => { if (e.target.matches('.prd')) state.prdOpen = e.target.open; }, true);
+$('#search').addEventListener('input', e => { state.q = e.target.value.trim(); render(); });
+$('#composer').addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $('#new-text').value.trim();
+  if (!text) { $('#new-text').focus(); return; }
+  const t = {id: ++seq, text, proj: $('#new-proj').value, kind: $('#new-kind').value, prio: $('#new-prio').value, status: 'todo', created: now(), updated: now(), agent: null, step: null, prd: null, session: null, commits: [], pr: null, err: ''};
+  state.items.unshift(t); state.fresh = t.id; state.collapsed.todo = false;
+  if (state.proj && state.proj !== t.proj) state.proj = '';
+  $('#new-text').value = '';
+  render();
+});
+
+function move(d) {
+  const ids = [...document.querySelectorAll('#view li[data-id]')].map(n => +n.dataset.id);
+  if (!ids.length) return;
+  const i = ids.indexOf(state.cursor);
+  state.cursor = ids[Math.max(0, Math.min(ids.length - 1, i < 0 ? 0 : i + d))];
+  if (state.open) state.open = state.cursor;
+  render();
+  document.querySelector(`#view li[data-id="${state.cursor}"]`)?.scrollIntoView({block: 'nearest'});
+}
+document.addEventListener('keydown', e => {
+  if (e.target.nodeType !== 1) return;
+  const typing = e.target.matches('input:not([type=checkbox]),select,textarea');
+  if (e.key === 'Escape') {
+    if (typing) e.target.blur();
+    else if (state.menu) state.menu = null;
+    else if (state.open) state.open = null;
+    else if (state.sel.size) state.sel.clear();
+    else state.cursor = null;
+    render(); return;
+  }
+  if (typing || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+  const k = e.key.toLowerCase(), cur = byId(state.cursor);
+  if (k === 'c') { e.preventDefault(); $('#new-text').focus(); }
+  else if (k === '/') { e.preventDefault(); $('#search').focus(); }
+  else if (k === 'v') { state.view = pref.view = state.view === 'list' ? 'board' : 'list'; savePref(); render(); }
+  else if (k === 'j' || k === 'arrowdown') { e.preventDefault(); move(1); }
+  else if (k === 'k' || k === 'arrowup') { e.preventDefault(); move(-1); }
+  else if (k === 'x' && cur) { ACT.pick(cur); render(); }
+  else if (k === 'enter' && cur && !e.target.closest('button,summary')) { ACT.open(cur); render(); }
+});
+
+const applyTheme = th => { th === 'light' ? document.documentElement.dataset.theme = 'light' : delete document.documentElement.dataset.theme; };
+applyTheme(Q.get('theme') || pref.theme);
+$('#theme').addEventListener('click', () => { pref.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'; applyTheme(pref.theme); savePref(); });
+
+if (Q.has('open')) state.open = state.items.find(t => t.status === (Q.get('open') || 'done'))?.id || null;
+if (Q.has('pick')) state.items.filter(t => t.status === 'todo' || t.status === 'designed').slice(0, 3).forEach(t => state.sel.add(t.id));
+state.items.forEach(schedule);
+render();
+</script>
+</body>
+</html>

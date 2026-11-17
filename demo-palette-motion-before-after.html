@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tty7 · 命令面板 modal 动效：现在 vs 加上</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#0f1114;color:#d8dce3;font:14px/1.55 system-ui,-apple-system,"Microsoft YaHei",sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+code{font:11.5px ui-monospace,SFMono-Regular,Consolas,monospace;color:#9fb4c9}
+
+.page{max-width:1180px;margin:0 auto;padding:28px 24px 60px}
+h1{font-size:19px;font-weight:600;margin:0 0 8px;letter-spacing:.2px}
+.lede{margin:0;color:#8b929d;max-width:84ch}
+.lede b{color:#cbd2db;font-weight:600}
+
+.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:20px 0 14px}
+.act{background:#232830;border:1px solid #333a45;color:#e3e8ef;padding:7px 12px;border-radius:7px;font-size:13px}
+.act:hover{background:#2a303a;border-color:#3d454f}
+.act.primary{background:#2b3a4d;border-color:#3f566f;color:#dce9f7}
+.act.primary:hover{background:#324559}
+.seg{display:flex;border:1px solid #333a45;border-radius:7px;overflow:hidden}
+.seg button{padding:6px 10px;font-size:12px;color:#8b929d}
+.seg button+button{border-left:1px solid #333a45}
+.seg button.on{background:#2a303a;color:#e3e8ef}
+.toggle{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#8b929d;margin-left:2px}
+.toggle input{accent-color:#6ea8dc;margin:0}
+.hint{color:#626a75;font-size:12px}
+.hint kbd{font:11px ui-monospace,monospace;border:1px solid #333a45;border-radius:4px;padding:1px 5px;color:#9aa3af}
+
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:8px}
+.card{background:#171a1f;border:1px solid #2b3038;border-radius:10px;overflow:hidden;min-width:0}
+.card>header{display:flex;align-items:baseline;gap:9px;padding:12px 14px;border-bottom:1px solid #2b3038}
+.card>header b{font-size:13px;font-weight:600;color:#e3e8ef}
+.card>header span{font:11px ui-monospace,monospace;color:#6a717c}
+
+.stage{position:relative;height:440px;background:#14171b;overflow:hidden}
+.chrome{height:34px;display:flex;align-items:center;gap:6px;padding:0 10px;border-bottom:1px solid #23272e;background:#171a1f}
+.chrome i{width:9px;height:9px;border-radius:50%;background:#2c323b;display:block}
+.chrome i:first-child{background:#3a2f31}
+.chrome .sp{flex:1}
+.tabpill{font:11.5px ui-monospace,monospace;color:#78818d;padding:3px 8px;border-radius:5px}
+.tabpill.on{background:#232830;color:#cfd6df}
+.term{font:12px/1.9 ui-monospace,Consolas,monospace;color:#7d8794;padding:12px 14px;white-space:pre}
+.term .p{color:#7fb2e6}
+.term .ok{color:#6aa88a}
+
+.overlay{position:absolute;inset:0;display:none}
+.overlay.on{display:block}
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.55)}
+.pcard{position:absolute;left:50%;width:min(430px,calc(100% - 40px));
+  background:#23262c;border:1px solid rgba(255,255,255,.09);border-radius:10px;
+  box-shadow:0 24px 64px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.45);overflow:hidden;
+  transform:translateX(-50%) translateY(0);opacity:1;will-change:transform,opacity}
+.pfield{display:flex;align-items:center;gap:8px;padding:11px 12px;border-bottom:1px solid #2c3138;color:#98a1ad;font-size:12.5px}
+.pfield small{font:10.5px ui-monospace,monospace;color:#6a717c;border:1px solid #353b44;border-radius:4px;padding:1px 5px}
+.pfield .sp{flex:1}
+.plabel{font:10px ui-monospace,monospace;letter-spacing:.7px;color:#656d78;padding:9px 13px 4px}
+.prow{display:flex;align-items:center;gap:9px;height:32px;padding:0 13px;color:#c2c9d3;font-size:12.5px}
+.prow .ico{width:14px;text-align:center;color:#7b8490}
+.prow .key{margin-left:auto;font:10.5px ui-monospace,monospace;color:#6a717c}
+.prow.sel{background:#2b3542;color:#e7ecf3}
+.prow.sel .key{color:#8fa4b8}
+.pfill{height:14px;background:linear-gradient(#23262c,#1f2227)}
+
+.meter{display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid #2b3038;font:11px ui-monospace,monospace;color:#6a717c}
+.meter .track{flex:1;height:3px;border-radius:2px;background:#262b33;overflow:hidden}
+.meter .fill{height:100%;width:0;background:#5c86ad}
+.meter .status{min-width:132px;text-align:right;color:#8b929d}
+
+.notes{margin-top:22px;display:grid;grid-template-columns:1fr 1fr;gap:14px 26px;max-width:1100px}
+.notes div{font-size:12.5px;color:#8b929d;line-height:1.65}
+.notes b{display:block;color:#cbd2db;font-weight:600;font-size:12.5px;margin-bottom:2px}
+
+@media(max-width:900px){
+  .grid{grid-template-columns:1fr}
+  .notes{grid-template-columns:1fr}
+  .stage{height:400px}
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <h1>命令面板的进场与退场：现在 vs 加上</h1>
+  <p class="lede">
+    左边是 <code>src/ui/palette.rs</code> 现在的行为：scrim 和卡片同一帧出现、同一帧消失。
+    右边是按 transitions.dev 那套 modal 动效、落到 tty7 约束上的版本：卡片淡入并从上方 4px 处落定，
+    进场 <b>300ms</b>、退场 <b>200ms</b>，缓动是本仓库的 <code>sticky</code> 弹簧（ζ=1、ω=7，无回弹）。
+    scrim 两边都是瞬时出现，只有卡片的透明度和位移不同。
+  </p>
+
+  <div class="controls">
+    <button class="act primary" id="open">两边一起打开</button>
+    <button class="act" id="close">两边一起关闭</button>
+    <div class="seg" id="speed">
+      <button data-speed="1" class="on">1×</button>
+      <button data-speed="0.5">0.5×</button>
+      <button data-speed="0.25">0.25×</button>
+    </div>
+    <label class="toggle"><input type="checkbox" id="reduced"> 模拟「减少动态效果」</label>
+    <span class="hint"><kbd>⌘K</kbd> 打开 · <kbd>Esc</kbd> 关闭 · 点 scrim 也可关闭单边</span>
+  </div>
+
+  <section class="grid">
+    <article class="card">
+      <header><b>现在：硬切</b><span>no transition</span></header>
+      <div class="stage" data-mode="now">
+        <div class="overlay">
+          <div class="scrim"></div>
+          <div class="pcard"></div>
+        </div>
+      </div>
+      <div class="meter"><span>时序</span><div class="track"><div class="fill"></div></div><span class="status">已关闭</span></div>
+    </article>
+
+    <article class="card">
+      <header><b>加上：淡入 + 4px 落定</b><span>300ms in / 200ms out · sticky</span></header>
+      <div class="stage" data-mode="after">
+        <div class="overlay">
+          <div class="scrim"></div>
+          <div class="pcard"></div>
+        </div>
+      </div>
+      <div class="meter"><span>时序</span><div class="track"><div class="fill"></div></div><span class="status">已关闭</span></div>
+    </article>
+  </section>
+
+  <section class="notes">
+    <div><b>为什么不是 scale 0.96 → 1</b>
+      这份 gpui 只有 SVG 元素有 <code>with_transformation</code>（<code>vendor/gpui/src/elements/svg.rs:44</code>），<code>Style</code> 里没有 transform 字段，<code>div</code> 做不了整体缩放矩阵。真的插值卡片宽高会每帧重排，面板里 12 行列表要重新换行，会抖。所以换成 4px 位移 + 透明度，观感是同一个「从无到有地落定」。</div>
+    <div><b>时长对齐仓库，不用 250/150</b>
+      进 <code>MOVE_MS = 300</code>、退 <code>STATE_MS = 200</code>（<code>src/ui/sidebar_motion.rs:49-51</code>），缓动 <code>sticky</code>，和底部菜单卡片的进出一致（<code>src/ui/model_bar.rs:1559-1577</code>）。CSS 的「进慢出快」关系保住了。</div>
+    <div><b>退场需要多留一帧</b>
+      卡片关闭后不能立刻从树上摘掉，等价于 <code>menu_fade.rs</code> 的 <code>start_menu_fade</code>：保留最后一张卡、定时 <code>STATE_MS</code> 后移除。这条对应 CSS 里的 <code>.is-closing</code> + 定时摘除。</div>
+    <div><b>减少动态效果时两边一致</b>
+      勾选后右边也变成硬切，对应 <code>badge_motion_enabled()</code>（<code>src/ui/tab_strip.rs:1052-1106</code>）读到的系统「减少动态效果」。动画必须过这道闸。</div>
+    <div><b>落点</b>
+      <code>src/ui/palette.rs:1357-1393</code> 的卡片与 overlay。同一段可以复用到 <code>worktree_prompt.rs</code> 和 <code>ssh_prompt.rs</code> 的卡片，两者结构一样（scrim + 居中 floating_surface）。</div>
+    <div><b>不改的部分</b>
+      卡片的尺寸、圆角、阴影、scrim 浓度、行高都不动；只加卡片的透明度与纵向位移，以及开合的两段式时序。</div>
+  </section>
+</main>
+
+<script>
+/* ---- 仓库里的 sticky：spring(t, zeta=1, omega=7)，归一化到 f(1)=1 ---- */
+const OMEGA = 7;
+function springRaw(t, zeta, omega) {
+  if (zeta >= 1) return 1 - Math.exp(-omega * t) * (1 + omega * t);
+  const wd = omega * Math.sqrt(1 - zeta * zeta);
+  return 1 - Math.exp(-zeta * omega * t) *
+    (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+}
+function spring(t, zeta, omega) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return springRaw(t, zeta, omega) / springRaw(1, zeta, omega);
+}
+const sticky = t => spring(t, 1, OMEGA);
+
+const ENTER_MS = 300;
+const EXIT_MS = 200;
+const OFFSET = 4;
+let speed = 1;
+let reduced = false;
+
+const CARD_HTML = `
+  <div class="pfield"><span>⌕</span><span>搜索命令、标签页、ssh…</span><span class="sp"></span><small>esc</small></div>
+  <div class="plabel">最近</div>
+  <div class="prow"><span class="ico">▸</span><span>继续 tty7 会话</span><span class="key">⌘⇧T</span></div>
+  <div class="prow"><span class="ico">▸</span><span>打开 ~/vibe-coding/essrj</span></div>
+  <div class="prow"><span class="ico">▸</span><span>连接 ssh dev@10.0.4.11</span></div>
+  <div class="plabel">命令</div>
+  <div class="prow sel"><span class="ico">▸</span><span>新建标签页</span><span class="key">⌘T</span></div>
+  <div class="prow"><span class="ico">▸</span><span>拆分窗格向右</span><span class="key">⌘D</span></div>
+  <div class="prow"><span class="ico">▸</span><span>切换主题</span><span class="key">…</span></div>
+  <div class="prow"><span class="ico">▸</span><span>更新 tty7 server</span></div>
+  <div class="pfill"></div>`;
+
+const TERM_HTML = `
+  <div class="chrome"><i></i><i></i><i></i><span class="sp"></span><span class="tabpill on">tty7</span><span class="tabpill">api-server</span><span class="tabpill">docs</span></div>
+  <div class="term"><span class="p">➜</span> essrj --workspace current
+Starting managed session…
+<span class="ok">✓ Connected to local runtime</span>
+<span class="p">➜</span> cargo check
+    Checking tty7-core v0.1.0
+<span class="ok">Finished dev [unoptimized + debuginfo]</span>
+<span class="p">➜</span> ▍</div>`;
+
+function makePanel(stage) {
+  const p = {
+    stage,
+    overlay: stage.querySelector('.overlay'),
+    card: stage.querySelector('.pcard'),
+    fill: stage.closest('.card').querySelector('.fill'),
+    status: stage.closest('.card').querySelector('.status'),
+    animated: stage.dataset.mode === 'after',
+    open: false,
+    tween: null,
+  };
+  stage.insertAdjacentHTML('afterbegin', TERM_HTML);
+  p.card.innerHTML = CARD_HTML;
+  p.overlay.addEventListener('mousedown', () => closePanel(p));
+  p.card.addEventListener('mousedown', e => e.stopPropagation());
+  p.place = () => {
+    const top = Math.min(120, Math.max(16, stage.clientHeight * 0.16));
+    p.card.style.top = top + 'px';
+  };
+  p.place();
+  return p;
+}
+
+const panels = [...document.querySelectorAll('.stage')].map(makePanel);
+addEventListener('resize', () => panels.forEach(p => p.place()));
+
+function paint(p, opacity, dy) {
+  p.card.style.opacity = opacity;
+  p.card.style.transform = `translateX(-50%) translateY(${dy}px)`;
+}
+
+function openPanel(p) {
+  if (p.open) return;
+  p.open = true;
+  p.overlay.classList.add('on');
+  if (!p.animated || reduced) {
+    paint(p, 1, 0);
+    p.fill.style.width = '100%';
+    p.status.textContent = p.animated ? '已打开 · 硬切' : '已打开 · 无过渡';
+    p.tween = null;
+    return;
+  }
+  paint(p, 0, -OFFSET);
+  p.fill.style.width = '0%';
+  p.tween = { t0: performance.now(), dur: ENTER_MS / speed, kind: 'in' };
+  requestTick();
+}
+
+function closePanel(p) {
+  if (!p.open) return;
+  p.open = false;
+  if (!p.animated || reduced) {
+    p.overlay.classList.remove('on');
+    paint(p, 0, 0);
+    p.fill.style.width = '0%';
+    p.status.textContent = p.animated ? '已关闭 · 硬切' : '已关闭';
+    p.tween = null;
+    return;
+  }
+  p.tween = { t0: performance.now(), dur: EXIT_MS / speed, kind: 'out' };
+  requestTick();
+}
+
+let raf = null;
+function requestTick() {
+  if (raf === null) raf = requestAnimationFrame(tick);
+}
+
+function tick(now) {
+  raf = null;
+  let busy = false;
+  for (const p of panels) {
+    const tw = p.tween;
+    if (!tw) continue;
+    const t = Math.min(1, (now - tw.t0) / tw.dur);
+    const d = sticky(t);
+    const entering = tw.kind === 'in';
+    paint(p, entering ? d : 1 - d, entering ? -OFFSET * (1 - d) : -OFFSET * d);
+    p.fill.style.width = (t * 100) + '%';
+    p.status.textContent =
+      (entering ? '打开' : '关闭') + ' ' + (entering ? ENTER_MS : EXIT_MS) + 'ms · ' +
+      Math.round(t * tw.dur) + 'ms';
+    if (t >= 1) {
+      p.tween = null;
+      if (entering) {
+        paint(p, 1, 0);
+        p.status.textContent = '已打开 · 300ms';
+      } else {
+        p.overlay.classList.remove('on');
+        p.fill.style.width = '0%';
+        p.status.textContent = '已关闭 · 200ms';
+      }
+    } else {
+      busy = true;
+    }
+  }
+  if (busy) raf = requestAnimationFrame(tick);
+}
+
+document.getElementById('open').onclick = () => { panels.forEach(openPanel); scheduleAutoClose(); };
+document.getElementById('close').onclick = () => panels.forEach(closePanel);
+
+let autoClose = null;
+function scheduleAutoClose() {
+  clearTimeout(autoClose);
+  autoClose = setTimeout(() => panels.forEach(closePanel), ENTER_MS / speed + 520);
+}
+
+document.querySelectorAll('#speed button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#speed button').forEach(b => b.classList.toggle('on', b === btn));
+    speed = Number(btn.dataset.speed);
+  };
+});
+
+document.getElementById('reduced').onchange = e => {
+  reduced = e.target.checked;
+  panels.forEach(p => {
+    if (!p.open) return;
+    p.tween = null;
+    paint(p, 1, 0);
+    p.fill.style.width = '100%';
+    p.status.textContent = p.animated ? '已打开 · 硬切' : '已打开 · 无过渡';
+  });
+};
+
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') panels.forEach(closePanel);
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    panels.forEach(openPanel);
+    scheduleAutoClose();
+  }
+});
+</script>
+</body>
+</html>

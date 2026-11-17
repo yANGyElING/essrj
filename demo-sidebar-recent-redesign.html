@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>tty7 · Sidebar Recent 重设计</title>
+<style>
+  :root {
+    --bg: #16171b; --rail: #1c1d22; --hover: #26272d; --active: #2c2d34;
+    --line: #2a2b31; --text: #e4e4e8; --muted: #9a9ba3; --dim: #6c6d75;
+    --shape: #c678dd; --build: #56b6c2; --hunt: #e5c07b; --stash: #8a8b93;
+    --done: #22c55e; --working: #3b82f6; --waiting: #f59e0b;
+    --danger: #ef5f5f; --info: #4f9cf0;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 28px; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 12.5px; margin: 0 0 24px; }
+  .stage { display: flex; gap: 36px; align-items: flex-start; flex-wrap: wrap; }
+  .col h2 { font-size: 13px; font-weight: 600; margin: 0 0 10px; color: var(--muted); }
+  .col h2 b { color: var(--text); }
+  .rail { width: 248px; height: 560px; background: var(--rail); border: 1px solid var(--line);
+    border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; font-size: 12.5px; }
+  .tabs { flex: 1; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+  .cap { display: flex; justify-content: space-between; align-items: center; height: 24px; padding: 0 8px;
+    font-size: 9.5px; letter-spacing: .08em; color: var(--dim); font-family: Consolas, monospace; }
+  .cap .tools { display: flex; gap: 6px; align-items: center; }
+  .tab { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; }
+  .tab.on { background: var(--active); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .ico { width: 15px; height: 15px; flex-shrink: 0; }
+  .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .time { font-size: 10px; color: var(--dim); font-family: Consolas, monospace; flex-shrink: 0; }
+  .recent { height: 300px; display: flex; flex-direction: column; padding: 4px 6px; }
+  /* 现状 */
+  .seg { display: flex; gap: 6px; padding: 4px 8px 6px; }
+  .groove { display: flex; border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+  .cell { height: 20px; padding: 0 8px; display: flex; align-items: center; gap: 4px; font-size: 11px;
+    color: var(--muted); border-radius: 5px; }
+  .cell.on { background: var(--active); color: var(--text); }
+  .cell .n { color: var(--dim); font-size: 10px; }
+  .old-row { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 6px 8px;
+    border-radius: 6px; box-sizing: border-box; }
+  .old-row .lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .old-row .t { font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { display: flex; gap: 4px; align-items: center; height: 16px; overflow: hidden; }
+  .num { font-size: 10px; color: var(--dim); font-family: Consolas, monospace; }
+  .chip { height: 16px; padding: 0 6px; border-radius: 4px; font-size: 10.5px; font-weight: 500;
+    display: flex; align-items: center; }
+  /* 新方案 */
+  .row { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; cursor: pointer; }
+  .row:hover { background: var(--hover); }
+  .row.live .grow { color: var(--text); }
+  .row .grow { color: #cfd0d6; }
+  .row.paused .grow { color: var(--muted); }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; }
+  .fold { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; margin-top: 4px;
+    color: var(--dim); font-size: 11px; border-radius: 6px; cursor: pointer; }
+  .fold:hover { background: var(--hover); color: var(--muted); }
+  .fold .chev { transition: transform .15s; }
+  .fold.open .chev { transform: rotate(90deg); }
+  .closed { display: none; }
+  .closed.open { display: block; }
+  .closed .grow { color: var(--muted); }
+  .iconbtn { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; color: var(--dim); cursor: pointer; }
+  .iconbtn:hover { background: var(--hover); color: var(--muted); }
+  .iconbtn.on { color: var(--hunt); }
+  .tip { position: relative; }
+  .tip:hover::after { content: attr(data-tip); position: absolute; left: 30px; top: 30px; z-index: 5;
+    white-space: pre; background: #0e0f12; border: 1px solid var(--line); color: var(--text);
+    font-size: 11px; line-height: 1.55; padding: 7px 9px; border-radius: 6px; }
+  .notes { max-width: 420px; font-size: 12.5px; line-height: 1.7; color: #cfd0d6; }
+  .notes h3 { font-size: 13px; margin: 0 0 6px; color: var(--text); }
+  .notes ol, .notes ul { margin: 0 0 16px; padding-left: 18px; }
+  .notes code { font-family: Consolas, monospace; font-size: 11.5px; background: #24252b; padding: 1px 4px; border-radius: 3px; }
+  .bad { color: var(--danger); } .good { color: var(--done); }
+</style>
+</head>
+<body>
+<h1>Sidebar · Recent 重设计</h1>
+<p class="sub">左：按当前代码还原（sidebar_recent.rs）。中：新方案，可交互——悬停看 tooltip，点「已完成」展开，点灯泡切到想法。右：改动要点。</p>
+<div class="stage">
+  <div class="col"><h2><b>现状</b> · 3 层控件 + 48px 两行行高</h2><div class="rail" id="old"></div></div>
+  <div class="col"><h2><b>新方案</b> · 1 层标题 + 30px 单行行高</h2><div class="rail" id="new"></div></div>
+  <div class="col notes" id="notes"></div>
+</div>
+<script src="demo-sidebar-recent-redesign.js"></script>
+</body>
+</html>

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>侧栏图标 · 22px 定稿校验</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#121316;--card:#1a1b1e;--line:#2d2f34;--ink:#ecebe6;--dim:#90929a;--faint:#6d6f76}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:960px;margin:0 auto;padding:52px 26px 90px}
+h1{font-size:23px;font-weight:600;margin:0 0 8px;letter-spacing:-.01em}
+.lead{color:var(--dim);margin:0 0 30px;max-width:660px}
+button{font:inherit;color:inherit;background:transparent;border:1px solid #3b3d43;border-radius:7px;padding:7px 13px;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:40px}
+.cell{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 12px 11px;display:flex;flex-direction:column;align-items:center;gap:9px}
+.pos{width:22px;height:22px;display:flex;align-items:center;justify-content:center;position:relative;outline:1px dashed rgba(255,255,255,.13);outline-offset:0}
+.nm{font-size:11px;color:var(--dim);letter-spacing:.01em}
+.sc{font:10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--faint)}
+.rail{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:9px 8px 14px;max-width:318px}
+.row{display:flex;align-items:center;gap:8px;height:44px;padding:0 10px;border-radius:6px}
+.row:hover{background:#24262b}
+.rt{display:block;font-size:13px;color:#e3e2de;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rm{display:block;font-size:11px;color:var(--dim);margin-top:1px}
+.hdr{font-size:11px;color:var(--faint);padding:3px 10px 9px;display:flex;justify-content:space-between}
+h2{font-size:12.5px;font-weight:600;margin:0 0 12px;color:#c8c6c0;letter-spacing:.02em}
+.cols{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start}
+footer{margin-top:38px;color:var(--faint);font-size:12px;line-height:1.8;border-top:1px solid var(--line);padding-top:16px}
+body.light{--bg:#f5f4f1;--card:#fff;--line:#e2e1dd;--ink:#26272b;--dim:#6c6e75;--faint:#8b8d93}
+body.light .rt{color:#26272b}
+body.light .pos{outline-color:rgba(0,0,0,.14)}
+body.light .row:hover{background:#f2f1ee}
+</style></head>
+<body><main>
+<div style="display:flex;justify-content:space-between;gap:20px;align-items:flex-start;flex-wrap:wrap;margin-bottom:26px">
+<div><h1>侧栏图标 · 22px 定稿校验</h1>
+<p class="lead">虚线框是 22×22 的图标位。下面每个图标都按代码里的实际数值绘制：位置固定、只变里面的图形。看图形外沿有没有跑出框，以及彼此是否一样大。</p></div>
+<button id="theme" type="button">切换明暗</button></div>
+
+<h2>全部品牌 · 同一图标位</h2>
+<div class="grid" id="grid"></div>
+
+<h2>放进侧栏</h2>
+<div class="cols"><div class="rail" id="rail"></div></div>
+
+<footer>数值来自 <code>CLIAgent::mark_geometry</code> 与 <code>row_metrics::AVATAR = 22.</code>。<br>这是复刻，不是原生渲染结果。</footer>
+</main>
+<script>
+const S = 22;           // row_metrics::AVATAR
+const RING = 0.84;      // Pi 的发丝圆
+const RING_MARK = 0.56; // 圆内的品牌 mark
+const geo = { opencode:[.78,.013,0], gemini:[.81,.0154,.0154], copilot:[1.04,0,0], omp:[.94,0,0], claude:[.78,0,0], pi:[.72,0,0] };
+const brands = ['claude','codex','traecli','gemini','amp','opencode','copilot','cursor','goose','droid','grok','pi','omp','qwen','kimi','qodercli','crush','codebuddy'];
+const label = { claude:'Claude', codex:'Codex', traecli:'TraeCode', gemini:'Gemini', amp:'Amp', opencode:'OpenCode', copilot:'Copilot', cursor:'Cursor', goose:'Goose', droid:'Droid', grok:'Grok', pi:'Pi', omp:'Oh My Pi', qwen:'Qwen', kimi:'Kimi', qodercli:'Qoder', crush:'Crush', codebuddy:'CodeBuddy' };
+const color = { claude:'#D97757', codex:'#000000', traecli:'#000000', gemini:'#4285F4', amp:'#F34E3F', opencode:'#6E56CF', copilot:'#8957E5', cursor:'#9AA0A6', goose:'#3ECC5F', droid:'#EF6F2E', grok:'#000000', pi:'#0EA5E9', omp:'#F97316', qwen:'#6D44E8', kimi:'#027AFF', qodercli:'#FFFFFF', crush:'#6B50FF', codebuddy:'#1F1F1F' };
+// Qoder 与 Codex/Grok 是黑，深色主题下会消失，这里统一给一层描边以便看尺寸。
+const needsEdge = k => ['codex','grok','qodercli','codebuddy'].includes(k);
+
+function mark(k, slot){
+  const [scale, dx, dy] = geo[k] || [.78, 0, 0];
+  const px = slot * scale;
+  const edge = needsEdge(k) ? 'filter:drop-shadow(0 0 0.6px rgba(255,255,255,.5)) drop-shadow(0 0 1px rgba(255,255,255,.35));' : '';
+  return `<span style="display:block;width:${px}px;height:${px}px;position:absolute;left:${(slot-px)/2+dx*slot}px;top:${(slot-px)/2+dy*slot}px;background:currentColor;mask:url(assets/icons/agents/${k}.svg) center/contain no-repeat"></span>`;
+}
+function piMark(slot){
+  const ring = slot*RING, inner = ring*RING_MARK;
+  return `<span style="width:${ring}px;height:${ring}px;border:1px solid currentColor;border-radius:50%;display:flex;align-items:center;justify-content:center;opacity:.9">
+    <span style="width:${inner}px;height:${inner}px;background:var(--ink);mask:url(assets/icons/agents/pi.svg) center/contain no-repeat"></span>
+  </span>`;
+}
+function icon(k, slot){
+  const body = k === 'pi' ? piMark(slot) : mark(k, slot);
+  return `<span class="pos" style="width:${slot}px;height:${slot}px;color:${['pi','codex','grok','qodercli','codebuddy'].includes(k)?'var(--ink)':k==='traecli'?'#32F08C':color[k]}">${body}</span>`;
+}
+const terminal = (slot) => `<span class="pos" style="width:${slot}px;height:${slot}px">
+  <span style="width:${slot*0.906}px;height:${slot*0.719}px;background:#17171A;border-radius:${slot*0.1875}px;display:flex;align-items:center;justify-content:center">
+    <svg style="width:${slot*0.906}px;height:${slot*0.719}px" viewBox="0 0 58 46" fill="none"><path d="M14 12 L25 23 L14 34" stroke="#ECEAE4" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </span></span>`;
+
+document.getElementById('grid').innerHTML = brands.map(k=>{
+  const [s] = geo[k] || [.78,0,0];
+  return `<div class="cell">${icon(k, S)}<span class="nm">${label[k]}</span><span class="sc">${k==='pi'?'ring .84':'×'+s}</span></div>`;
+}).join('');
+
+const rows = [
+  { ic: terminal(S), t:'PowerShell', m:'essrj · 普通终端' },
+  { ic: icon('pi', S), t:'检查 API 返回值', m:'workbench · Pi' },
+  { ic: icon('claude', S), t:'补全侧栏测试', m:'essrj · Claude Code' },
+  { ic: icon('copilot', S), t:'审查 provider 路由', m:'essrj · Copilot' },
+  { ic: icon('opencode', S), t:'迁移到新配置', m:'workbench · OpenCode' },
+  { ic: icon('gemini', S), t:'对比两套主题', m:'docs · Gemini' },
+];
+document.getElementById('rail').innerHTML = '<div class="hdr"><span>本地会话</span><span>6</span></div>' +
+  rows.map(r=>`<div class="row">${r.ic}<span style="flex:1;min-width:0"><span class="rt">${r.t}</span><span class="rm">${r.m}</span></span></div>`).join('');
+
+document.getElementById('theme').onclick = () => document.body.classList.toggle('light');
+</script></body></html>

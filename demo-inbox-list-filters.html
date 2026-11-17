@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inbox</title>
+<style>
+:root{color-scheme:dark;--bg:#17181c;--card:#26272d;--hover:#2b2c33;--chip:#31323a;--line:#2a2b31;--text:#ececf0;--sub:#a3a4ad;--blue:#6aa6f8}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:13px -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}button,input,textarea{font:inherit}button{cursor:pointer;color:inherit;border:0;background:none}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--blue);outline-offset:3px}button:hover{background:var(--hover)}header{display:flex;align-items:center;gap:16px;padding:24px 28px 18px}h1{margin:0;font-size:20px;font-weight:650}#count{color:var(--sub);flex:1;font-size:12px}#search{width:220px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:8px 13px;color:var(--text)}main{padding:0 20px}.filters{display:grid;gap:4px;margin-bottom:16px}.strip{display:flex;gap:4px;overflow:auto;scrollbar-width:none;min-width:0}.strip button{white-space:nowrap;border-radius:15px;height:28px;padding:0 12px;color:var(--sub);font-size:11.5px;flex-shrink:0}.strip button[aria-pressed=true]{background:var(--chip);color:var(--text)}.composer{border-radius:12px;background:var(--card);padding:10px 12px;margin-bottom:20px}.compose-box{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:4px;background:var(--bg);border-radius:10px;padding:7px 9px;min-height:90px}.compose-row{display:flex;align-items:flex-start;gap:8px}.compose-actions{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;padding-top:8px;border-top:1px solid var(--line)}.project-picker{height:22px;display:inline-flex;align-items:center;gap:4px;padding:0 4px 0 6px;border-radius:6px;font-size:11.5px;font-weight:550;color:var(--sub)}.project-picker[data-chosen=true]{color:var(--text)}.project-picker{height:20px;margin-top:2px;padding:0 5px 0 6px;border-radius:6px;background:var(--chip);flex-shrink:0}.project-picker svg{width:10px;height:10px}.project-menu{position:absolute;left:9px;right:9px;bottom:8px;display:grid;gap:1px;max-height:78px;overflow:auto;background:var(--card);border-radius:8px;padding:2px;box-shadow:0 8px 24px #0008;z-index:2}.project-menu button{height:26px;padding:0 8px;border-radius:6px;text-align:left;font-size:12px;color:var(--sub)}.project-menu button[aria-selected=true]{background:var(--chip);color:var(--text)}.plus{color:var(--sub);font-size:20px}#draft:focus-visible{outline:none}textarea{resize:none;min-height:52px;height:52px;flex:1;min-width:0;background:none;border:0;color:var(--text);line-height:22px;outline:none;padding-top:2px}.polish[disabled]{opacity:.45;cursor:default}.primary{background:var(--text);color:var(--bg);padding:5px 14px;border-radius:15px;font-size:11.5px;white-space:nowrap}.primary:hover{background:#cccdd4}.polish{height:28px;width:28px;border-radius:50%;display:grid;place-items:center;color:var(--sub);flex-shrink:0}.polish svg{width:16px;height:16px}.group-title{color:var(--sub);font-size:11.5px;font-weight:550;display:flex;align-items:center;gap:10px;margin:16px 10px 6px}.group-title span{font-weight:400}.row{display:grid;grid-template-columns:16px minmax(120px,1fr) 94px 110px 70px 70px 78px;align-items:center;gap:12px;min-height:44px;padding:0 10px;border-radius:8px}.row:hover{background:var(--hover)}.subject{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;padding:0;font-size:13px}.badge{display:inline-flex;border-radius:6px;padding:4px 8px;font-size:11px;background:color-mix(in srgb,var(--ink) 12%,transparent);color:var(--ink);width:max-content}.muted{color:var(--sub);font-size:11.5px}.status{font-size:11.5px;color:var(--ink)}.action{justify-self:end;border-radius:13px;padding:5px 12px;font-size:11.5px;background:var(--chip)}input[type=checkbox]{appearance:none;width:15px;height:15px;border:1px solid #676972;border-radius:4px;margin:0;cursor:pointer}input[type=checkbox]:checked{background:var(--blue);border-color:var(--blue)}.empty{padding:32px 10px;color:var(--sub)}dialog{color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;width:min(520px,90vw)}dialog::backdrop{background:#0007}dialog h2{font-size:17px;margin-top:0}dialog p{white-space:pre-wrap;line-height:1.8;color:var(--sub)}dialog .close{float:right;font-size:20px;border-radius:6px}#error{color:#f47c7c;font-size:12px;margin-top:6px}#error:empty{display:none}@media(max-width:760px){header{padding:20px;gap:12px}#search{width:140px}#count{display:none}h1{flex:1}.row{grid-template-columns:16px minmax(110px,1fr) 82px 60px 64px;gap:8px}.project,.time{display:none}main{padding:0 12px}}@media(prefers-reduced-motion:no-preference){button{transition:background .15s ease}}
+.filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 8px 20px}.strip{background:#1e1f24;border-radius:18px;padding:3px;gap:2px;flex:0 0 auto;max-width:100%;overflow:auto}.strip button{display:flex;align-items:center;gap:7px;height:26px;padding:0 12px;border-radius:14px;font-size:12px}.strip button[aria-pressed=true]{background:#2b2c33;box-shadow:0 1px 3px #0003;color:#ececf0}.filter-dot{width:7px;height:7px;border-radius:50%;background:var(--dot);flex-shrink:0}.strip button:hover{background:#292a30}header{padding-bottom:12px}
+</style>
+<header><h1>Inbox</h1><span id="count"></span><input id="search" type="search" placeholder="搜索任务、编号…" aria-label="搜索任务"></header>
+<main><nav class="filters" aria-label="任务筛选"><div id="projects" class="strip" role="group" aria-label="项目"></div><div id="kinds" class="strip" role="group" aria-label="类型"></div><div id="statuses" class="strip" role="group" aria-label="状态"></div></nav>
+<section class="composer" aria-label="记录想法"><div class="compose-box"><div class="compose-row" id="compose-row"><button class="project-picker" id="project-picker" aria-haspopup="listbox" aria-expanded="false"><span id="project-name">选择项目</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><textarea id="draft" aria-label="想法内容" placeholder="记下想法，回车添加，Shift+回车换行"></textarea></div><div class="project-menu" id="project-menu" role="listbox" aria-label="项目" hidden></div><div class="compose-actions"><button class="polish" id="polish" title="优化" aria-label="优化"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/><path d="m20 2 .6 1.4L22 4l-1.4.6L20 6l-.6-1.4L18 4l1.4-.6Z"/></svg></button><button id="add" class="primary">添加</button></div></div><div id="error" role="status"></div></section><section id="list" aria-label="任务列表" aria-live="polite"></section></main>
+<dialog id="detail"><button class="close" aria-label="关闭">×</button><h2></h2><p></p><div class="muted"></div></dialog>
+<script>
+const kinds=['Feature','Bug','Enhance','Refactor','Docs'],statuses=['需处理','进行中','已澄清','待办','已暂停','已完成','已舍弃'];
+const colors={Feature:'#6aa6f8',Bug:'#f47c7c',Enhance:'#45c48d',Refactor:'#b995f5',Docs:'#a3a4ad'};
+const tasks=[
+{id:'a1',title:'优化 Inbox 列表',note:'在 Inbox 顶部增加项目、类型、状态筛选。列表仅展示标题，类型以独立徽章列展示，并移除优先级标记。',kind:'Enhance',project:'tty7',status:'待办',time:'刚刚'},
+{id:'a2',title:'修复窄窗顶栏重叠',note:'在最小窗口宽度下为浮动窗口按钮保留空间，避免 Inbox 顶部操作与窗口控件重叠。',kind:'Bug',project:'tty7',status:'待办',time:'5 分钟前'},
+{id:'a3',title:null,note:'增加键盘快捷键以快速切换列表和看板，并保留当前筛选。',kind:'Feature',project:'tty7',status:'待办',time:'12 分钟前'},
+{id:'a4',title:'统一侧栏间距',note:'统一侧栏会话条目间距，确保窄窗口下内容不会互相挤压。',kind:'Refactor',project:'tty7',status:'进行中',time:'18 分钟前'},
+{id:'a5',title:'补充接入文档',note:'为新项目补充本地安装和运行步骤。',kind:'Docs',project:'Emma',status:'已澄清',time:'1 小时前'},
+{id:'a6',title:'恢复中断任务',note:'任务运行中断后保留已有进度，并提供继续操作。',kind:'Bug',project:'Emma',status:'已暂停',time:'2 小时前'},
+{id:'a7',title:'优化输入框表达',note:'使用 Pi 优化想法表达，一次返回简短标题和清晰的正文。',kind:'Enhance',project:'tty7',status:'已完成',time:'3 小时前'},
+{id:'a9',title:'修复登录回跳',note:'登录完成后返回原先访问的页面。',kind:'Bug',project:'Website',status:'待办',time:'昨天'},
+{id:'a10',title:'补充安装说明',note:'补充开发环境安装说明。',kind:'Docs',project:'Toolbox',status:'待办',time:'昨天'},
+{id:'a8',title:null,note:'在主界面增加不再需要的旧版入口。',kind:'Feature',project:'Emma',status:'已舍弃',time:'昨天'}];
+const params=new URLSearchParams(location.search);if(params.has('empty'))tasks.length=0;
+const state={project:'',kind:'',status:'',search:'',kindExpanded:false,projectExpanded:false,title:'',busy:false,composeKind:'',composeProject:''};
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function strip(id,key,all,values){
+ const expandable=key==='kind'||key==='project', expandKey=key+'Expanded';
+ const limit=key==='kind'?3:2;
+ const ranked=expandable?[...values].sort((a,b)=>tasks.filter(t=>t[key]===b).length-tasks.filter(t=>t[key]===a).length):values;
+ const shown=ranked.filter((v,i)=>!expandable||state[expandKey]||i<limit||v===state[key]);
+ $(id).innerHTML=['',...shown].map(v=>`<button type="button" data-value="${esc(v)}" aria-pressed="${state[key]===v}">${key==='kind'&&v?`<span class="filter-dot" style="--dot:${colors[v]}" aria-hidden="true"></span>`:''}${esc(v||all)}</button>`).join('')+(expandable&&ranked.length>limit?`<button type="button" data-more aria-expanded="${!!state[expandKey]}" aria-label="${state[expandKey]?'收起':'展开更多'}${key==='kind'?'类型':'项目'}">${state[expandKey]?'收起 ⌃':'更多 ▾'}</button>`:'');
+ $(id).querySelectorAll('button').forEach(b=>b.onclick=()=>{
+  const more=b.hasAttribute('data-more'),value=b.dataset.value;
+  if(more)state[expandKey]=!state[expandKey];else{state[key]=value;if(expandable)state[expandKey]=false}
+  render();
+  const buttons=[...$(id).querySelectorAll('button')];
+  (more?buttons.find(b=>b.hasAttribute('data-more')):buttons.find(b=>b.dataset.value===value))?.focus();
+ });
+}
+const businessStatus=t=>['已完成','已舍弃'].includes(t.status)?'已关闭':t.status==='已暂停'?'已暂停':['待办','已澄清'].includes(t.status)?'待办':'进行中';
+
+function render(){strip('projects','project','全部项目',[...new Set(tasks.map(t=>t.project))].sort());strip('kinds','kind','全部类型',kinds);strip('statuses','status','全部状态',['待办','进行中','已暂停','已关闭']);renderProjectMenu();$('count').textContent=tasks.filter(t=>!['已完成','已舍弃'].includes(t.status)).length+' 项未完成';const visible=tasks.filter(t=>(!state.project||t.project===state.project)&&(!state.kind||t.kind===state.kind)&&(!state.status||businessStatus(t)===state.status)&&(!state.search||[t.title,t.note,t.id,t.project].join(' ').toLowerCase().includes(state.search)));$('list').innerHTML=visible.length?statuses.map(s=>{const rows=visible.filter(t=>t.status===s);if(!rows.length)return '';return `<div class="group-title">${s}<span>${rows.length}</span></div>`+rows.map(t=>`<div class="row"><input type="checkbox" aria-label="选择 ${esc(t.title||Array.from(t.note).slice(0,10).join(''))}"><button class="subject" data-id="${t.id}">${esc(t.title||Array.from(t.note).slice(0,10).join(''))}</button><div><span class="badge" style="--ink:${colors[t.kind]}">${t.kind}</span></div><span class="muted project">${esc(t.project)}</span><span class="muted time">${t.time}</span><span class="status" style="--ink:${s==='需处理'?colors.Bug:s==='已完成'?colors.Enhance:'var(--sub)'}">${s}</span><button class="action" data-id="${t.id}">${({'待办':'澄清','已澄清':'执行','进行中':'跳转','需处理':'继续','已暂停':'继续','已完成':'查看','已舍弃':'重开'})[s]}</button></div>`).join('')}).join(''):'<div class="empty">没有任务</div>';$('list').querySelectorAll('[data-id]').forEach(b=>b.onclick=()=>{const t=tasks.find(t=>t.id===b.dataset.id);$('detail').querySelector('h2').textContent=t.title||Array.from(t.note).slice(0,10).join('');$('detail').querySelector('p').textContent=t.note;$('detail').querySelector('.muted').textContent=`${t.project} · ${t.kind} · ${t.status}`;$('detail').showModal()})}
+$('search').oninput=e=>{state.search=e.target.value.trim().toLowerCase();render()};$('detail').querySelector('.close').onclick=()=>$('detail').close();$('detail').onclick=e=>{if(e.target===$('detail'))$('detail').close()};
+$('draft').oninput=()=>{$('error').textContent=''};
+// Local preview only: no provider connection and no draft leaves the browser.
+// The rewrite lands in the draft's own line: same place, cursor at the end,
+// ready to be typed over. Nothing beside it shows the pre-optimized text.
+function rewrite(text){
+  return text.replace(/\s+/g,' ')
+    .replace(/(就是|然后|那个|呃|嗯|这个)/g,'')
+    .trim()
+    .replace(/[，,；;]+(?=$|[^\u4e00-\u9fa5])/g,'')
+    .replace(/([^。！？.!?])$/,'$1。');
+}
+$('polish').onclick=async()=>{const text=$('draft').value.trim();if(!text){$('error').textContent='先写点内容，再优化';return}if(state.busy)return;state.busy=true;$('polish').disabled=true;$('polish').title='正在优化…';await new Promise(r=>setTimeout(r,650));state.busy=false;$('polish').disabled=false;$('polish').title='优化';if($('draft').value.trim()!==text)return;if(params.has('failure')){$('error').textContent='优化超时，请重试';return}$('error').textContent='';const note=rewrite(text);if(!state.composeKind)state.composeKind=kindOf(note);state.title=Array.from(note.replace(/[，。！？,.!?\n].*$/s,'')).slice(0,15).join('');$('draft').value=note;$('draft').focus();$('draft').setSelectionRange(note.length,note.length)};
+// The type Pi reads out of the note, mirrored here by a keyword guess.
+function kindOf(text){
+  if(/文档|注释|说明|README/i.test(text))return 'Docs';
+  if(/重构|拆分|整理代码/i.test(text))return 'Refactor';
+  if(/崩溃|报错|错误|修复|失效|不工作|bug/i.test(text))return 'Bug';
+  if(/优化|改进|更顺|更快|统一|美化|体验|顺手/i.test(text))return 'Enhance';
+  return 'Feature';
+}
+function projectList(){return [...new Set(tasks.map(t=>t.project))]}
+function renderProjectMenu(){
+  const active=state.composeProject;
+  $('project-name').textContent=active||'选择项目';
+  $('project-picker').dataset.chosen=!!active;
+  $('project-menu').innerHTML=[['','不指定项目'],...projectList().map(p=>[p,p])]
+    .map(([value,label])=>`<button role="option" data-value="${esc(value)}" aria-selected="${active===value}">${esc(label)}</button>`).join('');
+  $('project-menu').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+    state.composeProject=b.dataset.value;
+    $('project-menu').hidden=true;
+    $('project-picker').setAttribute('aria-expanded','false');
+    renderProjectMenu();
+    $('draft').focus();
+  });
+}
+function toggleProjectMenu(open){
+  $('project-menu').hidden=!open;
+  $('project-picker').setAttribute('aria-expanded',String(open));
+  if(open)renderProjectMenu();
+}
+$('project-picker').onclick=e=>{e.stopPropagation();toggleProjectMenu($('project-menu').hidden)};
+document.addEventListener('click',e=>{
+  if(!$('project-menu').hidden && !e.target.closest('.compose-box')) toggleProjectMenu(false);
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape' && !$('project-menu').hidden) toggleProjectMenu(false);
+});
+function add(){const note=$('draft').value.trim();if(!note){$('error').textContent='先写点内容，再添加';return}tasks.unshift({id:'n'+Date.now(),title:state.title||null,note,kind:state.composeKind||'Feature',project:state.composeProject||'tty7',status:'待办',time:'刚刚'});$('draft').value='';state.title='';$('draft').focus();render()}
+$('add').onclick=add;$('draft').oninput=()=>{if(!$('draft').value.trim())state.title=''};$('draft').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();add()}};render();
+</script>
+</html>

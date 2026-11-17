@@ -1,0 +1,120 @@
+/* Sidebar session item · 当前 vs 建议。数值取自 tab_sidebar.rs / presets.rs。 */
+:root{
+  --page:#121317;--card:#17191d;--card-border:#2a2d33;--ink:#e2e5eb;--ink-dim:#9a9ea6;
+  --base:#191b20;--hover:#26292e;--sel:#2d3035;--text:#c0c3c8;--text-sel:#e2e5eb;--muted:#81848a;
+  --muted-bg:#2a2d33;--border:#2f3238;
+  --working:#FFD23F;--waiting:#FFD23F;--done:#43E6A0;--error:#FF3F5B;
+  --ease:cubic-bezier(.22,1,.36,1);
+  color-scheme:dark;
+}
+body.light{
+  --page:#eef0f3;--card:#f7f8fa;--card-border:#dfe2e6;--ink:#0f1419;--ink-dim:#5d6166;
+  --base:#ffffff;--hover:#ececed;--sel:#e1e1e2;--text:#2c3134;--text-sel:#0f1419;--muted:#737678;
+  --muted-bg:#eceef1;--border:#e3e5e8;
+  --working:#E0A900;--waiting:#D08F00;--done:#16A36B;--error:#F02F4D;
+  color-scheme:light;
+}
+*{box-sizing:border-box}
+body{margin:0;padding:28px 32px 48px;background:var(--page);color:var(--ink);
+  font:14px/1.5 "PingFang SC","苹方-简","Microsoft YaHei","Segoe UI",sans-serif;transition:background .2s}
+h1{font-size:20px;margin:0 0 6px;font-weight:600}
+.lead{margin:0 0 18px;color:var(--ink-dim);font-size:13px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:22px}
+.controls button,.controls label{font:inherit;font-size:13px;color:var(--ink);background:var(--card);
+  border:1px solid var(--card-border);border-radius:7px;padding:6px 12px;cursor:pointer}
+.controls label{display:flex;gap:6px;align-items:center}
+.controls button:hover{border-color:var(--muted)}
+button:focus-visible{outline:2px solid #6aa0ff;outline-offset:2px}
+.stage{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:14px;font-weight:600;margin:0 0 4px}
+.col .sub{font-size:12px;color:var(--ink-dim);margin:0 0 10px;min-height:18px}
+
+/* ---------- rail ---------- */
+.rail{width:265px;height:520px;background:var(--base);border:1px solid var(--card-border);border-radius:10px;
+  overflow:hidden;display:flex;flex-direction:column}
+.search{margin:10px 8px 8px;height:28px;border-radius:7px;background:var(--muted-bg);color:var(--muted);
+  font-size:12px;display:flex;align-items:center;gap:7px;padding:0 8px}
+.search svg{width:12px;height:12px}
+.list{position:relative;flex:1;overflow:auto;padding:0 6px 8px;display:flex;flex-direction:column}
+.pill{position:absolute;left:6px;right:6px;border-radius:7px;background:var(--sel);opacity:.92;z-index:0;
+  transition:top 280ms var(--ease),height 280ms var(--ease)}
+
+.row{position:relative;z-index:1;flex:none;height:48px;display:flex;align-items:center;gap:8px;padding:0 6px;
+  border-radius:7px;color:var(--text);cursor:pointer;user-select:none}
+.row:not(.active):hover{background:var(--hover)}
+.row.active{color:var(--text-sel)}
+.avatar{position:relative;flex:none;width:24px;height:24px;border-radius:50%;display:flex;align-items:center;
+  justify-content:center;background:var(--brand,var(--muted-bg))}
+.avatar.edge{box-shadow:inset 0 0 0 1px var(--border)}
+.avatar svg{width:69%;height:69%;color:var(--glyph,#fff)}
+.avatar.shell svg{color:var(--text);opacity:.65}
+.ssh{position:absolute;right:-2px;bottom:-2px;width:6px;height:6px;border-radius:50%;background:var(--done);
+  box-shadow:0 0 0 1px var(--base)}
+.labels{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.title{font-size:13.125px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.active .title{font-weight:500}
+.meta{font-size:11.25px;line-height:15px;color:var(--muted);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;display:flex;align-items:center;gap:4px}
+.meta .split{display:inline-flex;align-items:center;gap:2px;flex:none}
+.meta .split svg{width:10px;height:10px}
+
+/* trailing */
+.slot{flex:none;min-width:14px;display:flex;align-items:center;justify-content:center}
+.dot{width:8px;height:8px;border-radius:50%}
+.dot.working{background:var(--working);animation:breath 1.6s ease-in-out infinite;
+  box-shadow:0 0 6px color-mix(in srgb,var(--working) 55%,transparent)}
+.dot.waiting{box-shadow:inset 0 0 0 1.5px var(--waiting)}
+.dot.done{background:var(--done)}.dot.error{background:var(--error)}
+.unread{height:14px;min-width:14px;padding:0 3px;border-radius:7px;background:var(--done);color:#fff;
+  font-size:9px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.panes{flex:none;width:22px;height:22px;border-radius:4px;display:flex;align-items:center;justify-content:center;
+  font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+.panes:hover{background:color-mix(in srgb,var(--muted-bg) 80%,transparent);color:var(--text-sel)}
+.close{position:absolute;top:0;bottom:0;right:2px;display:flex;align-items:center;opacity:0;pointer-events:none;
+  padding-left:10px;background:linear-gradient(90deg,transparent,var(--hover) 10px)}
+.row.active .close{background:linear-gradient(90deg,transparent,var(--sel) 10px)}
+.row:hover .close{opacity:1;pointer-events:auto}
+.close button{width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--muted);
+  cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
+.close button:hover{background:color-mix(in srgb,var(--muted) 22%,transparent);color:var(--text-sel)}
+.close svg{width:9px;height:9px}
+
+/* 当前：等待中整行呼吸底色（warning × 0.32 × breath） */
+.v-current .row.waiting::before{content:"";position:absolute;inset:0;border-radius:7px;z-index:-1;
+  background:var(--waiting);animation:veil 1.6s ease-in-out infinite}
+
+/* ---------- 建议 ---------- */
+.v-next .list{gap:2px}
+.v-next .row{height:46px;transition:background-color 120ms ease,transform 90ms ease}
+.v-next .row:active{transform:scale(.985)}
+.v-next .close{transition:opacity 140ms ease,transform 140ms var(--ease);transform:translateX(4px)}
+.v-next .row:hover .close{transform:none}
+.v-next .row.waiting:not(.active){background:color-mix(in srgb,var(--waiting) 7%,transparent)}
+.v-next .row.waiting:not(.active):hover{background:color-mix(in srgb,var(--waiting) 12%,var(--hover))}
+.v-next .row.waiting::after{content:"";position:absolute;left:0;top:50%;width:3px;height:18px;margin-top:-9px;
+  border-radius:0 2px 2px 0;background:var(--waiting)}
+.v-next .dot.waiting{animation:ring 1.6s ease-out infinite}
+.v-next .slot.changed>*{animation:pop 220ms var(--ease)}
+.v-next .row.entering{animation:enter 180ms var(--ease) both}
+.v-next .row.leaving{animation:leave 160ms ease-in both;pointer-events:none}
+
+@keyframes breath{0%,100%{opacity:1}50%{opacity:.55}}
+@keyframes veil{0%,100%{opacity:.32}50%{opacity:.04}}
+@keyframes ring{0%{box-shadow:inset 0 0 0 1.5px var(--waiting),0 0 0 0 color-mix(in srgb,var(--waiting) 45%,transparent)}
+  100%{box-shadow:inset 0 0 0 1.5px var(--waiting),0 0 0 6px transparent}}
+@keyframes pop{0%{transform:scale(.4);opacity:0}100%{transform:none;opacity:1}}
+@keyframes enter{from{height:0;opacity:0;transform:translateY(-4px)}to{height:46px;opacity:1;transform:none}}
+@keyframes leave{from{height:46px;opacity:1}to{height:0;opacity:0;margin-top:-2px}}
+
+/* ---------- notes ---------- */
+.notes{flex:1;min-width:300px;max-width:520px}
+.notes h2{font-size:14px;margin:0 0 10px}
+.note{background:var(--card);border:1px solid var(--card-border);border-radius:9px;padding:10px 12px;margin-bottom:8px}
+.note b{font-size:13px}
+.note p{margin:3px 0 0;font-size:12.5px;color:var(--ink-dim)}
+.tag{display:inline-block;font-size:11px;padding:0 6px;border-radius:4px;margin-left:6px;vertical-align:1px}
+.tag.must{background:color-mix(in srgb,var(--working) 22%,transparent)}
+.tag.opt{background:color-mix(in srgb,var(--muted) 25%,transparent)}
+.keep{font-size:12.5px;color:var(--ink-dim);margin-top:12px}
+footer{margin-top:22px;font-size:12px;color:var(--ink-dim);max-width:860px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tty7 · Group header 降噪</title>
+<style>
+  :root{
+    --bg:#16171b; --rail:#1c1d22; --hover:#26272d; --active:#2c2d34;
+    --line:#2a2b31; --text:#e4e4e8; --muted:#9a9ba3; --dim:#6c6d75;
+    --row-ink:#cfd0d6;
+    --wash:rgba(255,255,255,.045); --wash2:rgba(255,255,255,.08);
+    --pill:rgba(255,255,255,.07);
+    --done:#22c55e; --working:#3b82f6; --waiting:#f59e0b;
+    color-scheme:dark;
+  }
+  :root[data-theme="light"]{
+    --bg:#eef0f3; --rail:#f8f9fb; --hover:#eceef2; --active:#e4e7ec;
+    --line:#e1e3e8; --text:#1c1c1e; --muted:#6b6f78; --dim:#9a9da5;
+    --row-ink:#3a3d42;
+    --wash:rgba(0,0,0,.045); --wash2:rgba(0,0,0,.08);
+    --pill:rgba(0,0,0,.06);
+    --done:#22c55e; --working:#3b82f6; --waiting:#f59e0b;
+    color-scheme:light;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;padding:26px 28px 44px;background:var(--bg);color:var(--text);
+    font-family:"Segoe UI",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:13px;-webkit-font-smoothing:antialiased;
+  }
+  .page{display:flex;justify-content:space-between;gap:24px;align-items:flex-start;flex-wrap:wrap;margin-bottom:24px}
+  h1{font-size:16px;font-weight:600;margin:0 0 6px;letter-spacing:-.01em}
+  .sub{margin:0;color:var(--muted);font-size:12.5px;line-height:1.65;max-width:800px}
+  .sub b{color:var(--text);font-weight:600}
+  .seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--pill)}
+  .seg button{font:inherit;font-size:12px;color:var(--muted);border:0;background:none;padding:4px 11px;border-radius:6px;cursor:pointer}
+  .seg button[aria-pressed="true"]{background:var(--wash2);color:var(--text)}
+
+  .stage{display:flex;gap:32px;align-items:flex-start;flex-wrap:wrap}
+  .col{width:268px}
+  .col h2{font-size:13px;font-weight:600;margin:0 0 2px}
+  .col h2 span{color:var(--dim);font-weight:500;font-size:11.5px;margin-left:5px}
+  .col .spec{color:var(--dim);font-size:11px;line-height:1.7;margin:10px 0 0;min-height:76px}
+  .col .spec b{color:var(--muted);font-weight:500}
+
+  .rail{height:474px;background:var(--rail);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;overflow:hidden}
+  .rail-head{display:flex;justify-content:space-between;align-items:center;height:34px;padding:0 12px;
+    font-size:10px;letter-spacing:.09em;color:var(--dim);text-transform:uppercase;border-bottom:1px solid var(--line);flex-shrink:0}
+  .rail-tools{display:flex;gap:4px;letter-spacing:0}
+  .tools-ico{width:18px;height:18px;display:grid;place-items:center;border-radius:5px;color:var(--dim);font-size:13px}
+  .groups{flex:1;padding:2px 0 8px;overflow:hidden}
+
+  /* shared header */
+  .g-head{
+    height:30px;display:flex;align-items:center;gap:8px;padding:0 8px;margin:8px 6px 0;
+    border-radius:6px;color:var(--muted);cursor:default;
+    transition:background-color .12s,color .12s,transform .12s;
+  }
+  .g-head:hover{background:var(--wash);color:var(--text)}
+  .g-head:active{transform:scale(.995)}
+  .name{font-size:var(--gname,11.5px);font-weight:600;letter-spacing:.01em;margin-right:auto;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .pin{width:10px;height:10px;flex-shrink:0;color:var(--dim);opacity:.9}
+  .glyph{width:15px;height:15px;flex-shrink:0;color:var(--dim)}
+  .chev{width:18px;height:18px;padding:4.5px;border-radius:50%;flex-shrink:0;margin-right:-4px;
+    color:var(--dim);transition:background-color .12s,color .12s}
+  .g-head:hover .chev{background:var(--wash2);color:var(--muted)}
+
+  .row{display:flex;align-items:center;gap:8px;height:30px;margin:0 6px;padding:0 8px;border-radius:6px;color:var(--row-ink)}
+  .row:hover{background:var(--hover)}
+  .row .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+  .row .time{font-size:10px;color:var(--dim);font-variant-numeric:tabular-nums}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--c);flex-shrink:0}
+
+  .group + .group{margin-top:6px}
+
+  /* 0 · 现状（头像版，作为对照） */
+  .q-current .g-head{height:32px;margin-top:4px;color:var(--text)}
+  .q-current .name{font-size:12.5px;letter-spacing:-.005em}
+  .q-current .group + .group{margin-top:4px}
+  .q-current .g-avatar{
+    width:26px;height:26px;border-radius:8px;padding:3px;flex-shrink:0;
+    display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:1px;
+    background:transparent;border:1px dashed color-mix(in srgb,var(--dim) 85%,transparent);
+  }
+  .q-current .g-avatar .m{display:grid;place-items:center;border-radius:2px;font-size:7px;font-weight:700;line-height:1;color:#fff}
+  .q-current .g-avatar[data-n="2"] .m-2{grid-column:2;grid-row:2}
+
+  /* 1 · 纯标题 */
+  .q-caption .group + .group{margin-top:10px}
+
+  /* 2 · 类别图标 */
+  .q-glyph .g-head{gap:7px}
+  .q-glyph .group + .group{margin-top:10px}
+
+  /* 3 · 标题 + 虚线分隔 */
+  .q-rule .group + .group{margin-top:12px;position:relative}
+  .q-rule .group + .group::before{
+    content:"";position:absolute;left:6px;right:6px;top:-6px;
+    border-top:1px dashed color-mix(in srgb,var(--dim) 55%,transparent);
+  }
+  .q-rule .g-head{margin-top:10px}
+  .q-combo .g-head{margin-top:10px}
+  .q-combo .group + .group{margin-top:12px;position:relative}
+  .q-combo .group + .group::before{content:"";position:absolute;left:6px;right:6px;top:-6px;border-top:1px dashed color-mix(in srgb,var(--dim) 55%,transparent)}
+
+  .selected .rail{box-shadow:0 0 0 1px color-mix(in srgb,var(--working) 45%,transparent)}
+  .col h2 .picked{font-size:9.5px;font-weight:600;color:var(--working);background:color-mix(in srgb,var(--working) 14%,transparent);
+    padding:1px 6px;border-radius:5px;margin-left:6px;letter-spacing:.02em}
+  .controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .type-spec{display:flex;gap:22px;flex-wrap:wrap;margin:0 0 22px;color:var(--dim);font-size:11.5px;line-height:1.6}
+  .type-spec b{color:var(--muted);font-weight:500}
+  .type-spec em{font-style:normal;color:var(--text);font-family:Consolas,monospace;font-size:11px}
+  .note{margin:26px 0 0;color:var(--dim);font-size:11.5px;line-height:1.7;max-width:1000px}
+  .note b{color:var(--muted);font-weight:500}
+</style>
+</head>
+<body>
+
+<div class="page">
+  <div>
+    <h1>Group header 降噪</h1>
+    <p class="sub">
+      item 已经有图标（还能叠放），group 再拼一版成员图标就重复了。这一轮只做减法：
+      <b>头像要么去掉、要么换成单色类别符号</b>，同时把组标题压成 caption、组与组之间留出空气。
+    </p>
+  </div>
+  <div class="controls">
+    <div class="seg" role="group" aria-label="字号">
+      <button data-size="11">11px</button>
+      <button data-size="11.5" aria-pressed="true">11.5px</button>
+      <button data-size="12">12px</button>
+    </div>
+    <div class="seg" role="group" aria-label="主题">
+      <button data-theme-set="dark" aria-pressed="true">深色</button>
+      <button data-theme-set="light" aria-pressed="false">浅色</button>
+    </div>
+  </div>
+</div>
+
+<div class="type-spec">
+  <span><b>组名</b> <em>11.5px · 600 · muted</em>，hover → foreground，letter-spacing .01em</span>
+  <span><b>折叠计数</b> <em>10.5px · 500 · dim · tabular</em></span>
+  <span><b>pin / chevron</b> <em>10px glyph · dim</em>，chevron 18px 热区</span>
+  <span><b>header</b> <em>30px · padding 0 8px · 组距 10px + 8px</em></span>
+</div>
+
+<main class="stage">
+  <section class="col q-current" data-v="current">
+    <h2>现状 <span>头像 · 32px</span></h2>
+    <div class="rail">
+      <div class="rail-head"><span>Sessions</span><span class="rail-tools"><span class="tools-ico">＋</span><span class="tools-ico">⋯</span></span></div>
+      <div class="groups" data-panel></div>
+    </div>
+    <p class="spec">组头像和行图标在同一视觉层竞争：26px 虚线框里塞 2×2 成员图标，行里又是 stage 图标 + 状态点，左列从头到尾都是彩色小块，<b>又密又乱</b>。</p>
+  </section>
+
+  <section class="col q-caption selected" data-v="caption">
+    <h2>B · 纯标题 <span class="picked">选定</span><span>无图标 · 30px</span></h2>
+    <div class="rail">
+      <div class="rail-head"><span>Sessions</span><span class="rail-tools"><span class="tools-ico">＋</span><span class="tools-ico">⋯</span></span></div>
+      <div class="groups" data-panel></div>
+    </div>
+    <p class="spec">去掉头像，组名降为 11.5px/600 的 caption（muted，hover 才提到正文色），右侧只留箭头；组距从 4px 提到 10px+8px。最安静，视线直接落在行上。</p>
+  </section>
+
+  <section class="col q-glyph" data-v="glyph">
+    <h2>2 · 类别符号 <span>单色 · 30px</span></h2>
+    <div class="rail">
+      <div class="rail-head"><span>Sessions</span><span class="rail-tools"><span class="tools-ico">＋</span><span class="tools-ico">⋯</span></span></div>
+      <div class="groups" data-panel></div>
+    </div>
+    <p class="spec">保留一个位置但换成<b>单色类别符号</b>：folder 组用文件夹，repo/auto 组用叠层；15px、dim 色。它说明“这是什么组”，不再重复“组里有谁”，也不彩色。</p>
+  </section>
+
+  <section class="col q-rule" data-v="rule">
+    <h2>3 · 标题 + 虚线 <span>有分隔 · 30px</span></h2>
+    <div class="rail">
+      <div class="rail-head"><span>Sessions</span><span class="rail-tools"><span class="tools-ico">＋</span><span class="tools-ico">⋯</span></span></div>
+      <div class="groups" data-panel></div>
+    </div>
+    <p class="spec">在纯标题基础上，组与组之间加一条 <b>1px 虚线分隔</b>（左右内缩 6px），组距再略放大。适合组多、需要明确分段的时候；代价是每多一组就多一条线。</p>
+  </section>
+
+  <section class="col q-combo q-rule" data-v="glyph">
+    <h2>推荐 · 类别符号 + 虚线 <span>30px</span></h2>
+    <div class="rail">
+      <div class="rail-head"><span>Sessions</span><span class="rail-tools"><span class="tools-ico">＋</span><span class="tools-ico">⋯</span></span></div>
+      <div class="groups" data-panel></div>
+    </div>
+    <p class="spec">把 2 和 3 合起来：单色类别符号说明“是什么组”，虚线只在组多时分段，标题保持 caption 大小，组距 10px+8px。信息量最低、结构仍然清楚。</p>
+  </section>
+</main>
+
+<p class="note">
+  <b>建议：</b>这轮的问题不是“头像画得不够好”，而是<b>层级重复</b>——成员图标已经在行里了，group 再画一遍只会加噪。2 号（单色类别符号）保留了“这里是个组”的识别，又不和行图标抢；如果 sidebar 已经靠缩进和留白区分组，1 号更干净。虚线（3 号）可以只作为组多时的分隔，不建议每套都用。
+</p>
+
+<script>
+  const GROUPS = [
+    {
+      name: 'essrj', pinned: false, glyph: 'stack',
+      rows: [
+        ['fix pane drop target on split', 'now', 'var(--working)'],
+        ['rpc proxy classification', '2m', 'var(--done)'],
+        ['sidebar motion pass', '14m', 'var(--dim)'],
+      ],
+    },
+    {
+      name: 'DELTA-NEUTRAL-BOT', pinned: true, glyph: 'folder',
+      rows: [
+        ['hooks: utf-16 console events', 'now', 'var(--waiting)'],
+        ['review branch diff', '9m', 'var(--done)'],
+      ],
+    },
+    {
+      name: 'worktree', pinned: false, glyph: 'stack',
+      rows: [
+        ['tty7/feat-aside-columns', '1m', 'var(--working)'],
+        ['tty7/fix-interrupted-exit', '22m', 'var(--dim)'],
+      ],
+    },
+  ];
+
+  const CHEV = '<svg class="chev" viewBox="0 0 12 12" fill="none"><path d="M4.4 2.4 8 6l-3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const PIN = '<svg class="pin" viewBox="0 0 12 12" fill="none"><path d="M7.2 1.8 10.2 4.8M8.1 2.7 4.6 5.1 2.9 4.5 1.6 5.8 6.2 10.4 7.5 9.1 6.9 7.4 9.3 3.9Z" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+  const STACK = '<svg class="glyph" viewBox="0 0 16 16" fill="none"><rect x="2.2" y="5.6" width="8.2" height="8.2" rx="2.1" stroke="currentColor" stroke-width="1.1" opacity=".55"/><rect x="5.6" y="2.2" width="8.2" height="8.2" rx="2.1" stroke="currentColor" stroke-width="1.1"/></svg>';
+  const FOLDER = '<svg class="glyph" viewBox="0 0 16 16" fill="none"><path d="M2.2 5.1c0-.9.7-1.6 1.6-1.6h2.3l1.2 1.4h5c.9 0 1.6.7 1.6 1.6v4.3c0 .9-.7 1.6-1.6 1.6H3.8c-.9 0-1.6-.7-1.6-1.6Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>';
+
+  const MEMBER = [
+    { g: '✳', c: '#c96442' }, { g: 'π', c: '#7a6bd8' }, { g: '›', c: '#4a7dbd' },
+  ];
+
+  function avatar(group) {
+    const shown = Math.min(group.rows.length, 3);
+    let inner = '';
+    for (let i = 0; i < shown; i++) inner += `<span class="m m-${i + 1}" style="background:${MEMBER[i].c}">${MEMBER[i].g}</span>`;
+    return `<span class="g-avatar" data-n="${group.rows.length}" aria-hidden="true">${inner}</span>`;
+  }
+
+  function header(group, variant) {
+    const pin = group.pinned ? PIN : '';
+    if (variant === 'current') return `<div class="g-head">${avatar(group)}${pin}<span class="name">${group.name}</span>${CHEV}</div>`;
+    if (variant === 'caption') return `<div class="g-head">${pin}<span class="name">${group.name}</span>${CHEV}</div>`;
+    if (variant === 'glyph') return `<div class="g-head">${group.glyph === 'folder' ? FOLDER : STACK}<span class="name">${group.name}</span>${CHEV}</div>`;
+    return `<div class="g-head">${pin}<span class="name">${group.name}</span>${CHEV}</div>`;
+  }
+
+  function rowsHTML(group) {
+    return group.rows.map(([title, time, color]) =>
+      `<div class="row"><span class="dot" style="--c:${color}"></span><span class="grow">${title}</span><span class="time">${time}</span></div>`
+    ).join('');
+  }
+
+  document.querySelectorAll('[data-v]').forEach(col => {
+    const variant = col.dataset.v;
+    col.querySelector('[data-panel]').innerHTML = GROUPS.map(g =>
+      `<section class="group">${header(g, variant)}${rowsHTML(g)}</section>`
+    ).join('');
+  });
+
+  document.querySelectorAll('[data-size]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.documentElement.style.setProperty('--gname', btn.dataset.size + 'px');
+      document.querySelectorAll('[data-size]').forEach(b =>
+        b.setAttribute('aria-pressed', String(b === btn)));
+    });
+  });
+
+  document.querySelectorAll('[data-theme-set]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.documentElement.dataset.theme = btn.dataset.themeSet;
+      document.querySelectorAll('[data-theme-set]').forEach(b =>
+        b.setAttribute('aria-pressed', String(b === btn)));
+    });
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,1253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>essrj · 左侧 Sidebar 动效统一 · 修改前后</title>
+<style>
+/* ── tokens ───────────────────────────────────────────────────────────────
+   尺寸、颜色与 design/current-ui 是同一套：轨道 = workspace_color(前景 4.5%)，
+   hover / 选中 / 按下 = raise(base, fg, 1.18 / 1.30 / 1.55)。                */
+:root[data-theme="dark"]{
+  --bg:#0d0e11; --page-ink:#c9ccd2; --page-muted:#7d8189;
+  --rail:#222429; --pane:#191b20;
+  --muted:#25272c; --secondary:#2b2d32;
+  --muted-fg:#8b8d93; --resting:#c0c3c8; --selected-ink:#e2e5eb;
+  --row-hover:#26292e; --row-selected:#2d3035; --row-pressed:#393c41;
+  --border:#404348; --divider:#393b40;
+  --accent:#78a8f5;
+  --success:#78bd95; --danger:#f07878; --warning:#d6b55a;
+  --side-working:#ffd23f; --side-waiting:#ffd23f;
+  --side-done:#43e6a0; --side-error:#ff3f5b;
+  --badge-done:#639d7c;
+  --track-pill:#414650;
+  --shell-card:#17171a; --shell-ink:#eceae4;
+  --codex-card:#f4f4f2; --codex-ink:#111214;
+  --claude-card:#d97757; --claude-ink:#fff4ec;
+  --shape:#c678dd; --build:#56b6c2; --hunt:#e5c07b; --stash:#8a8b93;
+  --bench-shadow:0 26px 70px rgba(0,0,0,.42);
+}
+:root[data-theme="light"]{
+  --bg:#e7e8ea; --page-ink:#3a3d42; --page-muted:#71757c;
+  --rail:#f4f4f5; --pane:#ffffff;
+  --muted:#f1f1f1; --secondary:#e9eaea;
+  --muted-fg:#737678; --resting:#2c3134; --selected-ink:#0f1419;
+  --row-hover:#ececed; --row-selected:#e1e1e2; --row-pressed:#cecfd1;
+  --border:#d2d2d4; --divider:#d9d9da;
+  --accent:#1f6bf0;
+  --success:#28794b; --danger:#c43c43; --warning:#92651c;
+  --side-working:#e0a900; --side-waiting:#d08f00;
+  --side-done:#16a36b; --side-error:#f02f4d;
+  --badge-done:#639d7c;
+  --track-pill:#ffffff;
+  --shell-card:#f7f7f5; --shell-ink:#222426;
+  --codex-card:#202124; --codex-ink:#f4f4f2;
+  --claude-card:#d97757; --claude-ink:#fff4ec;
+  --shape:#8250df; --build:#1b7c83; --hunt:#9a6700; --stash:#6e7781;
+  --bench-shadow:0 24px 56px rgba(48,52,58,.16);
+}
+
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg);color:var(--page-ink);
+  font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif;
+  padding:30px 26px 56px;
+  -webkit-font-smoothing:antialiased;
+}
+:root[data-theme="light"] body{background:#e7e8ea}
+
+.page{max-width:1160px;margin:0 auto}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg{display:block}
+
+/* ── bench header ─────────────────────────────────────────────────────── */
+.bench-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-bottom:20px}
+.bench-head h1{font-size:22px;line-height:1.2;letter-spacing:-.02em;margin:0 0 7px;font-weight:600}
+.bench-head p{margin:0;max-width:680px;font-size:13px;line-height:1.6;color:var(--page-muted)}
+.bench-tools{display:flex;align-items:center;gap:10px;flex:none}
+.seg{display:inline-flex;padding:2px;border-radius:8px;background:color-mix(in srgb,var(--page-ink) 8%,transparent)}
+.seg button{padding:5px 11px;border-radius:6px;font-size:12px;color:var(--page-muted)}
+.seg button[aria-pressed="true"]{background:color-mix(in srgb,var(--page-ink) 14%,transparent);color:var(--page-ink)}
+.btn{padding:7px 13px;border-radius:7px;border:1px solid color-mix(in srgb,var(--page-ink) 16%,transparent);
+  font-size:12.5px;color:var(--page-ink);background:color-mix(in srgb,var(--page-ink) 4%,transparent)}
+.btn:hover{background:color-mix(in srgb,var(--page-ink) 9%,transparent)}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.primary:hover{filter:brightness(1.06)}
+
+/* ── action bar ───────────────────────────────────────────────────────── */
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:0 0 16px}
+.actions .lead{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--page-muted);margin-right:4px}
+.chip-btn{padding:6px 10px;border-radius:7px;font-size:12px;color:var(--page-ink);
+  background:color-mix(in srgb,var(--page-ink) 6%,transparent);border:1px solid transparent}
+.chip-btn:hover{background:color-mix(in srgb,var(--page-ink) 11%,transparent)}
+.chip-btn:active{transform:translateY(1px)}
+.chip-btn kbd{font:11px/1 ui-monospace,monospace;color:var(--page-muted);margin-left:6px}
+
+/* ── two rails ────────────────────────────────────────────────────────── */
+.bench{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:start}
+.rail-col{min-width:0}
+.rail-label{display:flex;align-items:baseline;gap:9px;margin:0 2px 8px}
+.rail-label b{font-size:13px;font-weight:600}
+.rail-label .tag{font:11px/1 ui-monospace,monospace;letter-spacing:.1em;padding:3px 6px;border-radius:4px;
+  color:var(--page-muted);background:color-mix(in srgb,var(--page-ink) 7%,transparent)}
+.rail-label .note{font-size:12px;color:var(--page-muted);margin-left:auto}
+.rail-status{min-height:17px;margin:7px 2px 0;font:11px/1.45 ui-monospace,monospace;color:var(--page-muted)}
+.rail-status b{color:var(--page-ink);font-weight:500}
+
+.rail{
+  position:relative;width:100%;height:656px;overflow:hidden;
+  background:var(--rail);border:1px solid var(--divider);border-radius:11px;
+  box-shadow:var(--bench-shadow);
+  display:flex;flex-direction:column;
+  --ease:cubic-bezier(.22,1,.36,1);
+  /* Only position travels use the spring; size, opacity and colour stay on
+     --ease so an iOS-bounce mode never wobbles layout or text. */
+  --move-ease:var(--ease);
+}
+/* before: the incumbent, four different beats */
+.rail[data-motion="before"]{
+  --row-hover-ms:120ms;
+  --recent-hover-ms:0ms;
+  --caption-hover-ms:0ms;
+  --action-ms:0ms;
+  --close-ms:140ms;
+  --state-ms:220ms;
+  --stage-ms:180ms;
+  --stage-ease:linear;
+  --ink-ms:140ms;
+  --row-enter-ms:180ms;
+  --row-slide-ms:200ms;
+  --select-ms:280ms;
+  --fold-ms:140ms;
+  --fold-close-ms:140ms;
+  --recent-enter-ms:140ms;
+  --recent-fold-ms:140ms;
+  --recent-fold-close-ms:140ms;
+  --pill-ms:140ms;
+  --fan-ms:220ms;
+  --travel-ms:260ms;
+  --panel-ms:140ms;
+  --panel-close-ms:140ms;
+  --panel-x:0px;
+}
+/* after: one ladder — 120 / 160 / 200 / 260 */
+.rail[data-motion="after"]{
+  --row-hover-ms:120ms;
+  --recent-hover-ms:120ms;
+  --caption-hover-ms:120ms;
+  --action-ms:120ms;
+  --close-ms:120ms;
+  --state-ms:160ms;
+  --stage-ms:160ms;
+  --stage-ease:var(--ease);
+  --ink-ms:160ms;
+  --row-enter-ms:200ms;
+  --row-slide-ms:160ms;
+  --select-ms:260ms;
+  --fold-ms:200ms;
+  --fold-close-ms:160ms;
+  --recent-enter-ms:200ms;
+  --recent-fold-ms:200ms;
+  --recent-fold-close-ms:160ms;
+  --pill-ms:200ms;
+  --fan-ms:200ms;
+  --travel-ms:260ms;
+  --panel-ms:200ms;
+  --panel-close-ms:160ms;
+  --panel-x:6px;
+}
+
+.rail-inner{
+  display:flex;flex-direction:column;height:100%;
+  transition:opacity var(--panel-ms) var(--ease),transform var(--panel-ms) var(--ease);
+}
+.rail.collapsed .rail-inner{
+  opacity:0;transform:translateX(calc(-1 * var(--panel-x)));
+  transition-duration:var(--panel-close-ms);pointer-events:none;
+}
+.rail-empty{position:absolute;inset:0;display:grid;place-items:center;opacity:0;pointer-events:none;
+  transition:opacity var(--panel-ms) var(--ease)}
+.rail.collapsed .rail-empty{opacity:1;pointer-events:auto;transition-duration:var(--panel-close-ms)}
+.rail-empty button{padding:7px 12px;border-radius:7px;font-size:12px;color:var(--page-ink);
+  background:color-mix(in srgb,var(--page-ink) 8%,transparent)}
+
+/* title bar */
+.rail-top{height:44px;flex:none;display:flex;align-items:center;gap:6px;padding:0 8px;justify-content:flex-end}
+.rail-top .mark{margin-right:auto;width:22px;height:22px;border-radius:5px;display:grid;place-items:center;
+  background:var(--secondary);color:var(--selected-ink);font:600 11px/1 ui-monospace,monospace}
+.iconbtn{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;
+  color:var(--muted-fg);transition:background 120ms var(--ease),color 120ms var(--ease)}
+.iconbtn:hover{background:var(--muted);color:var(--selected-ink)}
+.iconbtn svg{width:14px;height:14px}
+
+/* workspace head */
+.rail-head{flex:none;display:flex;flex-direction:column;gap:8px;padding:4px 8px 8px}
+.todo-row{height:30px;border-radius:6px;display:flex;align-items:center;gap:8px;padding:0 8px;
+  color:var(--selected-ink);font-size:12.5px;cursor:pointer;
+  transition:background var(--row-hover-ms) var(--ease)}
+.todo-row:hover{background:var(--muted)}
+.todo-row svg{width:14px;height:14px;color:var(--muted-fg);flex:none}
+.todo-row .count{margin-left:auto;min-width:22px;padding:1px 7px;border-radius:9px;background:var(--secondary);
+  color:var(--muted-fg);font-size:11px;font-weight:600;text-align:center}
+.search{height:28px;border-radius:7px;background:var(--muted);display:flex;align-items:center;gap:7px;
+  padding:0 4px 0 8px;color:var(--muted-fg);font-size:12.5px}
+.search svg{width:12px;height:12px;flex:none}
+.search .field{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.search kbd{font:500 11px/1 ui-monospace,monospace;color:var(--muted-fg);
+  border:1px solid var(--divider);border-radius:4px;padding:2px 4px}
+
+/* session list */
+.list{position:relative;flex:1;min-height:0;overflow:auto;padding:4px 6px 8px;display:flex;flex-direction:column;gap:4px}
+.list::-webkit-scrollbar{width:0}
+.caption{height:22px;flex:none;display:flex;align-items:center;padding:0 2px;
+  font:500 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;
+  color:var(--muted-fg);opacity:.7}
+.sel-pill{position:absolute;left:6px;right:6px;top:0;height:46px;border-radius:7px;
+  background:var(--row-selected);pointer-events:none;
+  transition:transform var(--select-ms) var(--move-ease),height var(--select-ms) var(--ease)}
+
+.group{display:flex;flex-direction:column;gap:2px;flex:none}
+.ghead{position:relative;height:38px;flex:none;display:flex;align-items:center;gap:6px;padding:0 6px;border-radius:7px;
+  color:var(--muted-fg);cursor:pointer}
+.ghead:hover{color:var(--selected-ink)}
+.ghead .chev{width:12px;height:12px;flex:none;transform:rotate(90deg);
+  transition:transform var(--fold-ms) var(--ease)}
+.group.closed .ghead .chev{transform:rotate(0deg);transition-duration:var(--fold-close-ms)}
+.ghead .name{font-size:12.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.ghead .pin{width:11px;height:11px;flex:none}
+.ghead .spacer{flex:1;min-width:8px}
+.ghead .meta{display:flex;align-items:center;gap:6px;flex:none;
+  font:400 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;color:var(--muted-fg)}
+.ghead .meta .branch{max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ghead .meta .add{color:var(--success)}
+.ghead .meta .del{color:var(--danger)}
+.ghead .g-actions{position:absolute;right:4px;top:11px;display:flex;align-items:center;gap:2px;
+  padding-left:10px;background:var(--rail);
+  background-image:linear-gradient(90deg,transparent,var(--rail) 10px);
+  opacity:0;transition:opacity var(--action-ms) var(--ease)}
+.ghead:hover .g-actions{opacity:1}
+.ghead .g-actions button{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;color:var(--muted-fg)}
+.ghead .g-actions button:hover{background:var(--muted);color:var(--selected-ink)}
+.ghead .g-actions svg{width:11px;height:11px}
+
+.group-body{display:grid;grid-template-rows:1fr;transition:grid-template-rows var(--fold-ms) var(--ease)}
+.group.closed .group-body{grid-template-rows:0fr;transition-duration:var(--fold-close-ms)}
+.group-rows{min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:2px}
+
+/* a session row */
+.row{position:relative;height:46px;flex:none;display:flex;align-items:center;gap:6px;padding:0 6px;
+  border-radius:7px;cursor:pointer;color:var(--resting);overflow:hidden}
+.row::before{content:"";position:absolute;inset:0;border-radius:7px;background:var(--row-hover);opacity:0;
+  transition:opacity var(--row-hover-ms) var(--ease);pointer-events:none}
+.row:not(.active):hover::before{opacity:1}
+.row:active{background:var(--row-pressed)}
+.row.active{color:var(--selected-ink)}
+.row.active .title{font-weight:500}
+.row.sim-hover::before{opacity:1}
+.row.waiting::after{content:"";position:absolute;left:0;top:14px;width:3px;height:18px;border-radius:0 2px 2px 0;
+  background:var(--side-waiting);pointer-events:none}
+.row.waiting{background:color-mix(in srgb,var(--side-waiting) 7%,transparent)}
+.row.leaving{pointer-events:none}
+
+/* leading card stack: slot 28×24, cards 20/18/16, step 4, fan 3 */
+.stack{position:relative;width:28px;height:24px;flex:none}
+.card{position:absolute;top:50%;transform:translateY(-50%);border-radius:5.4px;display:grid;place-items:center;
+  box-shadow:0 0 0 1px var(--rail);
+  transition:transform var(--fan-ms) var(--move-ease),left var(--travel-ms) var(--move-ease),
+    width var(--travel-ms) var(--ease),height var(--travel-ms) var(--ease),
+    border-radius var(--travel-ms) var(--ease)}
+.stack:hover .card{transform:translateY(-50%) translateX(3px)}
+.card.c0{left:0;width:20px;height:20px;z-index:3}
+.card.c1{left:4px;width:18px;height:18px;z-index:2;border-radius:4.86px}
+.card.c2{left:8px;width:16px;height:16px;z-index:1;border-radius:4.32px}
+.card .glyph{font:600 11px/1 ui-monospace,monospace}
+.card.shell{background:var(--shell-card);color:var(--shell-ink)}
+.card.claude{background:var(--claude-card);color:var(--claude-ink)}
+.card.codex{background:var(--codex-card);color:var(--codex-ink)}
+
+.lines{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:2px}
+.title{font-size:14px;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{display:flex;align-items:center;gap:3px;font-size:12px;line-height:15px;color:var(--muted-fg);min-width:0}
+.sub span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.slot{width:15px;flex:none;display:grid;place-items:center}
+.dot{width:7px;height:7px;border-radius:50%}
+.dot.done{background:var(--side-done)}
+.dot.error{background:var(--side-error)}
+.dot.idle{background:var(--muted-fg)}
+.dot.ring{background:transparent;box-shadow:0 0 0 1.5px var(--side-waiting)}
+.spinner{width:15px;height:15px;border-radius:50%;
+  border:1.5px solid color-mix(in srgb,var(--side-working) 35%,transparent);
+  border-top-color:var(--side-working);animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.pill-count{min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:var(--badge-done);color:#fff;
+  font-size:9px;font-weight:700;display:grid;place-items:center}
+.status-in{animation:statusIn var(--state-ms) var(--ease) both}
+@keyframes statusIn{from{opacity:0;transform:scale(.55)}to{opacity:1;transform:none}}
+
+.close{position:absolute;right:2px;top:50%;width:22px;height:22px;margin-top:-11px;border-radius:6px;
+  display:grid;place-items:center;background:var(--row-hover);color:var(--resting);
+  opacity:0;transform:translateX(4px);
+  transition:opacity var(--close-ms) var(--ease),transform var(--close-ms) var(--ease)}
+.row:hover .close,.row.sim-hover .close,.close:focus-visible{opacity:1;transform:none}
+.row.active .close{background:var(--row-selected)}
+.close svg{width:9px;height:9px}
+
+/* recent */
+.recent{flex:none;display:flex;flex-direction:column;padding:0 0 2px}
+.recent-head{height:24px;display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 6px 0;
+  padding:0 6px;border-radius:6px;cursor:pointer;color:var(--muted-fg);
+  transition:background var(--caption-hover-ms) var(--ease),color var(--caption-hover-ms) var(--ease)}
+.recent-head:hover{background:var(--row-hover);color:var(--resting)}
+.recent-head .label{font:500 11px/1 ui-monospace,monospace;letter-spacing:.12em;opacity:.8;flex:1}
+.recent-head .chev{width:12px;height:12px;flex:none;transform:rotate(90deg);
+  transition:transform var(--recent-fold-ms) var(--ease)}
+.recent.closed .recent-head .chev{transform:rotate(0deg);transition-duration:var(--recent-fold-close-ms)}
+
+.recent-tools{display:flex;align-items:center;gap:6px;padding:4px 6px 4px}
+.track{position:relative;display:flex;border-radius:7px;background:color-mix(in srgb,var(--row-hover) 70%,var(--rail));
+  padding:2px;border:1px solid var(--divider)}
+.track .cell{position:relative;z-index:1;height:20px;padding:0 8px;display:flex;align-items:center;gap:4px;
+  font-size:11px;color:var(--muted-fg);border-radius:5px;white-space:nowrap;
+  transition:color var(--ink-ms) var(--ease)}
+.track .cell.on{color:var(--selected-ink)}
+.track .cell .n{font-size:10px;opacity:.8}
+.track .pill{position:absolute;top:2px;height:20px;border-radius:5px;background:var(--track-pill);
+  transition:left var(--pill-ms) var(--move-ease),width var(--pill-ms) var(--ease)}
+.track.source .cell{padding:0 7px}
+.track.source .cell svg{width:12px;height:12px}
+
+.recent-body{display:grid;grid-template-rows:1fr;transition:grid-template-rows var(--recent-fold-ms) var(--ease)}
+.recent.closed .recent-body{grid-template-rows:0fr;transition-duration:var(--recent-fold-close-ms)}
+.recent-rows{min-height:0;overflow:hidden;display:flex;flex-direction:column;padding:0 6px 2px}
+.rail[data-motion="after"] .recent-rows{transition:opacity var(--recent-fold-ms) var(--ease)}
+.rail[data-motion="after"] .recent.closed .recent-rows{opacity:0;transition-duration:var(--recent-fold-close-ms)}
+.rrow{position:relative;min-height:48px;display:flex;align-items:center;gap:8px;padding:6px;border-radius:6px;cursor:pointer}
+.rrow[hidden]{display:none}
+.rrow::before{content:"";position:absolute;inset:0;border-radius:6px;background:var(--row-hover);opacity:0;
+  transition:opacity var(--recent-hover-ms) var(--ease);pointer-events:none}
+.rrow:hover::before{opacity:1}
+.rrow.sim-hover::before{opacity:1}
+.rrow.enter{animation:rrowIn var(--recent-enter-ms) var(--ease) both}
+.rail[data-motion="before"] .rrow.enter{animation-name:rrowInBefore}
+@keyframes rrowIn{from{opacity:0}to{opacity:1}}
+@keyframes rrowInBefore{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+.rrow .stage{width:18px;flex:none;display:grid;place-items:center}
+.rrow .stage i{width:13px;height:13px;border-radius:50%;border:1.5px solid currentColor;display:block;
+  transition:opacity var(--stage-ms) var(--stage-ease)}
+.rrow .stage.changing i{animation:stageIn var(--stage-ms) var(--stage-ease) both}
+@keyframes stageIn{from{opacity:.28}to{opacity:1}}
+.rrow .lines{gap:4px}
+.rrow .rtitle{font-size:13px;line-height:16px;color:var(--resting);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rrow .rmeta{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted-fg)}
+.rrow .chip{height:16px;padding:0 6px;border-radius:4px;display:inline-flex;align-items:center;
+  font-size:11px;font-weight:500;background:color-mix(in srgb,currentColor 14%,transparent)}
+.rrow .clock{font:400 11px/1 ui-monospace,monospace;color:var(--muted-fg)}
+
+/* footer model bar */
+.footer{flex:none;display:flex;align-items:center;gap:7px;padding:7px 8px 8px;border-top:1px solid var(--divider)}
+.footer .provider{flex:1;min-width:0;display:flex;align-items:center;gap:7px;height:26px;padding:0 6px;border-radius:6px;
+  font-size:12px;color:var(--selected-ink)}
+.footer .provider:hover{background:var(--muted)}
+.footer .pm{width:16px;height:16px;border-radius:4px;display:grid;place-items:center;
+  background:var(--secondary);font:600 11px/1 ui-monospace,monospace;color:var(--muted-fg)}
+.footer .think{height:24px;padding:0 8px;border-radius:12px;display:flex;align-items:center;gap:5px;
+  font-size:12px;color:var(--muted-fg);background:var(--muted)}
+.footer .think i{width:5px;height:5px;border-radius:50%;background:var(--side-working);display:block}
+
+/* ── spec + audit ─────────────────────────────────────────────────────── */
+.spec{display:grid;grid-template-columns:minmax(260px,.9fr) minmax(420px,1.4fr);gap:26px;margin-top:30px}
+.spec h2{font-size:14px;font-weight:600;margin:0 0 12px}
+.ladder{display:flex;flex-direction:column;gap:9px}
+.rung{display:grid;grid-template-columns:64px 1fr;gap:12px;align-items:center;
+  padding:10px 12px;border-radius:9px;background:color-mix(in srgb,var(--page-ink) 4%,transparent);
+  border:1px solid color-mix(in srgb,var(--page-ink) 8%,transparent)}
+.rung b{font:600 13px/1 ui-monospace,monospace;color:var(--page-ink)}
+.rung .bar{height:4px;border-radius:2px;background:var(--accent);opacity:.85}
+.rung .bar.l1{width:22%}.rung .bar.l2{width:33%}.rung .bar.l3{width:44%}.rung .bar.l4{width:60%}
+.rung span{display:block;font-size:12px;color:var(--page-muted);margin-top:6px;line-height:1.45}
+.rung small{display:block;font:11px/1.4 ui-monospace,monospace;color:var(--page-muted);margin-top:4px;opacity:.85}
+
+table.audit{width:100%;border-collapse:collapse;font-size:12px}
+table.audit caption{text-align:left;font-size:12px;color:var(--page-muted);margin-bottom:8px;line-height:1.5}
+table.audit th{text-align:left;font-weight:500;font-size:11px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--page-muted);padding:0 8px 7px;border-bottom:1px solid color-mix(in srgb,var(--page-ink) 12%,transparent)}
+table.audit td{padding:7px 8px;border-bottom:1px solid color-mix(in srgb,var(--page-ink) 7%,transparent);
+  vertical-align:top;line-height:1.45}
+table.audit td:first-child{font-weight:500;color:var(--page-ink)}
+table.audit td.val{font:12px/1.45 ui-monospace,monospace;white-space:nowrap;color:var(--page-muted)}
+table.audit td.val.now{color:var(--page-ink)}
+table.audit .tag{display:inline-block;padding:2px 6px;border-radius:4px;font-size:11px;letter-spacing:.04em}
+table.audit .tag.add{background:color-mix(in srgb,var(--success) 16%,transparent);color:var(--success)}
+table.audit .tag.mod{background:color-mix(in srgb,var(--warning) 16%,transparent);color:var(--warning)}
+table.audit .tag.keep{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+
+/* ── curve lab ────────────────────────────────────────────────────────── */
+.curve-lab{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:26px;align-items:center;
+  margin:0 0 18px;padding:16px 18px;border-radius:12px;
+  background:color-mix(in srgb,var(--page-ink) 3.5%,transparent);
+  border:1px solid color-mix(in srgb,var(--page-ink) 9%,transparent)}
+.curve-kicker{font:11px/1 ui-monospace,monospace;letter-spacing:.13em;text-transform:uppercase;color:var(--page-muted)}
+.curve-copy h2{font-size:15px;line-height:1.35;margin:7px 0 6px;font-weight:600}
+.curve-copy p{font-size:12.5px;line-height:1.65;color:var(--page-muted);margin:0 0 11px;max-width:560px}
+.curve-seg{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:8px;
+  background:color-mix(in srgb,var(--page-ink) 8%,transparent)}
+.curve-seg button{padding:5px 10px;border-radius:6px;font-size:11.5px;color:var(--page-muted);white-space:nowrap}
+.curve-seg button[aria-pressed="true"]{background:color-mix(in srgb,var(--page-ink) 15%,transparent);color:var(--page-ink)}
+.curve-facts{font:11.5px/1.65 ui-monospace,monospace;color:var(--page-muted);margin-top:10px;min-height:38px}
+.curve-facts b{color:var(--page-ink);font-weight:500}
+.curve-facts em{color:var(--accent);font-style:normal}
+.curve-right{display:flex;flex-direction:column;gap:9px;min-width:0}
+.curve-plot{width:100%;height:auto;border-radius:8px;background:color-mix(in srgb,var(--page-ink) 3.5%,transparent)}
+.curve-plot .grid line{stroke:color-mix(in srgb,var(--page-ink) 10%,transparent);stroke-width:1}
+.curve-plot .grid line.mid{stroke:color-mix(in srgb,var(--page-ink) 18%,transparent)}
+.curve-plot .axis{font:9.5px/1 ui-monospace,monospace;fill:var(--page-muted)}
+.curve-plot .base{fill:none;stroke:color-mix(in srgb,var(--page-ink) 28%,transparent);stroke-width:1.5;
+  stroke-dasharray:4 4;stroke-linecap:round;stroke-linejoin:round}
+.curve-plot .pick{fill:none;stroke:var(--accent);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.curve-plot .marker{fill:var(--accent)}
+.curve-plot .marker-ring{fill:none;stroke:color-mix(in srgb,var(--accent) 35%,transparent);stroke-width:5}
+.curve-legend{display:flex;align-items:center;gap:14px;font-size:11.5px;color:var(--page-muted)}
+.curve-legend .key{display:inline-flex;align-items:center;gap:6px}
+.curve-legend .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.curve-legend .dot.base{background:color-mix(in srgb,var(--page-ink) 32%,transparent)}
+.curve-legend .dot.pick{background:var(--accent)}
+.curve-legend b{color:var(--page-ink);font-weight:500}
+.curve-track{position:relative;height:26px;border-radius:13px;overflow:hidden;
+  background:color-mix(in srgb,var(--page-ink) 7%,transparent);
+  border:1px solid color-mix(in srgb,var(--page-ink) 9%,transparent)}
+.curve-pill{position:absolute;left:3px;top:4px;width:40px;height:16px;border-radius:8px;
+  background:var(--accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--page-ink) 8%,transparent)}
+.curve-run{align-self:flex-start;padding:5px 10px;border-radius:6px;font-size:11.5px;
+  border:1px solid color-mix(in srgb,var(--page-ink) 16%,transparent);color:var(--page-ink);
+  background:color-mix(in srgb,var(--page-ink) 4%,transparent)}
+.curve-run:hover{background:color-mix(in srgb,var(--page-ink) 9%,transparent)}
+
+.foot-note{margin-top:26px;font-size:12px;line-height:1.6;color:var(--page-muted);max-width:760px}
+
+@media (max-width:920px){
+  .bench{grid-template-columns:1fr}
+  .spec{grid-template-columns:1fr}
+  .curve-lab{grid-template-columns:1fr;gap:16px}
+  .bench-head{display:block}
+  .bench-tools{margin-top:14px;justify-content:flex-start}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:1ms!important;animation-duration:1ms!important;animation-delay:0ms!important}
+  .spinner{animation:none}
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="bench-head">
+    <div>
+      <h1>左侧 Sidebar 动效统一</h1>
+      <p>同一套空间里，悬停、状态、结构、跨行移动各自只说一件事。左边是现在的四套节拍，右边是统一后的四级 ladder。默认「iOS 粘滞」：前段迅速、尾段还有可见位移；展开/收起改成整块揭示，不再逐行错峰。</p>
+    </div>
+    <div class="bench-tools">
+      <div class="seg" role="group" aria-label="主题">
+        <button data-theme-set="dark" aria-pressed="true">深色</button>
+        <button data-theme-set="light" aria-pressed="false">浅色</button>
+      </div>
+      <button class="btn primary" data-action="all">依次播放 · Replay</button>
+    </div>
+  </header>
+
+  <div class="actions" aria-label="动效触发">
+    <span class="lead">触发</span>
+    <button class="chip-btn" data-action="hover">行悬停</button>
+    <button class="chip-btn" data-action="select">切换选中</button>
+    <button class="chip-btn" data-action="enter">新增一行</button>
+    <button class="chip-btn" data-action="leave">关闭一行</button>
+    <button class="chip-btn" data-action="fold">折叠分组</button>
+    <button class="chip-btn" data-action="bucket">Recent 筛选</button>
+    <button class="chip-btn" data-action="recent">Recent 展开</button>
+    <button class="chip-btn" data-action="status">状态变化</button>
+    <button class="chip-btn" data-action="stage">阶段变化</button>
+    <button class="chip-btn" data-action="fan">Pane 栈扇开</button>
+    <button class="chip-btn" data-action="promote">Pane 提升</button>
+    <button class="chip-btn" data-action="panel">侧栏开合</button>
+  </div>
+
+  <section class="curve-lab" aria-label="减速曲线对比">
+    <div class="curve-copy">
+      <div class="curve-kicker">DECELERATION</div>
+      <h2>最后一段的速度</h2>
+      <p>iOS 的手感不是「更快」，而是前段迅速、尾段还有可见位移，像在糖浆里收住。默认的「iOS 粘滞」无回弹；展开/收起用高度 spring + 行块淡入，行本身不再逐条滑入。</p>
+      <div class="curve-seg" role="group" aria-label="减速曲线">
+        <button data-curve="quint" aria-pressed="false">quint · 上一版</button>
+        <button data-curve="ios" aria-pressed="true">iOS 粘滞 · 默认</button>
+        <button data-curve="ios-stable" aria-pressed="false">iOS 回弹 · 稳</button>
+        <button data-curve="ios-bounce" aria-pressed="false">iOS 微回弹（旧）</button>
+        <button data-curve="expo" aria-pressed="false">Expo</button>
+      </div>
+      <div class="curve-facts" data-curve-facts></div>
+    </div>
+    <div class="curve-right">
+      <svg class="curve-plot" viewBox="0 0 360 132" role="img" aria-label="选中曲线与 quint 的进度对比">
+        <g class="grid">
+          <line x1="26" y1="110" x2="344" y2="110"></line>
+          <line class="mid" x1="26" y1="16" x2="344" y2="16"></line>
+          <line x1="26" y1="16" x2="26" y2="110"></line>
+          <line x1="344" y1="16" x2="344" y2="110"></line>
+          <line x1="26" y1="63" x2="344" y2="63"></line>
+        </g>
+        <text class="axis" x="20" y="113" text-anchor="end">0</text>
+        <text class="axis" x="20" y="19" text-anchor="end">1</text>
+        <text class="axis" x="26" y="126">0</text>
+        <text class="axis" x="344" y="126" text-anchor="end">T</text>
+        <polyline class="base" data-curve-base></polyline>
+        <polyline class="pick" data-curve-pick></polyline>
+        <circle class="marker-ring" data-curve-ring r="7"></circle>
+        <circle class="marker" data-curve-dot r="3.2"></circle>
+      </svg>
+      <div class="curve-legend">
+        <span class="key"><i class="dot base"></i>quint（当前）</span>
+        <span class="key"><i class="dot pick"></i><b data-curve-name>iOS 粘滞</b></span>
+      </div>
+      <div class="curve-track" aria-hidden="true"><div class="curve-pill" data-curve-pill></div></div>
+      <button class="curve-run" data-curve-run>重放 · TRAVEL <span data-curve-ms>380</span>ms</button>
+    </div>
+  </section>
+
+  <section class="bench">
+    <article class="rail-col">
+      <div class="rail-label"><b>修改前</b><span class="tag">BEFORE</span><span class="note">四套节拍并存</span></div>
+      <div class="rail" data-motion="before" data-rail></div>
+      <div class="rail-status" data-readout>等待操作 · 悬停、点击行或按上方按钮</div>
+    </article>
+    <article class="rail-col">
+      <div class="rail-label"><b>统一后</b><span class="tag">AFTER</span><span class="note" data-after-note>一条曲线，四级时长</span></div>
+      <div class="rail" data-motion="after" data-rail></div>
+      <div class="rail-status" data-readout>等待操作 · 悬停、点击行或按上方按钮</div>
+    </article>
+  </section>
+
+  <section class="spec">
+    <div>
+      <h2>当前曲线的四级节拍</h2>
+      <div class="ladder">
+        <div class="rung">
+          <b data-rung="hover">120ms</b>
+          <div><div class="bar l1"></div><span>HOVER · 最小反馈</span><small>行悬停、关闭按钮、分组操作、标题按钮</small></div>
+        </div>
+        <div class="rung">
+          <b data-rung="state">200ms</b>
+          <div><div class="bar l2"></div><span>STATE · 状态与颜色</span><small>状态点、阶段图标、分段控件墨色、关闭侧栏</small></div>
+        </div>
+        <div class="rung">
+          <b data-rung="move">300ms</b>
+          <div><div class="bar l3"></div><span>MOVE · 轨道内的结构</span><small>新行展开、分组折叠、分段 pill、Pane 扇开</small></div>
+        </div>
+        <div class="rung">
+          <b data-rung="travel">380ms</b>
+          <div><div class="bar l4"></div><span>TRAVEL · 跨列表移动</span><small>选中 pill、Pane 提升、跨行重排</small></div>
+        </div>
+        <div class="rung">
+          <b>∞</b>
+          <div><div class="bar" style="width:100%;opacity:.35"></div><span>AMBIENT · 不参与 ladder</span><small>working 呼吸 1s、waiting 呼吸 2s、转圈 1s、相位 50ms</small></div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <h2>逐项审计</h2>
+      <table class="audit">
+        <caption>“改”= 已有动画但时长/曲线/方向不一致；“加”= 原来没有过渡，直接换帧；“留”= 已经是正确节拍。下表按最终 iOS 粘滞列出；「修改前」仍是原来的四套节拍。曲线实验室切换只改曲线与时长，动作归属不变。</caption>
+        <thead><tr><th>动作</th><th>修改前</th><th>统一后</th><th>结论</th></tr></thead>
+        <tbody>
+          <tr><td>Session 行悬停</td><td class="val">120ms quint</td><td class="val now">120ms quint</td><td><span class="tag keep">留</span></td></tr>
+          <tr><td>Recent 行悬停</td><td class="val">即时换色</td><td class="val now">120ms quint</td><td><span class="tag add">加</span></td></tr>
+          <tr><td>分组长尾按钮</td><td class="val">即时出现</td><td class="val now">120ms quint</td><td><span class="tag add">加</span></td></tr>
+          <tr><td>行关闭按钮</td><td class="val">140ms</td><td class="val now">120ms quint</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>状态点出现</td><td class="val">220ms</td><td class="val now">200ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>Recent 阶段图标</td><td class="val">180ms linear</td><td class="val now">200ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>新行展开</td><td class="val">180ms 高度+淡入</td><td class="val now">300ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>行关闭 / 下方上移</td><td class="val">200ms</td><td class="val now">200ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>选中 pill</td><td class="val">280ms</td><td class="val now">380ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>分组折叠 · 开 / 关</td><td class="val">140 / 140ms</td><td class="val now">300 / 200ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>Recent 行进入</td><td class="val">140ms + 错峰</td><td class="val now">200ms 整块淡入（无错峰）</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>Recent 分组开合</td><td class="val">140 / 140ms</td><td class="val now">300 / 200ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>分段 pill</td><td class="val">140ms</td><td class="val now">300ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>分段墨色</td><td class="val">140ms</td><td class="val now">200ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>Pane 栈扇开</td><td class="val">220ms quint</td><td class="val now">300ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>Pane 提升</td><td class="val">260ms quint</td><td class="val now">380ms sticky</td><td><span class="tag mod">改</span></td></tr>
+          <tr><td>侧栏开 / 合</td><td class="val">140ms 只淡出</td><td class="val now">300 / 200ms + 6px</td><td><span class="tag add">加</span></td></tr>
+          <tr><td>环境动效</td><td class="val">1s / 2s / 50ms</td><td class="val now">同一套，未改</td><td><span class="tag keep">留</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <p class="foot-note">说明：两张轨道使用同一份 DOM 与同一组颜色，只替换 <code>--*-ms</code>、曲线与位移。位置、开合和整块淡入走 iOS 粘滞弹簧（临界阻尼、无回弹）；只有 120ms 的悬停还保留 <code>cubic-bezier(.22,1,.36,1)</code>，保证指针反馈即时。退出取下一级时长，所以关闭永远比打开快。系统开启“减少动态效果”时，空间位移与循环动画降到 1ms，颜色与状态仍然可读。</p>
+</main>
+
+<template id="rail-tpl">
+  <div class="rail-inner">
+    <div class="rail-top">
+      <span class="mark">t7</span>
+      <button class="iconbtn" aria-label="新建会话" title="新建会话">
+        <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M7 2.5v9M2.5 7h9"/></svg>
+      </button>
+      <button class="iconbtn" data-panel-btn aria-label="收起侧栏" title="收起侧栏">
+        <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h6v7H5"/><path d="M3 7h5"/></svg>
+      </button>
+    </div>
+
+    <div class="rail-head">
+      <div class="todo-row" role="button" tabindex="0">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.2 8.1 7 9.9l3.8-3.8"/></svg>
+        <span>Todo</span><span class="count">4</span>
+      </div>
+      <div class="search">
+        <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="6.2" cy="6.2" r="3.8"/><path d="m9.2 9.2 3 3"/></svg>
+        <span class="field">搜索会话</span><kbd>⌘K</kbd>
+      </div>
+    </div>
+
+    <div class="list" data-list>
+      <div class="sel-pill" data-pill></div>
+      <div class="caption">EMMA</div>
+
+      <section class="group" data-group>
+        <div class="ghead" data-fold>
+          <svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 2.5 4 3.5-4 3.5"/></svg>
+          <span class="name">essrj</span>
+          <span class="spacer"></span>
+          <span class="meta"><span class="branch">main</span><span class="add">+142</span><span class="del">−18</span></span>
+          <div class="g-actions">
+            <button aria-label="保留分组" title="保留分组" data-noop>
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 1.8h3.2l-.5 3 1.8 1.8H3.1l1.8-1.8-.5-3Z"/><path d="M6 6.6v3.6"/></svg>
+            </button>
+            <button aria-label="在分组中新建" title="在分组中新建" data-noop>
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M6 2v8M2 6h8"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="group-body">
+          <div class="group-rows" data-rows>
+            <div class="row active" data-row tabindex="0">
+              <div class="stack">
+                <div class="card c2 shell"><span class="glyph">&gt;_</span></div>
+                <div class="card c1 claude"><span class="glyph">✳</span></div>
+                <div class="card c0 shell"><span class="glyph">&gt;_</span></div>
+              </div>
+              <div class="lines"><div class="title">重构 pane header 高度对齐</div><div class="sub"><span>D:/Personal/vibe-coding/essrj</span></div></div>
+              <div class="slot" data-slot><span class="spinner" aria-label="正在运行"></span></div>
+              <button class="close" aria-label="关闭会话" data-close>
+                <svg viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6"/></svg>
+              </button>
+            </div>
+            <div class="row" data-row tabindex="0">
+              <div class="stack"><div class="card c0 shell"><span class="glyph">&gt;_</span></div></div>
+              <div class="lines"><div class="title">右侧面板圆角与边距</div><div class="sub"><span>D:/Personal/vibe-coding/essrj</span></div></div>
+              <div class="slot" data-slot><span class="dot done" aria-label="已完成"></span></div>
+              <button class="close" aria-label="关闭会话" data-close>
+                <svg viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6"/></svg>
+              </button>
+            </div>
+            <div class="row waiting" data-row tabindex="0">
+              <div class="stack">
+                <div class="card c1 shell"><span class="glyph">&gt;_</span></div>
+                <div class="card c0 claude"><span class="glyph">✳</span></div>
+              </div>
+              <div class="lines"><div class="title">梳理 sidebar 行预算</div><div class="sub"><span>Claude</span></div></div>
+              <div class="slot" data-slot><span class="dot ring" aria-label="等待你确认"></span></div>
+              <button class="close" aria-label="关闭会话" data-close>
+                <svg viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6"/></svg>
+              </button>
+            </div>
+            <div class="row" data-row tabindex="0">
+              <div class="stack"><div class="card c0 shell"><span class="glyph">&gt;_</span></div></div>
+              <div class="lines"><div class="title">Subagent 直播侧栏</div><div class="sub"><span>Codex · 3 个子任务</span></div></div>
+              <div class="slot" data-slot><span class="dot idle" aria-label="空闲"></span></div>
+              <button class="close" aria-label="关闭会话" data-close>
+                <svg viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+
+    <div class="recent" data-recent>
+      <div class="recent-head" data-recent-head>
+        <span class="label">RECENT</span>
+        <svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 2.5 4 3.5-4 3.5"/></svg>
+      </div>
+      <div class="recent-tools">
+        <div class="track source" data-source>
+          <div class="pill" data-source-pill></div>
+          <button class="cell on" data-source-cell="0" aria-label="历史">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="6" cy="6" r="4.2"/><path d="M6 3.6V6l1.7 1"/></svg>
+          </button>
+          <button class="cell" data-source-cell="1" aria-label="想法">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 8.7h2.8M5 10.2h2M6 1.6a3 3 0 0 0-1.8 5.4c.3.2.5.5.5.9v.4h2.6v-.4c0-.4.2-.7.5-.9A3 3 0 0 0 6 1.6Z"/></svg>
+          </button>
+        </div>
+        <div class="track" data-bucket>
+          <div class="pill" data-bucket-pill></div>
+          <button class="cell on" data-bucket-cell="0">Open <span class="n">3</span></button>
+          <button class="cell" data-bucket-cell="1">Closed <span class="n">2</span></button>
+        </div>
+      </div>
+      <div class="recent-body">
+        <div class="recent-rows" data-recent-rows>
+          <div class="rrow" data-rrow data-bucket-open data-stage tabindex="0">
+            <span class="stage" style="color:var(--shape)"><i></i></span>
+            <div class="lines"><div class="rtitle">tty7 左侧 sidebar 1:1 对齐 demo</div>
+              <div class="rmeta"><span>#128</span><span class="chip" style="color:var(--success)">UI</span></div></div>
+            <span class="clock">12m</span>
+          </div>
+          <div class="rrow" data-rrow data-bucket-open data-stage tabindex="0">
+            <span class="stage" style="color:var(--danger)"><i></i></span>
+            <div class="lines"><div class="rtitle">修复 session 点击偏移</div>
+              <div class="rmeta"><span>#131</span><span class="chip" style="color:var(--danger)">Bug</span></div></div>
+            <span class="clock">2h</span>
+          </div>
+          <div class="rrow" data-rrow data-bucket-open data-stage tabindex="0">
+            <span class="stage" style="color:var(--success)"><i style="border-style:solid"></i></span>
+            <div class="lines"><div class="rtitle">Panel 拖拽停靠</div>
+              <div class="rmeta"><span>#134</span><span class="chip" style="color:var(--warning)">Perf</span></div></div>
+            <span class="clock">1d</span>
+          </div>
+          <div class="rrow" data-rrow data-bucket-closed data-stage tabindex="0" hidden>
+            <span class="stage" style="color:var(--stash)"><i></i></span>
+            <div class="lines"><div class="rtitle">旧的模型切换菜单</div>
+              <div class="rmeta"><span>#102</span><span class="chip" style="color:var(--muted-fg)">Chore</span></div></div>
+            <span class="clock">6d</span>
+          </div>
+          <div class="rrow" data-rrow data-bucket-closed data-stage tabindex="0" hidden>
+            <span class="stage" style="color:var(--success)"><i style="border-style:solid"></i></span>
+            <div class="lines"><div class="rtitle">右侧面板圆角</div>
+              <div class="rmeta"><span>#97</span><span class="chip" style="color:var(--success)">UI</span></div></div>
+            <span class="clock">2w</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <button class="provider"><span class="pm">Pi</span><span>Pi · GPT-5.2</span></button>
+      <button class="think"><i></i>High</button>
+    </div>
+  </div>
+  <div class="rail-empty"><button data-restore>展开侧栏</button></div>
+</template>
+
+<script>
+(() => {
+  const root = document.documentElement;
+  const rails = [];
+  const template = document.getElementById('rail-tpl');
+
+  function applyTheme(theme) {
+    root.dataset.theme = theme;
+    for (const b of document.querySelectorAll('[data-theme-set]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.themeSet === theme));
+    }
+  }
+  for (const b of document.querySelectorAll('[data-theme-set]')) {
+    b.addEventListener('click', () => applyTheme(b.dataset.themeSet));
+  }
+  applyTheme(new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark');
+
+  // ── easing lab ────────────────────────────────────────────────────────
+  // quint is the current unified curve. The two iOS candidates are damped
+  // springs sampled into CSS linear(); the stick one is critically damped so
+  // it has a long tail but no overshoot, the other keeps a little bounce.
+  const quint = (t) => 1 - Math.pow(1 - t, 5);
+  const expo = (t) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
+
+  function springRaw(t, zeta, omega) {
+    if (zeta >= 1) return 1 - Math.exp(-omega * t) * (1 + omega * t);
+    const wd = omega * Math.sqrt(1 - zeta * zeta);
+    return 1 - Math.exp(-zeta * omega * t) *
+      (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+  }
+  function makeSpring(zeta, omega) {
+    const end = springRaw(1, zeta, omega);
+    const evalAt = (t) => {
+      if (t <= 0) return 0;
+      if (t >= 1) return 1;
+      return springRaw(t, zeta, omega) / end;
+    };
+    const N = 56;
+    const points = [];
+    for (let i = 0; i <= N; i++) {
+      const t = i / N;
+      const v = i === N ? 1 : evalAt(t);
+      points.push(`${v.toFixed(4)} ${(t * 100).toFixed(2)}%`);
+    }
+    return { eval: evalAt, css: `linear(${points.join(',')})` };
+  }
+
+  // calm is critically damped (no overshoot) for layout, opacity and ink;
+  // bounce has ~1% overshoot and is used only for position travels.
+  const calm = makeSpring(1, 9);
+  const bounce = makeSpring(0.82, 8.5);
+
+  const CURVES = {
+    quint: {
+      label: 'quint', eval: quint, css: 'cubic-bezier(.22,1,.36,1)',
+      state: 160, move: 200, travel: 260,
+      note: '一条 quint 曲线，120 / 160 / 200 / 260ms',
+    },
+    ios: {
+      label: 'iOS 粘滞', ...makeSpring(1, 7),
+      state: 200, move: 300, travel: 380,
+      note: 'iOS 粘滞 · 120 / 200 / 300 / 380ms',
+    },
+    'ios-stable': {
+      label: 'iOS 回弹 · 稳',
+      eval: bounce.eval, css: calm.css, moveCss: bounce.css,
+      state: 180, move: 260, travel: 340,
+      note: 'iOS 回弹 · 位移 1% 过冲 · 120 / 180 / 260 / 340ms',
+    },
+    'ios-bounce': {
+      label: 'iOS 微回弹（旧）', ...makeSpring(0.8, 7.5),
+      state: 200, move: 320, travel: 400,
+      note: 'iOS 微回弹 · 全部走 spring · 120 / 200 / 320 / 400ms',
+    },
+    expo: {
+      label: 'Expo', eval: expo, css: 'cubic-bezier(.16,1,.3,1)',
+      state: 180, move: 260, travel: 340,
+      note: 'Expo · 120 / 180 / 260 / 340ms',
+    },
+  };
+  let currentCurve = 'quint';
+  const fmtPct = (v) => (v > 0 && v < 0.01 ? '<1%' : `${Math.round(v * 100)}%`);
+
+  function updatePlot(cfg) {
+    const X = (t) => 26 + t * 318;
+    const Y = (v) => 110 - (v / 1.06) * 94;
+    const path = (fn) => {
+      const pts = [];
+      for (let i = 0; i <= 72; i++) {
+        const t = i / 72;
+        pts.push(`${X(t).toFixed(1)},${Y(fn(t)).toFixed(1)}`);
+      }
+      return pts.join(' ');
+    };
+    document.querySelector('[data-curve-base]').setAttribute('points', path(quint));
+    document.querySelector('[data-curve-pick]').setAttribute('points', path(cfg.eval));
+    const p50 = cfg.eval(0.5);
+    const p90 = cfg.eval(0.9);
+    for (const sel of ['[data-curve-dot]', '[data-curve-ring]']) {
+      const node = document.querySelector(sel);
+      node.setAttribute('cx', X(0.5).toFixed(1));
+      node.setAttribute('cy', Y(p50).toFixed(1));
+    }
+    document.querySelector('[data-curve-name]').textContent = cfg.label;
+    document.querySelector('[data-curve-ms]').textContent = cfg.travel;
+    let peak = { v: 0, t: 0 };
+    for (let i = 0; i <= 100; i++) {
+      const t = i / 100;
+      const v = cfg.eval(t);
+      if (v > peak.v) peak = { v, t };
+    }
+    const fact = peak.v > 1.005
+      ? `峰值 ${fmtPct(peak.v)}（${Math.round(peak.t * 100)}% 时间），随后回落收住；` +
+        `50% 时间走 ${fmtPct(p50)}。`
+      : `50% 时间走 ${fmtPct(p50)}；之后 40% 时间再走 <em>${fmtPct(p90 - p50)}</em>，` +
+        `quint 同样时段只走 ${fmtPct(quint(0.9) - quint(0.5))}。`;
+    document.querySelector('[data-curve-facts]').innerHTML = `<b>${cfg.label}</b> · ${fact}`;
+  }
+
+  function applyCurve(name, replay) {
+    const key = CURVES[name] ? name : 'quint';
+    const cfg = CURVES[key];
+    currentCurve = key;
+    for (const b of document.querySelectorAll('[data-curve]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.curve === key));
+    }
+    const rail = document.querySelector('[data-rail][data-motion="after"]');
+    rail.dataset.curve = key;
+    rail.style.setProperty('--ease', cfg.css);
+    rail.style.setProperty('--move-ease', cfg.moveCss || cfg.css);
+    const set = (prop, ms) => rail.style.setProperty(prop, `${ms}ms`);
+    set('--state-ms', cfg.state);
+    set('--stage-ms', cfg.state);
+    set('--ink-ms', cfg.state);
+    set('--row-enter-ms', cfg.move);
+    set('--row-slide-ms', cfg.state);
+    set('--fold-ms', cfg.move);
+    set('--fold-close-ms', cfg.state);
+    set('--recent-enter-ms', cfg.state);
+    set('--recent-fold-ms', cfg.move);
+    set('--recent-fold-close-ms', cfg.state);
+    set('--pill-ms', cfg.move);
+    set('--fan-ms', cfg.move);
+    set('--panel-ms', cfg.move);
+    set('--panel-close-ms', cfg.state);
+    set('--select-ms', cfg.travel);
+    set('--travel-ms', cfg.travel);
+    document.querySelector('[data-after-note]').textContent = cfg.note;
+    for (const [name, ms] of [['hover', 120], ['state', cfg.state], ['move', cfg.move], ['travel', cfg.travel]]) {
+      const node = document.querySelector(`[data-rung="${name}"]`);
+      if (node) node.textContent = `${ms}ms`;
+    }
+    updatePlot(cfg);
+    if (replay) runCurveTrack();
+  }
+
+  function runCurveTrack() {
+    const cfg = CURVES[currentCurve];
+    const pill = document.querySelector('[data-curve-pill]');
+    const track = pill.parentElement;
+    const distance = Math.max(0, track.clientWidth - pill.offsetWidth - 6);
+    pill.style.transition = 'none';
+    pill.style.transform = 'translateX(0)';
+    void pill.offsetWidth;
+    requestAnimationFrame(() => {
+      pill.style.transition = `transform ${cfg.travel}ms ${cfg.css}`;
+      pill.style.transform = `translateX(${distance}px)`;
+    });
+  }
+
+  for (const b of document.querySelectorAll('[data-curve]')) {
+    b.addEventListener('click', () => applyCurve(b.dataset.curve, true));
+  }
+  document.querySelector('[data-curve-run]').addEventListener('click', runCurveTrack);
+
+  // ── build both rails from one template ────────────────────────────────
+  for (const rail of document.querySelectorAll('[data-rail]')) {
+    rail.appendChild(template.content.cloneNode(true));
+    const api = {
+      el: rail,
+      list: rail.querySelector('[data-list]'),
+      pill: rail.querySelector('[data-pill]'),
+      readout: rail.parentElement.querySelector('[data-readout]'),
+      selected: -1,
+      bucket: 0,
+      source: 0,
+    };
+    rails.push(api);
+    bind(api);
+  }
+  applyCurve('ios', false);
+
+  function rows(api) { return [...api.el.querySelectorAll('[data-row]')]; }
+  function visibleRows(api) { return rows(api).filter(r => !r.hidden); }
+
+  function bind(api) {
+    const el = api.el;
+    for (const row of el.querySelectorAll('[data-row]')) {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('[data-close]')) return;
+        selectRow(api, row);
+        say(api, '切换选中', '280ms', cv(api, '--select-ms'), '选中 pill 跨行移动');
+      });
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectRow(api, row); }
+      });
+      row.querySelector('[data-close]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        leaveRow(api, row);
+      });
+    }
+    for (const g of el.querySelectorAll('[data-fold]')) {
+      g.addEventListener('click', () => {
+        const group = g.closest('.group');
+        group.classList.toggle('closed');
+        const closing = group.classList.contains('closed');
+        say(api, closing ? '折叠分组' : '展开分组',
+          '140ms', cv(api, closing ? '--fold-close-ms' : '--fold-ms'), 'chevron 与行高、整块淡出同一进度');
+        if (closing) {
+          layoutPill(api);
+        } else {
+          const ms = parseFloat(getComputedStyle(api.el).getPropertyValue('--fold-ms'));
+          setTimeout(() => layoutPill(api), ms + 40);
+        }
+      });
+    }
+    for (const b of el.querySelectorAll('[data-noop]')) {
+      b.addEventListener('click', (e) => e.stopPropagation());
+    }
+    const bucket = el.querySelector('[data-bucket]');
+    for (const cell of bucket.querySelectorAll('[data-bucket-cell]')) {
+      cell.addEventListener('click', () => {
+        api.bucket = Number(cell.dataset.bucketCell);
+        for (const c of bucket.querySelectorAll('[data-bucket-cell]')) c.classList.toggle('on', c === cell);
+        moveTrackPill(bucket, bucket.querySelector('[data-bucket-pill]'), cell);
+        showBucket(api, api.bucket);
+        say(api, 'Recent 筛选', '140ms', cv(api, '--pill-ms'), 'pill 同时移动左边缘与宽度');
+      });
+    }
+    const source = el.querySelector('[data-source]');
+    for (const cell of source.querySelectorAll('[data-source-cell]')) {
+      cell.addEventListener('click', () => {
+        for (const c of source.querySelectorAll('[data-source-cell]')) c.classList.toggle('on', c === cell);
+        moveTrackPill(source, source.querySelector('[data-source-pill]'), cell);
+        say(api, 'Recent 来源切换', '140ms', cv(api, '--pill-ms'), '与 bucket 同一语法');
+      });
+    }
+    const recent = el.querySelector('[data-recent]');
+    el.querySelector('[data-recent-head]').addEventListener('click', () => {
+      recent.classList.toggle('closed');
+      const closingRecent = recent.classList.contains('closed');
+      say(api, closingRecent ? 'Recent 收起' : 'Recent 展开',
+        '140ms', cv(api, closingRecent ? '--recent-fold-close-ms' : '--recent-fold-ms'),
+        '高度与整块行一起收放，不逐行错峰');
+    });
+    el.querySelector('[data-panel-btn]').addEventListener('click', () => {
+      el.classList.add('collapsed');
+      say(api, '收起侧栏', '140ms 淡出',
+        `${cv(api, '--panel-close-ms')} + ${cv(api, '--panel-x')}`, '先淡出再让位');
+    });
+    el.querySelector('[data-restore]').addEventListener('click', () => {
+      el.classList.remove('collapsed');
+      say(api, '展开侧栏', '140ms 淡入',
+        `${cv(api, '--panel-ms')} + ${cv(api, '--panel-x')}`, '从左侧滑回');
+    });
+    el.querySelectorAll('[data-rrow]').forEach((r) => {
+      r.addEventListener('click', () => say(api, 'Recent 行', '即时换色', '120ms', '与 session 行同一 wash'));
+    });
+  }
+
+  function moveTrackPill(track, pill, cell) {
+    const t = track.getBoundingClientRect();
+    const c = cell.getBoundingClientRect();
+    pill.style.left = (c.left - t.left - track.clientLeft) + 'px';
+    pill.style.width = c.width + 'px';
+  }
+
+  function selectRow(api, row) {
+    for (const r of rows(api)) r.classList.toggle('active', r === row);
+    layoutPill(api);
+  }
+
+  function layoutPill(api) {
+    const active = api.el.querySelector('[data-row].active');
+    // A folded group stops drawing its rows, so the pill has nothing to sit
+    // behind; hiding it is the same thing the app does.
+    if (!active || active.closest('.group')?.classList.contains('closed')) {
+      api.pill.style.opacity = 0;
+      return;
+    }
+    const listRect = api.list.getBoundingClientRect();
+    const rowRect = active.getBoundingClientRect();
+    const y = rowRect.top - listRect.top + api.list.scrollTop;
+    api.pill.style.opacity = 1;
+    api.pill.style.height = rowRect.height + 'px';
+    api.pill.style.transform = `translateY(${y}px)`;
+  }
+
+  function showBucket(api, index) {
+    const list = api.el.querySelector('[data-recent-rows]');
+    const all = [...list.querySelectorAll('[data-rrow]')];
+    const visible = all.filter(r => (index === 0 ? r.hasAttribute('data-bucket-open') : r.hasAttribute('data-bucket-closed')));
+    for (const r of all) r.hidden = !visible.includes(r);
+    // Force a style flush so the entrance restarts on every switch. The
+    // before rail keeps its 0.09/0.3 wave; the after rail switches as one
+    // block with no stagger.
+    void list.offsetWidth;
+    const enterMs = parseFloat(getComputedStyle(api.el).getPropertyValue('--recent-enter-ms'));
+    const before = api.el.dataset.motion === 'before';
+    visible.forEach((r, i) => {
+      r.classList.remove('enter');
+      r.style.animationDelay = before
+        ? Math.min(i * enterMs * 0.09, enterMs * 0.3) + 'ms'
+        : '0ms';
+      void r.offsetWidth;
+      r.classList.add('enter');
+    });
+  }
+
+  function enterRow(api) {
+    const host = api.el.querySelector('[data-rows]');
+    const first = host.querySelector('[data-row]');
+    const row = document.querySelector('#rail-tpl').content.querySelector('[data-row]').cloneNode(true);
+    row.classList.remove('active', 'waiting');
+    row.querySelector('.title').textContent = '新建的会话行';
+    row.querySelector('.sub span').textContent = 'D:/Personal/vibe-coding/essrj';
+    row.querySelector('[data-slot]').innerHTML = '<span class="dot idle" aria-label="空闲"></span>';
+    host.insertBefore(row, first.nextSibling);
+    row.style.height = '0px';
+    row.style.opacity = '0';
+    row.style.overflow = 'hidden';
+    row.addEventListener('click', () => selectRow(api, row));
+    row.querySelector('[data-close]').addEventListener('click', (e) => { e.stopPropagation(); leaveRow(api, row); });
+    requestAnimationFrame(() => {
+      row.style.transition = 'height var(--row-enter-ms) var(--ease), opacity var(--row-enter-ms) var(--ease)';
+      row.style.height = '46px';
+      row.style.opacity = '1';
+    });
+    setTimeout(() => { row.style.height = ''; row.style.opacity = ''; row.style.transition = ''; row.style.overflow = ''; layoutPill(api); }, 420);
+    layoutPill(api);
+    say(api, '新增一行', '180ms', cv(api, '--row-slide-ms'), '高度展开 + 淡入');
+  }
+
+  function leaveRow(api, row) {
+    if (row.classList.contains('leaving')) return;
+    if (rows(api).filter(r => !r.hidden).length <= 1) return;
+    row.classList.add('leaving');
+    const h = row.getBoundingClientRect().height;
+    row.style.height = h + 'px';
+    row.style.opacity = '1';
+    void row.offsetWidth;
+    row.style.transition = 'height var(--row-slide-ms) var(--ease), opacity var(--row-slide-ms) var(--ease), margin var(--row-slide-ms) var(--ease)';
+    row.style.height = '0px';
+    row.style.opacity = '0';
+    row.style.marginBottom = '-2px';
+    setTimeout(() => {
+      const wasActive = row.classList.contains('active');
+      row.remove();
+      if (wasActive) {
+        const first = visibleRows(api)[0];
+        if (first) selectRow(api, first); else api.pill.style.opacity = 0;
+      }
+      layoutPill(api);
+    }, 380);
+    say(api, '关闭一行', '200ms', cv(api, '--row-slide-ms'), '下方行从原位滑上');
+  }
+
+  function flashRow(api) {
+    const row = visibleRows(api)[1] || visibleRows(api)[0];
+    if (!row) return;
+    row.classList.add('sim-hover');
+    setTimeout(() => row.classList.remove('sim-hover'), 760);
+    say(api, '行悬停', '120ms', '120ms', 'close 按钮同步揭示');
+  }
+
+  function changeStatus(api) {
+    const row = api.el.querySelector('[data-row]');
+    const slot = row.querySelector('[data-slot]');
+    const spinner = slot.querySelector('.spinner');
+    if (spinner) {
+      slot.innerHTML = '<span class="dot done status-in" aria-label="已完成"></span>';
+    } else {
+      slot.innerHTML = '<span class="spinner status-in" aria-label="正在运行"></span>';
+    }
+    say(api, '状态变化', '220ms', cv(api, '--state-ms'), '标记淡入而不是闪换');
+  }
+
+  function changeStage(api) {
+    const r = api.el.querySelector('[data-rrow]');
+    const stage = r.querySelector('.stage');
+    if (!stage) return;
+    stage.classList.remove('changing');
+    void stage.offsetWidth;
+    stage.classList.add('changing');
+    const colors = ['var(--shape)', 'var(--hunt)', 'var(--success)', 'var(--stash)'];
+    const next = stage.dataset.i ? (Number(stage.dataset.i) + 1) % colors.length : 1;
+    stage.dataset.i = String(next);
+    stage.style.color = colors[next];
+    say(api, '阶段变化', '180ms linear', cv(api, '--stage-ms'), '新 glyph 淡入而不是硬切');
+  }
+
+  function fanStack(api) {
+    const stack = api.el.querySelector('.stack');
+    if (!stack) return;
+    stack.classList.add('fan-sim');
+    if (!document.getElementById('fan-sim-style')) {
+      const s = document.createElement('style');
+      s.id = 'fan-sim-style';
+      s.textContent = '.stack.fan-sim .card{transform:translateY(-50%) translateX(3px)}';
+      document.head.appendChild(s);
+    }
+    setTimeout(() => stack.classList.remove('fan-sim'), 800);
+    say(api, 'Pane 栈扇开', '220ms', cv(api, '--fan-ms'), '卡片沿同一方向张开 3px');
+  }
+
+  function promotePane(api) {
+    const stack = api.el.querySelector('.row.active .stack') || api.el.querySelector('.stack');
+    const cards = stack ? [...stack.querySelectorAll('.card')] : [];
+    if (cards.length < 2) return;
+    const front = cards.find(c => c.classList.contains('c0'));
+    const back = cards.find(c => c.classList.contains('c2')) || cards[cards.length - 1];
+    if (!front || !back || front === back) return;
+    front.classList.remove('c0'); front.classList.add('c1');
+    back.classList.remove('c2'); back.classList.add('c0');
+    say(api, 'Pane 提升', '260ms', cv(api, '--travel-ms'), '从原 rank 走到最前');
+  }
+
+  function togglePanel(api) {
+    if (api.el.classList.contains('collapsed')) {
+      api.el.classList.remove('collapsed');
+      say(api, '展开侧栏', '140ms 淡入',
+        `${cv(api, '--panel-ms')} + ${cv(api, '--panel-x')}`, '从左侧滑回');
+    } else {
+      api.el.classList.add('collapsed');
+      say(api, '收起侧栏', '140ms 淡出',
+        `${cv(api, '--panel-close-ms')} + ${cv(api, '--panel-x')}`, '先淡出再让位');
+    }
+  }
+
+  function cv(api, name) {
+    return getComputedStyle(api.el).getPropertyValue(name).trim();
+  }
+  function say(api, name, before, after, note) {
+    const value = api.el.dataset.motion === 'before' ? before : after;
+    api.readout.innerHTML = `<b>${name}</b> · ${value} · ${note}`;
+  }
+
+  const actions = {
+    hover: flashRow,
+    select: (api) => {
+      const list = visibleRows(api);
+      const current = list.findIndex(r => r.classList.contains('active'));
+      selectRow(api, list[(current + 2) % list.length]);
+    },
+    enter: enterRow,
+    leave: (api) => leaveRow(api, visibleRows(api)[1] || visibleRows(api)[0]),
+    fold: (api) => {
+      const g = api.el.querySelector('[data-fold]');
+      g.click();
+    },
+    bucket: (api) => {
+      const cell = api.el.querySelector(`[data-bucket-cell="${(api.bucket + 1) % 2}"]`);
+      cell.click();
+    },
+    recent: (api) => api.el.querySelector('[data-recent-head]').click(),
+    status: changeStatus,
+    stage: changeStage,
+    fan: fanStack,
+    promote: promotePane,
+    panel: togglePanel,
+  };
+
+  document.querySelectorAll('[data-action]').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (button.dataset.action === 'all') return replayAll();
+      for (const api of rails) actions[button.dataset.action](api);
+    });
+  });
+
+  async function replayAll() {
+    const order = ['hover', 'select', 'enter', 'fold', 'bucket', 'recent', 'status', 'stage', 'fan', 'promote', 'leave', 'panel'];
+    for (const name of order) {
+      for (const api of rails) actions[name](api);
+      await new Promise(r => setTimeout(r, 760));
+    }
+  }
+
+  // The pill and the two track pills need real geometry once fonts settle.
+  function settle() {
+    for (const api of rails) {
+      layoutPill(api);
+      const bucket = api.el.querySelector('[data-bucket]');
+      const bucketOn = bucket.querySelector('.cell.on');
+      moveTrackPill(bucket, bucket.querySelector('[data-bucket-pill]'), bucketOn);
+      const source = api.el.querySelector('[data-source]');
+      const sourceOn = source.querySelector('.cell.on');
+      moveTrackPill(source, source.querySelector('[data-source-pill]'), sourceOn);
+    }
+  }
+  requestAnimationFrame(settle);
+  window.addEventListener('resize', settle);
+  if (document.fonts) document.fonts.ready.then(settle);
+
+  // First run: select the first row and open the recent list once, so both
+  // rails start from the same resting frame.
+  for (const api of rails) {
+    const first = api.el.querySelector('[data-row]');
+    if (first) selectRow(api, first);
+  }
+})();
+</script>
+</body>
+</html>

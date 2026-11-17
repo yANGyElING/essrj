@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>侧栏图标 · Pi 浅色底 + 终端品牌形状</title>
+<style>
+*{box-sizing:border-box}
+:root{--ease:cubic-bezier(.22,1,.36,1)}
+body{--page:#111214;--base:#191b20;--hover:#26292e;--sel:#2d3035;--text:#c0c3c8;--text-sel:#e2e5eb;--muted:#81848a;--border:#2f3238;--chip:#2a2d33;--hair:rgba(255,255,255,.1);
+ margin:0;background:var(--page);color:var(--text-sel);font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;padding:36px 44px 72px}
+body.light{--page:#f3f3f5;--base:#fff;--hover:#ececed;--sel:#e1e1e2;--text:#2c3134;--text-sel:#0f1419;--muted:#737678;--border:#e3e5e8;--chip:#eceef1;--hair:rgba(0,0,0,.1)}
+header{max-width:900px;margin-bottom:22px}
+h1{font-size:22px;font-weight:600;margin:0 0 6px}
+header p{color:var(--muted);margin:0}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0 22px}
+.btn{font:12px system-ui,"Microsoft YaHei",sans-serif;color:var(--text);background:var(--chip);border:0;border-radius:6px;padding:6px 11px;cursor:pointer}
+.btn:hover{color:var(--text-sel)}
+section{margin:0 0 34px}
+h2{font-size:12px;color:var(--muted);font-weight:500;letter-spacing:.06em;margin:0 0 12px}
+h2 b{color:var(--text-sel);font-weight:600;letter-spacing:0}
+.muted{color:var(--muted);font-size:12px}
+
+/* sidebar rail, native metrics: row 46, slot 28, tile 20, step 4, shrink 2 */
+.rail{width:262px;background:var(--base);border:1px solid var(--border);border-radius:10px;padding:6px}
+.rail .label{display:flex;justify-content:space-between;padding:8px 8px 10px;color:var(--muted);font-size:11px;letter-spacing:.06em}
+.row{--surface:var(--base);position:relative;display:flex;align-items:center;gap:8px;height:46px;padding:0 6px;margin-bottom:2px;border-radius:6px;background:var(--surface)}
+.row.sel{--surface:var(--sel)}
+.text{min-width:0;flex:1}
+.title{font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.sel .title{color:var(--text-sel)}
+.sub{font-size:11px;color:var(--muted);margin-top:2px}
+.dot{width:6px;height:6px;border-radius:50%;background:#43E6A0;flex:none}
+.dot.wait{background:#FFD23F}
+
+.slot{position:relative;flex:none;width:28px;height:24px}
+.stack{position:relative;height:24px}
+.card{--size:20px;position:absolute;top:50%;margin-top:calc(var(--size)/-2);width:var(--size);height:var(--size);
+ border-radius:calc(var(--size) * .27);display:grid;place-items:center;background:var(--bg);color:var(--fg);
+ box-shadow:0 0 0 1px var(--surface)}
+.card.k1{--size:18px;left:6px;z-index:8}
+.card.k2{--size:16px;left:12px;z-index:7}
+.card.k0{--size:20px;left:0;z-index:9}
+.card svg{display:block}
+
+/* Pi: light plate, black mark (same recipe Codex already uses) */
+.bg-pi-light{--bg:#F4F4F2;--fg:#111214}
+/* the old plate, for comparison */
+.bg-pi-blue{--bg:#0EA5E9;--fg:#fff}
+.bg-claude{--bg:#D97757;--fg:#FFF4EC}
+.bg-codex{--bg:#F4F4F2;--fg:#111214}
+.bg-terminal{--bg:#17171A;--fg:#ECEAE4}
+
+/* variant boards */
+.board{display:flex;gap:34px;flex-wrap:wrap;align-items:flex-start}
+.tile{background:var(--base);border:1px solid var(--border);border-radius:10px;padding:14px 16px 16px;display:flex;flex-direction:column;gap:10px;align-items:flex-start;min-width:150px}
+.tile .cap{font-size:12px;color:var(--muted)}
+.tile .cap b{color:var(--text-sel);font-weight:600}
+.sizes{display:flex;align-items:flex-end;gap:14px}
+.sizes .lab{font-size:10px;color:var(--muted);text-align:center;margin-top:5px}
+.sizes figure{margin:0;display:flex;flex-direction:column;align-items:center}
+.lens{position:relative;width:150px;height:96px;border:1px solid var(--border);border-radius:9px;background:var(--sel);overflow:hidden;display:grid;place-items:center}
+.lens .zoom{transform:scale(6);transform-origin:center;transform-box:fill-box;display:grid;place-items:center}
+.board .wide{min-width:auto}
+.lensfig{margin:0;display:flex;flex-direction:column;align-items:center;gap:7px}
+.lensfig figcaption{font-size:11px;color:var(--muted)}
+.legend{font-size:11px;color:var(--muted);max-width:340px;line-height:1.6}
+.brandref{display:flex;gap:22px;align-items:center;background:var(--base);border:1px solid var(--border);border-radius:10px;padding:14px 18px}
+.brandref figure{margin:0;text-align:center}
+.brandref figcaption{font-size:11px;color:var(--muted);margin-top:8px}
+</style>
+<body>
+<header>
+  <h1>侧栏图标 · Pi 浅色底，终端回到品牌形状</h1>
+  <p>两处都按“方形图标”来：Pi 换成浅色底板 + 黑色标记；终端的 &gt; 放大并左移，按品牌图形（去掉绿色那块）的比例重新摆。</p>
+</header>
+
+<div class="toolbar">
+  <button class="btn" id="theme">切换明暗</button>
+  <span class="muted">下面每块 1:6 放大</span>
+</div>
+
+<section>
+  <h2><b>1 · Pi</b>  浅色底板 + 黑色标记，方形，和 Codex 同一套底板</h2>
+  <div class="board">
+    <div class="tile">
+      <div class="cap"><b>建议</b> · 浅底 / 黑标</div>
+      <div class="sizes" id="pi-after"></div>
+    </div>
+    <div class="tile">
+      <div class="cap">现在 · 品牌蓝底 / 白标</div>
+      <div class="sizes" id="pi-before"></div>
+    </div>
+    <div class="lens" id="lens-pi"><div class="zoom" id="lens-pi-in"></div></div>
+    <p class="legend">标记大小沿用 0.50；浅底让实心方块不再压过旁边的线描标，也和 Codex 的浅色卡片连成一组。</p>
+  </div>
+</section>
+
+<section>
+  <h2><b>2 · 终端</b>  黑色底板里的 &gt; 放大并左移</h2>
+  <div class="board" style="margin-bottom:18px">
+    <div class="brandref">
+      <figure id="ref-full"></figure><figcaption>品牌原图（Duo，含绿色）</figcaption>
+      <figure id="ref-front"></figure><figcaption>要还原的部分（去绿）</figcaption>
+    </div>
+    <p class="legend">品牌里 &gt; 的墨迹占底板高度约 63%，中心在底板宽度的 34%——明显偏左、比现在大。下面三档只是把“还原到什么程度”摆出来选。</p>
+  </div>
+  <div class="board">
+    <div class="tile wide" style="gap:14px;align-items:stretch">
+      <div class="cap"><b>T1 · 现在</b> · 墨迹约 35% 高，居中</div>
+      <div class="sizes" id="t1"></div>
+    </div>
+    <div class="tile wide" style="gap:14px;align-items:stretch">
+      <div class="cap"><b>T2 · 完全按品牌</b> · 墨迹 63% 高，中心 34%</div>
+      <div class="sizes" id="t2"></div>
+    </div>
+    <div class="tile wide" style="gap:14px;align-items:stretch">
+      <div class="cap"><b>T3 · 品牌但收回一点</b> · 墨迹 60% 高，中心 40%</div>
+      <div class="sizes" id="t3"></div>
+    </div>
+    <div class="tile wide" style="gap:14px;align-items:stretch">
+      <div class="cap"><b>T4 · 更满</b> · 墨迹 66% 高，中心 37%</div>
+      <div class="sizes" id="t4"></div>
+    </div>
+  </div>
+  <div class="board" style="margin-top:16px">
+    <figure class="lensfig"><div class="lens" id="lens-t1"></div><figcaption>T1 · 现在</figcaption></figure>
+    <figure class="lensfig"><div class="lens" id="lens-t2"></div><figcaption>T2 · 完全按品牌</figcaption></figure>
+    <figure class="lensfig"><div class="lens" id="lens-t3"></div><figcaption>T3 · 品牌但收回一点</figcaption></figure>
+    <figure class="lensfig"><div class="lens" id="lens-t4"></div><figcaption>T4 · 更满</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2><b>3 · 顶部标签栏</b>  Pi 同一套浅底 + 黑标（圆盘形状不变）</h2>
+  <div class="board">
+    <div class="tile"><div class="cap"><b>建议</b> · 浅底黑标，标记 0.55</div><div id="tab-after"></div></div>
+    <div class="tile"><div class="cap">现在 · 品牌蓝底白标，标记 0.69</div><div id="tab-before"></div></div>
+    <p class="legend">标签栏里每个品牌都是一枚 24px 圆盘，Pi 只换配色和标记大小（0.55，和侧栏 0.50 对 0.62 的比例一致），圆盘形状和其他品牌保持一样。</p>
+  </div>
+</section>
+
+<section>
+  <h2><b>4 · 放进侧栏</b>  上：现在　下：建议（Pi 浅底 + 终端 T3）</h2>
+  <div class="board">
+    <div class="rail" id="rail-before"></div>
+    <div class="rail" id="rail-after"></div>
+  </div>
+</section>
+
+<script>
+const PI = '<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M0 0H18V12H12V18H6V24H0V0ZM6 6V12H12V6H6Z"/><path d="M18 12H24V24H18V12Z"/></svg>';
+// Brand chevron: the front pane of assets/logo.svg (rect 10,30,58,46 + path
+// M24 42 L35 53 L24 64, stroke 7). Ink box with round caps: 20.5,38.5 18x29.
+const CHEV = (h) => '<svg viewBox="20.5 38.5 18 29" style="height:' + h + 'px;width:' + (h * 18 / 29) + 'px" fill="none"><path d="M24 42 L35 53 L24 64" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const BRAND = (w) => '<svg viewBox="8 6 80 80" style="width:' + w + 'px;height:' + w + 'px"><rect x="28" y="16" width="58" height="46" rx="12" fill="#3FDD8C" opacity=".8"/><rect x="10" y="30" width="58" height="46" rx="12" fill="#17171A"/><path d="M24 42 L35 53 L24 64" fill="none" stroke="#ECEAE4" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const BRAND_FRONT = (w) => '<svg viewBox="10 30 58 46" style="width:' + w + 'px;height:' + (w * 46 / 58) + 'px"><rect x="10" y="30" width="58" height="46" rx="12" fill="#17171A"/><path d="M24 42 L35 53 L24 64" fill="none" stroke="#ECEAE4" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+// Terminal mark placed by its own ink: height as a share of the card, ink
+// centre at `cx` of the card's width.
+function terminal(size, ink, cx) {
+  const h = size * ink, w = h * 18 / 29;
+  const left = size * cx - w / 2, top = (size - h) / 2;
+  return '<span style="position:absolute;left:' + left + 'px;top:' + top + 'px;display:block;color:inherit">' + CHEV(h) + '</span>';
+}
+function card(cls, size, inner, extra) {
+  return '<div class="card ' + cls + '" style="--size:' + size + 'px">' + inner + (extra || '') + '</div>';
+}
+function piCard(size, cls) {
+  return card(cls || 'bg-pi-light', size, '<span style="display:block;width:' + size * .5 + 'px;height:' + size * .5 + 'px">' + PI + '</span>');
+}
+
+function piBlock(size) {
+  return '<div class="card bg-pi-light" style="--size:' + size + 'px">' +
+    '<span style="display:block;width:' + size * .5 + 'px;height:' + size * .5 + 'px">' + PI + '</span></div>';
+}
+
+// static column of sizes
+function sizesInto(id, fn) {
+  document.getElementById(id).innerHTML = [20, 28, 36].map(s =>
+    '<figure><div style="position:relative;width:' + s + 'px;height:' + s + 'px;border-radius:' + (s * .27) + 'px;background:var(--page);box-shadow:inset 0 0 0 1px var(--hair)">' + fn(s) + '</div><div class="lab">' + s + 'px</div></figure>'
+  ).join('');
+}
+
+// the card itself needs its plate painted; sizesInto uses a plain box, so paint the plate inside
+function piIn(s) {
+  return '<div style="position:absolute;inset:0;border-radius:' + (s * .27) + 'px;background:#F4F4F2;color:#111214;display:grid;place-items:center">' +
+    '<span style="display:block;width:' + s * .5 + 'px;height:' + s * .5 + 'px">' + PI + '</span></div>';
+}
+function piBlueIn(s) {
+  return '<div style="position:absolute;inset:0;border-radius:' + (s * .27) + 'px;background:#0EA5E9;color:#fff;display:grid;place-items:center">' +
+    '<span style="display:block;width:' + s * .5 + 'px;height:' + s * .5 + 'px">' + PI + '</span></div>';
+}
+function termIn(size, ink, cx) {
+  return '<div style="position:absolute;inset:0;border-radius:' + (size * .27) + 'px;background:#17171A;color:#ECEAE4">' + terminal(size, ink, cx) + '</div>';
+}
+
+sizesInto('pi-after', piIn);
+sizesInto('pi-before', piBlueIn);
+sizesInto('t1', s => termIn(s, .35, .5));
+sizesInto('t2', s => termIn(s, .63, .34));
+sizesInto('t3', s => termIn(s, .60, .40));
+sizesInto('t4', s => termIn(s, .66, .37));
+
+document.getElementById('lens-pi').innerHTML = '<div class="zoom">' + piBlock(20) + '</div>';
+['t1','t2','t3','t4'].forEach((id, i) => {
+  const v = [[.35,.5],[.63,.34],[.60,.40],[.66,.37]][i];
+  document.getElementById('lens-' + id).innerHTML = '<div class="zoom">' +
+    '<div class="card bg-terminal" style="position:relative;--size:20px;top:auto;margin:0;width:20px;height:20px;background:#17171A">' + terminal(20, v[0], v[1]) + '</div></div>';
+});
+
+document.getElementById('ref-full').innerHTML = BRAND(64);
+document.getElementById('ref-front').innerHTML = BRAND_FRONT(64);
+
+function tabDisc(bg, fg, glyph) {
+  return '<div style="width:24px;height:24px;border-radius:50%;background:' + bg + ';color:' + fg +
+    ';display:grid;place-items:center"><span style="display:block;width:' + 24 * glyph + 'px;height:' + 24 * glyph + 'px">' + PI + '</span></div>';
+}
+document.getElementById('tab-after').innerHTML = tabDisc('#F4F4F2', '#111214', .55);
+document.getElementById('tab-before').innerHTML = tabDisc('#0EA5E9', '#fff', .69);
+
+const ROWS = [
+  { t: '优化 Sidebar 分屏展示', s: 'essrj', panes: ['claude','claude'], sel: true },
+  { t: '修复终端渲染', s: 'terminal-engine', panes: ['terminal'] },
+  { t: '检查构建与测试', s: 'essrj', panes: ['terminal','claude'], wait: true },
+  { t: 'Codex 复核 PR #42', s: 'essrj', panes: ['codex','claude'] },
+  { t: 'Pi 任务规划', s: 'essrj', panes: ['pi'] },
+];
+
+function stackFor(panes, mode) {
+  const order = panes.slice(0, 3);
+  return '<div class="stack">' + order.map((p, k) => {
+    let cls = 'bg-' + p, inner = '';
+    if (p === 'pi') { cls = mode === 'after' ? 'bg-pi-light' : 'bg-pi-blue'; inner = '<span style="display:block;width:' + [20,18,16][k] * .5 + 'px;height:' + [20,18,16][k] * .5 + 'px">' + PI + '</span>'; }
+    if (p === 'terminal') {
+      const sz = [20,18,16][k];
+      // back cards are too small to read a fine placement; keep the same ratio
+      inner = terminal(sz, mode === 'after' ? .60 : .35, mode === 'after' ? .40 : .5);
+    }
+    return '<div class="card ' + cls + ' k' + k + '">' + inner + '</div>';
+  }).join('') + '</div>';
+}
+
+function railInto(id, mode) {
+  document.getElementById(id).innerHTML = '<div class="label"><span>' + (mode === 'after' ? '建议' : '现在') + '</span><span>+</span></div>' +
+    ROWS.map(r => '<div class="row' + (r.sel ? ' sel' : '') + '"><div class="slot">' + stackFor(r.panes, mode) + '</div>' +
+      '<div class="text"><div class="title">' + r.t + '</div><div class="sub">' + r.s + '</div></div>' +
+      '<span class="dot' + (r.wait ? ' wait' : '') + '"></span></div>').join('');
+}
+railInto('rail-before', 'before');
+railInto('rail-after', 'after');
+
+document.getElementById('theme').onclick = () => document.body.classList.toggle('light');
+</script>
+</body>
+</html>

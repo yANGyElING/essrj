@@ -1,0 +1,48 @@
+/* The HTML demos' motion tokens, mirroring src/ui/sidebar_motion.rs.
+ *
+ * `--ease-sticky` is the same critically damped spring sampled into a CSS
+ * `linear()` curve: no overshoot, long tail, about 87% at the half-way point.
+ * Use it wherever a transition should feel like the app:
+ *
+ *   .chip {
+ *     transition: transform var(--motion-move) var(--ease-sticky);
+ *   }
+ *   .stack .card:nth-child(2) { transition-delay: 60ms; }   // cascade
+ *
+ * Compute the stops with demo-motion.js's `sticky()` if the curve ever
+ * changes; the two files must stay in step with the Rust constants.
+ */
+:root {
+  /* HOVER / PRESS / STATE / MOVE / TRAVEL / POP */
+  --motion-hover: 120ms;
+  --motion-press: 90ms;
+  --motion-state: 200ms;
+  --motion-move: 300ms;
+  --motion-travel: 380ms;
+  --motion-pop: 420ms;
+
+  /* sticky(t) at 5% steps, t = 0..1 */
+  --ease-sticky: linear(
+    0,
+    0.049 5%,
+    0.1569 10%,
+    0.2847 15%,
+    0.4112 20%,
+    0.526 25%,
+    0.6249 30%,
+    0.7074 35%,
+    0.7746 40%,
+    0.8282 45%,
+    0.8705 50%,
+    0.9034 55%,
+    0.9288 60%,
+    0.9483 65%,
+    0.9631 70%,
+    0.9743 75%,
+    0.9828 80%,
+    0.9891 85%,
+    0.9938 90%,
+    0.9974 95%,
+    1
+  );
+}

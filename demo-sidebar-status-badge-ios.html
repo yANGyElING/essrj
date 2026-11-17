@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>essrj · 圆点徽章出现动效 · 旧版 / 过冲弹出 / iOS 粘滞</title>
+<style>
+:root[data-theme="dark"]{
+  --bg:#0d0e11; --page-ink:#c9ccd2; --page-muted:#7d8189;
+  --rail:#222429; --pane:#191b20;
+  --muted:#25272c; --secondary:#2b2d32;
+  --muted-fg:#8b8d93; --resting:#c0c3c8; --selected-ink:#e2e5eb;
+  --row-hover:#26292e; --row-selected:#2d3035; --row-pressed:#393c41;
+  --border:#404348; --divider:#393b40;
+  --accent:#78a8f5;
+  --success:#78bd95; --danger:#f07878; --warning:#d6b55a;
+  --side-done:#43e6a0; --side-working:#ffd23f;
+  --pop-ink:#e5c07b;
+  --bench-shadow:0 26px 70px rgba(0,0,0,.42);
+}
+:root[data-theme="light"]{
+  --bg:#e7e8ea; --page-ink:#3a3d42; --page-muted:#71757c;
+  --rail:#f4f4f5; --pane:#ffffff;
+  --muted:#f1f1f1; --secondary:#e9eaea;
+  --muted-fg:#737678; --resting:#2c3134; --selected-ink:#0f1419;
+  --row-hover:#ececed; --row-selected:#e1e1e2; --row-pressed:#cecfd1;
+  --border:#d2d2d4; --divider:#d9d9da;
+  --accent:#1f6bf0;
+  --success:#28794b; --danger:#c43c43; --warning:#92651c;
+  --side-done:#16a36b; --side-working:#d08f00;
+  --pop-ink:#9a6700;
+  --bench-shadow:0 24px 56px rgba(48,52,58,.16);
+}
+
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg);color:var(--page-ink);
+  font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif;
+  padding:30px 26px 56px;-webkit-font-smoothing:antialiased;
+}
+.page{max-width:1240px;margin:0 auto}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ── header ───────────────────────────────────────────────────────────── */
+.bench-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-bottom:18px}
+.bench-head h1{font-size:22px;line-height:1.2;letter-spacing:-.02em;margin:0 0 7px;font-weight:600}
+.bench-head p{margin:0;max-width:760px;font-size:13px;line-height:1.6;color:var(--page-muted)}
+.bench-tools{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap;justify-content:flex-end}
+.btn{padding:7px 13px;border-radius:7px;border:1px solid color-mix(in srgb,var(--page-ink) 16%,transparent);
+  font-size:12.5px;color:var(--page-ink);background:color-mix(in srgb,var(--page-ink) 4%,transparent)}
+.btn:hover{background:color-mix(in srgb,var(--page-ink) 9%,transparent)}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.primary:hover{filter:brightness(1.06)}
+.toggle{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--page-muted);cursor:pointer;
+  padding:7px 10px;border-radius:7px;background:color-mix(in srgb,var(--page-ink) 5%,transparent)}
+.toggle input{accent-color:var(--accent);margin:0}
+
+/* ── three rails ──────────────────────────────────────────────────────── */
+.bench{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;align-items:start}
+.rail-col{min-width:0}
+.rail-label{display:flex;align-items:baseline;gap:8px;margin:0 2px 8px;flex-wrap:wrap}
+.rail-label b{font-size:13px;font-weight:600}
+.rail-label .tag{font:10.5px/1 ui-monospace,monospace;letter-spacing:.1em;padding:3px 6px;border-radius:4px;
+  color:var(--page-muted);background:color-mix(in srgb,var(--page-ink) 7%,transparent)}
+.rail-label .note{flex-basis:100%;font-size:11.5px;color:var(--page-muted)}
+
+.rail{
+  position:relative;width:100%;overflow:hidden;
+  background:var(--rail);border:1px solid var(--divider);border-radius:11px;
+  box-shadow:var(--bench-shadow);
+}
+.rail-top{height:38px;display:flex;align-items:center;gap:8px;padding:0 12px;
+  color:var(--muted-fg);font:500 10.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+  letter-spacing:.14em;text-transform:uppercase;border-bottom:1px solid color-mix(in srgb,var(--divider) 55%,transparent)}
+.rail-top .dotmark{width:6px;height:6px;border-radius:50%;background:var(--muted-fg);opacity:.5}
+.list{display:flex;flex-direction:column;gap:2px;padding:8px 8px 12px}
+
+.row{position:relative;height:38px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:7px;
+  color:var(--resting);font-size:12.5px;white-space:nowrap}
+.row:hover{background:var(--row-hover)}
+.row.active{background:var(--row-selected);color:var(--selected-ink)}
+.row .tile{width:18px;height:18px;border-radius:5px;flex:none;display:grid;place-items:center;
+  font:600 8.5px/1 ui-monospace,monospace;transform:rotate(-4deg)}
+.row .tile.shell{background:#17171a;color:#eceae4}
+.row .tile.codex{background:#f4f4f2;color:#111214}
+.row .tile.claude{background:#d97757;color:#fff4ec}
+.row .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.row .dir{color:var(--muted-fg);font-size:10.5px;margin-left:6px}
+.slot{flex:none;min-width:14px;height:14px;display:flex;align-items:center;justify-content:center}
+.mark{position:relative;display:flex;align-items:center;justify-content:center;will-change:transform,opacity}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--side-done)}
+.pill{height:14px;min-width:14px;padding:0 3px;border-radius:999px;background:var(--side-done);
+  color:#fff;display:flex;align-items:center;justify-content:center;
+  font-weight:700;font-size:9px;line-height:1;font-variant-numeric:tabular-nums}
+
+/* ── key frames ───────────────────────────────────────────────────────── */
+.film{margin-top:24px}
+.card{background:var(--pane);border:1px solid var(--divider);border-radius:11px;box-shadow:var(--bench-shadow)}
+.card h2{margin:0;padding:13px 16px 11px;font-size:12px;font-weight:600;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--page-muted);border-bottom:1px solid color-mix(in srgb,var(--divider) 55%,transparent)}
+.film-row{display:grid;grid-template-columns:72px repeat(5,1fr);gap:9px;align-items:center;padding:10px 16px}
+.film-row + .film-row{border-top:1px solid color-mix(in srgb,var(--divider) 45%,transparent)}
+.film-label{font-size:11.5px;color:var(--page-muted)}
+.frame{position:relative;height:44px;border-radius:7px;background:var(--row-hover)}
+.frame .t{position:absolute;left:9px;top:50%;transform:translateY(-50%);
+  font:10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted-fg)}
+.frame .ghost{position:absolute;right:12.5px;top:calc(50% - 3.5px);width:7px;height:7px;
+  border:1px dashed color-mix(in srgb,var(--muted-fg) 65%,transparent);border-radius:50%;opacity:.55}
+.frame .mark{position:absolute;right:9px;top:calc(50% - 7px);width:14px;height:14px;
+  display:flex;align-items:center;justify-content:center}
+.frame .mark .dot{display:block;flex:none}
+
+/* ── spec + curve ─────────────────────────────────────────────────────── */
+.spec{display:grid;grid-template-columns:1.35fr .65fr;gap:18px;margin-top:24px;align-items:start}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;vertical-align:top;padding:9px 16px;border-bottom:1px solid color-mix(in srgb,var(--divider) 45%,transparent)}
+thead th{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--page-muted);font-weight:500}
+tbody tr:last-child td{border-bottom:0}
+td:first-child{color:var(--page-muted);white-space:nowrap;width:86px}
+code{font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--page-ink);
+  background:color-mix(in srgb,var(--page-ink) 6%,transparent);padding:1px 5px;border-radius:4px}
+.curve{padding:12px 14px 14px}
+.curve svg{width:100%;height:auto;display:block}
+.curve .legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;font-size:11.5px;color:var(--page-muted)}
+.curve .legend i{display:inline-block;width:14px;height:2px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.hint{margin-top:14px;font-size:12px;line-height:1.7;color:var(--page-muted)}
+.hint b{color:var(--page-ink);font-weight:500}
+@media (max-width:980px){
+  .bench{grid-template-columns:1fr}
+  .spec{grid-template-columns:1fr}
+  .bench-head{flex-direction:column;align-items:flex-start}
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="bench-head">
+    <div>
+      <h1>圆点徽章出现 · 三种做法</h1>
+      <p>
+        同一个事件——会话状态从无到有，或未读计数从 0 变为正数——三种出现方式：旧版只有淡入；
+        过冲弹出按 transitions.dev 的通知徽章逻辑；iOS 粘滞则和行展开、折叠、选中 pill 共用同一条
+        临界阻尼弹簧（ω = 7），全程同一条时钟、没有回弹。点“重播”或让它循环，对比节奏与手感。
+      </p>
+    </div>
+    <div class="bench-tools">
+      <button class="btn primary" id="replay">重播</button>
+      <label class="toggle"><input type="checkbox" id="loop" checked>自动循环</label>
+      <label class="toggle"><input type="checkbox" id="slow">慢放 0.25×</label>
+      <button class="btn" id="theme">切换亮/暗</button>
+    </div>
+  </header>
+
+  <div class="bench">
+    <section class="rail-col">
+      <div class="rail-label"><b>旧版</b><span class="tag">BEFORE</span>
+        <span class="note">200ms · 只有一个淡入</span></div>
+      <div class="rail">
+        <div class="rail-top"><span class="dotmark"></span>SESSIONS</div>
+        <div class="list" id="list-old"></div>
+      </div>
+    </section>
+
+    <section class="rail-col">
+      <div class="rail-label"><b>过冲弹出</b><span class="tag">ALT</span>
+        <span class="note">420ms · 滑入 + 1.16 过冲 + 淡入</span></div>
+      <div class="rail">
+        <div class="rail-top"><span class="dotmark"></span>SESSIONS</div>
+        <div class="list" id="list-pop"></div>
+      </div>
+    </section>
+
+    <section class="rail-col">
+      <div class="rail-label"><b>iOS 粘滞</b><span class="tag">NOW</span>
+        <span class="note">300ms · 同一条弹簧，无过冲 · 当前实现</span></div>
+      <div class="rail">
+        <div class="rail-top"><span class="dotmark"></span>SESSIONS</div>
+        <div class="list" id="list-sticky"></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="card film">
+    <h2>关键帧 · 圆点</h2>
+    <div class="film-row" id="film-old"></div>
+    <div class="film-row" id="film-pop"></div>
+    <div class="film-row" id="film-sticky"></div>
+  </section>
+
+  <div class="spec">
+    <section class="card">
+      <h2>规则对照</h2>
+      <table>
+        <thead>
+          <tr><th></th><th>旧版</th><th>过冲弹出</th><th>iOS 粘滞</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>时长</td>
+            <td><code>STATE</code> 200ms</td>
+            <td><code>POP</code> 420ms</td>
+            <td><code>MOVE</code> 300ms</td></tr>
+          <tr><td>曲线</td>
+            <td><code>sticky</code></td>
+            <td>三段独立：位移 <code>sticky</code>、尺寸手调、淡入线性</td>
+            <td>全部 <code>sticky</code>，同一条时钟</td></tr>
+          <tr><td>出现</td>
+            <td>透明度 0 → 1</td>
+            <td><code>(-3px, +5px) → 0</code>，前 62% 走完</td>
+            <td><code>(-3px, +5px) → 0</code>，整段随弹簧收尾</td></tr>
+          <tr><td>尺寸</td>
+            <td>固定 7px</td>
+            <td><code>0.5 → 1.16 → 1</code>，先冲过头再落回</td>
+            <td><code>0.55 → 1</code>，单调，不过冲</td></tr>
+          <tr><td>淡入</td>
+            <td>整段 200ms</td>
+            <td>70% 处完成</td>
+            <td>弹簧前段快，约 45% 处读满</td></tr>
+          <tr><td>结束时</td>
+            <td>静止</td>
+            <td>落回 1.00，有一个可见的“回弹”</td>
+            <td>落回 1.00，尾巴长、收得稳</td></tr>
+          <tr><td>一致性</td>
+            <td>—</td>
+            <td>徽章独有的一套节奏</td>
+            <td>与行展开 / 折叠 / 选中 pill 同一条 spring</td></tr>
+          <tr><td>触发 / 减少动效</td>
+            <td colspan="3">都与当前实现一致：只在徽章真正出现时播一次；reduced-motion 下完全不播。</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card curve">
+      <h2>曲线</h2>
+      <svg id="chart" viewBox="0 0 340 190" role="img" aria-label="尺寸与滑动曲线"></svg>
+      <div class="legend">
+        <span><i style="background:var(--side-done)"></i>尺寸 · 过冲弹出</span>
+        <span><i style="background:var(--accent)"></i>尺寸 · iOS 粘滞</span>
+        <span><i style="background:var(--page-muted)"></i>剩余位移 · iOS 粘滞</span>
+        <span><i style="background:var(--accent);opacity:.35"></i>粘滞结束 · 300ms</span>
+      </div>
+    </section>
+  </div>
+
+  <p class="hint">
+    <b>已采用：</b>粘滞版——没有回弹、尾巴长，和侧栏其它结构动效同一条曲线，整体更安静、更像一个系统。
+    过冲版更“有表情”，但 1.16 的过冲和 420ms 会在密集列表里比行本身更抢眼，所以留作备选。
+  </p>
+</div>
+
+<script>
+/* ── the app's curves ─────────────────────────────────────────────────── */
+const clamp01 = t => Math.max(0, Math.min(1, t));
+const sticky = t => {
+  t = clamp01(t);
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const raw = x => 1 - Math.exp(-7 * x) * (1 + 7 * x);
+  return raw(t) / raw(1);
+};
+const popScale = t => t < 0.7
+  ? 0.5 + 0.66 * (t / 0.7)
+  : 1.16 - 0.16 * ((t - 0.7) / 0.3);
+const stickyScale = (t, dur) => 0.55 + 0.45 * sticky((t * 420) / dur);
+
+const MODES = {
+  old:    { dur: 200, label: '旧版' },
+  pop:    { dur: 420, label: '过冲弹出' },
+  sticky: { dur: 300, label: 'iOS 粘滞' },
+};
+
+/* ── rows ─────────────────────────────────────────────────────────────── */
+const ROWS = [
+  { name: 'essrj',     dir: '~/vibe-coding', tile: 'shell',  glyph: '>_' },
+  { name: 'agent-7',   dir: '~/work/agent',  tile: 'claude', glyph: 'C', badge: 'dot' },
+  { name: 'docs-site', dir: '~/work/docs',   tile: 'codex',  glyph: 'X' },
+  { name: 'pi-bridge', dir: '~/work/pi',     tile: 'claude', glyph: 'P', badge: 'pill' },
+  { name: 'scratch',   dir: '~/tmp',         tile: 'shell',  glyph: '$' },
+];
+
+function buildList(listId) {
+  const list = document.getElementById(listId);
+  const marks = [];
+  ROWS.forEach((row, i) => {
+    const el = document.createElement('div');
+    el.className = 'row' + (i === 1 ? ' active' : '');
+    el.innerHTML = `
+      <span class="tile ${row.tile}">${row.glyph}</span>
+      <span class="name">${row.name}<span class="dir">${row.dir}</span></span>
+      <span class="slot"></span>`;
+    if (row.badge) {
+      const mark = document.createElement('span');
+      mark.className = 'mark';
+      const shape = document.createElement('span');
+      shape.className = row.badge === 'pill' ? 'pill' : 'dot';
+      if (row.badge === 'pill') shape.textContent = '1';
+      mark.appendChild(shape);
+      el.querySelector('.slot').appendChild(mark);
+      marks.push({ kind: row.badge, wrapper: mark, shape });
+    }
+    list.appendChild(el);
+  });
+  return marks;
+}
+
+const LISTS = {
+  old: buildList('list-old'),
+  pop: buildList('list-pop'),
+  sticky: buildList('list-sticky'),
+};
+
+/* ── animation ────────────────────────────────────────────────────────── */
+const state = { start: 0, playing: false, slow: false, loop: true, timer: 0 };
+
+function shapeAt(sample, scale) {
+  const { kind, shape } = sample;
+  if (kind === 'dot') {
+    const s = (7 * scale).toFixed(2) + 'px';
+    shape.style.width = s;
+    shape.style.height = s;
+  } else {
+    shape.style.height = (14 * scale).toFixed(2) + 'px';
+    shape.style.minWidth = (14 * scale).toFixed(2) + 'px';
+    shape.style.padding = '0 ' + (3 * scale).toFixed(2) + 'px';
+    shape.style.fontSize = (9 * scale).toFixed(2) + 'px';
+  }
+}
+
+function apply(mode, t, marks) {
+  marks.forEach(m => {
+    if (mode === 'old') {
+      m.wrapper.style.opacity = sticky(t);
+      m.wrapper.style.transform = 'none';
+      shapeAt(m, 1);
+    } else if (mode === 'pop') {
+      const pop = popScale(t);
+      const slide = 1 - sticky(Math.min(t / 0.62, 1));
+      m.wrapper.style.opacity = Math.min(t / 0.7, 1);
+      m.wrapper.style.transform = `translate(${(-3 * slide).toFixed(2)}px, ${(5 * slide).toFixed(2)}px)`;
+      shapeAt(m, pop);
+    } else {
+      const s = sticky(t);
+      m.wrapper.style.opacity = Math.min(s * 1.2, 1);
+      m.wrapper.style.transform = `translate(${(-3 * (1 - s)).toFixed(2)}px, ${(5 * (1 - s)).toFixed(2)}px)`;
+      shapeAt(m, 0.55 + 0.45 * s);
+    }
+  });
+}
+
+function step(now) {
+  if (!state.playing) return;
+  const rate = state.slow ? 0.25 : 1;
+  const elapsed = (now - state.start) * rate;
+  for (const mode of Object.keys(MODES)) {
+    apply(mode, clamp01(elapsed / MODES[mode].dur), LISTS[mode]);
+  }
+  const total = Math.max(...Object.values(MODES).map(m => m.dur));
+  if (elapsed < total + 40) {
+    requestAnimationFrame(step);
+  } else {
+    state.playing = false;
+    Object.keys(MODES).forEach(mode => apply(mode, 1, LISTS[mode]));
+    if (state.loop) state.timer = setTimeout(replay, 1100);
+  }
+}
+
+function replay() {
+  clearTimeout(state.timer);
+  state.playing = false;
+  Object.keys(MODES).forEach(mode => {
+    LISTS[mode].forEach(m => {
+      m.wrapper.style.opacity = 0;
+      m.wrapper.style.transform = 'none';
+    });
+  });
+  // Paint the reset first, then start the clock.
+  requestAnimationFrame(() => {
+    state.start = performance.now();
+    state.playing = true;
+    requestAnimationFrame(step);
+  });
+}
+
+/* ── key frames ───────────────────────────────────────────────────────── */
+function renderFilm() {
+  Object.entries(MODES).forEach(([mode, { dur, label }]) => {
+    const row = document.getElementById('film-' + mode);
+    row.innerHTML = `<span class="film-label">${label}</span>`;
+    [0, 0.25, 0.5, 0.75, 1].forEach(t => {
+      const cell = document.createElement('div');
+      cell.className = 'frame';
+      const time = document.createElement('span');
+      time.className = 't';
+      time.textContent = Math.round(t * dur) + 'ms';
+      const ghost = document.createElement('span');
+      ghost.className = 'ghost';
+      const mark = document.createElement('span');
+      mark.className = 'mark';
+      const shape = document.createElement('span');
+      shape.className = 'dot';
+      mark.appendChild(shape);
+      cell.append(time, ghost, mark);
+      row.appendChild(cell);
+
+      if (mode === 'old') {
+        shape.style.width = shape.style.height = '7px';
+        mark.style.opacity = sticky(t);
+      } else if (mode === 'pop') {
+        const pop = popScale(t);
+        const slide = 1 - sticky(Math.min(t / 0.62, 1));
+        shape.style.width = shape.style.height = (7 * pop).toFixed(2) + 'px';
+        mark.style.opacity = Math.min(t / 0.7, 1);
+        mark.style.transform = `translate(${(-3 * slide).toFixed(2)}px, ${(5 * slide).toFixed(2)}px)`;
+      } else {
+        const s = sticky(t);
+        const scale = 0.55 + 0.45 * s;
+        shape.style.width = shape.style.height = (7 * scale).toFixed(2) + 'px';
+        mark.style.opacity = Math.min(s * 1.2, 1);
+        mark.style.transform = `translate(${(-3 * (1 - s)).toFixed(2)}px, ${(5 * (1 - s)).toFixed(2)}px)`;
+      }
+    });
+  });
+}
+
+/* ── chart ────────────────────────────────────────────────────────────── */
+function drawChart() {
+  const svg = document.getElementById('chart');
+  const W = 340, H = 190, L = 34, R = 10, T = 12, B = 28;
+  const x = t => L + t * (W - L - R);
+  const y = v => T + (1 - (v - 0.35) / 0.9) * (H - T - B);
+  const path = fn => {
+    const pts = [];
+    for (let i = 0; i <= 140; i++) {
+      const t = i / 140;
+      pts.push(`${i ? 'L' : 'M'}${x(t).toFixed(1)} ${y(fn(t)).toFixed(1)}`);
+    }
+    return pts.join(' ');
+  };
+  const grid = [0.5, 0.75, 1, 1.25].map(v =>
+    `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" stroke-opacity=".08"/>
+     <text x="${L - 6}" y="${y(v) + 3}" text-anchor="end" font-size="9" fill="currentColor" fill-opacity=".45">${v.toFixed(2)}</text>`
+  ).join('');
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map(t =>
+    `<text x="${x(t)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="currentColor" fill-opacity=".45">${Math.round(t * 420)}ms</text>`
+  ).join('');
+  svg.innerHTML = `
+    ${grid}
+    <line x1="${x(0)}" x2="${W - R}" y1="${y(1)}" y2="${y(1)}" stroke="currentColor" stroke-opacity=".22" stroke-dasharray="3 3"/>
+    <line x1="${x(300 / 420)}" x2="${x(300 / 420)}" y1="${T}" y2="${H - B}" stroke="var(--accent)" stroke-opacity=".28" stroke-dasharray="3 3"/>
+    <path d="${path(popScale)}" fill="none" stroke="var(--side-done)" stroke-width="2"/>
+    <path d="${path(t => stickyScale(t, 300))}" fill="none" stroke="var(--accent)" stroke-width="2"/>
+    <path d="${path(t => 1 - sticky(Math.min((t * 420) / 300, 1)))}" fill="none"
+      stroke="var(--page-muted)" stroke-width="2" stroke-dasharray="4 3"/>
+    ${ticks}
+    <text x="${x(0.7)}" y="${y(popScale(0.7)) - 6}" text-anchor="middle" font-size="9"
+      fill="var(--side-done)">1.16</text>`;
+}
+
+/* ── controls ─────────────────────────────────────────────────────────── */
+document.getElementById('replay').addEventListener('click', replay);
+document.getElementById('loop').addEventListener('change', e => {
+  state.loop = e.target.checked;
+  if (!state.loop) clearTimeout(state.timer);
+  else if (!state.playing) replay();
+});
+document.getElementById('slow').addEventListener('change', e => {
+  state.slow = e.target.checked;
+  if (!state.playing) replay();
+});
+document.getElementById('theme').addEventListener('click', () => {
+  const root = document.documentElement;
+  root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+  drawChart();
+});
+
+document.documentElement.dataset.theme = 'dark';
+renderFilm();
+drawChart();
+replay();
+</script>
+</body>
+</html>

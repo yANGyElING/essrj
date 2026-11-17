@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>子代理实时侧栏 · 终端右侧 — demo</title>
+<style>
+  :root {
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: "Cascadia Mono", "JetBrains Mono", ui-monospace, Consolas, "Microsoft YaHei Mono", monospace;
+    /* catppuccin mocha（pi-sidebar 预览图同款主题） */
+    --base: #1e1e2e; --mantle: #181825; --crust: #11111b;
+    --text: #cdd6f4; --sub: #a6adc8; --ov: #7f849c; --faint: #585b70; --s0: #313244;
+    --blue: #89b4fa; --green: #a6e3a1; --peach: #fab387; --mauve: #cba6f7;
+    --teal: #94e2d5; --red: #f38ba8; --yellow: #f9e2af; --pink: #f5c2e7; --sky: #89dceb;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d0f12; color: #d7dae0; font-family: var(--sans); padding: 28px 36px 56px; }
+  h1 { font-size: 17px; font-weight: 650; margin: 0 0 4px; color: #f2f4f7; }
+  h2 { font-size: 13px; font-weight: 650; color: #e8eaee; margin: 34px 0 6px; }
+  .sub { font-size: 12px; color: #8b919b; margin: 0 0 18px; line-height: 1.7; max-width: 980px; }
+  .sub b { color: #c6ccd6; } .sub code { font-family: var(--mono); font-size: 11px; background: #1a1d22; padding: 1px 5px; border-radius: 4px; }
+
+  .console { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .btn { appearance: none; border: 1px solid #2c3138; background: #1b1f25; color: #c6ccd6; font-size: 12px; padding: 6px 12px; border-radius: 7px; cursor: pointer; font-family: var(--sans); }
+  .btn:hover { background: #232830; color: #eef1f5; }
+  .btn.on { border-color: #3d5a8c; background: #22304a; color: #dbe7fa; }
+  .sep { width: 1px; height: 20px; background: #2c3138; margin: 0 4px; }
+  .lbl { font-size: 11px; color: #7d838d; }
+
+  /* ---------- 终端窗口 ---------- */
+  .term {
+    --cols: 150; --rows: 40;
+    width: calc(var(--cols) * 1ch + 2px); font-family: var(--mono); font-size: 13px; line-height: 18px;
+    background: var(--base); color: var(--text); border-radius: 10px; overflow: hidden;
+    box-shadow: 0 18px 44px rgba(0,0,0,.5); border: 1px solid #2a2b3c;
+  }
+  .titlebar { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: var(--mantle); font-family: var(--sans); font-size: 12px; color: var(--ov); }
+  .titlebar i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  .titlebar .t { flex: 1; text-align: center; margin-right: 50px; }
+  .screen { display: flex; height: calc(var(--rows) * 18px); white-space: pre; }
+  .main { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 0 1ch; display: flex; flex-direction: column; }
+  .main .log { flex: 1 1 auto; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+  .side { flex: 0 0 auto; overflow: hidden; display: flex; flex-direction: column; padding-left: 1ch; }
+  .side .pinned { flex: 0 0 auto; }
+  .side .scroll { flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  .row { height: 18px; overflow: hidden; }
+  .row.click { cursor: pointer; }
+  .row.click:hover { background: rgba(205,214,244,.05); }
+  .row.sel { background: rgba(137,180,250,.09); }
+  .editor { flex: 0 0 auto; border-top: 1px solid var(--s0); }
+  .footer { color: var(--faint); }
+
+  /* 颜色角色 */
+  .c-text{color:var(--text)} .c-sub{color:var(--sub)} .c-ov{color:var(--ov)} .c-faint{color:var(--faint)}
+  .c-blue{color:var(--blue)} .c-green{color:var(--green)} .c-peach{color:var(--peach)} .c-mauve{color:var(--mauve)}
+  .c-teal{color:var(--teal)} .c-red{color:var(--red)} .c-yellow{color:var(--yellow)} .c-pink{color:var(--pink)} .c-sky{color:var(--sky)}
+  .t-blue{color:#45597d} .t-mauve{color:#66537c} .t-teal{color:#4a7169} .t-peach{color:#7d5943} .t-green{color:#53714f} .t-pink{color:#7a6173}
+  .b { font-weight: 700; }
+  .c-track { color: #2b3350; } .c-rule { color: var(--s0); }
+  /* 宽字符定宽 2 列，保证边框对齐 */
+  .w2 { display: inline-block; width: 2ch; text-align: center; overflow: hidden; vertical-align: top; height: 18px; }
+  .w1 { display: inline-block; width: 1ch; text-align: center; overflow: hidden; vertical-align: top; height: 18px; }
+  .row.wait { background: rgba(249,226,175,.08); }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .flash { animation: flash .7s ease-out; }
+  @keyframes flash { from { background: rgba(249,226,175,.18); } to { background: transparent; } }
+
+  .notes { display: flex; flex-wrap: wrap; gap: 14px; max-width: 1240px; }
+  .note { flex: 1 1 280px; background: #13161b; border: 1px solid #23272e; border-radius: 10px; padding: 12px 14px; }
+  .note h3 { margin: 0 0 6px; font-size: 12px; font-weight: 650; color: #d7dae0; }
+  .note p, .note li { margin: 0; font-size: 11.5px; line-height: 1.7; color: #8b919b; }
+  .note ul { margin: 0; padding-left: 16px; }
+  .note b { color: #c6ccd6; font-weight: 600; }
+  .note code { font-family: var(--mono); font-size: 11px; background: #1a1d22; padding: 1px 4px; border-radius: 4px; }
+</style>
+</head>
+<body>
+  <h1>子代理实时侧栏 · 终端右侧 — demo</h1>
+  <p class="sub">
+    参考 <code>@oldsuns/pi-sidebar</code>：原来的终端界面放左边，右边挂一条 <b>36 列 / 28 列</b>的侧栏，主窗口只是变窄。
+    侧栏只放<b>子代理</b>的内容，并且<b>按子代理数量改变形态</b>。用下面的「场景」按钮切换：
+    <b>空闲</b>时侧栏不出现；<b>1 个</b>时没有列表，执行流占满；<b>3 个</b>时每个子代理两行；<b>8 个</b>时每个一行、已完成的合并。
+    点 SUBAGENTS 里的行切换关注对象，点面板标题折叠。
+  </p>
+
+  <div class="console">
+    <span class="lbl">场景</span>
+    <button class="btn" data-scene="idle">空闲 · 无子代理</button>
+    <button class="btn" data-scene="one">1 个</button>
+    <button class="btn on" data-scene="three">3 个</button>
+    <button class="btn" data-scene="many">8 个</button>
+    <span class="sep"></span>
+    <button class="btn" id="b-restart">▶ 重播</button>
+    <button class="btn" id="b-fail">✗ 让关注的子代理失败</button>
+    <button class="btn" id="b-next">↵ 用户发下一条消息</button>
+  </div>
+  <div class="console">
+    <span class="lbl">宽度</span>
+    <button class="btn on" data-w="auto">auto</button>
+    <button class="btn" data-w="36">36</button>
+    <button class="btn" data-w="28">28</button>
+    <button class="btn" data-w="0">关闭</button>
+    <span class="sep"></span>
+    <span class="lbl">跟随</span>
+    <button class="btn on" id="b-follow">自动跟随最新活动</button>
+    <span class="sep"></span>
+    <span class="lbl">速度</span>
+    <button class="btn" data-s="0.5">0.5×</button>
+    <button class="btn on" data-s="1">1×</button>
+    <button class="btn" data-s="2">2×</button>
+  </div>
+
+  <div class="term" id="term">
+    <div class="titlebar"><i style="background:#f38ba8"></i><i style="background:#f9e2af"></i><i style="background:#a6e3a1"></i><span class="t">essrj — agent · 150×40</span></div>
+    <div class="screen">
+      <div class="main"><div class="log" id="log"></div><div class="editor" id="editor"></div></div>
+      <div class="side" id="side"><div class="pinned" id="pinned"></div><div class="scroll" id="scroll"></div></div>
+    </div>
+  </div>
+
+  <h2>设计要点</h2>
+  <div class="notes">
+    <div class="note"><h3>没有子代理时：侧栏不出现</h3><ul>
+      <li>36 列很宽。没有子代理时，侧栏能放的内容（模型、会话、git）别处都有，所以把宽度还给主窗口。</li>
+      <li>第一个子代理派出时侧栏出现。全部结束后保留为<b>回顾</b>，用户发下一条消息时收起（按「↵ 用户发下一条消息」看效果）。</li>
+      <li>手动固定宽度（36 / 28）时显示一个两行的空状态。</li>
+    </ul></div>
+    <div class="note"><h3>按数量改变密度</h3><ul>
+      <li><b>1 个</b>：不画列表，LIVE 占满，头部带任务名、模型、上下文用量。</li>
+      <li><b>2~4 个</b>：每个两行，第二行是它此刻在做的事。</li>
+      <li><b>5 个以上</b>：每个一行；只有关注的、等待批准的、失败的带第二行；已完成的合并成 <code>✓ 已完成 N 个 ▸</code>，点击展开。</li>
+    </ul></div>
+    <div class="note"><h3>加了哪些信息</h3><ul>
+      <li><b>等待批准</b>：子代理卡在权限确认上时，整行黄色高亮，自动切到它，LIVE 里直接给「批准」。</li>
+      <li><b>CHANGES</b>：子代理改过的文件和增删行数。两个子代理改了同一个文件时标 <b>⚠</b> 并写出是哪两个。没有改动时这个面板不出现。</li>
+      <li><b>ctx 进度条</b>：每个子代理自己的上下文用量，过 70% 变黄，过 85% 变红。</li>
+      <li>底部一行汇总工具次数和 token，代替原来的 STATS 面板。</li>
+    </ul></div>
+    <div class="note"><h3>没有加的信息</h3><ul>
+      <li>git 分支、工具清单、工作目录、会话费用：这些和主界面或应用侧栏重复，放进来只会挤掉执行流的行数。</li>
+      <li>子代理的原始工具输出：只留一行结果（命中数、行数、通过数），要看全文回主窗口。</li>
+    </ul></div>
+  </div>
+
+  <script src="demo-subagent-live-sidebar.data.js"></script>
+  <script src="demo-subagent-live-sidebar.lib.js"></script>
+  <script src="demo-subagent-live-sidebar.sim.js"></script>
+  <script src="demo-subagent-live-sidebar.panels.js"></script>
+  <script src="demo-subagent-live-sidebar.live.js"></script>
+  <script src="demo-subagent-live-sidebar.js"></script>
+</body>
+</html>

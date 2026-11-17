@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tty7 · 子代理面板（每个分屏一份）</title>
+<style>
+  :root {
+    --bg: #17181c;
+    --surface: #1b1c21;
+    --card: #212228;
+    --line: #2a2b31;
+    --text: #ececf0;
+    --sub: #a3a4ad;
+    --dim: rgba(163, 164, 173, .62);
+    --blue: #6aa6f8;
+    --green: #45c48d;
+    --red: #f47c7c;
+    --yellow: #e0b65f;
+    --purple: #bd93f7;
+    --peach: #f2a97e;
+    --cell: 8.2px;
+    --ui: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: "Cascadia Code", Consolas, "SF Mono", "JetBrains Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: var(--ui);
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  .app { height: 100vh; display: flex; flex-direction: column; }
+
+  /* window chrome */
+  .titlebar {
+    flex: none; height: 36px; display: flex; align-items: center;
+    gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line);
+  }
+  .tab {
+    padding: 5px 11px; border-radius: 7px; font-size: 12.5px;
+    color: var(--sub); white-space: nowrap;
+  }
+  .tab.on { background: var(--card); color: var(--text); }
+  .spacer { flex: 1; }
+  .modes { display: flex; padding: 2px; gap: 2px; background: var(--card); border-radius: 8px; }
+  .mode {
+    border: 0; background: none; color: var(--sub); font: inherit;
+    font-size: 11.5px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+  }
+  .mode.on { background: var(--bg); color: var(--text); }
+  .mode:focus-visible { outline: 1px solid var(--blue); outline-offset: 1px; }
+  .win { display: flex; gap: 14px; margin-left: 12px; color: var(--dim); font-size: 12px; letter-spacing: 1px; }
+
+  /* workspace */
+  .workspace { flex: 1; display: flex; min-height: 0; padding: 8px; }
+  .workspace.horizontal { flex-direction: row; }
+  .workspace.vertical { flex-direction: column; }
+  .pane {
+    display: flex; flex-direction: column; min-width: 0; min-height: 0;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 10px; overflow: hidden;
+  }
+  .pane-head {
+    flex: none; height: 34px; display: flex; align-items: center;
+    gap: 8px; padding: 0 10px; font-size: 12px; color: var(--sub);
+  }
+  .pane-head .name { color: var(--text); font-weight: 600; }
+  .pane-head .badge { font-size: 11px; color: var(--blue); }
+  .pane-head .badge.done { color: var(--dim); }
+  .pane-head .badge.fail { color: var(--red); }
+  .pane-body {
+    flex: 1; display: flex; min-height: 0; padding: 0 8px 8px;
+  }
+  .term {
+    flex: 1; min-width: 0; overflow: hidden; padding: 4px 8px;
+    font-family: var(--mono); font-size: 12.6px; line-height: 1.62;
+    color: #c9cad1; white-space: pre-wrap;
+  }
+  .term .p { color: var(--purple); font-weight: 600; }
+  .term .g { color: var(--green); }
+  .term .b { color: var(--text); font-weight: 600; }
+  .term .d { color: var(--dim); }
+  .term .r { color: var(--red); }
+  .term .sp { display: block; height: .8em; }
+
+  /* the strip */
+  .strip {
+    position: relative;
+    flex: none; display: none; flex-direction: column;
+    min-width: 0; overflow: hidden; gap: 8px;
+    padding: 8px 12px 10px;
+  }
+  .strip.enter { animation: sideIn 140ms ease-out; }
+  @keyframes sideIn { from { opacity: 0; transform: translateX(4px); } to { opacity: 1; transform: none; } }
+  .hide {
+    position: absolute; top: 2px; right: 2px; width: 18px; height: 18px;
+    display: flex; align-items: center; justify-content: center;
+    border: 0; border-radius: 9px; background: none; color: var(--dim);
+    font: inherit; font-size: 13px; cursor: pointer;
+    opacity: 0; pointer-events: none; transition: opacity .1s;
+  }
+  .strip:hover .hide { opacity: 1; pointer-events: auto; }
+  .hide:hover { background: rgba(163, 164, 173, .16); color: var(--text); }
+  .chip {
+    display: none; align-items: center; justify-content: center;
+    height: 20px; padding: 0 7px; margin-left: 2px; border: 0;
+    border-radius: 10px; background: rgba(163, 164, 173, .10);
+    color: var(--blue); font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .chip:hover { background: rgba(163, 164, 173, .18); }
+  .chip.done { color: var(--dim); }
+
+  /* panels */
+  .panel {
+    flex: none; display: flex; flex-direction: column; min-width: 0;
+    border: 1px solid rgba(163, 164, 173, .16);
+    border-radius: 8px; padding-bottom: 2px;
+  }
+  .panel.sub { border-color: rgba(189, 147, 247, .24); }
+  .panel.sub .ptitle:not(.folded) { color: var(--purple); }
+  .panel.live { border-color: rgba(106, 166, 248, .26); }
+  .phead {
+    display: flex; align-items: center; gap: 6px; height: 20px;
+    padding: 0 8px; border-radius: 6px; cursor: pointer; flex: none;
+  }
+  .phead:hover { background: rgba(255, 255, 255, .06); }
+  .ptitle {
+    flex: none; font-size: 12.4px; font-weight: 600;
+    white-space: nowrap;
+  }
+  .ptitle.live { color: var(--blue); }
+  .ptitle.folded { color: var(--dim); }
+  .psum {
+    margin-left: auto; padding-left: 8px; min-width: 0;
+    font-size: 11.2px; color: var(--dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    text-align: right;
+  }
+
+  /* run rows */
+  .row {
+    display: flex; align-items: center; gap: 5px; height: 20.3px;
+    padding: 0 6px; border-radius: 4px; cursor: pointer; flex: none;
+    font-size: 12.4px; outline: none;
+  }
+  .row:hover { background: rgba(255, 255, 255, .07); }
+  .row.sel { background: rgba(189, 147, 247, .12); }
+  .glyph { flex: none; width: 10px; font-size: 13px; }
+  .kind {
+    flex: none; font-size: 11.2px; color: var(--dim);
+    max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .what {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; color: var(--sub);
+  }
+  .row.sel .what { color: var(--text); font-weight: 500; }
+  .time { flex: none; font-family: var(--mono); font-size: 11.2px; color: var(--dim); }
+  .detail {
+    flex: none; padding-left: 18px; height: 20.3px; font-size: 11.2px;
+    line-height: 20.3px; color: var(--dim); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .foldrow {
+    display: flex; align-items: center; height: 20.3px; padding: 0 8px;
+    font-size: 11.2px; color: var(--dim); cursor: pointer; border-radius: 4px;
+  }
+  .foldrow:hover { background: rgba(255, 255, 255, .07); }
+  .foldrow .right { margin-left: auto; }
+
+  /* live stream */
+  .meta {
+    display: flex; align-items: center; gap: 6px; height: 20.3px;
+    padding: 0 8px; font-size: 11.2px; color: var(--dim); flex: none;
+  }
+  .meta .right { margin-left: auto; font-family: var(--mono); }
+  .rule { flex: none; height: 1px; margin: 2px 8px; background: rgba(163, 164, 173, .14); }
+  .ev {
+    flex: none; padding: 0 8px; font-size: 11.6px; line-height: 20.3px;
+    color: var(--sub); white-space: pre-wrap; word-break: break-word;
+  }
+  .ev .lead { color: var(--dim); }
+  .ev strong { font-weight: 600; }
+  .ok { color: var(--green); }
+  .bad { color: var(--red); }
+  .warn { color: var(--yellow); }
+  .work { color: var(--blue); }
+
+  .footer {
+    flex: none; display: flex; align-items: center; gap: 4px;
+    height: 20.3px; padding: 0 8px; font-size: 11.2px; color: var(--dim);
+  }
+  .footer.dismiss { cursor: pointer; border-radius: 6px; }
+  .footer.dismiss:hover { background: rgba(255, 255, 255, .06); }
+
+  /* divider */
+  .gutter {
+    flex: none; width: 8px; cursor: col-resize; position: relative;
+    display: flex; justify-content: center;
+  }
+  .workspace.vertical .gutter { width: auto; height: 8px; cursor: row-resize; align-items: center; justify-content: center; }
+  .gutter::after {
+    content: ""; width: 1px; height: 100%;
+    background: var(--line); transition: background .12s;
+  }
+  .workspace.vertical .gutter::after { width: 100%; height: 1px; }
+  .gutter:hover::after, .gutter.on::after { background: rgba(163, 164, 173, .5); }
+  .gutter.on { background: rgba(255, 255, 255, .03); }
+
+  [data-act] { user-select: none; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <div class="tab on">essrj</div>
+    <div class="tab">web</div>
+    <div class="spacer"></div>
+    <div class="modes" role="group" aria-label="分屏方向">
+      <button class="mode on" data-mode="vertical" aria-pressed="true">上下</button>
+      <button class="mode" data-mode="horizontal" aria-pressed="false">左右</button>
+    </div>
+    <div class="win"><span>—</span><span>▢</span><span>✕</span></div>
+  </div>
+  <div class="workspace vertical" id="workspace">
+    <section class="pane" id="paneA">
+      <div class="pane-head"><span class="name">essrj</span><span class="badge" id="badgeA"></span><button class="chip" id="chipA" data-act="toggle" aria-label="显示子代理面板"></button></div>
+      <div class="pane-body"><div class="term"></div><aside class="strip"></aside></div>
+    </section>
+    <div class="gutter" id="gutter"></div>
+    <section class="pane" id="paneB">
+      <div class="pane-head"><span class="name">web</span><span class="badge" id="badgeB"></span><button class="chip" id="chipB" data-act="toggle" aria-label="显示子代理面板"></button></div>
+      <div class="pane-body"><div class="term"></div><aside class="strip"></aside></div>
+    </section>
+  </div>
+</div>
+<script>
+(() => {
+  const SPIN = ['◐', '◓', '◑', '◒'];
+  const CELL = 8.2, INSET = 8;
+  const UNIT = 0.6875 * 0.6 * 16;
+  const WIDTH_RATIO = 0.30, MIN_W = 26 * UNIT + 20, MAX_W = 44 * UNIT + 20, MAIN_FLOOR = 44;
+  const workspace = document.getElementById('workspace');
+  const gutter = document.getElementById('gutter');
+  const A = document.getElementById('paneA');
+  const B = document.getElementById('paneB');
+
+  const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const fmtT = ms => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`;
+  };
+  const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+
+  const THINK = (text, dur = 1300) => ({ kind: 'think', text, dur });
+  const TOOL = (name, arg, res, dur = 1500) => ({ kind: 'tool', name, arg, res, dur });
+  const SAY = (text, dur = 1800) => ({ kind: 'say', text, dur });
+  const DONE = text => ({ kind: 'done', text, dur: 600 });
+  const FAIL = text => ({ kind: 'fail', text, dur: 600 });
+
+  let seq = 0;
+  function run(kind, title, steps) {
+    const now = performance.now();
+    return { id: ++seq, kind, title, steps, step: 0, at: now, started: now, status: 'running', endAt: null };
+  }
+
+  const sceneA1 = () => [
+    run('Explore', '梳理子代理事件流', [
+      THINK('先找子代理快照从哪里推进来'),
+      TOOL('Grep', 'SubagentSnapshot', '14 处 · 6 个文件'),
+      TOOL('Read', 'bridge.rs', '412 行'),
+      SAY('事件流已有 tool / think / text 三种 part，侧栏只缺按 run 订阅的尾部视图。'),
+      DONE('找到 3 个接入点'),
+    ]),
+    run('Explore', '终端宽度与分栏策略', [
+      THINK('终端 pane 的列数从哪里算'),
+      TOOL('Glob', 'src/terminal/**/*.rs', '23 个文件'),
+      TOOL('Read', 'pane.rs', '905 行'),
+      TOOL('Bash', 'cargo check -p terminal', 'ok · 0 warnings', 2600),
+      DONE('宽度规则可直接复用'),
+    ]),
+    run('general', '实现面板并自检', [
+      THINK('先搭面板骨架，再接事件流'),
+      TOOL('Write', 'subagent_side.rs', '+186 行', 1800),
+      TOOL('Edit', 'pane.rs', '+6 −2'),
+      TOOL('Bash', 'cargo test -p ui subagent_', '失败 · 2 failed', 2200),
+      FAIL('工具超时，已终止'),
+    ]),
+  ];
+  const sceneA2 = () => [
+    run('Explore', '补充分屏用例', [
+      THINK('每块 pane 的状态分开存'),
+      TOOL('Grep', 'subagent_sides', '7 处'),
+      DONE('状态生命周期已确认'),
+    ]),
+    run('general', '修复窄面板截断', [
+      THINK('28 列时只画标题线'),
+      TOOL('Edit', 'subagent_side.rs', '+9 −4'),
+      TOOL('Bash', 'cargo test -p ui subagent_', 'ok · 41 passed', 2400),
+      DONE('实现完成 · 41 测试通过'),
+    ]),
+  ];
+  const sceneB1 = () => [
+    run('general', '迁移设置页到新布局', [
+      THINK('先看现有设置页的结构'),
+      TOOL('Read', 'settings.rs', '6 208 行', 1800),
+      TOOL('Edit', 'settings.rs', '+42 −17'),
+      SAY('把侧栏分组挪到独立文件，降低单文件体积。'),
+      TOOL('Bash', 'cargo test -p ui settings', '41 passed', 3000),
+      DONE('迁移完成 · 41 测试通过'),
+    ]),
+  ];
+  const sceneB2 = () => [
+    run('general', '收敛文档面板宽度', [
+      THINK('让终端始终保留可读列数'),
+      TOOL('Edit', 'app.rs', '+12 −8'),
+      DONE('已收敛'),
+    ]),
+  ];
+
+  function pane(key, el, scenes, badgeId, prompt, note) {
+    return {
+      key, el, scenes, badgeId, prompt, note, next: 1,
+      runs: scenes[0](),
+      focus: null, follow: true,
+      folded: new Set(), doneOpen: false,
+      dismissed: null, reviewAt: null, nextAt: null,
+      hidden: false, hovered: false, wasVisible: true,
+    };
+  }
+
+  const state = {
+    mode: 'vertical',
+    ratio: 0.55,
+    focusPane: 'a',
+    panes: {
+      a: pane('a', A, [sceneA1, sceneA2], 'badgeA',
+        '把子代理的实时过程放到终端右侧',
+        '右侧是每个分屏自己的子代理面板。'),
+      b: pane('b', B, [sceneB1, sceneB2], 'badgeB',
+        '迁移设置页到新布局',
+        '每个分屏都有自己的右侧面板，互不覆盖。'),
+    },
+  };
+  A.dataset.key = 'a';
+  B.dataset.key = 'b';
+
+  function termHtml(P) {
+    const lines = [`<span class="p">› </span>${esc(P.prompt)}`, '<span class="sp"></span>'];
+    for (const r of P.runs) {
+      lines.push(`<span class="g">⏺ </span><span class="b">Task</span> <span class="d">(${esc(r.kind)} · ${esc(r.title)})</span>`);
+    }
+    lines.push('<span class="sp"></span>', `<span class="d">${esc(P.note)}</span>`);
+    return lines.join('\n');
+  }
+
+  function advance(r, now) {
+    while (r.status === 'running') {
+      const s = r.steps[r.step];
+      if (!s) { r.status = 'done'; r.endAt = r.at; break; }
+      if (now - r.at < s.dur) break;
+      r.at += s.dur;
+      r.step++;
+      if (s.kind === 'done') { r.status = 'done'; r.endAt = r.at; }
+      if (s.kind === 'fail') { r.status = 'fail'; r.endAt = r.at; }
+    }
+  }
+
+  function action(r) {
+    if (r.status === 'done') return '已完成';
+    if (r.status === 'fail') return '失败';
+    const s = r.steps[r.step];
+    if (!s) return '思考中…';
+    if (s.kind === 'tool') return `${s.name} ${s.arg || ''}`.trim();
+    if (s.kind === 'say') return s.text;
+    return '思考中…';
+  }
+
+  function glyph(r, now) {
+    if (r.status === 'done') return ['✓', 'ok'];
+    if (r.status === 'fail') return ['✗', 'bad'];
+    return [SPIN[Math.floor(now / 160) % 4], 'work'];
+  }
+
+  function rank(r) {
+    if (r.status !== 'running') return 0;
+    const s = r.steps[r.step];
+    return s && s.kind === 'tool' ? 2 : 1;
+  }
+
+  function autoFocus(runs) {
+    const live = runs.filter(r => r.status === 'running');
+    const pool = live.length ? live : runs;
+    let best = null;
+    for (const r of pool) {
+      if (!best || rank(r) > rank(best) || (rank(r) === rank(best) && r.started >= best.started)) best = r;
+    }
+    return best ? best.id : null;
+  }
+
+  function events(r) {
+    const out = [];
+    for (let i = 0; i < Math.min(r.step, r.steps.length); i++) {
+      const s = r.steps[i];
+      if (s.kind === 'think') out.push({ k: 'think', text: s.text });
+      if (s.kind === 'tool') out.push({ k: 'tool-ok', name: s.name, arg: s.arg, res: s.res });
+      if (s.kind === 'say') out.push({ k: 'say', text: s.text });
+      if (s.kind === 'done') out.push({ k: 'done', text: s.text });
+      if (s.kind === 'fail') out.push({ k: 'fail', text: s.text });
+    }
+    if (r.status === 'running') {
+      const s = r.steps[r.step];
+      if (s && s.kind === 'tool') out.push({ k: 'tool-run', name: s.name, arg: s.arg });
+    }
+    return out;
+  }
+
+  function streamHtml(r, now) {
+    const lines = [];
+    const spin = SPIN[Math.floor(now / 160) % 4];
+    for (const e of events(r)) {
+      if (e.k === 'think') lines.push(`<div class="ev"><span class="lead">· </span>${esc(e.text)}</div>`);
+      if (e.k === 'tool-ok') {
+        lines.push(`<div class="ev"><span class="ok">✓ </span><strong>${esc(e.name)}</strong> ${esc(e.arg)}</div>`);
+        if (e.res) lines.push(`<div class="ev"><span class="lead">  └ </span>${esc(e.res)}</div>`);
+      }
+      if (e.k === 'tool-run') lines.push(`<div class="ev"><span class="warn">${spin} </span><strong>${esc(e.name)}</strong> ${esc(e.arg)}</div>`);
+      if (e.k === 'say') lines.push(`<div class="ev">${esc(e.text)}</div>`);
+      if (e.k === 'done') lines.push(`<div class="ev"><span class="ok">✓ 完成</span> · ${esc(e.text)}</div>`);
+      if (e.k === 'fail') lines.push(`<div class="ev"><span class="bad">✗ </span><span class="bad">${esc(e.text)}</span></div>`);
+    }
+    if (!lines.length) lines.push('<div class="ev" style="color:var(--dim)">没有事件</div>');
+    const cap = 13;
+    if (lines.length > cap) {
+      const hidden = lines.length - cap + 1;
+      return `<div class="ev" style="color:var(--dim)">↑ 更早的 ${hidden} 行</div>` + lines.slice(-(cap - 1)).join('');
+    }
+    return lines.join('');
+  }
+
+  function stripHtml(P, now) {
+    const runs = P.runs;
+    if (!runs.length) return '';
+    const solo = runs.length === 1;
+    const allEnded = runs.every(r => r.status !== 'running');
+    const running = runs.filter(r => r.status === 'running').length;
+    const done = runs.filter(r => r.status === 'done').length;
+    const failed = runs.filter(r => r.status === 'fail').length;
+    const focusId = P.follow || !runs.some(r => r.id === P.focus) ? autoFocus(runs) : P.focus;
+    const focusIdx = Math.max(0, runs.findIndex(r => r.id === focusId));
+    const folded = k => P.folded.has(k);
+    let h = '';
+
+    if (!solo) {
+      const title = allEnded ? 'SUBAGENTS · 回顾' : `SUBAGENTS · ${runs.length}`;
+      const summary = [
+        running && `${running} 运行`,
+        done && `${done} 完成`,
+        failed && `${failed} 失败`,
+      ].filter(Boolean).join(' · ');
+      const f = folded('subagents');
+      h += `<div class="panel sub"><div class="phead" data-act="fold:subagents" role="button" tabindex="0" aria-label="折叠子代理列表"><span class="ptitle ${f ? 'folded' : ''}">${f ? '▸ ' : ''}${title}</span><span class="psum">${summary}</span></div>`;
+      if (!f) {
+        const dense = runs.length >= 5;
+        const collapse = dense && done >= 2 && !P.doneOpen;
+        let hiddenDone = 0;
+        runs.forEach((r, i) => {
+          const sel = i === focusIdx;
+          if (collapse && r.status === 'done' && !sel) { hiddenDone++; return; }
+          const [g, cls] = glyph(r, now);
+          const elapsed = fmtT((r.endAt ?? now) - r.started);
+          h += `<div class="row ${sel ? 'sel' : ''}" data-act="focus:${r.id}" role="button" tabindex="0"><span class="glyph ${cls}">${g}</span><span class="kind">${esc(r.kind)}</span><span class="what">${esc(r.title)}</span><span class="time">${elapsed}</span></div>`;
+          if (!dense || sel || r.status === 'fail') {
+            h += `<div class="detail">${esc(action(r))}</div>`;
+          }
+        });
+        if (hiddenDone) {
+          h += `<div class="foldrow" data-act="done" role="button" tabindex="0"><span class="ok">✓ </span><span>已完成 ${hiddenDone} 个</span><span class="right">▸ 展开</span></div>`;
+        } else if (dense && P.doneOpen && done >= 2) {
+          h += `<div class="foldrow" data-act="done" role="button" tabindex="0"><span>▴ 收起已完成</span></div>`;
+        }
+      }
+      h += `</div>`;
+    }
+
+    const r = runs[focusIdx];
+    const f = folded('live');
+    const title = solo ? 'SUBAGENT · LIVE' : `LIVE · ${r.kind}`;
+    h += `<div class="panel live"><div class="phead" data-act="fold:live" role="button" tabindex="0" aria-label="折叠实时事件"><span class="ptitle live ${f ? 'folded' : ''}">${f ? '▸ ' : ''}${title}</span><span class="psum">${esc(clip(action(r), 26))}</span></div>`;
+    if (!f) {
+      if (solo) {
+        const [g, cls] = glyph(r, now);
+        h += `<div class="row"><span class="glyph ${cls}">${g}</span><span class="kind">${esc(r.kind)}</span><span class="what" style="color:var(--text);font-weight:500">${esc(r.title)}</span><span class="time">${fmtT((r.endAt ?? now) - r.started)}</span></div>`;
+      }
+      const tools = r.steps.slice(0, r.step).filter(s => s.kind === 'tool').length;
+      h += `<div class="meta"><span>${tools} 次工具</span><span class="right">${solo ? '' : '#' + focusIdx}</span></div>`;
+      h += `<div class="rule"></div>`;
+      h += streamHtml(r, now);
+    }
+    h += `</div>`;
+
+    const toolsAll = runs.reduce((n, x) => n + x.steps.slice(0, x.step).filter(s => s.kind === 'tool').length, 0);
+    h += allEnded
+      ? `<div class="footer dismiss" data-act="dismiss" role="button" tabindex="0"><span class="ok">✓ 全部结束</span><span>· 下一条消息后收起</span></div>`
+      : `<div class="footer">${toolsAll} 次工具</div>`;
+    return h;
+  }
+
+  function sideWidth(paneW) {
+    const max = Math.max(MAX_W, MIN_W + 1);
+    const room = paneW - 2 * INSET - 1 - MAIN_FLOOR * CELL;
+    if (room < MIN_W) return null;
+    return { w: Math.min(Math.max(paneW * WIDTH_RATIO, MIN_W), max, room) };
+  }
+
+  function applyWidths() {
+    for (const P of Object.values(state.panes)) {
+      const strip = P.el.querySelector('.strip');
+      const fit = !P.dismissed && !P.hidden && P.runs.length
+        ? sideWidth(P.el.getBoundingClientRect().width)
+        : null;
+      if (!fit) {
+        strip.style.display = 'none';
+        strip.style.width = '0px';
+      } else {
+        strip.style.display = 'flex';
+        strip.style.width = fit.w + 'px';
+      }
+    }
+  }
+
+  function togglePane(P) {
+    P.hidden = !P.hidden;
+    if (!P.hidden) {
+      P.dismissed = null;
+      P.reviewAt = null;
+      P.follow = true;
+      P.focus = null;
+    }
+    render();
+  }
+
+  function render(now = performance.now()) {
+    for (const P of Object.values(state.panes)) {
+      P.el.querySelector('.term').innerHTML = termHtml(P);
+      const strip = P.el.querySelector('.strip');
+      strip.innerHTML = stripHtml(P, now);
+      if (P.hide) strip.appendChild(P.hide);
+      const running = P.runs.filter(r => r.status === 'running').length;
+      const all = P.runs.length && running === 0;
+      const visible = !P.hidden && !P.dismissed && P.runs.length > 0;
+      if (visible && !P.wasVisible) {
+        strip.style.animation = 'none';
+        void strip.offsetWidth;
+        strip.style.animation = '';
+      }
+      P.wasVisible = visible;
+      const chip = document.getElementById('chip' + P.key.toUpperCase());
+      const canFit = sideWidth(P.el.getBoundingClientRect().width) !== null;
+      const showChip = P.hidden && canFit && P.runs.length > 0;
+      chip.style.display = showChip ? 'flex' : 'none';
+      if (showChip) {
+        chip.textContent = running ? `◐ ${running}` : `✓ ${P.runs.length}`;
+        chip.classList.toggle('done', running === 0);
+      }
+      const badge = document.getElementById(P.badgeId);
+      badge.textContent = running ? `${running} 运行` : all ? '回顾' : '';
+      badge.className = 'badge' + (all ? ' done' : '');
+    }
+    applyWidths();
+  }
+
+  workspace.addEventListener('pointerdown', e => {
+    const paneEl = e.target.closest('.pane');
+    if (paneEl?.dataset.key) state.focusPane = paneEl.dataset.key;
+  });
+  workspace.addEventListener('click', e => {
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    const paneEl = el.closest('.pane');
+    const P = state.panes[paneEl?.dataset.key];
+    if (!P) return;
+    const [kind, v] = el.dataset.act.split(':');
+    if (kind === 'toggle') { togglePane(P); return; }
+    if (kind === 'focus') { P.focus = +v; P.follow = false; }
+    if (kind === 'fold') { P.folded.has(v) ? P.folded.delete(v) : P.folded.add(v); }
+    if (kind === 'done') { P.doneOpen = !P.doneOpen; }
+    if (kind === 'dismiss') {
+      P.dismissed = { count: P.runs.length, newest: Math.max(...P.runs.map(r => r.started)) };
+      P.nextAt = performance.now() + 1600;
+    }
+    render();
+  });
+  workspace.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    e.preventDefault();
+    el.click();
+  });
+
+  function applyLayout() {
+    const vertical = state.mode === 'vertical';
+    workspace.classList.toggle('vertical', vertical);
+    workspace.classList.toggle('horizontal', !vertical);
+    const basis = `${state.ratio} 1 0`;
+    const rest = `${1 - state.ratio} 1 0`;
+    A.style.flex = basis;
+    B.style.flex = rest;
+    applyWidths();
+  }
+
+  document.querySelectorAll('.mode').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.mode = btn.dataset.mode;
+      document.querySelectorAll('.mode').forEach(b => {
+        const on = b === btn;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      applyLayout();
+    });
+  });
+
+  for (const P of Object.values(state.panes)) {
+    const strip = P.el.querySelector('.strip');
+    P.hide = document.createElement('button');
+    P.hide.className = 'hide';
+    P.hide.dataset.act = 'toggle';
+    P.hide.setAttribute('aria-label', '隐藏子代理面板');
+    P.hide.textContent = '›';
+    strip.appendChild(P.hide);
+    strip.addEventListener('mouseenter', () => { P.hovered = true; });
+    strip.addEventListener('mouseleave', () => { P.hovered = false; });
+  }
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      let used = false;
+      for (const P of Object.values(state.panes)) {
+        if (P.hovered && !P.hidden) { P.hidden = true; used = true; }
+      }
+      if (used) {
+        e.preventDefault();
+        render();
+      }
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      togglePane(state.panes[state.focusPane]);
+    }
+  });
+
+  let dragging = false, startPos = 0, startRatio = 0;
+  gutter.addEventListener('pointerdown', e => {
+    dragging = true;
+    startPos = state.mode === 'vertical' ? e.clientY : e.clientX;
+    startRatio = state.ratio;
+    gutter.classList.add('on');
+    gutter.setPointerCapture(e.pointerId);
+  });
+  gutter.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const vertical = state.mode === 'vertical';
+    const box = workspace.getBoundingClientRect();
+    const total = (vertical ? box.height - gutter.offsetHeight : box.width - gutter.offsetWidth);
+    const pos = vertical ? e.clientY : e.clientX;
+    state.ratio = Math.min(0.78, Math.max(0.28, startRatio + (pos - startPos) / total));
+    A.style.flex = `${state.ratio} 1 0`;
+    B.style.flex = `${1 - state.ratio} 1 0`;
+    render();
+  });
+  gutter.addEventListener('pointerup', () => {
+    dragging = false;
+    gutter.classList.remove('on');
+  });
+
+  let lastRender = 0;
+  function tick() {
+    const now = performance.now();
+    for (const P of Object.values(state.panes)) {
+      for (const r of P.runs) advance(r, now);
+      const all = P.runs.length && P.runs.every(r => r.status !== 'running');
+      if (all && !P.dismissed) {
+        if (!P.reviewAt) P.reviewAt = now;
+        if (now - P.reviewAt > 4200) {
+          P.dismissed = { count: P.runs.length, newest: Math.max(...P.runs.map(r => r.started)) };
+          P.nextAt = now + 1400;
+        }
+      }
+      if (P.dismissed && P.nextAt && now >= P.nextAt) {
+        P.runs = P.scenes[P.next % P.scenes.length]();
+        P.next++;
+        P.dismissed = null;
+        P.nextAt = null;
+        P.reviewAt = null;
+        P.follow = true;
+        P.focus = null;
+        P.folded.clear();
+        P.doneOpen = false;
+        for (const r of P.runs) { r.at = now; r.started = now; }
+      }
+    }
+    if (now - lastRender > 300) {
+      lastRender = now;
+      render(now);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  applyLayout();
+  render();
+  requestAnimationFrame(tick);
+  window.addEventListener('resize', applyWidths);
+})();
+</script>
+</body>
+</html>

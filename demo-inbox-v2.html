@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inbox</title>
+<style>
+  :root{
+    color-scheme:dark;
+    --bg:#0d0e12;
+    --surface:#15161b;
+    --surface-2:#1b1c22;
+    --hover:#202128;
+    --line:#25262d;
+    --line-soft:#1e1f25;
+    --text:#e9eaef;
+    --sub:#8d8f9a;
+    --faint:#5d5f6a;
+    --accent:#7aa2ff;
+    --accent-soft:#1b2440;
+    --red:#ff7a85;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--text);
+    font:13.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  button,textarea{font:inherit;color:inherit}
+  button{border:0;background:none;padding:0;cursor:pointer}
+  .app{width:min(820px,calc(100% - 48px));margin:0 auto;padding:44px 0 80px}
+
+  /* header */
+  .top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:12px}
+  .title{display:flex;align-items:baseline;gap:8px;font-size:19px;font-weight:600;letter-spacing:-.01em}
+  .count{font-size:12px;font-weight:500;color:var(--faint)}
+  .views{display:flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:var(--surface)}
+  .view{height:26px;padding:0 10px;border-radius:7px;font-size:12px;color:var(--sub);white-space:nowrap}
+  .view:hover{color:var(--text)}
+  .view[aria-selected="true"]{background:var(--surface-2);color:var(--text);box-shadow:0 0 0 1px var(--line-soft) inset}
+  .head-right{display:flex;align-items:center;gap:10px}
+  .layouts{display:flex;align-items:center;gap:1px;padding:3px;border-radius:9px;background:var(--surface)}
+  .layout{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:7px;color:var(--faint)}
+  .layout:hover{color:var(--sub)}
+  .layout[aria-pressed="true"]{background:var(--surface-2);color:var(--text);box-shadow:0 0 0 1px var(--line-soft) inset}
+
+  /* filters */
+  .filters{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin:0 0 16px;padding:0 2px}
+  .fgroup{display:flex;align-items:center;gap:1px;min-width:0}
+  .flabel{padding:0 4px 0 0;font-size:11px;color:var(--faint);white-space:nowrap}
+  .fchip{display:inline-flex;align-items:center;height:24px;padding:0 7px;border-radius:6px;font-size:11.5px;color:var(--sub);white-space:nowrap;transition:background .12s,color .12s}
+  .fdot{flex:none;width:6px;height:6px;margin-right:5px;border-radius:50%}
+  .fchip:hover{background:var(--surface);color:var(--text)}
+  .fchip[aria-pressed="true"]{background:var(--surface-2);color:var(--text);box-shadow:inset 0 0 0 1px var(--line-soft)}
+  .fchip.more{color:var(--faint)}
+  .fdivider{width:1px;height:12px;background:var(--line);flex:none}
+
+  /* composer */
+  .composer{
+    position:relative;background:var(--surface);border:1px solid var(--line);
+    border-radius:14px;padding:10px 12px 9px;transition:border-color .16s,box-shadow .16s;
+  }
+  .composer:focus-within{border-color:#3a3d49;box-shadow:0 0 0 3px rgba(122,162,255,.09)}
+  .project-line{display:flex;align-items:center;min-height:26px}
+  .project{
+    display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 8px 0 6px;
+    border-radius:7px;color:var(--sub);font-size:12px;font-weight:500;max-width:260px;
+  }
+  .project:hover{background:var(--hover);color:var(--text)}
+  .project svg{flex:none;opacity:.8}
+  .project .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .project .chev{opacity:.55;transition:transform .15s}
+  .project[aria-expanded="true"] .chev{transform:rotate(180deg)}
+
+  .menu{
+    position:absolute;top:38px;left:10px;z-index:30;width:232px;
+    margin:0;padding:4px;border-radius:10px;background:var(--surface-2);
+    border:1px solid #2a2b33;max-height:220px;overflow:auto;
+    box-shadow:0 18px 44px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4);
+    animation:menu-in .12s ease-out;
+  }
+  @keyframes menu-in{from{opacity:0;transform:translateY(-3px) scale(.99)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){.menu{animation:none}}
+  .menu button{
+    display:flex;align-items:center;gap:8px;width:100%;height:30px;padding:0 8px;
+    border-radius:6px;text-align:left;font-size:12.5px;color:var(--sub);
+  }
+  .menu button:hover{background:var(--hover);color:var(--text)}
+  .menu button[aria-selected="true"]{color:var(--text);background:var(--hover)}
+  .menu .check{margin-left:auto;color:var(--accent);opacity:0}
+  .menu button[aria-selected="true"] .check{opacity:1}
+  .menu .none{color:var(--faint)}
+
+  textarea{
+    display:block;width:100%;min-height:58px;max-height:220px;resize:none;
+    margin:2px 0 0;padding:2px 2px 6px;border:0;outline:0;background:transparent;
+    color:var(--text);font-size:13.5px;line-height:1.65;
+  }
+  textarea::placeholder{color:var(--faint)}
+
+  .actions{display:flex;align-items:center;gap:6px}
+  .icon{
+    display:flex;align-items:center;justify-content:center;width:28px;height:28px;
+    border-radius:8px;color:var(--sub);
+  }
+  .icon:hover{background:var(--hover);color:var(--text)}
+  .icon:active{background:var(--surface-2)}
+  .icon[disabled]{opacity:.45;cursor:default}
+  .icon .spin{animation:spin .9s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .add{height:28px;padding:0 13px;border-radius:8px;background:var(--text);color:#111218;font-size:12.5px;font-weight:600}
+  .add:hover{background:#fff}
+  .add[disabled]{opacity:.5;cursor:default}
+  .error{display:none;padding:2px 2px 0;font-size:11.5px;color:var(--red)}
+  .error.show{display:block}
+
+  /* list */
+  .list{margin:22px 0 0;padding:0;list-style:none}
+  .group{padding:0 2px 7px;font-size:11px;font-weight:500;color:var(--faint)}
+  .row{display:flex;align-items:flex-start;gap:10px;padding:10px 8px;border-radius:9px}
+  .row:hover{background:var(--surface)}
+  .check{flex:none;width:16px;height:16px;margin-top:2px;border:1.5px solid #41434e;border-radius:5px}
+  .check:hover{border-color:var(--sub)}
+  .row-main{min-width:0;flex:1}
+  .row-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--text)}
+  .row-meta{display:flex;align-items:center;gap:8px;margin-top:3px;font-size:11.5px;color:var(--faint)}
+  .kind{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:5px;font-size:10.5px;font-weight:500}
+  .kind::before{content:"";width:5px;height:5px;margin-right:4px;border-radius:50%;background:currentColor}
+  .kind.feature{background:#1c2a24;color:#79c79a}
+  .kind.bug{background:#2e1d20;color:#ff9aa2}
+  .kind.enhance{background:#1d2536;color:#8fb4ff}
+  .kind.refactor{background:#2a2433;color:#c3a6f0}
+  .kind.docs{background:#2a271d;color:#d6c184}
+  .status{flex:none;margin-top:2px;font-size:11.5px;color:var(--faint);white-space:nowrap}
+  .status.running{color:#8fb4ff}
+  .status.closed{color:#5d5f6a}
+
+  /* board */
+  .board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:22px;align-items:stretch}
+  @media (max-width:900px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media (max-width:560px){.board{grid-template-columns:1fr}}
+  .col{min-width:0;padding:7px;border-radius:12px;background:var(--surface);border:1px solid var(--line-soft)}
+  .col-head{display:flex;align-items:center;gap:7px;padding:2px 6px 8px;font-size:11px;font-weight:500;color:var(--sub)}
+  .col-count{font-size:10.5px;color:var(--faint)}
+  .cards{margin:0;padding:0;list-style:none}
+  .card{padding:10px 11px;border-radius:9px;background:var(--surface-2);border:1px solid var(--line-soft)}
+  .card + .card{margin-top:6px}
+  .card:hover{border-color:#343640}
+  .card-time{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 7px;margin-bottom:8px;border:1px solid #2c2e37;border-radius:6px;background:rgba(255,255,255,.015);font-size:10.5px;color:var(--sub)}
+  .card-time svg{flex:none;opacity:.8}
+  .card-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:12.5px;font-weight:500;line-height:1.45;color:var(--text)}
+  .card-note{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;margin-top:3px;font-size:11.5px;line-height:1.55;color:var(--sub)}
+  .card-foot{display:flex;align-items:center;gap:8px;min-width:0;margin-top:10px}
+  .project-mark{display:flex;align-items:center;gap:5px;min-width:0;font-size:10.5px;color:var(--faint)}
+  .project-mark .avatar{display:flex;align-items:center;justify-content:center;flex:none;width:15px;height:15px;border-radius:4px;font-size:7.5px;font-weight:700;letter-spacing:.02em}
+  .project-mark .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .card-foot .kind{margin-left:auto;flex:none}
+  .col-empty{padding:2px 0}
+  .empty-slot{display:flex;align-items:center;justify-content:center;height:76px;margin-bottom:9px;border:1px dashed #2b2d35;border-radius:9px;background:rgba(255,255,255,.012)}
+  .slot-add{width:24px;height:24px;border-radius:7px;background:var(--accent-soft);color:var(--accent);font-size:16px;line-height:1}
+  .slot-add:hover{background:#22305a}
+  .empty-title{font-size:12px;font-weight:500;color:var(--sub)}
+  .empty-hint{display:block;margin-top:4px;font-size:11px;line-height:1.5;color:var(--faint)}
+  .col.closed .card{opacity:.66}
+  .col.closed .card:hover{opacity:1}
+  .empty{display:flex;align-items:center;gap:10px;padding:28px 8px;font-size:12.5px;color:var(--faint)}
+  .clear{color:var(--accent);font-size:12px}
+  .clear:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="title">Inbox <span class="count" id="count"></span></div>
+    <div class="head-right">
+      <div class="views" role="tablist" aria-label="状态">
+        <button class="view" role="tab" data-view="all" aria-selected="true">全部</button>
+        <button class="view" role="tab" data-view="todo" aria-selected="false">待办</button>
+        <button class="view" role="tab" data-view="running" aria-selected="false">进行中</button>
+        <button class="view" role="tab" data-view="paused" aria-selected="false">已暂停</button>
+        <button class="view" role="tab" data-view="closed" aria-selected="false">已关闭</button>
+      </div>
+      <div class="layouts" role="group" aria-label="布局">
+        <button class="layout" data-layout="list" aria-pressed="true" aria-label="列表" title="列表">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <button class="layout" data-layout="board" aria-pressed="false" aria-label="看板" title="看板">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="5" height="15" rx="1.5"/><rect x="9.5" y="4.5" width="5" height="10" rx="1.5"/><rect x="15.5" y="4.5" width="5" height="13" rx="1.5"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="filters" id="filters" aria-label="筛选"></nav>
+
+  <section class="composer" id="composer" aria-label="记录想法">
+    <div class="project-line">
+      <button class="project" id="projectButton" aria-haspopup="listbox" aria-expanded="false">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+        <span class="name" id="projectName">tty7</span>
+        <svg class="chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+    </div>
+    <div class="menu" id="projectMenu" role="listbox" aria-label="项目" hidden></div>
+    <textarea id="draft" rows="2" aria-label="想法内容" placeholder="记下想法…"></textarea>
+    <div class="error" id="error" role="alert"></div>
+    <div class="foot">
+      <div class="actions">
+        <button class="icon" id="polish" aria-label="优化" title="优化">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.4 6.1L20.5 11.5l-6.1 2.4L12 20l-2.4-6.1L3.5 11.5l6.1-2.4Z"/><path d="m19.5 2.5.5 1.2 1.2.5-1.2.5-.5 1.2-.5-1.2-1.2-.5 1.2-.5Z"/></svg>
+        </button>
+        <button class="add" id="add">添加</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="content"></div>
+</div>
+
+<script>
+const PROJECTS = ['tty7', 'website', 'infra', 'docs'];
+const KIND_LABEL = { feature: 'Feature', bug: 'Bug', enhance: 'Enhance', refactor: 'Refactor', docs: 'Docs' };
+const KIND_INK = { feature: '#79c79a', bug: '#ff9aa2', enhance: '#8fb4ff', refactor: '#c3a6f0', docs: '#d6c184' };
+const PROJECT_MARK = { tty7: 'TT', website: 'WE', infra: 'IN', docs: 'DO' };
+const PROJECT_INK = { tty7: '#7aa2ff', website: '#79c79a', infra: '#d6c184', docs: '#c3a6f0' };
+const CALENDAR = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>';
+const state = {
+  project: 'tty7',
+  title: '',
+  kind: 'feature',
+  busy: false,
+  view: 'all',
+  menuOpen: false,
+  filterProject: '',
+  filterKind: '',
+  projectExpanded: false,
+  kindExpanded: false,
+  layout: 'list',
+};
+
+const tasks = [
+  { title: '项目选择收进输入框', note: '项目选择移到输入框左上角，点击浮出列表；草稿区不再被项目行占掉一行。', kind: 'enhance', project: 'tty7', status: 'todo', time: '刚刚', date: '10月20日' },
+  { title: 'Windows 悬浮窗遮住页面顶部', note: '窗口贴顶时悬浮工具条压住页面头部，需要给内容区留出安全距离。', kind: 'bug', project: 'tty7', status: 'todo', time: '12 分钟', date: '10月20日' },
+  { title: '优化 一次返回标题、类型和正文', note: '点一次优化同时拿到短标题、类型和改写后的正文，避免多跑一轮模型。', kind: 'enhance', project: 'tty7', status: 'running', time: '1 小时', date: '10月20日' },
+  { title: '把列表状态收敛为四种', note: '状态只保留待办、进行中、已暂停、已关闭，其他阶段不再单独成列。', kind: 'refactor', project: 'tty7', status: 'closed', time: '昨天', date: '10月19日' },
+  { title: '补充 CLI 快速开始', note: '在 README 里补一段最短路径：安装、登录、打开第一个 pane。', kind: 'docs', project: 'docs', status: 'todo', time: '昨天', date: '10月19日' },
+  { title: '项目页首屏加载偏慢', note: '首屏接口串行请求，先并行化再考虑缓存，目标是把首屏压到 1s 内。', kind: 'bug', project: 'website', status: 'running', time: '2 天', date: '10月18日' },
+];
+
+const $ = id => document.getElementById(id);
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/* ---- project picker: opens in the card, closes on pick / outside / Escape ---- */
+function renderProjectMenu() {
+  const rows = [['', '不指定项目'], ...PROJECTS.map(p => [p, p])];
+  $('projectMenu').innerHTML = rows.map(([value, label]) => `
+    <button role="option" data-project="${esc(value)}" aria-selected="${state.project === value}">
+      <span class="${value ? '' : 'none'}">${esc(label)}</span>
+      <svg class="check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>
+    </button>`).join('');
+  $('projectMenu').querySelectorAll('button').forEach(button => {
+    button.onclick = () => {
+      state.project = button.dataset.project;
+      $('projectName').textContent = state.project || '选择项目';
+      setMenu(false);
+      $('draft').focus();
+    };
+  });
+}
+
+function setMenu(open) {
+  state.menuOpen = open;
+  $('projectMenu').hidden = !open;
+  $('projectButton').setAttribute('aria-expanded', String(open));
+  if (open) renderProjectMenu();
+}
+
+$('projectButton').onclick = event => {
+  event.stopPropagation();
+  setMenu(!state.menuOpen);
+};
+document.addEventListener('click', event => {
+  if (state.menuOpen && !event.target.closest('#projectButton') && !event.target.closest('#projectMenu')) {
+    setMenu(false);
+  }
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && state.menuOpen) {
+    setMenu(false);
+    $('draft').focus();
+  }
+});
+
+/* ---- draft ---- */
+$('draft').oninput = () => {
+  $('error').classList.remove('show');
+  if (!$('draft').value.trim()) state.title = '';
+};
+
+function kindOf(text) {
+  if (/bug|错误|崩溃|遮挡|重叠|失败|闪退/i.test(text)) return 'bug';
+  if (/重构|拆分|整理|收敛/i.test(text)) return 'refactor';
+  if (/文档|说明|README|指南/i.test(text)) return 'docs';
+  if (/优化|改进|更快|顺滑|体验/i.test(text)) return 'enhance';
+  return 'feature';
+}
+
+/* Local preview only: no provider connection, no draft leaves the browser. */
+function rewrite(text) {
+  const clean = text.replace(/\s+/g, ' ').replace(/[。.!！?？]+$/, '').trim();
+  const tightened = clean
+    .replace(/我觉得|就是|然后|那个|这个/g, '')
+    .replace(/，{2,}/g, '，')
+    .replace(/\s*，\s*/g, '，')
+    .trim();
+  const title = tightened.length > 15 ? tightened.slice(0, 15) : tightened;
+  const note = tightened === clean ? `${clean}。` : `${tightened}。`;
+  return { title, note, kind: kindOf(tightened) };
+}
+
+$('polish').onclick = () => {
+  const text = $('draft').value.trim();
+  if (!text) {
+    $('error').textContent = '先写点内容，再优化';
+    $('error').classList.add('show');
+    return;
+  }
+  if (state.busy) return;
+  state.busy = true;
+  $('polish').disabled = true;
+  $('add').disabled = true;
+  $('polish').innerHTML = '<svg class="spin" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg>';
+  $('polish').setAttribute('aria-label', '正在优化');
+
+  setTimeout(() => {
+    const polished = rewrite(text);
+    $('draft').value = polished.note;
+    state.title = polished.title;
+    state.kind = polished.kind;
+    state.busy = false;
+    $('polish').disabled = false;
+    $('add').disabled = false;
+    $('polish').innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>';
+    $('polish').setAttribute('aria-label', '优化');
+    $('draft').focus();
+    $('draft').setSelectionRange($('draft').value.length, $('draft').value.length);
+    setTimeout(() => {
+      $('polish').innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.4 6.1L20.5 11.5l-6.1 2.4L12 20l-2.4-6.1L3.5 11.5l6.1-2.4Z"/><path d="m19.5 2.5.5 1.2 1.2.5-1.2.5-.5 1.2-.5-1.2-1.2-.5 1.2-.5Z"/></svg>';
+    }, 1200);
+  }, 620);
+};
+
+/* ---- add ---- */
+$('add').onclick = () => {
+  const note = $('draft').value.trim();
+  if (!note) {
+    $('error').textContent = '先写点内容，再添加';
+    $('error').classList.add('show');
+    return;
+  }
+  const title = state.title || (note.split('\n')[0].trim().slice(0, 10));
+  tasks.unshift({
+    title,
+    note,
+    kind: state.kind,
+    project: state.project || '未归类',
+    status: 'todo',
+    time: '刚刚',
+    date: '今天',
+  });
+  $('draft').value = '';
+  state.title = '';
+  state.kind = 'feature';
+  $('error').classList.remove('show');
+  render();
+  $('draft').focus();
+};
+
+$('draft').onkeydown = event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $('add').click();
+  }
+};
+
+/* ---- filters: common values first, rare values fold behind 更多 ---- */
+function rankedValues(key) {
+  const all = key === 'project'
+    ? [...new Set([...PROJECTS, ...tasks.map(task => task.project)])]
+    : Object.keys(KIND_LABEL);
+  const order = new Map(all.map((value, index) => [value, index]));
+  const counts = new Map(all.map(value => [value, 0]));
+  tasks.forEach(task => counts.set(task[key], (counts.get(task[key]) || 0) + 1));
+  return [...counts.keys()].sort((a, b) =>
+    counts.get(b) - counts.get(a) || order.get(a) - order.get(b));
+}
+
+function filterGroup(key) {
+  const label = key === 'project' ? '项目' : '类型';
+  const selected = key === 'project' ? state.filterProject : state.filterKind;
+  const expanded = key === 'project' ? state.projectExpanded : state.kindExpanded;
+  const limit = key === 'project' ? 2 : 3;
+  const values = rankedValues(key);
+  const canFold = values.length > limit;
+  let shown = expanded ? values : values.slice(0, limit);
+  if (selected && !shown.includes(selected)) shown = [...shown, selected];
+  const chips = shown.map(value => {
+    const text = key === 'kind' ? KIND_LABEL[value] : value;
+    const dot = key === 'kind' ? `<span class="fdot" style="background:${KIND_INK[value] || 'var(--faint)'}"></span>` : '';
+    return `<button class="fchip" data-filter="${key}" data-value="${esc(value)}" aria-pressed="${selected === value}">${dot}${esc(text)}</button>`;
+  }).join('');
+  const more = canFold
+    ? `<button class="fchip more" data-fold="${key}" aria-expanded="${expanded}">${expanded ? '收起' : '更多'}<span aria-hidden="true">${expanded ? ' ⌃' : ' ▾'}</span></button>`
+    : '';
+  return `<div class="fgroup"><span class="flabel">${label}</span><button class="fchip" data-filter="${key}" data-value="" aria-pressed="${selected === ''}">全部</button>${chips}${more}</div>`;
+}
+
+function renderFilters() {
+  $('filters').innerHTML = filterGroup('project') + '<span class="fdivider"></span>' + filterGroup('kind');
+}
+
+$('filters').onclick = event => {
+  const fold = event.target.closest('[data-fold]');
+  if (fold) {
+    if (fold.dataset.fold === 'project') state.projectExpanded = !state.projectExpanded;
+    else state.kindExpanded = !state.kindExpanded;
+    renderFilters();
+    return;
+  }
+  const chip = event.target.closest('[data-filter]');
+  if (!chip) return;
+  const field = chip.dataset.filter === 'project' ? 'filterProject' : 'filterKind';
+  state[field] = state[field] === chip.dataset.value ? '' : chip.dataset.value;
+  renderFilters();
+  render();
+};
+
+/* ---- list ---- */
+const VIEW_STATUS = { all: null, todo: 'todo', running: 'running', paused: 'paused', closed: 'closed' };
+document.querySelectorAll('.view').forEach(tab => {
+  tab.onclick = () => {
+    state.view = tab.dataset.view;
+    document.querySelectorAll('.view').forEach(item => {
+      item.setAttribute('aria-selected', String(item === tab));
+    });
+    render();
+  };
+});
+
+const STATUS_LABEL = { todo: '待办', running: '进行中', paused: '已暂停', closed: '已关闭' };
+const BOARD_COLUMNS = [
+  { status: 'todo', label: '待办' },
+  { status: 'running', label: '进行中' },
+  { status: 'paused', label: '已暂停' },
+  { status: 'closed', label: '已关闭' },
+];
+
+function emptyState(filtered) {
+  return `<div class="empty"><span>${filtered ? '没有符合筛选的想法。' : '这里还没有想法。'}</span>${filtered ? '<button class="clear" id="clearFilters">清除筛选</button>' : ''}</div>`;
+}
+
+function renderList(shown, filtered) {
+  if (!shown.length) return emptyState(filtered);
+  return `<ul class="list" aria-label="想法列表">${shown.map(task => `
+    <li class="row">
+      <button class="check" aria-label="完成 ${esc(task.title)}"></button>
+      <div class="row-main">
+        <div class="row-title">${esc(task.title)}</div>
+        <div class="row-meta">
+          <span class="kind ${task.kind}">${KIND_LABEL[task.kind]}</span>
+          <span>${esc(task.project)}</span>
+          <span>${esc(task.time)}</span>
+        </div>
+      </div>
+      <span class="status ${task.status}">${STATUS_LABEL[task.status]}</span>
+    </li>`).join('')}</ul>`;
+}
+
+function taskCard(task) {
+  const ink = PROJECT_INK[task.project] || '#8d8f9a';
+  const mark = PROJECT_MARK[task.project] || task.project.slice(0, 2).toUpperCase();
+  return `<li class="card">
+    <div class="card-time">${CALENDAR}<span>${esc(task.date || task.time)}</span></div>
+    <div class="card-title">${esc(task.title)}</div>
+    <div class="card-note">${esc(task.note || '')}</div>
+    <div class="card-foot">
+      <span class="project-mark"><span class="avatar" style="background:${ink}22;color:${ink}">${esc(mark)}</span><span class="name">${esc(task.project)}</span></span>
+      <span class="kind ${task.kind}">${KIND_LABEL[task.kind]}</span>
+    </div>
+  </li>`;
+}
+
+function renderBoard(shown, filtered) {
+  const columns = BOARD_COLUMNS;
+  const banner = filtered && !shown.length ? emptyState(true) : '';
+  return `${banner}<div class="board">${columns.map(column => {
+    const items = shown.filter(task => task.status === column.status);
+    const body = items.length
+      ? items.map(taskCard).join('')
+      : '<li class="col-empty"></li>';
+    return `<section class="col ${column.status}" aria-label="${column.label}">
+      <div class="col-head"><span>${column.label}</span><span class="col-count">${items.length}</span></div>
+      <ul class="cards">${body}</ul>
+    </section>`;
+  }).join('')}</div>`;
+}
+
+function render() {
+  const wanted = VIEW_STATUS[state.view];
+  const shown = tasks.filter(task => {
+    if (wanted && task.status !== wanted) return false;
+    if (state.filterProject && task.project !== state.filterProject) return false;
+    if (state.filterKind && task.kind !== state.filterKind) return false;
+    return true;
+  });
+  const filtered = state.filterProject || state.filterKind || state.view !== 'all';
+  $('count').textContent = filtered ? `${shown.length} / ${tasks.length}` : String(tasks.length);
+  $('content').innerHTML = state.layout === 'board' ? renderBoard(shown, filtered) : renderList(shown, filtered);
+}
+
+document.querySelectorAll('.layout').forEach(button => {
+  button.onclick = () => {
+    state.layout = button.dataset.layout;
+    document.querySelectorAll('.layout').forEach(item => {
+      item.setAttribute('aria-pressed', String(item === button));
+    });
+    render();
+  };
+});
+
+$('content').addEventListener('click', event => {
+  if (event.target.id === 'clearFilters') {
+    state.filterProject = '';
+    state.filterKind = '';
+    state.view = 'all';
+    document.querySelectorAll('.view').forEach(item => {
+      item.setAttribute('aria-selected', String(item.dataset.view === 'all'));
+    });
+    renderFilters();
+    render();
+    return;
+  }
+  const check = event.target.closest('.check');
+  if (!check) return;
+  const row = check.closest('.row');
+  const title = row.querySelector('.row-title').textContent;
+  const task = tasks.find(item => item.title === title);
+  if (!task) return;
+  task.status = task.status === 'closed' ? 'todo' : 'closed';
+  render();
+});
+
+const params = new URLSearchParams(location.search);
+if (params.has('more')) {
+  state.projectExpanded = true;
+  state.kindExpanded = true;
+}
+if (params.has('board')) {
+  state.layout = 'board';
+  document.querySelectorAll('.layout').forEach(item => {
+    item.setAttribute('aria-pressed', String(item.dataset.layout === 'board'));
+  });
+}
+renderFilters();
+renderProjectMenu();
+render();
+if (params.has('menu')) setMenu(true);
+</script>
+</body>
+</html>

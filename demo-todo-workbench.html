@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>tty7 · Todo 工作台 demo</title>
+<link rel="stylesheet" href="demo-todo-workbench.css">
+</head>
+<body>
+<div class="win">
+  <div class="titlebar"><span class="dots"><i></i><i></i><i></i></span><span class="wt">tty7 — essrj</span><button class="theme" id="theme"></button></div>
+  <div class="main">
+    <aside class="side">
+      <div class="nav">
+        <div class="navitem on" id="nav-todo" data-view="todo" role="button" tabindex="0">
+          <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="10" rx="2"/></svg>
+          <span class="label">Todo</span><b class="badge" id="todo-count"></b>
+        </div>
+      </div>
+      <div class="cap">SESSIONS</div>
+      <div id="tabs"></div>
+      <div class="spacer"></div>
+      <div class="cap">最近</div>
+      <div class="recent-hint">（Recent 保持现状，本 demo 不涉及）</div>
+    </aside>
+    <section class="stagearea">
+      <div id="view-todo" class="view"></div>
+      <div id="view-term" class="view term hidden"></div>
+    </section>
+  </div>
+</div>
+<div id="layer"></div>
+<div id="toast" class="toast"></div>
+<script src="demo-todo-workbench.data.js"></script>
+<script src="demo-todo-workbench.js"></script>
+</body>
+</html>
