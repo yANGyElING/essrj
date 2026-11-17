@@ -127,6 +127,10 @@ impl Tty7App {
                         .hover(move |button| button.text_color(colors.sub))
                 })
                 .active(|button| button.opacity(0.86))
+                .tooltip({
+                    let label = label;
+                    move |window, cx| Tooltip::new(label).build(window, cx)
+                })
                 .child(Icon::empty().path(icon).size(px(14.)))
                 .on_click(cx.listener(move |this, _, _, cx| this.todo_set_view(value, cx)))
         };

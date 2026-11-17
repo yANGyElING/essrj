@@ -39,6 +39,7 @@ impl Tty7App {
                 card.opacity(0.66).hover(|card| card.opacity(1.))
             })
             .hover(move |card| card.border_color(colors.line_strong))
+            .active(|card| card.opacity(0.94))
             .child(
                 h_flex()
                     .flex_shrink_0()

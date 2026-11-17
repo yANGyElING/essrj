@@ -133,7 +133,11 @@ impl Tty7App {
             .border_1()
             .cursor_pointer()
             .when(checked, |b| b.bg(colors.blue).border_color(colors.blue))
-            .when(!checked, |b| b.border_color(colors.sub.opacity(0.55)))
+            .when(!checked, |b| {
+                b.border_color(colors.sub.opacity(0.55))
+                    .hover(move |b| b.border_color(colors.sub))
+            })
+            .active(|b| b.opacity(0.85))
             .when(checked, |b| {
                 b.child(
                     Icon::new(IconName::Check)
@@ -173,6 +177,7 @@ impl Tty7App {
             .cursor_pointer()
             .when(current, |row| row.bg(colors.column))
             .hover(move |row| row.bg(colors.column))
+            .active(|row| row.opacity(0.92))
             .child(div().mt(px(1.)).child(self.todo_checkbox(task, "row", cx)))
             .child(
                 v_flex()
