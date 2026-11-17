@@ -2354,7 +2354,6 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   const GATE_LEASE_MS = 30000;
   const GATE_PANE = PANE.replace(/^%/, "");
   const GATE_ANSWER_FILE = GATE_PANE ? join(__DIR, "gate-answer-" + GATE_PANE + ".json") : "";
-  const GATE_CONSUMED_PREFIX = GATE_PANE ? join(__DIR, "gate-consumed-" + GATE_PANE + "-") : "";
   type PendingGate = {{ toolCallId: string; requestId: string; file: string; sent?: string; timer?: ReturnType<typeof setTimeout> }};
   const gatePending = new Map<string, PendingGate>();
   let gatePoll: ReturnType<typeof setInterval> | undefined;
@@ -2365,7 +2364,9 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     gatePending.delete(pending.requestId);
     removeGateFile(GATE_ANSWER_FILE);
     removeGateFile(pending.file);
-    if (GATE_CONSUMED_PREFIX) removeGateFile(GATE_CONSUMED_PREFIX + pending.requestId);
+    // A claimed gate never reaches the generic `emma:user-input` wait, so this
+    // flag would otherwise stay set and swallow the next ordinary ask.
+    richAskShown = false;
     if (!gatePending.size && gatePoll) {{ clearInterval(gatePoll); gatePoll = undefined; }}
   }};
   const gateAction = (label: string): string =>
@@ -2437,10 +2438,7 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     const requestId = randomUUID();
     const file = join(__DIR, "gate-request-" + GATE_PANE + "-" + requestId + ".json");
     const request = {{
-      v: 1,
       paneId: GATE_PANE,
-      connectionId: process.env["TTY7_WS"]?.trim() || undefined,
-      sessionId: (() => {{ try {{ return sessionCtx?.sessionManager?.getSessionId?.(); }} catch {{ return undefined; }} }})(),
       requestId,
       toolCallId,
       stage,
@@ -2456,10 +2454,18 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     }} catch {{ return; }}
     const won = payload.claim(true);
     if (won === false) {{ removeGateFile(file); return; }} // another listener held it first
-    gatePending.set(requestId, {{ toolCallId, requestId, file }});
+    const pending = {{ toolCallId, requestId, file }};
+    gatePending.set(requestId, pending);
     ensureGatePoller();
     richAskShown = true;
-    emit("question-asked", sessionCtx, {{ message: "TTY7_GATE_V1|" + GATE_PANE + "|" + requestId }});
+    try {{
+      emit("question-asked", sessionCtx, {{ message: "TTY7_GATE_V1|" + GATE_PANE + "|" + requestId }});
+    }} catch {{
+      // No pane heard about this gate, so no card can ever answer it. Decline it
+      // now instead of leaving Emma to wait out the lease.
+      try {{ pi.events?.emit?.("emma:ask-user:answer", {{ toolCallId, requestId, cancel: true }}); }} catch {{}}
+      finishGate(pending);
+    }}
   }});
   const stopAsk = pi.events?.on?.("emma:user-input", (event: any) => {{
     if (!hostBridgeAllowed()) return;

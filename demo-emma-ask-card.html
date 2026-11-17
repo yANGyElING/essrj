@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emma · Shape Align</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:40px 20px;background:radial-gradient(ellipse at 85% 60%,#e3c1bf 0,transparent 65%),linear-gradient(155deg,#c5c6d8,#d0b9ca 80%,#bab6d0);color:#171717;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;font-size:16px;-webkit-font-smoothing:antialiased}
+.window{width:min(754px,100%);height:min(1080px,calc(100vh - 80px));min-height:520px;display:flex;flex-direction:column;background:#fff;border:1px solid #ffffffb0;border-radius:23px;box-shadow:0 22px 65px #55415e12;overflow:hidden}
+.titlebar{height:45px;flex:none;display:flex;justify-content:flex-end;align-items:flex-start;padding:11px 12px}.window-control{width:32px;height:32px;display:grid;place-items:center;border:0;border-radius:5px;background:transparent;color:#333;font:20px/1 "Segoe UI Symbol",system-ui,sans-serif;cursor:pointer}.window-control:hover{background:#e81123;color:#fff}.window-control:focus-visible{outline:2px solid #0078d4;outline-offset:0}
+header{display:flex;align-items:center;gap:20px;padding:8px 35px 25px;flex:none}.icon{width:74px;height:74px;flex:none;display:grid;place-items:center;border-radius:18px;background:linear-gradient(150deg,#b5afc2,#7f789b 52%,#344f72);box-shadow:inset 0 1px 2px #fff8,0 2px 4px #24365030}.icon svg{width:48px;height:48px}h1{font-size:18px;line-height:1.5;margin:0 0 7px;font-weight:650}.subtitle{font-size:15px;line-height:1.6;margin:0}
+.document{flex:1;min-height:0;overflow:auto;margin:0 27px;border:1px solid #dedede;border-radius:7px;box-shadow:0 0 3px #00000008;padding:10px 13px 22px;line-height:1.48;scrollbar-width:thin;scrollbar-color:#c6c6c6 transparent;overflow-wrap:anywhere}.document:focus-visible{outline:2px solid #0088f8;outline-offset:2px}.document p{margin:0 0 17px}.document h2{font-size:20px;line-height:1.45;margin:20px 0 16px;font-weight:700}.document ul{padding-left:32px;margin:0 0 18px}.document li{padding-left:1px}.document a{color:inherit;text-decoration:underline;text-decoration-color:#aaa;text-underline-offset:3px}.signature{margin-top:18px!important;margin-bottom:6px!important}
+footer{display:flex;align-items:center;justify-content:space-between;padding:17px 27px 27px;gap:16px;flex:none}button{font:inherit;border:0;border-radius:24px;min-height:39px;padding:7px 20px;cursor:pointer;transition:background .15s,transform .15s}button:active{transform:translateY(1px)}button:focus-visible{outline:3px solid #0088f855;outline-offset:3px}.secondary{background:#f0f0f0;color:#242424;box-shadow:inset 0 1px 3px #fff8}.secondary:hover{background:#e7e7e7}.primary{background:linear-gradient(#0098ff,#007aff);color:white;min-width:148px;box-shadow:inset 0 1px 1px #ffffff40}.primary:hover{background:#0075ee}
+@media(max-width:600px){body{padding:12px}.window{height:calc(100dvh - 24px);min-height:0;border-radius:18px}header{padding:6px 20px 20px;gap:14px}.icon{width:56px;height:56px;border-radius:14px}.icon svg{width:36px;height:36px}h1{font-size:17px}.subtitle{font-size:13px}.document{margin:0 16px;font-size:14px}.document h2{font-size:18px}footer{padding:16px}button{font-size:14px}}
+</style>
+</head>
+<body>
+<main class="window" role="dialog" aria-labelledby="heading" aria-describedby="subtitle">
+  <div class="titlebar"><button class="window-control" type="button" aria-label="关闭" title="关闭">×</button></div>
+  <header>
+    <div class="icon" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 5c2.7 10.8 8.2 16.3 19 19-10.8 2.7-16.3 8.2-19 19C21.3 32.2 15.8 26.7 5 24 15.8 21.3 21.3 15.8 24 5Z" fill="#fff" fill-opacity=".94"/></svg></div>
+    <div><h1 id="heading">Emma 的方案已准备好，请确认下一步</h1><p class="subtitle" id="subtitle">Shape Align · 方案与实施计划已整理完成。现在开始实施吗？</p></div>
+  </header>
+  <article class="document" tabindex="0" aria-label="方案对齐内容">
+    <p>请确认本次方案：</p>
+    <p>为 Emma 的阶段对齐提供独立的 tty7 窗口。你可以在这里完整阅读方案、确认实施范围，再决定继续推进或暂存任务。</p>
+    <h2>展示范围</h2>
+    <ul>
+      <li>仅展示 shape_align、hunt_align 与 build_gate 等阶段确认，不打断普通问答。</li>
+      <li>普通 ask 继续保留在 Emma 的终端问卷中，不弹出额外窗口。</li>
+      <li>窗口标题和说明清晰标识当前阶段，以及需要你确认的下一步。</li>
+    </ul>
+    <h2>阅读与对齐</h2>
+    <ul>
+      <li>以完整的文档区域展示阶段摘要，保留章节标题、段落与项目列表，不压缩成单行通知。</li>
+      <li>长文本自然换行；内容超出可见区域时，仅正文滚动，顶部说明与底部操作保持可见。</li>
+      <li>优先呈现目标、实施范围与验收标准，让你在继续前清楚了解本次变更。</li>
+    </ul>
+    <h2>实施范围</h2>
+    <ul>
+      <li>在 tty7 侧接收 Emma 的阶段确认信息，不修改 Emma 本身。</li>
+      <li>根据阶段提供相应操作：Shape 的继续实施、Hunt 的开始修复，以及 Build 的完成确认。</li>
+      <li>保留来源会话信息，避免多个任务同时等待确认时混淆上下文。</li>
+    </ul>
+    <h2>验收标准</h2>
+    <ul>
+      <li>普通 ask 不触发阶段确认窗口。</li>
+      <li>长摘要能够完整阅读，不因卡片高度或单行截断丢失关键信息。</li>
+      <li>次操作在左、主操作在右，视觉层级与参考图一致。</li>
+      <li>先确认此 demo 的样式，再讨论操作行为并修改正式实现。</li>
+    </ul>
+    <p>相关文档：prd.md · implement.md</p>
+    <p class="signature">Emma</p>
+  </article>
+  <footer><button class="secondary" type="button" data-result="暂存任务" data-action="stash">暂存任务</button><button class="primary" type="button" data-result="继续实施" data-action="continue">继续实施</button></footer>
+</main>
+<script>
+// Local visual feedback only. This demo does not connect to Emma or submit answers.
+document.querySelector('.window-control').addEventListener('click', () => {
+  document.querySelector('.window').style.display = 'none';
+});
+document.querySelectorAll('footer button').forEach(button => button.addEventListener('click', () => {
+  const original = button.dataset.result;
+  button.textContent = '已选择 · ' + original;
+  // Hook point for the eventual bridge: button.dataset.action is "stash" or "continue".
+  setTimeout(() => { button.textContent = original; }, 1200);
+}));
+</script>
+</body>
+</html>

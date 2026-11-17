@@ -2585,6 +2585,7 @@ impl TerminalView {
             Some(&title),
             body,
             cx.entity_id(),
+            self.pane_id,
             lead.unwrap_or("Agent"),
             &context,
             self.input_window,

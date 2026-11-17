@@ -87,13 +87,7 @@ pub struct EmmaGateOption {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmmaGateRequest {
-    #[serde(default)]
-    pub v: u32,
     pub pane_id: String,
-    #[serde(default)]
-    pub connection_id: Option<String>,
-    #[serde(default)]
-    pub session_id: Option<String>,
     pub request_id: String,
     pub tool_call_id: String,
     #[serde(default)]
@@ -159,12 +153,7 @@ struct EmmaGateAnswerEntry {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EmmaGateAnswer {
-    v: u32,
     pane_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    connection_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    session_id: Option<String>,
     request_id: String,
     tool_call_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,8 +164,9 @@ struct EmmaGateAnswer {
 
 /// Submit a stage-gate choice, or decline it with `cancel`, into the per-pane
 /// answer slot. The bridge owns the actual `emma:ask-user:answer` emission and
-/// its answer-result acknowledgement. A consumed marker makes the choice
-/// one-shot: a duplicate click or stale notification cannot answer it twice.
+/// its answer-result acknowledgement. Emma's answer channel is first-wins, so a
+/// duplicate click is harmless; the request file is re-read here so a stale
+/// card cannot answer a gate that already settled and was cleaned up.
 pub fn write_gate_answer(
     request: &EmmaGateRequest,
     choice: Option<usize>,
@@ -200,46 +190,18 @@ pub fn write_gate_answer(
         }])
     };
     let answer = EmmaGateAnswer {
-        v: 1,
         pane_id: pane_key.to_owned(),
-        connection_id: request.connection_id.clone(),
-        session_id: request.session_id.clone(),
         request_id: request_id.to_owned(),
         tool_call_id: tool_call_id.to_owned(),
         cancel: cancel.then_some(true),
         answers,
     };
-    let directory = control_dir()?;
-    std::fs::create_dir_all(&directory)?;
-    // A single card decides once, but a restarted process or a late duplicate
-    // notification must not write a second answer onto the same request. The
-    // bridge removes this marker once Emma acknowledges (or rejects) the gate.
-    let consumed = directory.join(format!("gate-consumed-{pane_key}-{request_id}"));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let marker = match options.open(&consumed) {
-        Ok(marker) => marker,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            bail!("Emma gate {request_id} was already answered");
-        }
-        Err(error) => {
-            return Err(error).with_context(|| format!("claiming Emma gate {request_id}"));
-        }
-    };
-    let written = write_atomic_private(
-        &directory.join(format!("gate-answer-{pane_key}.json")),
-        &serde_json::to_vec(&answer)?,
-    );
-    if written.is_err() {
-        drop(marker);
-        let _ = std::fs::remove_file(&consumed);
-    }
-    Ok(written?)
+    read_gate_request(pane_key, request_id)
+        .with_context(|| format!("Emma gate {request_id} is no longer pending"))?;
+    let path = gate_answer_path(pane_key)?;
+    std::fs::create_dir_all(control_dir()?)?;
+    write_atomic_private(&path, &serde_json::to_vec(&answer)?)?;
+    Ok(())
 }
 
 // A persistent OS-locked file serializes marker inspection/replacement/removal.

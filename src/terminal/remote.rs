@@ -3717,11 +3717,16 @@ pub(crate) fn notify_agent_ask_for_pane(
     title: Option<&str>,
     body: &str,
     pane: EntityId,
+    daemon_pane: u64,
     agent: &str,
     context: &str,
     window: gpui::AnyWindowHandle,
 ) {
     let source = super::notification::Source::Pane(pane.as_u64());
+    // A gate notice names the daemon pane that emitted it. `pane` is the gpui
+    // entity id, a different number, so the match happens here where both are
+    // known: a notice that names another pane falls back to a plain ask.
+    let gate = agent_ask_gate(body, daemon_pane);
     submit_notification(
         source,
         title,
@@ -3731,14 +3736,21 @@ pub(crate) fn notify_agent_ask_for_pane(
             agent: sanitize_notification_text(agent, NOTIFY_TITLE_MAX),
             context: sanitize_notification_text(context, NOTIFY_BODY_MAX),
             window,
-            gate: crate::core::managed_pi::parse_gate_notice(body).map(|notice| {
-                super::notification::AgentAskGate {
-                    pane_key: notice.pane_key,
-                    request_id: notice.request_id,
-                }
-            }),
+            gate,
         },
     );
+}
+
+/// Bind a gate notice to the pane that received it. `daemon_pane` is the id the
+/// daemon assigned, which is what the bridge writes into the notice; comparing
+/// it here keeps the card from rendering or answering another pane's gate.
+fn agent_ask_gate(body: &str, daemon_pane: u64) -> Option<super::notification::AgentAskGate> {
+    crate::core::managed_pi::parse_gate_notice(body)
+        .filter(|notice| notice.pane_key == daemon_pane.to_string())
+        .map(|notice| super::notification::AgentAskGate {
+            pane_key: notice.pane_key,
+            request_id: notice.request_id,
+        })
 }
 
 fn prepare_notification(
@@ -4320,6 +4332,17 @@ mod notification_tests {
             Kind::Standard
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_gate_notice_binds_only_to_its_daemon_pane() {
+        let matching = agent_ask_gate("TTY7_GATE_V1|7|3f2a-11", 7).expect("gate bound to pane 7");
+        assert_eq!(matching.pane_key, "7");
+        assert_eq!(matching.request_id, "3f2a-11");
+        // Same notice delivered by another pane: a plain ask, never a card that
+        // could answer the wrong pane's gate.
+        assert!(agent_ask_gate("TTY7_GATE_V1|7|3f2a-11", 8).is_none());
+        assert!(agent_ask_gate("Why two columns?", 7).is_none());
     }
 
     #[test]

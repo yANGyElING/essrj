@@ -240,7 +240,7 @@ fn open_with_display(
         // A parsed gate never falls back to the transient card: if its private
         // request is already gone the gate is stale, and a `TTY7_GATE_V1` body
         // would be worse than none. The bridge turns the silence into a cancel.
-        let _ = crate::ui::emma_gate::open(gate, owner, display.as_ref(), notification.pane, cx);
+        let _ = crate::ui::emma_gate::open(gate, owner, display.as_ref(), cx);
         return;
     }
     // The window is the card: there is no margin for a shadow to live in, and
