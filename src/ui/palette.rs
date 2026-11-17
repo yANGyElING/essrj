@@ -51,6 +51,7 @@ pub enum CommandKind {
     ToggleTabSidebar,
     ToggleLeftPanel,
     ToggleRightPanel,
+    ToggleSubagentSide,
     ShowRightPanel(RightPanelTab),
     ClearTerminal,
     FindInTerminal,
@@ -154,6 +155,7 @@ impl CommandKind {
             ToggleTabSidebar => "tab-bar-position",
             ToggleLeftPanel => "left-sidebar",
             ToggleRightPanel => "right-panel",
+            ToggleSubagentSide => "subagent-panel",
             ShowRightPanel(RightPanelTab::Info) => "right-panel-info",
             // Frecency is keyed by this string, so it stays `right-panel-changes`
             // even though the panel is now called Source Control.
@@ -266,6 +268,7 @@ impl CommandKind {
             ToggleTabSidebar => "ToggleTabSidebar",
             ToggleLeftPanel => "ToggleLeftPanel",
             ToggleRightPanel => "ToggleRightPanel",
+            ToggleSubagentSide => "ToggleSubagentSide",
             ShowRightPanel(tab) => match tab {
                 RightPanelTab::Info => "ShowRightPanelInfo",
                 RightPanelTab::Scm => "ShowRightPanelChanges",
@@ -491,6 +494,7 @@ impl Command {
                 },
                 ToggleRightPanel,
             ),
+            Command::localized(L10nKey::CmdToggleSubagentSide, ToggleSubagentSide),
             Command::localized(L10nKey::CmdShowCodePanel, ToggleCodePanel),
             Command::localized(
                 if document_filled {

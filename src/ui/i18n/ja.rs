@@ -1884,6 +1884,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::CmdHideLeftSidebar => "左サイドバーを非表示",
         L10nKey::CmdHideRightPanel => "右パネルを非表示",
         L10nKey::CmdShowRightPanel => "右パネルを表示",
+        L10nKey::CmdToggleSubagentSide => "サブエージェントパネルの切り替え",
+        L10nKey::SubagentShowPanel => "サブエージェントパネルを表示",
+        L10nKey::SubagentHidePanel => "サブエージェントパネルを隠す",
         L10nKey::CmdShowCodePanel => "コードパネルを表示",
         L10nKey::CmdTabBarMoveToTop => "タブバー: 上部へ移動",
         L10nKey::CmdTabBarMoveToLeftSidebar => "タブバー: 左サイドバーへ移動",
@@ -2270,7 +2273,14 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarRecentFilterOpen => "進行中",
         L10nKey::SidebarRecentFilterClosed => "完了",
         L10nKey::SidebarSessionsTitle => "セッション",
-        L10nKey::SidebarNoRecentSessions => "最近の Emma セッションはありません。",
+        L10nKey::SidebarNoRecentSessions => "まだ会話がありません。",
+        L10nKey::SidebarRecentContinue => "続ける",
+        L10nKey::SidebarRecentAllProjects => "すべてのプロジェクト",
+        L10nKey::SidebarRecentSummary => "{sessions} 件の会話 · {projects} プロジェクト",
+        L10nKey::SidebarRecentSummaryLive => {
+            "{sessions} 件の会話 · {projects} プロジェクト · {live} 件実行中"
+        }
+        L10nKey::SidebarRecentNoMatches => "該当する会話はありません",
         L10nKey::SidebarNoIdeas => "Emma のアイデアはまだありません。",
         L10nKey::SidebarNoIdeasInBucket => "この分類にアイデアはありません。",
         L10nKey::SidebarIdeaPending => "未実装",

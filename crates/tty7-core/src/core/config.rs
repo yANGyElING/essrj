@@ -426,7 +426,7 @@ pub struct Config {
     /// title-specific route, inherit agent_provider/agent_model; when neither
     /// is configured, use Pi's own authenticated default model.
     #[serde(default)]
-    pub session_titles: crate::core::title_generator::TitleGenerationConfig,
+    pub session_titles: crate::core::pi_one_shot::TitleGenerationConfig,
     /// Give each pane its own shell history instead of one file every pane
     /// appends to and reads back.
     ///

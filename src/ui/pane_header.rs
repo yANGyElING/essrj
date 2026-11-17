@@ -398,6 +398,9 @@ impl Tty7App {
                 window,
                 cx,
             ))
+            .when_some(self.subagent_side_chip(&slot, cx), |header, chip| {
+                header.child(chip)
+            })
             .when(shown && several && slot.terminal().is_some(), |header| {
                 header.child(
                     header_button(

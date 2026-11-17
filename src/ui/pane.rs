@@ -139,6 +139,10 @@ pub(crate) struct PaneChrome {
     pub lifted: Option<gpui::EntityId>,
     /// Headers are built by the owning app, then consumed by their leaves.
     pub headers: std::collections::HashMap<gpui::EntityId, gpui::AnyElement>,
+    /// Each pane's ambient side surface (the subagent strip), built by the
+    /// owning app and consumed by its leaf. A split therefore draws one side
+    /// per pane instead of one for the whole workspace.
+    pub sides: std::collections::HashMap<gpui::EntityId, gpui::AnyElement>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1133,6 +1137,9 @@ impl Pane<PaneSlot> {
                 let has_header = header.is_some();
                 let dim = if lifted { LIFTED_DIM } else { 1.0 };
                 let reservation = chrome.reservations.remove(&id).unwrap_or_default();
+                // The pane's own strip, on its right edge — every split pane
+                // carries the surface for its own terminal.
+                let side = chrome.sides.remove(&id);
                 div()
                     .id(("terminal-pane", id.as_u64() as usize))
                     .when(cfg!(test), |d| {
@@ -1154,21 +1161,31 @@ impl Pane<PaneSlot> {
                             .min_h_0()
                             .min_w_0()
                             .overflow_hidden()
-                            .pt(px(reservation.body_top))
-                            .px(px(crate::ui::pane_header::CONTENT_INSET))
-                            .pb(px(crate::ui::pane_header::CONTENT_INSET))
-                            .when(!has_header, |d| {
-                                d.pt(px(crate::ui::pane_header::CONTENT_INSET))
-                            })
-                            .map(|d| match v {
-                                PaneSlot::Ready(t) => {
-                                    t.update(cx, |v, _cx| v.set_dim(dim));
-                                    d.child(t.clone())
-                                }
-                                PaneSlot::Connecting(p) => {
-                                    d.when(dim < 1., |d| d.opacity(dim)).child(p.clone())
-                                }
-                            }),
+                            .flex()
+                            .flex_row()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .pt(px(reservation.body_top))
+                                    .px(px(crate::ui::pane_header::CONTENT_INSET))
+                                    .pb(px(crate::ui::pane_header::CONTENT_INSET))
+                                    .when(!has_header, |d| {
+                                        d.pt(px(crate::ui::pane_header::CONTENT_INSET))
+                                    })
+                                    .map(|d| match v {
+                                        PaneSlot::Ready(t) => {
+                                            t.update(cx, |v, _cx| v.set_dim(dim));
+                                            d.child(t.clone())
+                                        }
+                                        PaneSlot::Connecting(p) => {
+                                            d.when(dim < 1., |d| d.opacity(dim)).child(p.clone())
+                                        }
+                                    }),
+                            )
+                            .when_some(side, |row, side| row.child(side)),
                     )
                     .child(crate::ui::pane_surface::frame(cx))
                     .into_any_element()

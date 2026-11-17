@@ -381,6 +381,7 @@ pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
             "ToggleRightPanel",
             per_platform("secondary-j", "secondary-shift-j"),
         ),
+        ("ToggleSubagentSide", "secondary-shift-a"),
         (
             "FindInTerminal",
             if cfg!(target_os = "macos") {
@@ -653,6 +654,10 @@ fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
         "ToggleRightPanel" => (
             CommandGroup::View,
             t(L10nKey::AppMenuRightPanel).to_string(),
+        ),
+        "ToggleSubagentSide" => (
+            CommandGroup::View,
+            t(L10nKey::CmdToggleSubagentSide).to_string(),
         ),
         "ToggleCodePanel" => (CommandGroup::View, t(L10nKey::AppMenuCodePanel).to_string()),
         "ToggleDocumentFill" => (
@@ -1311,6 +1316,7 @@ fn make_binding(action: &str, keystroke: &str) -> Option<KeyBinding> {
         "ToggleTabSidebar" => KeyBinding::new(keystroke, ToggleTabSidebar, None),
         "ToggleLeftPanel" => KeyBinding::new(keystroke, ToggleLeftPanel, None),
         "ToggleRightPanel" => KeyBinding::new(keystroke, ToggleRightPanel, None),
+        "ToggleSubagentSide" => KeyBinding::new(keystroke, ToggleSubagentSide, None),
         "ShowRightPanelInfo" => KeyBinding::new(keystroke, ShowRightPanelInfo, None),
         "ShowRightPanelChanges" => KeyBinding::new(keystroke, ShowRightPanelChanges, None),
         "ShowRightPanelFiles" => KeyBinding::new(keystroke, ShowRightPanelFiles, None),

@@ -754,7 +754,7 @@ impl Tab {
             title: crate::terminal::view::DEFAULT_TITLE.to_string(),
             osc_title: leaf.stated_title().map(str::to_string),
             task_title: leaf.agent_session().and_then(|s| s.title.clone()),
-            cwd: leaf.cwd().map(|p| p.display().to_string()),
+            cwd: leaf.effective_cwd().map(|p| p.display().to_string()),
             agent: leaf.agent(),
             status: leaf.agent_session().map(|s| s.status),
             live: !leaf.terminal.exited,
@@ -1042,39 +1042,23 @@ pub struct Tty7App {
     /// disk, and closing the palette without confirming puts this one back.
     theme_preview_restore: Option<String>,
     pub(crate) closed: Vec<SessionTab>,
-    pub(crate) recent_sessions: Vec<crate::ui::recent_sessions::RecentSession>,
+    /// Every conversation Pi and Claude Code left on this machine, newest
+    /// first. User-level, not workspace-level: another checkout's history is
+    /// still history.
+    pub(crate) recent_sessions: Vec<crate::ui::recent_sessions::RecentConversation>,
+    /// The row the list marks, by `RecentConversation::key`.
     pub(crate) recent_selected: Option<String>,
-    /// Which list the section shows: Emma's session history or her idea list.
-    /// A reading view, not a preference: every launch starts on the history.
-    pub(crate) recent_source: crate::ui::sidebar_recent::RecentSource,
-    /// The source the list came from, so the switch's pill can slide from
-    /// there — the same shape the bucket pill uses.
-    pub(crate) recent_source_from: crate::ui::sidebar_recent::RecentSource,
-    /// Bumped by a source switch: the pill replays its slide on this identity.
-    pub(crate) recent_source_gen: u64,
-    /// The idea list itself, plus its own cache generation — ideas live in
-    /// `~/.emma/ideas` (user-level), refreshed alongside the sessions.
-    pub(crate) recent_ideas: Vec<crate::ui::ideas::IdeaEntry>,
-    /// Which Recent tab the list is filtered to. A reading view, not a
-    /// preference: every launch starts on the open tasks.
-    pub(crate) recent_bucket: crate::ui::recent_sessions::RecentBucket,
-    /// The tab the list came from, so the filter's pill can slide from there.
-    pub(crate) recent_bucket_from: crate::ui::recent_sessions::RecentBucket,
-    /// Bumped by a tab switch: the pill replays its slide on this identity.
-    pub(crate) recent_bucket_gen: u64,
-    recent_cache: std::collections::HashMap<
-        std::path::PathBuf,
-        (
-            std::time::Instant,
-            Vec<crate::ui::recent_sessions::RecentSession>,
-        ),
-    >,
+    /// The project the list is narrowed to, by its folder name. `None` is
+    /// every project: the pill row's first choice, and the resting state.
+    pub(crate) recent_project_filter: Option<String>,
+    /// The last completed scan, with the time it landed. One entry, because the
+    /// list has one scope.
+    recent_cache: Option<(
+        std::time::Instant,
+        Vec<crate::ui::recent_sessions::RecentConversation>,
+    )>,
     recent_refresh_inflight: bool,
     recent_refresh_dirty: bool,
-    pub(crate) sidebar_recent_collapsed: bool,
-    pub(crate) sidebar_recent_gen: u64,
-    pub(crate) sidebar_recent_from: f32,
-    pub(crate) sidebar_recent_progress: Rc<Cell<f32>>,
     pub(crate) sidebar_recent_scroll: gpui::ScrollHandle,
     /// Per-group fold animation state: generation, the progress it started
     /// from, and the progress the group's rows are currently drawn at. A
@@ -1091,6 +1075,8 @@ pub struct Tty7App {
     pub(crate) record_gen: u64,
     pub(crate) home_focus: gpui::FocusHandle,
     pub(crate) todo_open: bool,
+    /// Recent shares the workbench's terminal-hiding/focus lifecycle.
+    pub(crate) recent_open: bool,
     pub(crate) todo_focus: gpui::FocusHandle,
     pub(crate) todo_search: Entity<InputState>,
     _todo_search_sub: Subscription,
@@ -1102,7 +1088,17 @@ pub struct Tty7App {
     pub(crate) todo_compose_kind: Option<crate::ui::ideas::IdeaKind>,
     pub(crate) todo_compose_priority: Option<crate::ui::ideas::IdeaPriority>,
     pub(crate) todo_compose_error: Option<gpui::SharedString>,
+    /// The name 优化 gave this draft. The rewrite lands in the input itself, so
+    /// nothing draws this; it leads the note on submit, which is where the
+    /// idea's row gets its title.
+    pub(crate) todo_compose_title: Option<gpui::SharedString>,
     pub(crate) todo_compose_busy: bool,
+    /// A Pi 优化 request is in flight for the composer.
+    pub(crate) todo_compose_polishing: bool,
+    /// Invalidates a 优化 answer that the draft has outlived.
+    pub(crate) todo_compose_polish_gen: u64,
+    /// Stops the in-flight 优化 child once the draft moves on.
+    pub(crate) todo_compose_polish_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The board's project filter; `None` shows every project.
     pub(crate) todo_project: Option<String>,
     /// The board's kind filter; `None` shows every kind.
@@ -1152,6 +1148,9 @@ pub struct Tty7App {
     /// Esc-to-close interceptor, armed while any tab's viewer is open
     /// (`subagent_view.rs`).
     pub(crate) subagent_view_esc: Option<gpui::Subscription>,
+    /// Esc while the pointer is over a subagent strip.
+    pub(crate) subagent_side_esc: Option<gpui::Subscription>,
+    pub(crate) subagent_side_window: Rc<Cell<Option<gpui::WindowId>>>,
     pub(crate) subagent_view_window: Rc<Cell<Option<gpui::WindowId>>>,
     /// Whether the pointer is over the sidebar and over the tab strip. The
     /// chrome tiles in each — new tab, the panel toggles, the app menu — are
@@ -1271,13 +1270,11 @@ pub struct Tty7App {
     /// fade after `right_panel_visible` has already gone false.
     pub(crate) right_panel_motion: Option<crate::ui::tab_strip::PanelMotion>,
     right_panel_motion_gen: u64,
-    /// The subagent strip's last open/close, with the snapshot and width it
-    /// held, so the strip can fade out after its runs have already left.
-    pub(crate) subagent_side_motion: Option<crate::ui::tab_strip::PanelMotion>,
-    subagent_side_motion_gen: u64,
-    pub(crate) subagent_side_last: Option<(tty7_core::core::subagents::Snapshot, Option<u64>)>,
-    pub(crate) subagent_side_last_px: f32,
-    pub(crate) subagent_side_open_last: bool,
+    /// Each pane's subagent strip state, keyed by pane: a split layout keeps
+    /// one focus, fold set and review state per terminal.
+    pub(crate) subagent_sides: RefCell<
+        std::collections::HashMap<gpui::EntityId, crate::ui::subagent_side::SubagentSideUi>,
+    >,
     #[cfg(test)]
     pub(crate) aside_motion_for_test: Cell<bool>,
     pub(crate) split_confirmation: Option<(gpui::EntityId, u64)>,
@@ -1802,8 +1799,12 @@ impl Tty7App {
                 cx.notify();
             }
         });
-        let todo_compose =
-            cx.new(|cx| InputState::new(window, cx).placeholder("记下想法，回车添加"));
+        let todo_compose = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .submit_on_enter(true)
+                .placeholder("记下想法…")
+        });
         let todo_compose_sub =
             cx.subscribe_in(&todo_compose, window, |this, _i, ev, window, cx| match ev {
                 InputEvent::PressEnter { .. } => this.submit_todo_compose(window, cx),
@@ -1811,6 +1812,11 @@ impl Tty7App {
                     // A validation message belongs to the text that produced
                     // it; the next keystroke retires it.
                     this.todo_compose_error = None;
+                    // A name describes a draft. Erasing the draft retires
+                    // it; editing keeps it, so the row still gets a name.
+                    if this.todo_compose.read(cx).value().trim().is_empty() {
+                        this.todo_compose_title = None;
+                    }
                     cx.notify();
                 }
                 _ => {}
@@ -1848,20 +1854,10 @@ impl Tty7App {
             closed: Vec::new(),
             recent_sessions: Vec::new(),
             recent_selected: None,
-            recent_source: crate::ui::sidebar_recent::RecentSource::History,
-            recent_source_from: crate::ui::sidebar_recent::RecentSource::History,
-            recent_source_gen: 0,
-            recent_ideas: Vec::new(),
-            recent_bucket: crate::ui::recent_sessions::RecentBucket::Open,
-            recent_bucket_from: crate::ui::recent_sessions::RecentBucket::Open,
-            recent_bucket_gen: 0,
-            recent_cache: std::collections::HashMap::new(),
+            recent_project_filter: None,
+            recent_cache: None,
             recent_refresh_inflight: false,
             recent_refresh_dirty: false,
-            sidebar_recent_collapsed: false,
-            sidebar_recent_gen: 0,
-            sidebar_recent_from: 1.,
-            sidebar_recent_progress: Rc::new(Cell::new(1.)),
             sidebar_recent_scroll: gpui::ScrollHandle::new(),
             sidebar_group_fold: std::collections::HashMap::new(),
             renaming: None,
@@ -1873,6 +1869,7 @@ impl Tty7App {
             record_gen: 0,
             home_focus: cx.focus_handle(),
             todo_open: false,
+            recent_open: false,
             todo_focus: cx.focus_handle(),
             todo_search,
             _todo_search_sub: todo_search_sub,
@@ -1882,7 +1879,11 @@ impl Tty7App {
             todo_compose_kind: None,
             todo_compose_priority: None,
             todo_compose_error: None,
+            todo_compose_title: None,
             todo_compose_busy: false,
+            todo_compose_polishing: false,
+            todo_compose_polish_gen: 0,
+            todo_compose_polish_cancel: None,
             todo_project: None,
             todo_ideas: Vec::new(),
             todo_ui: Default::default(),
@@ -1931,6 +1932,8 @@ impl Tty7App {
             subagent_view_pos: Rc::new(Cell::new(None)),
             subagent_view_drag: Rc::new(Cell::new(None)),
             subagent_view_esc: None,
+            subagent_side_esc: None,
+            subagent_side_window: Rc::new(Cell::new(None)),
             subagent_view_window: Rc::new(Cell::new(None)),
             settings_row_width: Cell::new(f32::MAX),
             settings_viewport_w: Cell::new(f32::MAX),
@@ -1980,11 +1983,7 @@ impl Tty7App {
             panel_anim_gen: 0,
             right_panel_motion: None,
             right_panel_motion_gen: 0,
-            subagent_side_motion: None,
-            subagent_side_motion_gen: 0,
-            subagent_side_last: None,
-            subagent_side_last_px: 0.,
-            subagent_side_open_last: false,
+            subagent_sides: RefCell::new(std::collections::HashMap::new()),
             #[cfg(test)]
             aside_motion_for_test: Cell::new(false),
             split_confirmation: None,
@@ -2085,20 +2084,36 @@ impl Tty7App {
             .map(|cwd| cwd.to_path_buf())
     }
 
-    fn show_recent_sessions(
+    pub(crate) fn show_recent_conversations(
         &mut self,
-        sessions: Vec<crate::ui::recent_sessions::RecentSession>,
+        rows: Vec<crate::ui::recent_sessions::RecentConversation>,
         cx: &mut Context<Self>,
     ) {
-        let mut changed = self.recent_sessions != sessions;
-        self.recent_sessions = sessions;
-        if self.recent_selected.as_ref().is_some_and(|task_dir| {
-            !self
-                .recent_sessions
-                .iter()
-                .any(|session| &session.task_dir == task_dir)
-        }) {
+        let mut changed = self.recent_sessions != rows;
+        self.recent_sessions = rows;
+        // A selection is only meaningful while its row is on the list.
+        if self
+            .recent_selected
+            .as_deref()
+            .is_some_and(|key| !self.recent_sessions.iter().any(|row| row.key() == key))
+        {
             self.recent_selected = None;
+            changed = true;
+        }
+        // So is a project filter: once the last conversation in that project
+        // is gone, the pill goes with it and the list goes back to every
+        // project rather than showing nothing.
+        if self
+            .recent_project_filter
+            .as_deref()
+            .is_some_and(|project| {
+                !self
+                    .recent_sessions
+                    .iter()
+                    .any(|row| row.project_name().as_deref() == Some(project))
+            })
+        {
+            self.recent_project_filter = None;
             changed = true;
         }
         if changed {
@@ -2107,156 +2122,182 @@ impl Tty7App {
     }
 
     pub(crate) fn invalidate_recent_sessions(&mut self, cx: &mut Context<Self>) {
-        if let Some(cwd) = self.recent_workspace_key(cx) {
-            self.recent_cache.remove(&cwd);
-        }
+        self.recent_cache = None;
         self.refresh_recent_sessions(cx);
     }
 
+    /// Scans both agent stores and shows the result.
+    ///
+    /// The list has one scope — the whole machine — so there is one cache entry
+    /// and one scan in flight at a time. While a scan is running the rows
+    /// already on screen stay put instead of blanking: the previous list is
+    /// closer to the truth than an empty one.
     pub(crate) fn refresh_recent_sessions(&mut self, cx: &mut Context<Self>) {
-        let Some(cwd) = self.recent_workspace_key(cx) else {
-            self.show_recent_sessions(Vec::new(), cx);
-            return;
-        };
-        let now = std::time::Instant::now();
-        self.recent_cache.retain(|_, (cached_at, _)| {
-            crate::ui::recent_sessions::cache_is_fresh(*cached_at, now)
-        });
-        if let Some((_, sessions)) = self.recent_cache.get(&cwd) {
-            self.show_recent_sessions(sessions.clone(), cx);
+        // Tests build the list through `show_recent_conversations`. Scanning
+        // the developer's real history there would make every row assertion
+        // depend on the machine that runs it; the scanner itself is covered by
+        // its own tests in `recent_sessions`.
+        if cfg!(test) {
             return;
         }
-        self.show_recent_sessions(Vec::new(), cx);
+        let now = std::time::Instant::now();
+        if let Some((cached_at, rows)) = &self.recent_cache
+            && crate::ui::recent_sessions::cache_is_fresh(*cached_at, now)
+        {
+            let rows = rows.clone();
+            self.show_recent_conversations(rows, cx);
+            return;
+        }
         if self.recent_refresh_inflight {
             self.recent_refresh_dirty = true;
             return;
         }
         self.recent_refresh_inflight = true;
-        let scanning = cwd.clone();
         cx.spawn(async move |this, cx| {
-            let sessions = cx
-                .background_spawn(async move {
-                    crate::ui::recent_sessions::scan_for_workspace(Some(&scanning))
-                })
+            let rows = cx
+                .background_spawn(async move { crate::ui::recent_sessions::scan_history() })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.recent_refresh_inflight = false;
-                app.recent_cache
-                    .insert(cwd.clone(), (std::time::Instant::now(), sessions.clone()));
                 let dirty = std::mem::take(&mut app.recent_refresh_dirty);
-                if !dirty && app.recent_workspace_key(cx).as_ref() == Some(&cwd) {
-                    app.show_recent_sessions(sessions, cx);
-                }
                 if dirty {
-                    app.recent_cache.remove(&cwd);
+                    // Something changed under the scan; the rows it read are
+                    // already stale, so they are dropped rather than shown.
                     app.refresh_recent_sessions(cx);
+                    return;
                 }
+                app.recent_cache = Some((std::time::Instant::now(), rows.clone()));
+                app.show_recent_conversations(rows, cx);
             });
         })
         .detach();
     }
 
-    /// Switches the section between the session history and the idea list.
-    /// The two lists are different sources, so the reading position resets the
-    /// same way a bucket switch does, and the bucket keeps its meaning
-    /// (open vs. closed ideas) rather than being reset.
-    pub(crate) fn select_recent_source(
-        &mut self,
-        source: crate::ui::sidebar_recent::RecentSource,
-        cx: &mut Context<Self>,
-    ) {
-        if self.recent_source == source {
-            return;
-        }
-        self.recent_source_from = self.recent_source;
-        self.recent_source = source;
-        self.recent_source_gen += 1;
-        self.sidebar_recent_scroll
-            .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
-        cx.notify();
-    }
-
-    /// Reads `~/.emma/ideas` into the idea list. The store is user-level, so
-    /// it is not cached per workspace: the scan is cheap (a handful of small
+    /// Reads `~/.emma/ideas` into the Inbox. The store is user-level, so it is
+    /// not cached per workspace: the scan is cheap (a handful of small
     /// Markdown files) and always reads what the runtime last wrote.
     pub(crate) fn refresh_recent_ideas(&mut self, cx: &mut Context<Self>) {
         // The Inbox reads the same store; its tasks feed the sidebar badge,
         // so they are kept current even while the workbench is closed.
         self.todo_refresh(cx);
-        let workspace = self.recent_workspace_key(cx);
         cx.spawn(async move |this, cx| {
             let ideas = cx
-                .background_spawn(async move {
-                    let all = crate::ui::ideas::scan_ideas(None);
-                    let recent = crate::ui::ideas::scan_ideas(workspace.as_deref());
-                    (all, recent)
-                })
+                .background_spawn(async move { crate::ui::ideas::scan_ideas(None) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.todo_ideas = ideas.0;
-                app.recent_ideas = ideas.1;
+                app.todo_ideas = ideas;
                 cx.notify();
             });
         })
         .detach();
     }
 
-    pub(crate) fn select_recent_session(&mut self, task_dir: String, cx: &mut Context<Self>) {
-        self.recent_selected = Some(task_dir);
+    pub(crate) fn select_recent_session(&mut self, key: String, cx: &mut Context<Self>) {
+        self.recent_selected = Some(key);
         cx.notify();
     }
 
-    /// Switches the Recent list between open and closed tasks. The two tabs are
-    /// different lists, so the reading position resets rather than landing the
-    /// reader mid-history of something they never scrolled; the selected row
-    /// survives, because the tab it lives in is only hidden, not gone.
-    pub(crate) fn select_recent_bucket(
+    /// Narrows the list to one project's conversations, or to every project
+    /// when `None`; the filter row's "全部项目" pill and the project pills all
+    /// come through here.
+    pub(crate) fn select_recent_project(
         &mut self,
-        bucket: crate::ui::recent_sessions::RecentBucket,
+        project: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.recent_bucket == bucket {
+        if self.recent_project_filter == project {
             return;
         }
-        self.recent_bucket_from = self.recent_bucket;
-        self.recent_bucket = bucket;
-        self.recent_bucket_gen += 1;
-        self.sidebar_recent_scroll
-            .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        self.recent_project_filter = project;
         cx.notify();
     }
 
-    fn recent_session_for_task(
+    fn recent_conversation(
         &self,
-        task_dir: &str,
-    ) -> Option<crate::ui::recent_sessions::RecentSession> {
+        key: &str,
+    ) -> Option<crate::ui::recent_sessions::RecentConversation> {
         self.recent_sessions
             .iter()
-            .find(|session| session.task_dir == task_dir)
+            .find(|row| row.key() == key)
             .cloned()
     }
 
-    // Resolve both before changing `active`: the history is scoped to this
-    // cwd, and seeding only the group would be undone by the new shell's cwd.
+    // The conversation's own workspace, plus where in the tab strip the new
+    // tab belongs. Resolved before `active` changes, so the reused group is
+    // the one the reader was looking at.
     fn recent_spawn_context(
         &self,
-        cx: &App,
-    ) -> Option<(std::path::PathBuf, Option<GroupId>, Option<AutoKey>)> {
-        let cwd = self.recent_workspace_key(cx)?;
-        let tab = self.tabs.get(self.active)?;
-        Some((cwd, tab.group.get(), tab.auto_group.borrow().clone()))
+        cwd: std::path::PathBuf,
+    ) -> (std::path::PathBuf, Option<GroupId>, Option<AutoKey>) {
+        match self.tabs.get(self.active) {
+            Some(tab) => (cwd, tab.group.get(), tab.auto_group.borrow().clone()),
+            None => (cwd, None, None),
+        }
     }
 
-    pub(crate) fn open_recent_session(
+    /// The tab holding this conversation right now, and what its agent is
+    /// doing, when a past conversation is also one of the tabs on screen.
+    ///
+    /// A rescan cannot tell a resumed session from one still running, so the
+    /// page asks the tabs: only a pane whose agent names this exact session
+    /// counts, and only the agent that owns the row. Returns `None` for the
+    /// overwhelming majority of rows, which are history and nothing more.
+    pub(crate) fn live_session(
+        &self,
+        agent: crate::core::cli_agent::CLIAgent,
+        session: &str,
+        cx: &App,
+    ) -> Option<(usize, crate::core::cli_agent::AgentStatus)> {
+        self.tabs.iter().enumerate().find_map(|(index, tab)| {
+            tab.pane.terminals().into_iter().find_map(|leaf| {
+                let view = leaf.read(cx);
+                if view.status_agent() != Some(agent) {
+                    return None;
+                }
+                let state = view.agent_session()?;
+                (state.session_id.as_deref() == Some(session)).then_some((index, state.status))
+            })
+        })
+    }
+
+    /// What the 继续 button does: a conversation that is still being worked on
+    /// is already on screen, so it goes to that tab; anything else is history,
+    /// and continuing it means resuming it in a new one.
+    pub(crate) fn continue_recent_session(
         &mut self,
-        task_dir: String,
+        key: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.recent_session_for_task(&task_dir) else {
+        let live = self.recent_conversation(&key).and_then(|conversation| {
+            self.live_session(conversation.agent, &conversation.session_id, cx)
+        });
+        match live {
+            Some((index, status)) if continue_jumps(status) => {
+                self.select_recent_session(key, cx);
+                self.activate(index, window, cx);
+            }
+            _ => self.open_recent_session(key, window, cx),
+        }
+    }
+
+    /// Resumes a past conversation in a new tab, in the workspace it was held
+    /// in. Pi continues from tty7's own bundled runtime; Claude Code continues
+    /// from the `claude` on the pane's PATH.
+    pub(crate) fn open_recent_session(
+        &mut self,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conversation) = self.recent_conversation(&key) else {
             return;
         };
-        let Some(args) = crate::ui::recent_sessions::resume_arguments(&session) else {
+        let Some(args) = crate::ui::recent_sessions::resume_arguments(&conversation) else {
+            window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
+            return;
+        };
+        let Some(cwd) = conversation.cwd.clone().filter(|_| conversation.can_open()) else {
             window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
             return;
         };
@@ -2270,13 +2311,18 @@ impl Tty7App {
         if !self.guard_local_spawn(window, cx) {
             return;
         }
-        let Some(launch) = ManagedPiLaunch::bundled(args, window, cx) else {
-            return;
+        let launch = match conversation.agent {
+            crate::core::cli_agent::CLIAgent::Pi => {
+                let Some(launch) = ManagedPiLaunch::bundled(args, window, cx) else {
+                    return;
+                };
+                launch
+            }
+            crate::core::cli_agent::CLIAgent::Claude => ManagedPiLaunch::external("claude", args),
+            // `resume_arguments` has already refused anything else.
+            _ => return,
         };
-        let Some((cwd, group, auto)) = self.recent_spawn_context(cx) else {
-            window.push_notification(t(L10nKey::AppReopenTabFailed), cx);
-            return;
-        };
+        let (cwd, group, auto) = self.recent_spawn_context(cwd);
         let pane = match new_terminal(
             self.window_workspace(cx),
             Some(self.workspace),
@@ -4327,52 +4373,6 @@ impl Tty7App {
         .detach();
     }
 
-    /// The subagent strip arrives and leaves on the same MOVE/STATE pair as
-    /// the rail, and on the same sticky spring.
-    pub(crate) fn start_subagent_side_motion(&mut self, closing: bool, cx: &mut Context<Self>) {
-        if !self.aside_motion_enabled() {
-            self.subagent_side_motion = None;
-            if closing {
-                self.subagent_side_last = None;
-                self.subagent_side_last_px = 0.;
-            }
-            return;
-        }
-        self.subagent_side_motion_gen = self.subagent_side_motion_gen.wrapping_add(1);
-        let generation = self.subagent_side_motion_gen;
-        let from = self
-            .subagent_side_motion
-            .map(|motion| motion.visible())
-            .unwrap_or(if closing { 1. } else { 0. });
-        self.subagent_side_motion = Some(crate::ui::tab_strip::PanelMotion::new(
-            closing, generation, from,
-        ));
-        let duration = if closing {
-            crate::ui::sidebar_motion::STATE_MS
-        } else {
-            crate::ui::sidebar_motion::MOVE_MS
-        };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(duration))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this
-                    .subagent_side_motion
-                    .is_some_and(|motion| motion.generation == generation)
-                {
-                    this.subagent_side_motion = None;
-                    if closing {
-                        this.subagent_side_last = None;
-                        this.subagent_side_last_px = 0.;
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     pub(crate) fn left_panel_open(&self, cx: &gpui::App) -> bool {
         matches!(cx.global::<Config>().tab_bar_position, TabBarPosition::Left)
             && !self.sidebar_collapsed
@@ -4541,7 +4541,12 @@ impl Tty7App {
             return;
         }
         if self.todo_open {
-            window.focus(&self.todo_focus, cx);
+            let focus = if self.recent_open {
+                &self.home_focus
+            } else {
+                &self.todo_focus
+            };
+            window.focus(focus, cx);
             return;
         }
         let Some(tab) = self.tabs.get(self.active) else {
@@ -4839,7 +4844,11 @@ impl Tty7App {
     }
 
     /// The pane whose agent session carries `session_id`, if one is open.
-    pub(crate) fn pane_for_agent_session(&self, session_id: &str, cx: &App) -> Option<gpui::EntityId> {
+    pub(crate) fn pane_for_agent_session(
+        &self,
+        session_id: &str,
+        cx: &App,
+    ) -> Option<gpui::EntityId> {
         self.tabs
             .iter()
             .flat_map(|tab| tab.pane.terminals())
@@ -4853,9 +4862,12 @@ impl Tty7App {
 
     /// Whether `pane` is still one of this window's panes.
     pub(crate) fn has_pane(&self, pane: gpui::EntityId) -> bool {
-        self.tabs
-            .iter()
-            .any(|tab| tab.pane.leaves().iter().any(|leaf| leaf.entity_id() == pane))
+        self.tabs.iter().any(|tab| {
+            tab.pane
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.entity_id() == pane)
+        })
     }
 
     fn run_when_pane_lands(
@@ -7256,6 +7268,7 @@ impl Tty7App {
             ToggleTabSidebar => self.toggle_tab_sidebar(cx),
             ToggleLeftPanel => self.toggle_left_panel(cx),
             ToggleRightPanel => self.toggle_right_panel(cx),
+            ToggleSubagentSide => self.toggle_focused_subagent_side(window, cx),
             ShowRightPanel(tab) => self.set_right_panel_tab(tab, cx),
             ResetFontSize => self.reset_font_size(cx),
             FindInTerminal => {
@@ -10015,14 +10028,12 @@ impl Render for Tty7App {
         // pinned folder since the last frame is filed there on this one.
         self.settle_sidebar_groups(cx);
         self.declare_displayed_panes(cx);
+        self.ensure_subagent_side_esc(window, cx);
         self.scm_sync_watchers(window, cx);
         // Keeps looking for new listening ports on the pane in front, panel
         // open or not — a port that appears while the panel is shut is exactly
         // the one worth forwarding unasked.
         self.sync_port_watch(window, cx);
-        // Before any width is handed out: the strip's arrival or exit beat
-        // decides whether the grid may reclaim its columns this frame.
-        self.sync_subagent_side_motion(window, cx);
         if cx.has_active_drag() {
             crate::ui::reorder::clear_pending(&self.reorder);
             crate::ui::pane_drag::clear_landing(&self.pane_drag);
@@ -10145,11 +10156,7 @@ impl Render for Tty7App {
         let aside_motion = self
             .right_panel_motion
             .filter(|_| self.aside_motion_enabled())
-            .is_some()
-            || self
-                .subagent_side_motion
-                .filter(|_| self.aside_motion_enabled())
-                .is_some();
+            .is_some();
         if sidebar_motion.is_some() || aside_motion {
             window.request_animation_frame();
         }
@@ -10162,7 +10169,8 @@ impl Render for Tty7App {
             })
             .flatten();
         let body = match self.tabs.get(self.active) {
-            _ if self.todo_open => self.render_todo(cx).into_any_element(),
+            _ if self.todo_open && self.recent_open => self.render_recent(window, cx),
+            _ if self.todo_open => self.render_todo(window, cx).into_any_element(),
             None => self.render_home(cx).into_any_element(),
             Some(active_tab) => {
                 let maximized = self.maximized.as_ref().filter(|leaf| {
@@ -10188,11 +10196,6 @@ impl Render for Tty7App {
                 let sidebar_w = self.sidebar_drawn_px(window, cx);
                 let panel_w = self.right_panel_drawn_px(window, cx);
                 let document_w = self.document_dock_px(window, cx).unwrap_or(0.);
-                // The subagent live strip sits between the grid and the
-                // document column. It is drawn only while the pane has
-                // subagent snapshots, and its width is reserved here so the
-                // grid's column count is honest about what it does not have.
-                let subagent_w = self.subagent_side_drawn_px(window, cx);
                 let viewport = window.viewport_size();
                 let visible_tree = maximized.map(|leaf| Pane::leaf(PaneSlot::Ready(leaf.clone())));
                 let render_tree = visible_tree.as_ref().unwrap_or(&active_tab.pane);
@@ -10210,7 +10213,6 @@ impl Render for Tty7App {
                     - sidebar_w
                     - panel_w
                     - document_w
-                    - subagent_w
                     - crate::ui::pane_header::INSET)
                     .max(0.);
                 let tree_width = if local_chrome {
@@ -10262,12 +10264,16 @@ impl Render for Tty7App {
                     Vec::new()
                 };
                 let edges = local_chrome.then_some((leading, trailing));
-                let reservations: std::collections::HashMap<_, _> = render_tree
+                let rects: std::collections::HashMap<_, _> = render_tree
                     .pixel_rects(area, edges)
                     .into_iter()
-                    .map(|(slot, rect)| {
+                    .map(|(slot, rect)| (slot.entity_id(), rect))
+                    .collect();
+                let reservations: std::collections::HashMap<_, _> = rects
+                    .iter()
+                    .map(|(id, rect)| {
                         (
-                            slot.entity_id(),
+                            *id,
                             crate::ui::pane_header::Reservation::for_bounds(
                                 Bounds {
                                     origin: point(px(rect.x), px(rect.y)),
@@ -10278,6 +10284,11 @@ impl Render for Tty7App {
                         )
                     })
                     .collect();
+                // Each pane's own strip, built from that pane's snapshot and
+                // width. A split layout therefore draws one strip per pane,
+                // and a pane without subagents gets its columns back.
+                let subagent_sides =
+                    self.build_subagent_sides(&render_tree.leaves(), &rects, window, cx);
                 let headers = leaves
                     .iter()
                     .enumerate()
@@ -10309,6 +10320,7 @@ impl Render for Tty7App {
                     reservations,
                     lifted,
                     headers,
+                    sides: subagent_sides,
                 };
                 let content = match maximized {
                     Some(leaf) => crate::ui::pane::Pane::leaf(PaneSlot::Ready(leaf.clone()))
@@ -10545,11 +10557,6 @@ impl Render for Tty7App {
         let right_panel = (!self.todo_open)
             .then(|| self.render_right_panel(window, cx))
             .flatten();
-        // These surfaces belong to the terminal; preserve their state while
-        // Inbox occupies the workspace.
-        let subagent_side = (!self.todo_open)
-            .then(|| self.render_subagent_side(window, cx))
-            .flatten();
         // A docked document takes the same fork the right panel does: on
         // Windows and Linux the window controls live at the right end of the
         // title bar, so the bar has to span the workspace rather than sit
@@ -10589,7 +10596,6 @@ impl Render for Tty7App {
             .flex()
             .flex_row()
             .child(terminal_column)
-            .when_some(subagent_side, |this, side| this.child(side))
             .when_some(document_column, |this, column| this.child(column))
             .when_some(right_panel, |this, panel| this.child(panel));
         let main_layout = div()
@@ -10824,6 +10830,9 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|this, _: &ToggleRightPanel, _window, cx| {
                     this.toggle_right_panel(cx)
                 }))
+                .on_action(cx.listener(|this, _: &ToggleSubagentSide, window, cx| {
+                    this.toggle_focused_subagent_side(window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &ShowRightPanelInfo, _window, cx| {
                     this.set_right_panel_tab(crate::core::config::RightPanelTab::Info, cx)
                 }))
@@ -11041,6 +11050,18 @@ impl Render for Tty7App {
     }
 }
 
+/// Whether 继续 on a Recent row goes to a tab that already holds the
+/// conversation. Work still in flight — running, or stopped on a question — is
+/// on screen and must be looked at rather than resumed a second time; a
+/// conversation that ended (even one that is still attached to a tab) starts a
+/// fresh turn in a new tab, which is what "continue" means after `Done`.
+pub(crate) fn continue_jumps(status: crate::core::cli_agent::AgentStatus) -> bool {
+    matches!(
+        status,
+        crate::core::cli_agent::AgentStatus::Working | crate::core::cli_agent::AgentStatus::Waiting
+    )
+}
+
 /// The tab after (or before) `active` in `order`, wrapping round. `None`
 /// when there is nowhere else to go; a tab missing from `order` starts from
 /// its end, so the step still lands on a tab the user can see.
@@ -11249,39 +11270,22 @@ mod managed_pi_restore_tests {
     use super::{ManagedPiLaunch, managed_pi_session_arguments};
 
     #[gpui::test]
-    fn recent_spawn_context_inherits_active_group_and_history_cwd(cx: &mut gpui::TestAppContext) {
+    fn recent_spawn_context_keeps_the_conversation_cwd_and_inherits_the_active_group(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::core::group_key::GroupId;
-        use crate::terminal::git_status::{GitStatusCache, RepoSnapshot};
-        use crate::ui::host_ops::HostId;
         let (app, mut vcx, _streams) = super::test_window::harness_with_tabs(cx, 2);
-        let first = tempfile::TempDir::new().unwrap();
-        let second = tempfile::TempDir::new().unwrap();
-        app.update_in(&mut vcx, |app, _, cx| {
-            for (index, root) in [first.path(), second.path()].into_iter().enumerate() {
-                app.tabs[index].pane.terminals()[0].update(cx, |view, _| {
-                    view.set_git_status_cwd_for_test(Some(root.to_path_buf()));
-                });
-                cx.update_global::<GitStatusCache, _>(|cache, _| {
-                    cache.finish_probe(
-                        HostId::LOCAL,
-                        root,
-                        Some(RepoSnapshot {
-                            root: root.to_path_buf(),
-                            home: root.to_path_buf(),
-                            branch: "main".into(),
-                            counts: Some((0, 0)),
-                        }),
-                    );
-                });
-            }
+        let elsewhere = std::path::PathBuf::from("/history/checkout");
+        app.update_in(&mut vcx, |app, _, _cx| {
             let pinned = GroupId::new();
             app.tabs[0].group.set(Some(pinned));
-            for (index, root) in [first.path(), second.path()].into_iter().enumerate() {
+            for index in 0..2 {
                 app.active = index;
-                let (cwd, group, auto) = app.recent_spawn_context(cx).unwrap();
-                assert_eq!(cwd, root);
-                assert_eq!(Some(cwd.clone()), app.recent_workspace_key(cx));
-                // The new shell is filed where the tab it came from is.
+                // The tab the resumed shell is filed beside decides the group;
+                // the workspace it was held in decides the cwd. A conversation
+                // from another checkout still opens in that checkout.
+                let (cwd, group, auto) = app.recent_spawn_context(elsewhere.clone());
+                assert_eq!(cwd, elsewhere);
                 assert_eq!(group, (index == 0).then_some(pinned));
                 assert!(auto.is_none());
             }
@@ -11289,28 +11293,23 @@ mod managed_pi_restore_tests {
     }
 
     #[gpui::test]
-    fn recent_spawn_context_handles_scratch_directory_and_ungrouped_tabs(
+    fn recent_spawn_context_handles_ungrouped_and_missing_active_tabs(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::terminal::git_status::GitStatusCache;
-        use crate::ui::host_ops::HostId;
         let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
-        let folder = tempfile::TempDir::new().unwrap();
-        app.update_in(&mut vcx, |app, _, cx| {
-            app.tabs[0].pane.terminals()[0].update(cx, |view, _| {
-                view.set_git_status_cwd_for_test(Some(folder.path().to_path_buf()));
-            });
-            cx.update_global::<GitStatusCache, _>(|cache, _| {
-                cache.finish_probe(HostId::LOCAL, folder.path(), None);
-            });
-            let (cwd, group, auto) = app.recent_spawn_context(cx).unwrap();
-            assert_eq!(cwd, folder.path());
+        let conversation = std::path::PathBuf::from("/scratch/demo");
+        app.update_in(&mut vcx, |app, _, _cx| {
+            let (cwd, group, auto) = app.recent_spawn_context(conversation.clone());
+            assert_eq!(cwd, conversation);
             // A tab in no group hands its child none either.
             assert!(group.is_none());
             assert!(auto.is_none());
-            // No active tab is not a reason to fall back to some other group.
+            // With no tab to file beside, the conversation still opens where it
+            // was held; only the group is dropped.
             app.active = app.tabs.len();
-            assert!(app.recent_spawn_context(cx).is_none());
+            let (cwd, group, auto) = app.recent_spawn_context(conversation.clone());
+            assert_eq!(cwd, conversation);
+            assert!(group.is_none() && auto.is_none());
         });
     }
 
@@ -11415,15 +11414,15 @@ mod managed_pi_restore_tests {
 
     #[test]
     fn all_managed_entries_use_the_same_explicit_cli_and_actual_shell() {
-        use crate::ui::recent_sessions::{EmmaStage, RecentSession, resume_arguments};
-        let row = RecentSession {
-            id: "recent-id".into(),
-            task_dir: "20261001000000_recent-id".into(),
+        use crate::core::cli_agent::CLIAgent;
+        use crate::ui::recent_sessions::{RecentConversation, resume_arguments};
+        let row = RecentConversation {
+            agent: CLIAgent::Pi,
+            session_id: "recent-id".into(),
             title: "Ignored prompt; $(bad)".into(),
-            seq: 1,
-            tags: Vec::new(),
-            stage: EmmaStage::Build,
-            stashed_from: None,
+            preview: None,
+            kind: None,
+            cwd: Some(std::path::PathBuf::from("/workspace")),
             updated_at: 0,
         };
         for args in [
@@ -12997,120 +12996,156 @@ mod tests {
     }
 
     #[gpui::test]
-    fn recent_switch_discards_stale_rows_and_rejects_open(cx: &mut gpui::TestAppContext) {
-        let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
-        let old = tempfile::TempDir::new().unwrap();
-        let current = tempfile::TempDir::new().unwrap();
-        app.update_in(&mut vcx, |app, window, cx| {
-            let leaf = app.tabs[0]
-                .pane
-                .first_leaf()
-                .and_then(|slot| slot.terminal().cloned())
-                .expect("test tab has a terminal");
-            leaf.update(cx, |view, _| {
-                view.set_git_status_cwd_for_test(Some(old.path().to_path_buf()));
-            });
-            let stale = crate::ui::recent_sessions::RecentSession {
-                id: "old-session".into(),
-                task_dir: "20261001000000_old-session".into(),
-                title: "Old workspace".into(),
-                stage: crate::ui::recent_sessions::EmmaStage::Plan,
-                stashed_from: None,
-                updated_at: 1,
-                seq: 1,
-                tags: Vec::new(),
-            };
-            app.recent_sessions = vec![stale.clone()];
-            app.recent_refresh_inflight = true;
-            leaf.update(cx, |view, _| {
-                view.set_git_status_cwd_for_test(Some(current.path().to_path_buf()));
-            });
-            app.refresh_recent_sessions(cx);
-            assert!(app.recent_sessions.is_empty());
-            assert!(app.recent_refresh_dirty);
-
-            // Even if a stale row survives an asynchronous workspace change,
-            // opening it must not create a tab in the new workspace.
-            app.recent_sessions = vec![stale];
-            app.open_recent_session("20261001000000_old-session".into(), window, cx);
-            assert_eq!(app.tabs.len(), 1);
-        });
-    }
-
-    #[gpui::test]
-    fn recent_selection_and_open_lookup_distinguish_tasks_sharing_a_pi_session(
+    fn recent_rows_open_only_when_they_name_a_session_and_a_workspace(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ui::recent_sessions::{EmmaStage, RecentSession, resume_arguments};
+        use crate::core::cli_agent::CLIAgent;
+        use crate::ui::recent_sessions::RecentConversation;
         let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
         app.update_in(&mut vcx, |app, window, cx| {
-            let first = RecentSession {
-                id: "shared_pi".into(),
-                task_dir: "20261001000000_shared_pi".into(),
-                title: "Older paused task".into(),
-                stage: EmmaStage::Stashed,
-                stashed_from: Some(EmmaStage::Shape),
-                updated_at: 1,
-                seq: 1,
-                tags: Vec::new(),
-            };
-            let second = RecentSession {
-                task_dir: "20261002000000_shared_pi".into(),
-                title: "Newer completed task".into(),
-                stage: EmmaStage::Completed,
-                stashed_from: None,
+            let mut orphan = RecentConversation {
+                agent: CLIAgent::Pi,
+                session_id: "orphan-session".into(),
+                title: "No workspace".into(),
+                preview: None,
+                kind: None,
+                cwd: None,
                 updated_at: 2,
-                seq: 2,
-                ..first.clone()
             };
-            app.show_recent_sessions(vec![first.clone(), second.clone()], cx);
-            for row in [&first, &second] {
-                app.select_recent_session(row.task_dir.clone(), cx);
-                assert_eq!(app.recent_selected.as_deref(), Some(row.task_dir.as_str()));
-                // Double-click opens via this same lookup, not the shared Pi id.
-                let target = app.recent_session_for_task(&row.task_dir).unwrap();
-                assert_eq!(&target, row);
-                assert!(
-                    resume_arguments(&target)
-                        .unwrap()
-                        .contains(&format!("--emma-resume={}", row.task_dir))
-                );
-            }
-            app.show_recent_sessions(vec![second.clone(), first.clone()], cx);
-            assert_eq!(
-                app.recent_selected.as_deref(),
-                Some(second.task_dir.as_str())
-            );
-            app.show_recent_sessions(vec![first.clone()], cx);
-            assert!(app.recent_selected.is_none());
+            let valid = RecentConversation {
+                agent: CLIAgent::Claude,
+                session_id: "known-session".into(),
+                title: "Known".into(),
+                preview: None,
+                kind: None,
+                cwd: Some(std::path::PathBuf::from("/workspace")),
+                updated_at: 1,
+            };
+            app.show_recent_conversations(vec![valid.clone(), orphan.clone()], cx);
+            assert!(valid.can_open());
+            assert!(!orphan.can_open());
             let tab_count = app.tabs.len();
-            app.open_recent_session(second.task_dir, window, cx);
-            app.open_recent_session(first.id, window, cx);
+            // A row whose log never recorded a workspace has nowhere to open.
+            app.open_recent_session(orphan.key(), window, cx);
+            assert_eq!(app.tabs.len(), tab_count);
+            // A row whose id would not survive a shell round-trip is refused
+            // even when a cwd is present.
+            orphan.cwd = Some(std::path::PathBuf::from("/workspace"));
+            orphan.session_id = "not a session id".into();
+            app.show_recent_conversations(vec![orphan.clone()], cx);
+            assert!(!orphan.can_open());
+            app.open_recent_session(orphan.key(), window, cx);
+            assert_eq!(app.tabs.len(), tab_count);
+            // An unknown key is not a request to open whatever is nearby.
+            app.open_recent_session("claude:missing-session".into(), window, cx);
             assert_eq!(app.tabs.len(), tab_count);
         });
     }
 
     #[gpui::test]
-    fn recent_invalidation_during_a_scan_queues_a_fresh_read(cx: &mut gpui::TestAppContext) {
+    fn recent_selection_and_open_lookup_distinguish_agents_sharing_a_session_id(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::core::cli_agent::CLIAgent;
+        use crate::ui::recent_sessions::{RecentConversation, resume_arguments};
         let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
-        let workspace = tempfile::TempDir::new().unwrap();
-        app.update_in(&mut vcx, |app, _window, cx| {
-            let leaf = app.tabs[0]
-                .pane
-                .first_leaf()
-                .and_then(|slot| slot.terminal().cloned())
-                .expect("test tab has a terminal");
-            leaf.update(cx, |view, _| {
-                view.set_git_status_cwd_for_test(Some(workspace.path().to_path_buf()));
-            });
-            let key = app.recent_workspace_key(cx).expect("local cwd is known");
-            app.recent_cache
-                .insert(key.clone(), (std::time::Instant::now(), Vec::new()));
-            app.recent_refresh_inflight = true;
+        app.update_in(&mut vcx, |app, window, cx| {
+            let first = RecentConversation {
+                agent: CLIAgent::Pi,
+                session_id: "shared_id".into(),
+                title: "Pi held this id".into(),
+                preview: None,
+                kind: None,
+                cwd: Some(std::path::PathBuf::from("/workspace")),
+                updated_at: 1,
+            };
+            let second = RecentConversation {
+                agent: CLIAgent::Claude,
+                title: "Claude held the same id".into(),
+                updated_at: 2,
+                ..first.clone()
+            };
+            assert_ne!(first.key(), second.key());
+            app.show_recent_conversations(vec![first.clone(), second.clone()], cx);
+            for row in [&first, &second] {
+                app.select_recent_session(row.key(), cx);
+                assert_eq!(app.recent_selected.as_deref(), Some(row.key().as_str()));
+                // Double-click opens via this same lookup, so the id alone must
+                // not be able to reach the other agent's log.
+                let target = app.recent_conversation(&row.key()).unwrap();
+                assert_eq!(&target, row);
+                assert_eq!(
+                    resume_arguments(&target).unwrap(),
+                    match row.agent {
+                        CLIAgent::Pi => vec!["--session", "shared_id"],
+                        _ => vec!["--resume", "shared_id"],
+                    }
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+                );
+            }
+            // Re-sorting the list keeps the mark on the same conversation.
+            app.show_recent_conversations(vec![second.clone(), first.clone()], cx);
+            assert_eq!(app.recent_selected.as_deref(), Some(second.key().as_str()));
+            // The row goes away; so does the mark.
+            app.show_recent_conversations(vec![first.clone()], cx);
+            assert!(app.recent_selected.is_none());
+            let tab_count = app.tabs.len();
+            app.open_recent_session(second.key(), window, cx);
+            app.open_recent_session("claude:nobody".into(), window, cx);
+            assert_eq!(app.tabs.len(), tab_count);
+        });
+    }
 
+    #[gpui::test]
+    fn recent_invalidation_drops_the_cached_scan(cx: &mut gpui::TestAppContext) {
+        use crate::core::cli_agent::CLIAgent;
+        use crate::ui::recent_sessions::RecentConversation;
+        let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+        app.update_in(&mut vcx, |app, _window, cx| {
+            app.recent_cache = Some((
+                std::time::Instant::now(),
+                vec![RecentConversation {
+                    agent: CLIAgent::Pi,
+                    session_id: "cached".into(),
+                    title: "Cached".into(),
+                    preview: None,
+                    kind: None,
+                    cwd: Some(std::path::PathBuf::from("/workspace")),
+                    updated_at: 1,
+                }],
+            ));
+            // A resume invalidates the list so the conversation it just
+            // continued moves to the top on the next read.
             app.invalidate_recent_sessions(cx);
-            assert!(!app.recent_cache.contains_key(&key));
-            assert!(app.recent_refresh_dirty);
+            assert!(app.recent_cache.is_none());
+        });
+    }
+
+    #[test]
+    fn continuing_jumps_only_while_the_turn_is_still_in_flight() {
+        use crate::core::cli_agent::AgentStatus;
+        for (status, jumps) in [
+            (AgentStatus::Working, true),
+            (AgentStatus::Waiting, true),
+            (AgentStatus::Done, false),
+            (AgentStatus::Error, false),
+            (AgentStatus::Idle, false),
+        ] {
+            assert_eq!(super::continue_jumps(status), jumps, "{status:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_conversation_is_live_only_when_a_tab_names_its_session(cx: &mut gpui::TestAppContext) {
+        use crate::core::cli_agent::CLIAgent;
+        let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+        app.update_in(&mut vcx, |app, _window, cx| {
+            // A shell pane holds no session, so nothing on the page reads as
+            // running until a tab reports the very id the row names.
+            assert_eq!(app.live_session(CLIAgent::Pi, "known-session", cx), None);
+            assert_eq!(app.live_session(CLIAgent::Claude, "", cx), None);
         });
     }
 

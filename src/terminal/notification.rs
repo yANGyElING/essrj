@@ -27,6 +27,16 @@ impl Source {
     }
 }
 
+/// The private-file coordinates of an Emma stage gate. `pane_key` is the
+/// daemon pane id the bridge was launched with; `request_id` is that gate's
+/// one-shot id. Both are re-checked when the card reads the full prompt and
+/// when it writes an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AgentAskGate {
+    pub pane_key: String,
+    pub request_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Standard,
@@ -34,6 +44,9 @@ pub(crate) enum Kind {
         agent: String,
         context: String,
         window: gpui::AnyWindowHandle,
+        /// Set for the three Emma stage gates; absent for every plain ask, which
+        /// keeps the existing 5s card unchanged.
+        gate: Option<AgentAskGate>,
     },
 }
 

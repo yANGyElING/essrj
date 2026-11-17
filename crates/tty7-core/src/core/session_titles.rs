@@ -11,6 +11,20 @@ struct Record {
     agent: String,
     session_id: String,
     title: String,
+    /// What kind of change the session asked for, as the title helper read it.
+    /// Absent on every sidecar written before the helper was asked for it:
+    /// a title without a kind is still a title, so the field is optional and
+    /// never invalidates a record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+}
+
+/// One stored title and, when the helper named one, the kind of work it read
+/// out of the session's prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTitle {
+    pub title: String,
+    pub kind: Option<String>,
 }
 
 pub fn valid_title(title: &str) -> bool {
@@ -42,6 +56,11 @@ pub fn directory() -> Option<PathBuf> {
 }
 
 pub fn load_at(dir: &Path, agent: CLIAgent, session: &str) -> Option<String> {
+    load_record_at(dir, agent, session).map(|stored| stored.title)
+}
+
+/// The whole sidecar: the title, and the kind when the helper named one.
+pub fn load_record_at(dir: &Path, agent: CLIAgent, session: &str) -> Option<StoredTitle> {
     use std::io::Read as _;
     let file = std::fs::File::open(dir.join(format!("{}.json", key(agent, session)))).ok()?;
     let mut bytes = Vec::new();
@@ -51,11 +70,36 @@ pub fn load_at(dir: &Path, agent: CLIAgent, session: &str) -> Option<String> {
     }
     let record: Record = serde_json::from_slice(&bytes).ok()?;
     (record.agent == agent.slug() && record.session_id == session && valid_title(&record.title))
-        .then_some(record.title)
+        .then(|| StoredTitle {
+            title: record.title,
+            // A kind outside the vocabulary is dropped rather than shown: the
+            // chip names one of five things, and an unknown key would be a
+            // sixth nobody asked for.
+            kind: record
+                .kind
+                .filter(|kind| crate::core::pi_one_shot::valid_kind(kind)),
+        })
 }
 
 pub fn save_at(dir: &Path, agent: CLIAgent, session: &str, title: &str) -> std::io::Result<()> {
-    if !valid_title(title) || session.is_empty() || session.len() > 1024 {
+    save_titled_at(dir, agent, session, title, None)
+}
+
+/// Stores a title and, when the helper named one, its kind. A kind the
+/// vocabulary does not know is an error rather than something to persist:
+/// the chip reads it back, so a wrong key would surface as a wrong label.
+pub fn save_titled_at(
+    dir: &Path,
+    agent: CLIAgent,
+    session: &str,
+    title: &str,
+    kind: Option<&str>,
+) -> std::io::Result<()> {
+    if !valid_title(title)
+        || session.is_empty()
+        || session.len() > 1024
+        || kind.is_some_and(|kind| !crate::core::pi_one_shot::valid_kind(kind))
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "invalid title identity",
@@ -66,6 +110,7 @@ pub fn save_at(dir: &Path, agent: CLIAgent, session: &str, title: &str) -> std::
         agent: agent.slug().into(),
         session_id: session.into(),
         title: title.into(),
+        kind: kind.map(str::to_owned),
     };
     let bytes = serde_json::to_vec(&record)?;
     crate::core::config::write_atomic_private(
@@ -91,6 +136,29 @@ mod tests {
         assert!(save_at(&dir, CLIAgent::Pi, "s", "bad\u{2028}title").is_err());
         assert!(save_at(&dir, CLIAgent::Pi, "s", "bad\u{2029}title").is_err());
         assert!(save_at(&dir, CLIAgent::Pi, "s", "1234567890123456").is_err());
+        // The kind travels with the title, and only a known one is stored.
+        save_titled_at(&dir, CLIAgent::Pi, "k", "修复侧栏间距", Some("bug")).unwrap();
+        assert_eq!(
+            load_record_at(&dir, CLIAgent::Pi, "k"),
+            Some(StoredTitle {
+                title: "修复侧栏间距".into(),
+                kind: Some("bug".into()),
+            })
+        );
+        assert!(save_titled_at(&dir, CLIAgent::Pi, "k", "标题", Some("chore")).is_err());
+        // A sidecar written before kinds existed still loads as a title.
+        std::fs::write(
+            dir.join(format!("{}.json", key(CLIAgent::Pi, "old"))),
+            r#"{"agent":"pi","session_id":"old","title":"旧标题"}"#.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            load_record_at(&dir, CLIAgent::Pi, "old"),
+            Some(StoredTitle {
+                title: "旧标题".into(),
+                kind: None,
+            })
+        );
         assert!(!key(CLIAgent::Pi, "../../session").contains('/'));
         std::fs::write(
             dir.join(format!("{}.json", key(CLIAgent::Pi, "s"))),

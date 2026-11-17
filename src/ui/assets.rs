@@ -65,6 +65,7 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/todo-board.svg" => include_bytes!("../../assets/icons/todo-board.svg"),
         "icons/todo-calendar.svg" => include_bytes!("../../assets/icons/todo-calendar.svg"),
         "icons/pencil.svg" => include_bytes!("../../assets/icons/pencil.svg"),
+        "icons/sparkle.svg" => include_bytes!("../../assets/icons/sparkle.svg"),
         "icons/settings.svg" => include_bytes!("../../assets/icons/settings.svg"),
         "icons/git-branch.svg" => include_bytes!("../../assets/icons/git-branch.svg"),
         // Deliberately not `refresh.svg`: the panel header already carries a

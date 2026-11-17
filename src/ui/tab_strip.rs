@@ -1694,12 +1694,16 @@ impl Tty7App {
     /// `scale` grows the mark while it arrives — 1 at rest. It shapes the dot
     /// or the count pill, not the slot around it, so the row never reflows
     /// under a badge that is still growing.
+    /// `working_dot` draws Working as the blue breathing dot the badges use
+    /// instead of the tab surface's amber spinner: a Recent row is a lamp, not
+    /// a loading pill, and the spinner there reads as a second tab chrome.
     pub(crate) fn row_status_dot(
         &self,
         status: Option<crate::core::cli_agent::AgentStatus>,
         unread: usize,
         _surface: gpui::Hsla,
         scale: f32,
+        working_dot: bool,
         cx: &App,
     ) -> Option<gpui::AnyElement> {
         let status = status?;
@@ -1711,8 +1715,12 @@ impl Tty7App {
             cx.theme().muted_foreground,
             fills,
         );
+        let breathing = working_dot && status == crate::core::cli_agent::AgentStatus::Working;
         let fill = match status {
-            crate::core::cli_agent::AgentStatus::Working => gpui::rgb(fills.sidebar_warning).into(),
+            crate::core::cli_agent::AgentStatus::Working if breathing => ink,
+            crate::core::cli_agent::AgentStatus::Working => {
+                gpui::rgb(fills.sidebar_warning).into()
+            }
             crate::core::cli_agent::AgentStatus::Done => gpui::rgb(fills.sidebar_success).into(),
             crate::core::cli_agent::AgentStatus::Error => gpui::rgb(fills.sidebar_danger).into(),
             crate::core::cli_agent::AgentStatus::Waiting => gpui::rgb(fills.sidebar_waiting).into(),
@@ -1752,7 +1760,10 @@ impl Tty7App {
                         .into_any_element()
                 }
                 false => {
-                    let working = status == crate::core::cli_agent::AgentStatus::Working;
+                    // Working is the spinner on a tab surface, but a Recent row
+                    // asks for the badge's own blue breathing dot.
+                    let working =
+                        status == crate::core::cli_agent::AgentStatus::Working && !breathing;
                     let content = if working {
                         let loader = Icon::empty()
                             .path("icons/status-running-spinner.svg")

@@ -152,13 +152,15 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(ActiveCard::default());
     cx.spawn(async move |cx| {
         while let Ok((notification, at)) = rx.recv().await {
-            if at.elapsed() < LIFETIME {
+            let is_gate = matches!(&notification.kind, Kind::AgentAsk { gate: Some(_), .. });
+            if is_gate || at.elapsed() < LIFETIME {
                 cx.update(|cx| open(notification, cx));
             }
         }
     })
     .detach();
     observe_owner_close(cx);
+    crate::ui::emma_gate::observe_owner_close(cx);
 }
 
 fn observe_owner_close(cx: &mut App) {
@@ -227,12 +229,20 @@ fn open_with_display(
         agent,
         context,
         window: owner,
+        gate,
     } = notification.kind
     else {
         return;
     };
     let display = display_for_owner(owner, cx);
     let Some(display) = display else { return };
+    if let Some(gate) = gate {
+        // A parsed gate never falls back to the transient card: if its private
+        // request is already gone the gate is stale, and a `TTY7_GATE_V1` body
+        // would be worse than none. The bridge turns the silence into a cancel.
+        let _ = crate::ui::emma_gate::open(gate, owner, display.as_ref(), notification.pane, cx);
+        return;
+    }
     // The window is the card: there is no margin for a shadow to live in, and
     // nothing outside the card for the desktop to show through.
     let card = card_bounds(display.visible_bounds());
@@ -383,6 +393,7 @@ mod tests {
                 agent: "Cursor".into(),
                 context: "northwind · session".into(),
                 window: owner,
+                gate: None,
             },
             title: "Cursor · northwind".into(),
             body: body.into(),

@@ -20,6 +20,33 @@ pub(crate) struct TodoToast {
     serial: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusFilter { Pending, Running, Paused, Closed }
+
+impl StatusFilter {
+    pub(crate) const ALL: [(Self, &'static str); 4] = [
+        (Self::Pending, "待办"), (Self::Running, "进行中"),
+        (Self::Paused, "已暂停"), (Self::Closed, "已关闭"),
+    ];
+
+    pub(crate) fn matches(self, task: &Task) -> bool {
+        use crate::ui::inbox_tasks::Stage;
+        // Terminal reports take precedence over an idea's stale running flag;
+        // an interruption alone does not mean the user paused the task.
+        if matches!(task.stage, Stage::Done | Stage::Discarded) {
+            return self == Self::Closed;
+        }
+        match self {
+            Self::Closed => false,
+            Self::Paused => task.idea.status == IdeaStatus::Paused,
+            Self::Pending => task.idea.status != IdeaStatus::Paused
+                && matches!(task.stage, Stage::Todo | Stage::Designed),
+            Self::Running => task.idea.status != IdeaStatus::Paused
+                && !matches!(task.stage, Stage::Todo | Stage::Designed),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TodoUi {
     pub(crate) index: InboxIndex,
@@ -32,6 +59,15 @@ pub(crate) struct TodoUi {
     pub(crate) panel: Option<String>,
     /// The project a new task is filed under: `(name, path)`.
     pub(crate) compose_project: Option<(String, String)>,
+    /// Whether the composer is showing the project list instead of its input.
+    pub(crate) compose_project_open: bool,
+    pub(crate) filter_kind: Option<crate::ui::ideas::IdeaKind>,
+    pub(crate) kind_filter_expanded: bool,
+    pub(crate) project_filter_expanded: bool,
+    pub(crate) filter_status: Option<StatusFilter>,
+    /// Bumped on every 列表/看板 switch so each swap gets its own fade
+    /// instead of reusing the previous one's finished clock.
+    pub(crate) view_gen: u64,
     pub(crate) show_done: bool,
     pub(crate) show_discarded: bool,
     /// Panes this window started for a task, for 跳转.
@@ -137,6 +173,9 @@ impl Tty7App {
     }
 
     pub(crate) fn todo_set_view(&mut self, view: ViewMode, cx: &mut Context<Self>) {
+        if self.todo_ui.index.view != view {
+            self.todo_ui.view_gen += 1;
+        }
         self.todo_ui.index.view = view;
         self.todo_save_index(cx);
         cx.notify();
@@ -154,7 +193,12 @@ impl Tty7App {
             .detach();
     }
 
-    pub(crate) fn todo_toast(&mut self, text: impl Into<String>, undo: Vec<String>, cx: &mut Context<Self>) {
+    pub(crate) fn todo_toast(
+        &mut self,
+        text: impl Into<String>,
+        undo: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.todo_ui.toast_serial += 1;
         let serial = self.todo_ui.toast_serial;
         self.todo_ui.toast = Some(TodoToast {
@@ -166,7 +210,12 @@ impl Tty7App {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TOAST).await;
             let _ = this.update(cx, |app, cx| {
-                if app.todo_ui.toast.as_ref().is_some_and(|t| t.serial == serial) {
+                if app
+                    .todo_ui
+                    .toast
+                    .as_ref()
+                    .is_some_and(|t| t.serial == serial)
+                {
                     app.todo_ui.toast = None;
                     cx.notify();
                 }
@@ -211,7 +260,10 @@ impl Tty7App {
         }
         let projects = |tasks: &[&Task]| {
             let mut projects: Vec<String> = Vec::new();
-            for path in tasks.iter().filter_map(|task| task.idea.project_path.clone()) {
+            for path in tasks
+                .iter()
+                .filter_map(|task| task.idea.project_path.clone())
+            {
                 if !projects.contains(&path) {
                     projects.push(path);
                 }
@@ -234,7 +286,7 @@ impl Tty7App {
             Phase::Build => jobs.push(Handoff {
                 ids: ready.iter().map(|task| task.id().to_string()).collect(),
                 projects: projects(&ready),
-                name: format!("automate-{}", crate::ui::todo::unix_now()),
+                name: format!("automate-{}", uuid::Uuid::new_v4()),
                 prompt: inbox::automate_prompt(&home, &ready),
             }),
         }
@@ -290,7 +342,10 @@ impl Tty7App {
         let mut failure = None;
         for (job, file) in jobs {
             let Handoff {
-                ids, projects, ..
+                ids,
+                projects,
+                name,
+                ..
             } = job;
             // Discarded or deleted while the prompt was being written.
             let ids: Vec<String> = ids
@@ -322,8 +377,7 @@ impl Tty7App {
                     .collect(),
                 (InboxAgent::Pi, _) => mode.into_iter().chain([pointer]).collect(),
             };
-            let Some(pane) = self.launch_inbox_agent(home.clone(), agent, args, window, cx)
-            else {
+            let Some(pane) = self.launch_inbox_agent(home.clone(), agent, args, window, cx) else {
                 failure = Some("无法打开 Agent 窗口".to_string());
                 break;
             };
@@ -333,6 +387,7 @@ impl Tty7App {
                     phase,
                     agent,
                     started_at,
+                    batch: (phase == Phase::Build).then(|| name.clone()),
                 };
                 self.todo_ui.index.since.insert(id.clone(), started_at);
                 self.todo_ui.index.records.insert(id.clone(), record);
@@ -388,7 +443,10 @@ impl Tty7App {
         } else if task.waiting() {
             ("等你回答", crate::ui::todo::Colors::new(cx).red)
         } else {
-            (task.stage.label(), crate::ui::todo::stage_ink(task.stage, cx))
+            (
+                task.stage.label(),
+                crate::ui::todo::stage_ink(task.stage, cx),
+            )
         }
     }
 
@@ -423,15 +481,15 @@ impl Tty7App {
             (name, path.display().to_string())
         });
         let mut projects: Vec<(String, String)> = Vec::new();
-        let known = self
-            .todo_ui
-            .compose_project
-            .iter()
-            .cloned()
-            .chain(workspace)
-            .chain(self.todo_ideas.iter().filter_map(|idea| {
-                Some((idea.project_name.clone()?, idea.project_path.clone()?))
-            }));
+        let known =
+            self.todo_ui
+                .compose_project
+                .iter()
+                .cloned()
+                .chain(workspace)
+                .chain(self.todo_ideas.iter().filter_map(|idea| {
+                    Some((idea.project_name.clone()?, idea.project_path.clone()?))
+                }));
         for project in known {
             if !projects.iter().any(|(_, path)| *path == project.1) {
                 projects.push(project);
@@ -493,14 +551,14 @@ impl Tty7App {
             .record
             .as_ref()
             .filter(|record| record.phase == Phase::Build)
-            .map(|record| record.started_at);
+            .and_then(|record| record.batch.clone());
         let mut ids = vec![id.to_string()];
         if let (Phase::Build, Some(batch)) = (phase, batch) {
             for other in &self.todo_ui.tasks {
                 let same = other
                     .record
                     .as_ref()
-                    .is_some_and(|r| r.phase == Phase::Build && r.started_at == batch);
+                    .is_some_and(|r| r.phase == Phase::Build && r.batch.as_ref() == Some(&batch));
                 let unfinished = other.stage == inbox::Stage::Failed || other.stage.running();
                 if same
                     && unfinished

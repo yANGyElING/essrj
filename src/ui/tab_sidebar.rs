@@ -164,9 +164,8 @@ const META_REM: f32 = 0.625;
 /// The rail's side inset, for its header tiles and controls.
 const RAIL_INSET: f32 = 8.;
 
-/// A session row's second line: always the directory. The panes of a split
-/// session are carried by the stack in the icon slot instead, and a row named
-/// after its directory has no second line at all.
+/// A session row's second line always shows the available cwd. The panes of a
+/// split session are carried by the stack in the icon slot instead.
 fn second_line(text: String, cx: &gpui::App) -> gpui::Div {
     let muted = cx.theme().muted_foreground;
     h_flex()
@@ -401,9 +400,8 @@ impl Tty7App {
             .clamp(MIN_SIDEBAR_WIDTH, self.sidebar_max_px(window, cx))
     }
 
-    /// Each row's `(title, second line, tooltip)`. The second line is the
-    /// directory, and `None` when the title already is it — a row named after
-    /// its directory draws nothing under it.
+    /// Each row's `(title, cwd, tooltip)`. Keep the cwd visible independently
+    /// of the title, including when the title falls back to the directory name.
     fn sidebar_titles(
         &self,
         window: &Window,
@@ -438,11 +436,9 @@ impl Tty7App {
                     .or_else(|| dir.clone())
                     .or_else(|| self.full_tab_label(tab, Some(window), cx))
                     .unwrap_or_else(|| fallback.clone());
-                // The second line is the directory, and only when the first
-                // line is something else. A row named after its directory has
-                // nothing to put under it, and a row with no directory at all
-                // has nothing to put there either.
-                let second = dir.filter(|dir| *dir != title);
+                // A basename title is not a substitute for the session's cwd.
+                // Preserve the path (and roots) even when the title repeats it.
+                let second = cwd.clone();
                 let tooltip = cwd.or_else(|| Some(title.clone()));
                 (title, second, tooltip)
             })
@@ -1025,7 +1021,14 @@ impl Tty7App {
                 let status_dot = match show_badges && badge_pos < 9 || close_confirm.is_some() {
                     true => None,
                     false => {
-                        self.row_status_dot(agent_status, agent_unread, rail_fill, dot_scale, cx)
+                        self.row_status_dot(
+                            agent_status,
+                            agent_unread,
+                            rail_fill,
+                            dot_scale,
+                            false,
+                            cx,
+                        )
                     }
                 }
                 // A changed status fades in rather than snapping over the last.
@@ -2485,11 +2488,13 @@ impl Tty7App {
                     .px(px(row_metrics::ROW_PAD))
                     .rounded(crate::ui::rounding::ROW_RADIUS)
                     .cursor_pointer()
-                    .when(self.todo_open, |row| row.bg(gpui::rgb(sf.selected)))
+                    .when(self.todo_open && !self.recent_open, |row| {
+                        row.bg(gpui::rgb(sf.selected))
+                    })
                     // An open row keeps its selected plate under the pointer:
                     // the hover rung is darker, and swapping to it would make
                     // the destination look like it lost its selection.
-                    .when(!self.todo_open, |row| {
+                    .when(!self.todo_open || self.recent_open, |row| {
                         row.hover(move |s| s.bg(gpui::rgb(sf.hover)))
                     })
                     .child(
@@ -2507,7 +2512,7 @@ impl Tty7App {
                                     .path("icons/sidebar-group-inbox.svg")
                                     .size(px(17. * sidebar_scale))
                                     .flex_shrink_0()
-                                    .text_color(if self.todo_open {
+                                    .text_color(if self.todo_open && !self.recent_open {
                                         cx.theme().foreground
                                     } else {
                                         cx.theme().muted_foreground
@@ -2545,8 +2550,45 @@ impl Tty7App {
                     .on_click(cx.listener(|this, _, window, cx| this.open_todo(window, cx))),
             );
 
-        let recent_area =
-            self.sidebar_recent_area(sidebar_family.clone(), sidebar_scale, window, cx);
+        let recent_active = self.todo_open && self.recent_open;
+        let workspace_head = workspace_head.child(
+            h_flex()
+                .id("sidebar-recent")
+                .w_full()
+                .h(px(36. * sidebar_scale))
+                .items_center()
+                .gap(px(row_metrics::GAP))
+                .px(px(row_metrics::ROW_PAD))
+                .rounded(crate::ui::rounding::ROW_RADIUS)
+                .cursor_pointer()
+                .when(recent_active, |row| row.bg(gpui::rgb(sf.selected)))
+                .when(!recent_active, |row| {
+                    row.hover(move |s| s.bg(gpui::rgb(sf.hover)))
+                })
+                .child(
+                    div()
+                        .w(px(row_metrics::AVATAR))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::empty()
+                                .path("icons/clock.svg")
+                                .size(px(17. * sidebar_scale))
+                                .text_color(cx.theme().muted_foreground),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(sidebar_family.clone())
+                        .text_size(px(13. * sidebar_scale))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(cx.theme().foreground)
+                        .child(t(L10nKey::SidebarRecentGroup)),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_recent(window, cx))),
+        );
 
         let container: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
         // Read while there is still a `cx` to read it from: the drag handler
@@ -2661,7 +2703,6 @@ impl Tty7App {
                                 &self.sidebar_scroll,
                             ),
                         );
-                        let col = col.child(recent_area);
                         col.into_any_element()
                     })
                     // The rail's last row: the model trigger and the thinking
@@ -3990,19 +4031,24 @@ mod fold_tests {
                 app.sidebar_titles(window, cx)[0].2.as_deref(),
                 Some("d:/ddd/xxx")
             );
-            // A row named after its directory is one line: the second line
-            // would only repeat it.
-            assert_eq!(app.sidebar_titles(window, cx)[0].1, None);
+            // Even a basename title keeps its full cwd on the second line.
+            assert_eq!(
+                app.sidebar_titles(window, cx)[0].1.as_deref(),
+                Some("d:/ddd/xxx")
+            );
             app.tabs[1].name = Some("manual".into());
             let titles = app.sidebar_titles(window, cx);
             assert_eq!(titles[0].0, "xxx");
             // A named row keeps its name and moves the directory down a line.
             assert_eq!(titles[1].0, "manual");
-            assert_eq!(titles[1].1.as_deref(), Some("xxx"));
-            assert_eq!(titles[0].1, None);
+            assert_eq!(titles[1].1.as_deref(), Some("d:/eee/xxx"));
+            assert_eq!(titles[0].1.as_deref(), Some("d:/ddd/xxx"));
             app.tabs[1].name = None;
             assert_eq!(app.sidebar_titles(window, cx)[0].0, "xxx");
-            assert_eq!(app.sidebar_titles(window, cx)[0].1, None);
+            assert_eq!(
+                app.sidebar_titles(window, cx)[0].1.as_deref(),
+                Some("d:/ddd/xxx")
+            );
             app.tabs.pop();
             assert_eq!(app.sidebar_titles(window, cx)[0].0, "xxx");
         });
@@ -4073,7 +4119,10 @@ mod fold_tests {
         });
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, window, cx| {
-            assert_eq!(app.sidebar_titles(window, cx)[0].1.as_deref(), Some("xxx"));
+            assert_eq!(
+                app.sidebar_titles(window, cx)[0].1.as_deref(),
+                Some("d:/ddd/xxx")
+            );
         });
         app.update(&mut vcx, |app, _| {
             assert_eq!(row_heights(app), vec![ROW_HEIGHT_SESSION; 2]);
@@ -5794,6 +5843,12 @@ impl Tty7App {
                             // the last turn never ended.
                             this.sidebar_running_phase.set(0.);
                             this.sidebar_activity_timer_armed.set(false);
+                            // The tick that expires the subagent stale window
+                            // is also the last one: the live strip has to
+                            // repaint into its interrupted look, or it keeps
+                            // showing the last running frame until something
+                            // unrelated redraws the window.
+                            cx.notify();
                             return false;
                         }
                         let phase = this.sidebar_activity_phase.get()

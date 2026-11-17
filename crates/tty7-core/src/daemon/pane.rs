@@ -3460,11 +3460,13 @@ fn schedule_title_job(state: &Arc<Mutex<PaneState>>) {
                 })
             };
             let directory = crate::core::session_titles::directory();
-            let mut title = existing.or_else(|| {
-                directory
-                    .as_ref()
-                    .and_then(|dir| crate::core::session_titles::load_at(dir, agent, &id))
-            });
+            // The sidecar carries the kind beside the title, so a session that
+            // already has a title keeps the chip it was given.
+            let stored = directory
+                .as_ref()
+                .and_then(|dir| crate::core::session_titles::load_record_at(dir, agent, &id));
+            let mut kind = stored.as_ref().and_then(|stored| stored.kind.clone());
+            let mut title = existing.or_else(|| stored.map(|stored| stored.title));
             if title.is_none()
                 && let Some(prompt) = prompt
                 && current()
@@ -3488,13 +3490,16 @@ fn schedule_title_job(state: &Arc<Mutex<PaneState>>) {
                                 .is_some_and(|s| s.title.is_some())
                         })
                 };
-                match crate::core::title_generator::generate(
+                match crate::core::pi_one_shot::generate(
                     &options,
                     &config.agent_providers,
                     &prompt,
                     cancelled,
                 ) {
-                    Ok(value) => title = Some(value),
+                    Ok(named) => {
+                        title = Some(named.title);
+                        kind = named.kind;
+                    }
                     Err(reason) => log::warn!("session title not generated: {reason}"),
                 }
             }
@@ -3520,7 +3525,14 @@ fn schedule_title_job(state: &Arc<Mutex<PaneState>>) {
                             session.title = title;
                         }
                         if let (Some(dir), Some(title)) = (&directory, &session.title) {
-                            if crate::core::session_titles::save_at(dir, agent, &id, title).is_err()
+                            if crate::core::session_titles::save_titled_at(
+                                dir,
+                                agent,
+                                &id,
+                                title,
+                                kind.as_deref(),
+                            )
+                            .is_err()
                             {
                                 log::debug!("session title could not be persisted");
                             }

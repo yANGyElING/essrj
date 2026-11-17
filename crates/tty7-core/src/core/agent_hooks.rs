@@ -2337,12 +2337,137 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   }};
   const stopTitle = pi.events?.on?.("emma:workflow_changed.v1", () => syncTitle(sessionCtx));
   // Emma's questionnaire is an overlay, and Pi cannot report one as blocked:
-  // `ui.custom`'s `blocked` applies to inline dialogs only. The questionnaire
-  // announces its own wait instead, and clears it from the same `finally`, so
-  // this bridge is the only report that the user holds the turn.
+  // `ui.custom`'s `blocked` applies to inline dialogs only. Emma now emits a
+  // synchronous presentation request with a first-wins `claim()` callback; this
+  // bridge claims only the three stage gates (shape_align / hunt_align /
+  // build_gate), whose action labels are extension-authored constants. Plain
+  // asks are left unclaimed, so Emma's own terminal questionnaire owns them.
+  //
+  // The full markdown prompt is written to a private per-pane/per-request file.
+  // The bounded OSC/status path only carries `TTY7_GATE_V1|<pane>|<request>`;
+  // the card reads the file when it opens. A click writes one per-pane answer
+  // slot; this bridge polls that slot, emits `emma:ask-user:answer`, and removes
+  // the slot only after `emma:ask-user:answer-result` acknowledges it. Rejections
+  // and a missing ack fall back to a cancel, so a closed/disconnected card can
+  // never leave the questionnaire waiting forever.
+  const GATE_LABEL = /^(?:⚡|🏁|⏸) (?:Continue|Fix|Stash|Finish)$/;
+  const GATE_LEASE_MS = 30000;
+  const GATE_PANE = PANE.replace(/^%/, "");
+  const GATE_ANSWER_FILE = GATE_PANE ? join(__DIR, "gate-answer-" + GATE_PANE + ".json") : "";
+  const GATE_CONSUMED_PREFIX = GATE_PANE ? join(__DIR, "gate-consumed-" + GATE_PANE + "-") : "";
+  type PendingGate = {{ toolCallId: string; requestId: string; file: string; sent?: string; timer?: ReturnType<typeof setTimeout> }};
+  const gatePending = new Map<string, PendingGate>();
+  let gatePoll: ReturnType<typeof setInterval> | undefined;
+  let richAskShown = false;
+  const removeGateFile = (path: string) => {{ try {{ rmSync(path, {{ force: true }}); }} catch {{}} }};
+  const finishGate = (pending: PendingGate) => {{
+    if (pending.timer) clearTimeout(pending.timer);
+    gatePending.delete(pending.requestId);
+    removeGateFile(GATE_ANSWER_FILE);
+    removeGateFile(pending.file);
+    if (GATE_CONSUMED_PREFIX) removeGateFile(GATE_CONSUMED_PREFIX + pending.requestId);
+    if (!gatePending.size && gatePoll) {{ clearInterval(gatePoll); gatePoll = undefined; }}
+  }};
+  const gateAction = (label: string): string =>
+    /Stash/.test(label) ? "stash" : /Fix/.test(label) ? "fix" : /Finish/.test(label) ? "finish" : "continue";
+  const pollGateAnswer = () => {{
+    if (!GATE_PANE || !gatePending.size) {{ if (GATE_PANE) removeGateFile(GATE_ANSWER_FILE); return; }}
+    // The card refreshes the request file's mtime while it is on screen. A hard
+    // tty7 exit therefore leaves a stale lease, and the gate must not hang even
+    // when no answer slot was ever written.
+    for (const pending of [...gatePending.values()]) {{
+      let stale = false;
+      try {{ stale = Date.now() - statSync(pending.file).mtimeMs > GATE_LEASE_MS; }} catch {{ stale = true; }}
+      if (!stale) continue;
+      try {{ pi.events?.emit?.("emma:ask-user:answer", {{ toolCallId: pending.toolCallId, requestId: pending.requestId, cancel: true }}); }} catch {{}}
+      finishGate(pending);
+    }}
+    if (!gatePending.size) return;
+    let raw: string;
+    try {{ raw = readFileSync(GATE_ANSWER_FILE, "utf8"); }} catch {{ return; }}
+    let command: any;
+    try {{ command = JSON.parse(raw); }} catch {{ removeGateFile(GATE_ANSWER_FILE); return; }}
+    const pending = [...gatePending.values()].find(item => item.requestId === command?.requestId);
+    if (!pending || command?.paneId !== GATE_PANE || command?.toolCallId !== pending.toolCallId) {{
+      removeGateFile(GATE_ANSWER_FILE);
+      return;
+    }}
+    if (pending.sent === raw) return;
+    pending.sent = raw;
+    const answer: any = {{ toolCallId: pending.toolCallId, requestId: pending.requestId }};
+    if (command.cancel === true) answer.cancel = true;
+    else if (Array.isArray(command.answers)) answer.answers = command.answers;
+    else {{ removeGateFile(GATE_ANSWER_FILE); return; }}
+    try {{ pi.events?.emit?.("emma:ask-user:answer", answer); }} catch {{}}
+    if (pending.timer) clearTimeout(pending.timer);
+    // If Emma never acknowledges, decline the same request so the gate cannot
+    // hold the turn forever. First-answer-wins makes the late duplicate harmless.
+    pending.timer = setTimeout(() => {{
+      const still = gatePending.get(pending.requestId);
+      if (!still) return;
+      try {{ pi.events?.emit?.("emma:ask-user:answer", {{ toolCallId: still.toolCallId, requestId: still.requestId, cancel: true }}); }} catch {{}}
+      finishGate(still);
+    }}, 10000);
+  }};
+  const ensureGatePoller = () => {{
+    if (gatePoll || !GATE_PANE) return;
+    gatePoll = setInterval(pollGateAnswer, 250);
+  }};
+  const stopGateResult = pi.events?.on?.("emma:ask-user:answer-result", (result: any) => {{
+    const requestId = typeof result?.requestId === "string" ? result.requestId : "";
+    const pending = requestId ? gatePending.get(requestId) : undefined;
+    if (!pending) return;
+    if (result?.ok === true || result?.code === "not_found" || result?.code === "invalid_answer" || result?.code === "invalid_payload") {{
+      finishGate(pending);
+    }}
+  }});
+  const stopAskPrompt = pi.events?.on?.("emma:ask-user:prompt", (payload: any) => {{
+    if (!hostBridgeAllowed() || !GATE_PANE) return;
+    if (typeof payload?.claim !== "function") return;
+    const questions = Array.isArray(payload?.questions) ? payload.questions : [];
+    const q = questions.length === 1 ? questions[0] : undefined;
+    const options = Array.isArray(q?.options) && !q?.multiSelect ? q.options : [];
+    const labels = options.map((option: any) => String(option?.label ?? ""));
+    if (!q || !labels.length || labels.some((label: string) => !GATE_LABEL.test(label))) return;
+    const toolCallId = typeof payload.toolCallId === "string" ? payload.toolCallId : "";
+    if (!toolCallId) return;
+    const title = (typeof q.title === "string" && q.title.trim()) || "Emma · Next step";
+    const stage = labels.some((label: string) => label.includes("Fix")) ? "Hunt Align"
+      : labels.some((label: string) => label.includes("Finish")) ? "Build Gate" : "Shape Align";
+    const requestId = randomUUID();
+    const file = join(__DIR, "gate-request-" + GATE_PANE + "-" + requestId + ".json");
+    const request = {{
+      v: 1,
+      paneId: GATE_PANE,
+      connectionId: process.env["TTY7_WS"]?.trim() || undefined,
+      sessionId: (() => {{ try {{ return sessionCtx?.sessionManager?.getSessionId?.(); }} catch {{ return undefined; }} }})(),
+      requestId,
+      toolCallId,
+      stage,
+      title,
+      question: String(q.question ?? ""),
+      preview: String(q.preview ?? ""),
+      options: options.map((option: any, index: number) => ({{ index, label: String(option?.label ?? ""), action: gateAction(String(option?.label ?? "")) }})),
+    }};
+    try {{
+      const temp = file + ".tmp";
+      writeFileSync(temp, JSON.stringify(request), {{ mode: 0o600 }});
+      renameSync(temp, file);
+    }} catch {{ return; }}
+    const won = payload.claim(true);
+    if (won === false) {{ removeGateFile(file); return; }} // another listener held it first
+    gatePending.set(requestId, {{ toolCallId, requestId, file }});
+    ensureGatePoller();
+    richAskShown = true;
+    emit("question-asked", sessionCtx, {{ message: "TTY7_GATE_V1|" + GATE_PANE + "|" + requestId }});
+  }});
   const stopAsk = pi.events?.on?.("emma:user-input", (event: any) => {{
     if (!hostBridgeAllowed()) return;
     const waiting = event?.waiting === true;
+    // The structured ask already drew the card; the generic "waiting for
+    // input" message would clobber its body. Reset either way.
+    if (waiting && richAskShown) {{ richAskShown = false; return; }}
+    richAskShown = false;
     const message = typeof event?.message === "string" && event.message ? event.message : undefined;
     emit(waiting ? "question-asked" : "tool-complete", sessionCtx, message ? {{ message }} : {{}});
   }});
@@ -2371,7 +2496,17 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     stopNativeTitle();
     if (!hostBridgeAllowed()) return;
     stopEffort?.(); stopModel?.(); sessionCtx = undefined;
-    observations.dispose(); sender.dispose(); stopReady?.(); stopTitle?.(); stopAsk?.();
+    if (gatePoll) clearInterval(gatePoll);
+    gatePoll = undefined;
+    for (const pending of gatePending.values()) {{
+      if (pending.timer) clearTimeout(pending.timer);
+      try {{ pi.events?.emit?.("emma:ask-user:answer", {{ toolCallId: pending.toolCallId, requestId: pending.requestId, cancel: true }}); }} catch {{}}
+      removeGateFile(pending.file);
+    }}
+    gatePending.clear();
+    removeGateFile(GATE_ANSWER_FILE);
+    stopGateResult?.();
+    observations.dispose(); sender.dispose(); stopReady?.(); stopTitle?.(); stopAsk?.(); stopAskPrompt?.();
     if ((globalThis as any)[Symbol.for("tty7:host-event-bus")] === pi.events) {{
       delete (globalThis as any)[Symbol.for("tty7:host-event-bus")];
     }}
@@ -3811,6 +3946,42 @@ mod tests {
             assert!(
                 bridge.contains(r#"pi.events?.on?.("emma:user-input""#),
                 "{slug} bridge hears the questionnaire's wait"
+            );
+            assert!(
+                bridge.contains(r#"pi.events?.on?.("emma:ask-user:prompt""#),
+                "{slug} bridge hears the structured ask before the generic wait"
+            );
+            assert!(
+                bridge.contains(r#"const GATE_LABEL = /^(?:⚡|🏁|⏸) (?:Continue|Fix|Stash|Finish)$/"#),
+                "{slug} bridge admits only the stage gates' extension-authored action labels"
+            );
+            assert!(
+                bridge.contains(r#"labels.some((label: string) => !GATE_LABEL.test(label))) return;"#),
+                "{slug} bridge drops ordinary asks; the terminal questionnaire owns them"
+            );
+            assert!(
+                bridge.contains("const won = payload.claim(true);"),
+                "{slug} bridge claims the stage gate before opening its window"
+            );
+            assert!(
+                bridge.contains(r#"writeFileSync(temp, JSON.stringify(request), { mode: 0o600 });"#),
+                "{slug} bridge writes the full gate prompt to a private request file"
+            );
+            assert!(
+                bridge.contains(r#"message: "TTY7_GATE_V1|" + GATE_PANE + "|" + requestId"#),
+                "{slug} bridge folds only the request coordinates into the status message"
+            );
+            assert!(
+                bridge.contains(r#""emma:ask-user:answer-result""#),
+                "{slug} bridge waits for Emma's answer acknowledgement"
+            );
+            assert!(
+                bridge.contains("const GATE_LEASE_MS = 30000;"),
+                "{slug} bridge cancels a gate whose tty7 card stopped refreshing its lease"
+            );
+            assert!(
+                bridge.contains("if (waiting && richAskShown) { richAskShown = false; return; }"),
+                "{slug} bridge keeps the rich ask body over the generic wait message"
             );
             assert!(
                 bridge.contains(r#"emit(waiting ? "question-asked" : "tool-complete""#),

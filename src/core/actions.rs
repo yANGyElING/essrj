@@ -59,6 +59,7 @@ actions!(
         ToggleTabSidebar,
         ToggleLeftPanel,
         ToggleRightPanel,
+        ToggleSubagentSide,
         ShowRightPanelInfo,
         // Keeps its old name even though the panel is now "Source Control":
         // `Config::keybindings` is keyed by action name, so renaming it would

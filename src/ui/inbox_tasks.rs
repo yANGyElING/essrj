@@ -67,6 +67,9 @@ pub(crate) struct TaskRecord {
     pub(crate) phase: Phase,
     pub(crate) agent: InboxAgent,
     pub(crate) started_at: u64,
+    /// Shared by tasks handed to the same automate agent.
+    #[serde(default)]
+    pub(crate) batch: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -104,7 +107,9 @@ fn index_path() -> Option<PathBuf> {
 }
 
 pub(crate) fn load_index() -> InboxIndex {
-    index_path().map(|path| load_index_from(&path)).unwrap_or_default()
+    index_path()
+        .map(|path| load_index_from(&path))
+        .unwrap_or_default()
 }
 
 fn load_index_from(path: &Path) -> InboxIndex {
@@ -231,7 +236,12 @@ fn read_report(home: &Path, idea_id: &str) -> Option<(TaskReport, u64)> {
         .and_then(crate::ui::recent_sessions::iso_unix_seconds_public)
         .or_else(|| {
             let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-            Some(modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
+            Some(
+                modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?
+                    .as_secs(),
+            )
         })
         .unwrap_or(0);
     Some((report, written))
@@ -394,9 +404,7 @@ pub(crate) fn build_tasks(ideas: Vec<IdeaEntry>, index: &InboxIndex) -> Vec<Task
         .into_iter()
         .map(|idea| {
             let record = index.records.get(&idea.id).cloned();
-            let found = home
-                .as_deref()
-                .and_then(|home| read_report(home, &idea.id));
+            let found = home.as_deref().and_then(|home| read_report(home, &idea.id));
             let reported = found.as_ref().map_or(0, |(_, written)| *written);
             let prd = found
                 .as_ref()
@@ -509,15 +517,22 @@ mod tests {
             phase,
             agent: InboxAgent::Pi,
             started_at: 1,
+            batch: None,
         }
     }
 
     #[test]
     fn idea_status_alone_decides_untracked_tasks() {
         assert_eq!(derive_stage(IdeaStatus::Pending, None, None), Stage::Todo);
-        assert_eq!(derive_stage(IdeaStatus::Running, None, None), Stage::Building);
+        assert_eq!(
+            derive_stage(IdeaStatus::Running, None, None),
+            Stage::Building
+        );
         assert_eq!(derive_stage(IdeaStatus::Paused, None, None), Stage::Failed);
-        assert_eq!(derive_stage(IdeaStatus::Implemented, None, None), Stage::Done);
+        assert_eq!(
+            derive_stage(IdeaStatus::Implemented, None, None),
+            Stage::Done
+        );
     }
 
     #[test]
@@ -555,11 +570,23 @@ mod tests {
     #[test]
     fn reports_walk_the_three_segments() {
         let stage = |s, t| derive_stage(IdeaStatus::Running, None, Some(&report(s, t)));
-        assert_eq!(stage(ReportStage::Implement, ReportStatus::Waiting), Stage::Building);
-        assert_eq!(stage(ReportStage::Implement, ReportStatus::Done), Stage::Verifying);
-        assert_eq!(stage(ReportStage::Verify, ReportStatus::Running), Stage::Verifying);
+        assert_eq!(
+            stage(ReportStage::Implement, ReportStatus::Waiting),
+            Stage::Building
+        );
+        assert_eq!(
+            stage(ReportStage::Implement, ReportStatus::Done),
+            Stage::Verifying
+        );
+        assert_eq!(
+            stage(ReportStage::Verify, ReportStatus::Running),
+            Stage::Verifying
+        );
         assert_eq!(stage(ReportStage::Verify, ReportStatus::Done), Stage::Done);
-        assert_eq!(stage(ReportStage::Verify, ReportStatus::Failed), Stage::Failed);
+        assert_eq!(
+            stage(ReportStage::Verify, ReportStatus::Failed),
+            Stage::Failed
+        );
     }
 
     #[test]
@@ -691,6 +718,9 @@ mod tests {
         index.records.insert("a".into(), record(Phase::Build));
         save_index_to(&path, &index).unwrap();
         assert_eq!(load_index_from(&path), index);
-        assert_eq!(load_index_from(&dir.path().join("missing.json")), InboxIndex::default());
+        assert_eq!(
+            load_index_from(&dir.path().join("missing.json")),
+            InboxIndex::default()
+        );
     }
 }

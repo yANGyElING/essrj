@@ -1,5 +1,6 @@
 #[cfg(target_os = "windows")]
 pub(crate) mod agent_ask_notification;
+pub(crate) mod emma_gate;
 pub mod app;
 pub mod assets;
 pub mod code_editor;

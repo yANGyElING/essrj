@@ -17,6 +17,7 @@ pub mod machine;
 pub mod managed_pi;
 pub mod osc;
 pub mod path_spelling;
+pub mod pi_one_shot;
 pub mod proc;
 pub mod program_status;
 pub mod session;
@@ -28,7 +29,6 @@ pub mod subagents;
 pub mod tab_view;
 pub mod term_modes;
 pub mod threads;
-pub mod title_generator;
 pub mod window_state;
 pub mod worktree;
 

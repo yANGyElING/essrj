@@ -27,22 +27,11 @@ pub(crate) enum IdeaStatus {
     Discarded,
 }
 
-impl IdeaStatus {
-    /// Which Recent tab the idea belongs to — the same reading the runtime's
-    /// browser gives its two groups.
-    pub(crate) fn bucket(self) -> crate::ui::recent_sessions::RecentBucket {
-        match self {
-            Self::Pending | Self::Running | Self::Paused => {
-                crate::ui::recent_sessions::RecentBucket::Open
-            }
-            Self::Implemented | Self::Discarded => crate::ui::recent_sessions::RecentBucket::Closed,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum IdeaKind {
+    /// What a note that named no other kind is: something to build.
+    #[default]
     Feature,
     Bug,
     Enhance,
@@ -69,6 +58,11 @@ impl IdeaKind {
         }
     }
 
+    /// The kind behind a key, for one that arrived from outside the UI.
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+
     /// The lowercase key Emma's runtime validates in frontmatter.
     pub(crate) fn key(self) -> &'static str {
         match self {
@@ -90,6 +84,11 @@ pub(crate) enum IdeaPriority {
 }
 
 impl IdeaPriority {
+    /// The kind behind a key, for one that arrived from outside the UI.
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+
     /// The lowercase key Emma's runtime validates in frontmatter.
     pub(crate) fn key(self) -> &'static str {
         match self {
@@ -869,10 +868,6 @@ mod tests {
         assert_eq!(scoped.len(), 2);
         assert_eq!(scoped[0].status, IdeaStatus::Discarded);
         assert_eq!(scoped[1].status, IdeaStatus::Implemented);
-        assert_eq!(
-            scoped[0].status.bucket(),
-            crate::ui::recent_sessions::RecentBucket::Closed
-        );
         assert_eq!(scan_ideas_in(&dir, None).len(), 3);
     }
 

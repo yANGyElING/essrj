@@ -2,23 +2,48 @@
 //! the single next-step action every view shares.
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
-    prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, Context, Div, FontWeight, IntoElement,
+    ParentElement, SharedString, Stateful, Styled, div, ease_out_quint, prelude::*, px,
 };
 use gpui_component::{Icon, IconName, h_flex, v_flex};
 
 use crate::ui::{
     app::Tty7App,
-    inbox_tasks::{InboxAgent, Phase, Stage, Task},
-    todo::{
-        Colors, GROUPS, kind_ink, pill, priority_bars, relative_time, track, unix_now,
-    },
+    inbox_tasks::{Phase, Stage, Task},
+    todo::{Colors, GROUPS, kind_ink, pill, relative_time, unix_now},
 };
 
-/// The first line of what the user wrote: a row's title.
+/// The full subject for the detail panel and board.
 pub(crate) fn task_title(task: &Task) -> String {
-    let text = task.idea.original.trim();
-    text.lines().next().unwrap_or(text).trim().to_string()
+    task.idea.original.trim().lines().next().unwrap_or_default().trim().to_string()
+}
+
+fn list_title(original: &str, understanding: &str) -> String {
+    let text = original.trim();
+    if let Some((title, note)) = text.split_once("\n\n") {
+        if !title.contains('\n') && title.chars().count() <= 15
+            && note.trim() == understanding.trim() && !note.trim().is_empty()
+        {
+            return title.to_string();
+        }
+    }
+    text.lines().next().unwrap_or(text).trim().chars().take(10).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::list_title;
+
+    #[test]
+    fn list_titles_keep_generated_subjects_and_limit_plain_drafts() {
+        assert_eq!(list_title("统一侧栏和顶栏之间的间距\n\n调整窄窗口布局。", "调整窄窗口布局。"), "统一侧栏和顶栏之间的间距");
+        assert_eq!(list_title("一二三四五六七八九十十一十二", "一二三四五六七八九十十一十二"), "一二三四五六七八九十");
+        assert_eq!(list_title("short", "short"), "short");
+        assert_eq!(list_title("😀😀😀😀😀😀😀😀😀😀😀", ""), "😀😀😀😀😀😀😀😀😀😀");
+        assert_eq!(list_title("", ""), "");
+        // Paragraphs in a plain draft are not a generated subject.
+        assert_eq!(list_title("一二三四五六七八九十十一\n\n正文", "另一段理解"), "一二三四五六七八九十");
+    }
 }
 
 impl Tty7App {
@@ -128,87 +153,92 @@ impl Tty7App {
         let id = task.id().to_string();
         let current = self.todo_ui.cursor.as_deref() == Some(id.as_str());
         let muted = !task.stage.open();
-        let status = self.todo_status(task, cx);
-        let kind = task.idea.kind.map(|kind| {
-            h_flex()
-                .flex_shrink_0()
-                .w(px(46.))
-                .gap(px(5.))
-                .items_center()
-                .text_size(px(11.5))
-                .text_color(colors.sub)
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(kind_ink(kind, cx)),
-                )
-                .child(kind.label())
-        });
+        let (status, _) = self.todo_status(task, cx);
+        let status_ink = if status == "已中断" || status == "等你回答" {
+            colors.red
+        } else if !task.stage.open() {
+            colors.faint
+        } else if matches!(task.stage, Stage::Todo | Stage::Designed) {
+            colors.faint
+        } else {
+            colors.blue
+        };
         h_flex()
             .id(SharedString::from(format!("todo-row-{id}")))
-            .h(px(40.))
-            .px(px(10.))
+            .items_start()
             .gap(px(10.))
-            .rounded(px(8.))
-            .items_center()
+            .px(px(8.))
+            .py(px(10.))
+            .rounded(px(9.))
             .cursor_pointer()
-            .when(current, |row| row.bg(colors.hover))
-            .hover(move |row| row.bg(colors.hover))
-            .child(self.todo_checkbox(task, "row", cx))
-            .child(kind.unwrap_or_else(|| h_flex().flex_shrink_0().w(px(46.))))
+            .when(current, |row| row.bg(colors.column))
+            .hover(move |row| row.bg(colors.column))
+            .child(div().mt(px(1.)).child(self.todo_checkbox(task, "row", cx)))
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .when(muted, |title| title.text_color(colors.sub))
-                    .when(task.stage == Stage::Discarded, |title| title.line_through())
-                    .child(task_title(task)),
-            )
-            .when_some(task.idea.project_name.clone(), |row, project| {
-                row.child(
-                    div()
-                        .flex_shrink_0()
-                        .max_w(px(120.))
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(colors.sub)
-                        .child(project),
-                )
-            })
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .w(px(12.))
-                    .children(task.idea.priority.map(|p| priority_bars(p, colors.text))),
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .when(muted, |title| title.text_color(colors.sub))
+                            .child(list_title(&task.idea.original, &task.idea.understanding)),
+                    )
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(11.5))
+                            .text_color(colors.faint)
+                            .when_some(task.idea.kind, |meta, kind| {
+                                let ink = kind_ink(kind, cx);
+                                meta.child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .h(px(18.))
+                                        .px(px(6.))
+                                        .rounded(px(5.))
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .bg(ink.opacity(0.12))
+                                        .text_color(ink)
+                                        .child(
+                                            div()
+                                                .size(px(5.))
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .bg(ink),
+                                        )
+                                        .child(kind.label()),
+                                )
+                            })
+                            .when_some(task.idea.project_name.clone(), |meta, project| {
+                                meta.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(project),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .child(relative_time(task.updated_at, now)),
+                            ),
+                    ),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .w(px(62.))
+                    .mt(px(1.))
                     .text_size(px(11.5))
-                    .text_color(colors.sub)
-                    .child(relative_time(task.updated_at, now)),
-            )
-            .child(track(task.stage, task.phase(), cx))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(px(46.))
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(status.1)
-                    .child(status.0),
-            )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .w(px(104.))
-                    .justify_end()
-                    .child(self.todo_action(task, "row", cx)),
+                    .text_color(status_ink)
+                    .child(status),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.todo_ui.cursor = Some(id.clone());
@@ -225,77 +255,67 @@ impl Tty7App {
             .id("todo-list")
             .flex_1()
             .min_h_0()
+            .gap(px(2.))
+            .mt(px(22.))
             .px(px(16.))
             .pb(px(84.))
             .overflow_y_scroll();
         if visible.is_empty() {
-            return list
-                .child(
-                    div()
-                        .px(px(10.))
-                        .py(px(24.))
-                        .text_size(px(12.5))
-                        .text_color(colors.sub)
-                        .child("没有任务"),
-                )
-                .into_any_element();
-        }
-        for (label, stages) in GROUPS {
-            let tasks = self.todo_list_group(visible, stages, cx);
-            if tasks.is_empty() {
-                continue;
-            }
-            // Finished work stays folded until asked for.
-            let fold = match stages[0] {
-                Stage::Done => Some(self.todo_ui.show_done),
-                Stage::Discarded => Some(self.todo_ui.show_discarded),
-                _ => None,
+            let filtered = !self.todo_ui.tasks.is_empty();
+            let copy = if filtered {
+                "没有符合筛选的想法。"
+            } else {
+                "这里还没有想法。"
             };
-            let done = stages[0] == Stage::Done;
-            let header = h_flex()
-                .id(SharedString::from(format!("todo-group-{label}")))
-                .h(px(30.))
-                .mt(px(8.))
+            let mut empty = v_flex()
+                .gap(px(10.))
+                .items_start()
                 .px(px(10.))
-                .gap(px(8.))
-                .items_center()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(colors.sub)
-                .child(label)
-                .child(
+                .py(px(24.))
+                .child(div().text_size(px(12.5)).text_color(colors.sub).child(copy));
+            if filtered {
+                empty = empty.child(
                     div()
-                        .font_weight(FontWeight::NORMAL)
-                        .child(tasks.len().to_string()),
-                )
-                .when_some(fold, |header, shown| {
-                    header
+                        .id("todo-clear-filters")
                         .cursor_pointer()
-                        .child(
-                            Icon::new(if shown {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(px(12.)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let ui = &mut this.todo_ui;
-                            if done {
-                                ui.show_done = !ui.show_done;
-                            } else {
-                                ui.show_discarded = !ui.show_discarded;
-                            }
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors.blue)
+                        .hover(move |link| link.text_color(colors.text))
+                        .child("清除筛选")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.todo_project = None;
+                            this.todo_ui.filter_kind = None;
+                            this.todo_ui.filter_status = None;
+                            this.todo_search
+                                .update(cx, |input, cx| input.set_value("", window, cx));
                             cx.notify();
-                        }))
-                });
-            list = list.child(header);
-            if fold != Some(false) {
-                for task in tasks {
-                    list = list.child(self.todo_row(task, now, cx));
-                }
+                        })),
+                );
+            }
+            return self.todo_view_fade(list.child(empty));
+        }
+        // Flat, in the same order J / K walk it: the work that needs the user
+        // first, then what is moving, then what is finished.
+        for (_, stages) in GROUPS {
+            for task in self.todo_list_group(visible, stages, cx) {
+                list = list.child(self.todo_row(task, now, cx));
             }
         }
-        list.into_any_element()
+        self.todo_view_fade(list)
+    }
+
+    /// 列表 and 看板 swap places with a 140ms fade, keyed by the switch count
+    /// so each switch reads as one surface rather than a flash of layout.
+    pub(crate) fn todo_view_fade(&self, view: Stateful<Div>) -> AnyElement {
+        if !crate::ui::tab_strip::badge_motion_enabled() {
+            return view.into_any_element();
+        }
+        view.with_animation(
+            SharedString::from(format!("todo-content-{}", self.todo_ui.view_gen)),
+            Animation::new(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
+            |view, delta| view.opacity(delta),
+        )
+        .into_any_element()
     }
 }

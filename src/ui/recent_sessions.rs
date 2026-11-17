@@ -1,505 +1,378 @@
+//! The Recent page's data: every conversation Pi and Claude Code left on this
+//! machine, newest first.
+//!
+//! Both agents keep an append-only JSONL log per session, and both store those
+//! logs under the user's home directory:
+//!
+//! * Pi: `~/.pi/agent/sessions/<encoded-cwd>/<ISO>_<session-id>.jsonl`
+//! * Claude Code: `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`
+//!
+//! The stores are large (hundreds of files, tens of MB each), so the scan is
+//! metadata-first: `read_dir` + `metadata` for every file, sort by mtime, and
+//! only then read a bounded head of the newest rows to recover the workspace
+//! and the first real prompt.
+
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::Value;
 
-/// Rows one tab shows at once. The tab's badge still counts every session in
-/// it, so a longer history reads as a larger number rather than a silent cut.
-pub(crate) const MAX_VISIBLE_PER_BUCKET: usize = 20;
-/// Chips a row's second line shows before it collapses the rest into `+N`.
-pub(crate) const MAX_TAGS: usize = 3;
+use crate::core::cli_agent::CLIAgent;
+use crate::core::session_titles;
+use crate::ui::ideas::IdeaKind;
+
+/// Rows the page renders. It has to hold a machine's real history — this one
+/// has over six hundred logs — without turning the page into an archive: the
+/// count is bounded so the scroll stays a few screens, and the bound is high
+/// enough that the conversations a reader would look for are all on it.
+pub(crate) const MAX_VISIBLE_ROWS: usize = 200;
 
 pub(crate) const RECENT_CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// How far into a session directory the title fallback chain may read: the
-/// prd's `# ` heading lives near the top, and the intent itself is capped at
-/// MAX_INTENT_LENGTH by the runtime anyway.
-const MAX_ARTIFACT_BYTES: u64 = 16 << 10;
+/// How much of a session log the scanner reads. Every record the scanner needs
+/// (the session header, the workspace, the first user prompt) sits at the top;
+/// the rest is transcript.
+const MAX_HEAD_BYTES: u64 = 256 << 10;
+
+/// How much of the end of a log the scanner reads for the last thing said. The
+/// last exchange is at the bottom, and one screenful of records is plenty to
+/// find it in.
+const MAX_TAIL_BYTES: u64 = 64 << 10;
+
+const MAX_TITLE_CHARS: usize = 120;
 
 pub(crate) fn cache_is_fresh(cached_at: Instant, now: Instant) -> bool {
     now.checked_duration_since(cached_at)
         .is_some_and(|age| age < RECENT_CACHE_TTL)
 }
 
-/// Emma's current stages (Shape, Build, Hunt), historical Plan / Direct,
-/// and lifecycle records. Closed states override the retained command.
-/// `Released` is retained for protocol parsing, but excluded from Recent:
-/// leaving the workflow must not occupy a visible row or a tab's count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EmmaStage {
-    Shape,
-    Plan,
-    Build,
-    Hunt,
-    Direct,
-    Stashed,
-    Released,
-    Completed,
-}
-
-impl EmmaStage {
-    fn from_status(status: &str, command: Option<&str>) -> Option<Self> {
-        // A retained command is required even for paused/closed history. Never
-        // turn an unknown status or a mismatched active record into an active row.
-        let command = command?;
-        Self::from_command(command)?;
-        match status {
-            "stashed" => Some(Self::Stashed),
-            "completed" => Some(Self::Completed),
-            "released" => Some(Self::Released),
-            _ if status == command => Self::from_command(status),
-            _ => None,
-        }
-    }
-
-    fn from_command(command: &str) -> Option<Self> {
-        match command {
-            "shape" => Some(EmmaStage::Shape),
-            "plan" => Some(EmmaStage::Plan),
-            "build" => Some(EmmaStage::Build),
-            "hunt" => Some(EmmaStage::Hunt),
-            "direct" => Some(EmmaStage::Direct),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RecentBucket {
-    Open,
-    Closed,
-}
-
-impl EmmaStage {
-    /// Which tab a row belongs to. `Released` belongs to neither: it left the
-    /// workflow, and the scanner drops it before rows are built.
-    pub(crate) fn bucket(self) -> Option<RecentBucket> {
-        match self {
-            EmmaStage::Completed => Some(RecentBucket::Closed),
-            EmmaStage::Released => None,
-            EmmaStage::Shape
-            | EmmaStage::Plan
-            | EmmaStage::Build
-            | EmmaStage::Hunt
-            | EmmaStage::Direct
-            | EmmaStage::Stashed => Some(RecentBucket::Open),
-        }
-    }
-}
-
-/// What kind of task a session was opened for. Fixed English words: a chip is
-/// read at a glance in every UI language, and translating it would make the
-/// same task type a different width per locale.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TaskTag {
-    Bug,
-    Feature,
-    Perf,
-    Refactor,
-    Ui,
-    Docs,
-    Test,
-    Chore,
-}
-
-impl TaskTag {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            TaskTag::Bug => "bug",
-            TaskTag::Feature => "feature",
-            TaskTag::Perf => "perf",
-            TaskTag::Refactor => "refactor",
-            TaskTag::Ui => "ui",
-            TaskTag::Docs => "docs",
-            TaskTag::Test => "test",
-            TaskTag::Chore => "chore",
-        }
-    }
-}
-
-/// Keyword stems per task type, in priority order: the earlier tag wins when a
-/// request reads as several kinds at once, so "fix the layout" is a bug rather
-/// than a ui change. Intent is the only free text Emma records about a task.
-const TAG_KEYWORDS: [(TaskTag, &[&str]); 8] = [
-    (
-        TaskTag::Bug,
-        &[
-            "修复",
-            "报错",
-            "异常",
-            "崩溃",
-            "失效",
-            "不生效",
-            "错位",
-            "丢失",
-            "卡住",
-            "失败",
-            "无法",
-            "回归",
-            "fix",
-            "bug",
-            "error",
-            "crash",
-            "broken",
-            "regression",
-            "stuck",
-        ],
-    ),
-    (
-        TaskTag::Feature,
-        &[
-            "新增",
-            "添加",
-            "增加",
-            "支持",
-            "实现",
-            "引入",
-            "接入",
-            "扩展",
-            "改成",
-            "add",
-            "support",
-            "implement",
-            "introduce",
-            "feature",
-        ],
-    ),
-    (
-        TaskTag::Perf,
-        &[
-            "性能",
-            "速度",
-            "慢",
-            "卡顿",
-            "延迟",
-            "耗时",
-            "内存",
-            "占用",
-            "启动",
-            "perf",
-            "performance",
-            "slow",
-            "latency",
-            "optimize",
-            "memory",
-        ],
-    ),
-    (
-        TaskTag::Refactor,
-        &[
-            "重构", "整理", "梳理", "抽离", "提取", "拆分", "迁移", "统一", "简化", "refactor",
-            "cleanup", "extract", "split", "migrate", "simplify", "rename",
-        ],
-    ),
-    (
-        TaskTag::Ui,
-        &[
-            "界面",
-            "样式",
-            "布局",
-            "间距",
-            "对齐",
-            "颜色",
-            "主题",
-            "视觉",
-            "图标",
-            "徽章",
-            "交互",
-            "动画",
-            "ui",
-            "layout",
-            "style",
-            "spacing",
-            "align",
-            "theme",
-            "icon",
-            "badge",
-            "animation",
-            "visual",
-        ],
-    ),
-    (
-        TaskTag::Docs,
-        &[
-            "文档", "说明", "注释", "指南", "readme", "docs", "guide", "comment",
-        ],
-    ),
-    (
-        TaskTag::Test,
-        &[
-            "测试",
-            "用例",
-            "断言",
-            "覆盖率",
-            "单测",
-            "test",
-            "tests",
-            "coverage",
-            "spec",
-        ],
-    ),
-    // Deliberately no "配置": it is a noun in half of this repo's UI work
-    // (a settings page), not a signal that the task was dependency plumbing.
-    (
-        TaskTag::Chore,
-        &[
-            "依赖", "升级", "构建", "脚本", "发布", "deps", "upgrade", "build", "script",
-            "release", "bump", "ci",
-        ],
-    ),
-];
-
-/// Whether an intent touches any of a type's stems.
-///
-/// Chinese stems match inside the text — the script has no word boundaries —
-/// while ASCII stems must match a whole word. Substring matching there would let
-/// `build` answer for `ui` and `address` for `add`, which is exactly the kind of
-/// mistag a reader would have no way to explain.
-fn intent_hits(intent: &str, keywords: &[&str]) -> bool {
-    keywords.iter().any(|word| {
-        if word.is_ascii() {
-            intent
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|token| token.eq_ignore_ascii_case(word))
-        } else {
-            intent.contains(word)
-        }
-    })
-}
-
-/// The task's kind, from the two things a session records about itself: its
-/// intent wording, and the artifacts it left behind. A `hunt` opens with an
-/// `issue.md` because the thing was a defect, so the evidence outranks wording
-/// — a bug report whose intent never says "fix" is still a bug. Every match is
-/// returned in priority order; how many fit on the row is the row's business.
-fn classify_tags(intent: &str, stage: EmmaStage, dir: &Path) -> Vec<TaskTag> {
-    let intent = intent.to_lowercase();
-    let mut tags: Vec<TaskTag> = TAG_KEYWORDS
-        .iter()
-        .filter(|(_, keywords)| intent_hits(&intent, keywords))
-        .map(|(tag, _)| *tag)
-        .collect();
-    let defect_evidence = stage == EmmaStage::Hunt || dir.join("issue.md").is_file();
-    if defect_evidence && !tags.contains(&TaskTag::Bug) {
-        tags.insert(0, TaskTag::Bug);
-    }
-    tags
-}
-
-/// The rows one tab shows, plus how many sessions that tab holds in total.
-/// The count ignores the visibility cap on purpose: a badge that shrank to the
-/// visible rows would report the cap instead of the history.
-pub(crate) fn bucket_rows<'a>(
-    sessions: &'a [RecentSession],
-    bucket: RecentBucket,
-) -> (usize, Vec<&'a RecentSession>) {
-    let mut visible: Vec<&RecentSession> = sessions
-        .iter()
-        .filter(|session| session.stage.bucket() == Some(bucket))
-        .collect();
-    let total = visible.len();
-    visible.truncate(MAX_VISIBLE_PER_BUCKET);
-    (total, visible)
-}
-
+/// One historical conversation, identified by the agent that owns the log plus
+/// the id that agent resumes with. Two agents may hand out the same session id,
+/// so neither half of that pair identifies a row on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RecentSession {
-    /// The native Pi session id: everything after the directory's first `_`.
-    /// Opening the conversation does not adopt or activate the Emma task.
-    pub id: String,
-    /// Full Emma task directory name. Multiple tasks may share one Pi id;
-    /// this is the row identity and the explicit recovery target.
-    pub task_dir: String,
+pub(crate) struct RecentConversation {
+    pub agent: CLIAgent,
+    pub session_id: String,
     pub title: String,
-    pub stage: EmmaStage,
-    /// For stashed rows only: the stage the session was shelved from, shown
-    /// in the tooltip ("Paused · Design & planning") the way the `continue` listing
-    /// reports `command`.
-    pub stashed_from: Option<EmmaStage>,
+    /// The last thing either side said in the conversation, one line. The row's
+    /// second line: it says what the session is about now, where the title says
+    /// what it was opened for.
+    pub preview: Option<String>,
+    /// The kind of work the title helper read out of the first prompt, when the
+    /// session was titled by a helper that names one. Older titles have none.
+    pub kind: Option<IdeaKind>,
+    /// The workspace the conversation was held in, read from the log itself.
+    /// `None` when the log never recorded one, which also means the row cannot
+    /// be resumed anywhere sensible.
+    pub cwd: Option<PathBuf>,
     pub updated_at: u64,
-    /// Creation-order rank across every session directory on disk, oldest = 1.
-    /// Directory names carry the creation stamp, so a session keeps its number
-    /// for life and new sessions only ever take the next one.
-    pub seq: u32,
-    /// Task kinds judged from intent and artifacts; see `classify_tags`.
-    pub tags: Vec<TaskTag>,
 }
 
-/// Scans `<workspace>/.emma/sessions` — Emma's own sessions, not Pi's raw
-/// conversation history. One directory per session, named
-/// `<14-digit UTC timestamp>_<pi-session-id>`. All lifecycle states are read
-/// from `status.json`; old resume records must be migrated by the runtime.
-pub(crate) fn scan_for_workspace(workspace_cwd: Option<&Path>) -> Vec<RecentSession> {
-    let Some(workspace_cwd) = workspace_cwd else {
+impl RecentConversation {
+    /// Stable row identity across rescans: the list is re-sorted every time.
+    pub(crate) fn key(&self) -> String {
+        format!("{}:{}", self.agent.slug(), self.session_id)
+    }
+
+    pub(crate) fn can_open(&self) -> bool {
+        self.cwd.is_some() && valid_session_id(&self.session_id)
+    }
+
+    /// The workspace folder's name: what the row prints beside its prompt and
+    /// what the project pills count. The folder, not the whole path — the log
+    /// knows a path, not a display name, and two checkouts that share a folder
+    /// name are one project as far as the filter row can tell.
+    pub(crate) fn project_name(&self) -> Option<String> {
+        self.cwd
+            .as_ref()
+            .and_then(|cwd| cwd.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+    }
+}
+
+/// The platform home directory. The agent stores are user-level, not
+/// workspace-level: a conversation held in another checkout is still history.
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    let key = if cfg!(unix) { "HOME" } else { "USERPROFILE" };
+    std::env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// Every conversation this machine has, newest first.
+pub(crate) fn scan_history() -> Vec<RecentConversation> {
+    let Some(home) = home_dir() else {
         return Vec::new();
     };
-    let sessions_dir = workspace_cwd.join(".emma").join("sessions");
-    let Ok(entries) = fs::read_dir(&sessions_dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            // Only Emma's own session directories; transient files and stray
-            // directories are not sessions.
-            (entry.file_type().is_ok_and(|t| t.is_dir()) && is_session_dir_name(&name))
-                .then_some(name)
-        })
-        .collect();
-    // The directory's own stamp is its creation time, so the sorted names rank
-    // sessions by age — the number a row shows and keeps for life. Released
-    // sessions take a number too: the gap it leaves reports a session that left
-    // the workflow, and no surviving row renumbers because of it.
-    names.sort();
-    let mut sessions: Vec<RecentSession> = names
-        .iter()
-        .enumerate()
-        .filter_map(|(index, name)| {
-            let mut session = scan_session(&sessions_dir.join(name), name)?;
-            session.seq = (index + 1) as u32;
-            Some(session)
-        })
-        .collect();
-    // Filter before the tabs cap their visible rows, so exited workflows
-    // cannot displace active, paused or completed Emma history. Never alter
-    // disk records.
-    sessions.retain(|session| session.stage.bucket().is_some());
-    // Newest session first: the list's order *is* the number it shows.
-    sessions.sort_by(|a, b| b.seq.cmp(&a.seq));
-    sessions
+    scan_roots(
+        &home.join(".pi").join("agent").join("sessions"),
+        &home.join(".claude").join("projects"),
+        session_titles::directory().as_deref(),
+    )
 }
 
-fn is_session_dir_name(name: &str) -> bool {
-    let Some((stamp, pi_id)) = name.split_once('_') else {
-        return false;
-    };
-    stamp.len() == 14 && stamp.bytes().all(|b| b.is_ascii_digit()) && valid_session_id(pi_id)
+/// A session log found on disk, before its head has been read.
+struct Candidate {
+    agent: CLIAgent,
+    session_id: String,
+    path: PathBuf,
+    updated_at: u64,
 }
 
-fn scan_session(dir: &Path, name: &str) -> Option<RecentSession> {
-    // Any legacy residue means migration is incomplete, even when equivalent.
-    if fs::symlink_metadata(dir.join("resume.json")).is_ok() {
+/// The roots and the title store are passed in so tests can point the scanner
+/// at a fixture tree instead of the developer's real history — a real sidecar
+/// would otherwise rename a fixture's conversation from under its assertion.
+pub(crate) fn scan_roots(
+    pi_root: &Path,
+    claude_root: &Path,
+    titles: Option<&Path>,
+) -> Vec<RecentConversation> {
+    let mut candidates = Vec::new();
+    collect_candidates(pi_root, CLIAgent::Pi, &mut candidates);
+    collect_candidates(claude_root, CLIAgent::Claude, &mut candidates);
+    // Newest first. The path breaks ties so two logs touched in the same
+    // second keep a stable order between scans.
+    candidates.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    candidates.truncate(MAX_VISIBLE_ROWS);
+
+    let mut seen = HashSet::new();
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            seen.insert(format!(
+                "{}:{}",
+                candidate.agent.slug(),
+                candidate.session_id
+            ))
+        })
+        .map(|candidate| conversation_from(candidate, titles))
+        .collect()
+}
+
+fn collect_candidates(root: &Path, agent: CLIAgent, out: &mut Vec<Candidate>) {
+    let Ok(projects) = fs::read_dir(root) else {
+        return;
+    };
+    for project in projects.flatten() {
+        // One directory per encoded workspace. Anything else is not a store.
+        if !project.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(project.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            // Top-level `.jsonl` files only. A directory entry here is either a
+            // Claude per-session `subagents/` tree — whose agent logs are parts
+            // of their parent conversation, not conversations of their own — or
+            // something else this page has no business listing.
+            if !file.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let Ok(name) = file.file_name().into_string() else {
+                continue;
+            };
+            let Some(session_id) = session_id_from_file_name(agent, &name) else {
+                continue;
+            };
+            let Some(updated_at) = file_mtime(&file.path()) else {
+                continue;
+            };
+            out.push(Candidate {
+                agent,
+                session_id,
+                path: file.path(),
+                updated_at,
+            });
+        }
+    }
+}
+
+/// Pi names its files `<ISO stamp>_<session id>.jsonl`; Claude names them
+/// `<session id>.jsonl`.
+fn session_id_from_file_name(agent: CLIAgent, name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".jsonl")?;
+    let id = match agent {
+        CLIAgent::Pi => stem.split_once('_')?.1,
+        CLIAgent::Claude => stem,
+        _ => return None,
+    };
+    valid_session_id(id).then(|| id.to_owned())
+}
+
+fn conversation_from(candidate: Candidate, titles_dir: Option<&Path>) -> RecentConversation {
+    let head = read_prefix(&candidate.path, MAX_HEAD_BYTES).ok();
+    // A head shorter than the cap is the whole log, so the last thing said is
+    // already in hand and the file is read once.
+    let whole = head
+        .as_ref()
+        .filter(|bytes| (bytes.len() as u64) < MAX_HEAD_BYTES);
+    let (cwd, prompt) = head
+        .as_deref()
+        .map(|bytes| head_info(candidate.agent, bytes))
+        .unwrap_or((None, None));
+    let preview = last_text_at(&candidate.path, candidate.agent, whole);
+
+    // The title the agent's own UI shows is the one worth matching here: tty7
+    // records it next to the session, so a conversation keeps the name the
+    // user last saw instead of whatever its first prompt happened to be. The
+    // same record carries the kind, when the helper named one.
+    let stored = titles_dir.and_then(|dir| {
+        session_titles::load_record_at(dir, candidate.agent, &candidate.session_id)
+    });
+    let kind = stored
+        .as_ref()
+        .and_then(|stored| stored.kind.as_deref())
+        .and_then(IdeaKind::from_key);
+    let title = stored
+        .map(|stored| stored.title)
+        .or(prompt)
+        .or_else(|| {
+            cwd.as_ref()
+                .and_then(|cwd| cwd.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| candidate.session_id.clone());
+
+    RecentConversation {
+        agent: candidate.agent,
+        session_id: candidate.session_id,
+        title,
+        preview,
+        kind,
+        cwd,
+        updated_at: candidate.updated_at,
+    }
+}
+
+/// The last thing the user asked, read from the end of the log: the row's
+/// second line is the prompt the conversation left off on, not whatever the
+/// agent replied.
+///
+/// `complete` is the whole log when the head read already had all of it;
+/// otherwise the end of the file is read, and a record cut in half by that read
+/// is dropped rather than parsed into nonsense.
+fn last_text_at(path: &Path, agent: CLIAgent, complete: Option<&Vec<u8>>) -> Option<String> {
+    let (bytes, truncated) = match complete {
+        Some(bytes) => (bytes.clone(), false),
+        None => read_suffix(path, MAX_TAIL_BYTES).ok()?,
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let text = match truncated {
+        true => text.split_once('\n').map(|(_, rest)| rest).unwrap_or(""),
+        false => text.as_ref(),
+    };
+    for line in text.lines().rev() {
+        let line = line.trim();
+        if !line.starts_with('{') {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(prompt) = prompt_from(agent, &record) {
+            return Some(prompt);
+        }
+    }
+    None
+}
+
+/// The two things the head of a log can tell: where the conversation was held,
+/// and what the user first asked. Both stop at the first record that answers
+/// them, so the whole head is only walked for short or unusual logs.
+fn head_info(agent: CLIAgent, bytes: &[u8]) -> (Option<PathBuf>, Option<String>) {
+    let text = String::from_utf8_lossy(bytes);
+    let mut cwd = None;
+    let mut prompt = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if !line.starts_with('{') {
+            continue;
+        }
+        // A truncated final line is normal for a log being appended to.
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if cwd.is_none() {
+            cwd = record
+                .get("cwd")
+                .and_then(Value::as_str)
+                .filter(|cwd| !cwd.trim().is_empty())
+                .map(PathBuf::from);
+        }
+        if prompt.is_none() {
+            prompt = prompt_from(agent, &record);
+        }
+        if cwd.is_some() && prompt.is_some() {
+            break;
+        }
+    }
+    (cwd, prompt)
+}
+
+fn prompt_from(agent: CLIAgent, record: &Value) -> Option<String> {
+    match agent {
+        CLIAgent::Pi => {
+            if record.get("type")?.as_str()? != "message" {
+                return None;
+            }
+            let message = record.get("message")?;
+            if message.get("role")?.as_str()? != "user" {
+                return None;
+            }
+            text_of(message.get("content")?)
+        }
+        CLIAgent::Claude => {
+            if record.get("type")?.as_str()? != "user" {
+                return None;
+            }
+            // Bookkeeping records: caveats, side chains, and tool results all
+            // ride the `user` type without being anything the user typed.
+            if record.get("isMeta").and_then(Value::as_bool) == Some(true)
+                || record.get("isSidechain").and_then(Value::as_bool) == Some(true)
+                || record.get("toolUseResult").is_some()
+            {
+                return None;
+            }
+            text_of(record.get("message")?.get("content")?)
+        }
+        _ => None,
+    }
+}
+
+fn text_of(content: &Value) -> Option<String> {
+    let raw = match content {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => blocks.iter().find_map(|block| {
+            (block.get("type").and_then(Value::as_str) == Some("text"))
+                .then(|| block.get("text").and_then(Value::as_str))
+                .flatten()
+        })?,
+        _ => return None,
+    };
+    let collapsed = collapse(raw)?;
+    // `<command-name>`, `<local-command-caveat>`, `<bash-input>`: wrappers the
+    // CLI writes around slash commands and shell escapes, not prompts.
+    if collapsed.starts_with('<') {
         return None;
     }
-    let pi_id = name.split_once('_')?.1.to_owned();
-    // The third-tier time fallback: the directory's own 14-digit stamp.
-    let dir_stamp = name
-        .split_once('_')
-        .and_then(|(stamp, _)| stamp.parse::<u64>().ok())
-        .map(dir_stamp_to_unix);
-    let status = read_json(dir.join("status.json"))?;
-    let (stage, intent, updated_at, stashed_from, tags) = {
-        let stage = EmmaStage::from_status(
-            status.get("status").and_then(Value::as_str)?,
-            status.get("command").and_then(Value::as_str),
-        )?;
-        let updated_at = status
-            .get("updatedAt")
-            .and_then(Value::as_str)
-            .and_then(iso_unix_seconds)
-            .or_else(|| file_mtime(&dir.join("status.json")))
-            .or(dir_stamp)
-            .unwrap_or(0);
-        let intent = status
-            .get("intent")
-            .and_then(Value::as_str)
-            .and_then(|text| first_line(text))
-            .map(|text| text.chars().take(120).collect::<String>());
-        let stashed_from = (stage == EmmaStage::Stashed)
-            .then(|| EmmaStage::from_command(status.get("command")?.as_str()?))
-            .flatten();
-        let tags = classify_tags(
-            status.get("intent").and_then(Value::as_str).unwrap_or(""),
-            stage,
-            dir,
-        );
-        (stage, intent, updated_at, stashed_from, tags)
-    };
-
-    // Emma's canonical title is the one the pane's tab shows; older
-    // sessions have none and keep the intent / prd chain.
-    let title = status
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| title_from(intent.as_deref(), &dir.join("prd.md"), stage));
-    Some(RecentSession {
-        id: pi_id,
-        task_dir: name.to_owned(),
-        title,
-        stage,
-        stashed_from,
-        updated_at,
-        seq: 0,
-        tags,
-    })
+    Some(collapsed)
 }
 
-/// The same chain the runtime's `titleFromIntent` walks: the intent's first
-/// line, collapsed to single spaces and capped at 120 characters; the prd's
-/// `# ` heading when no intent was recorded; the stage name last.
-fn title_from(intent: Option<&str>, prd: &Path, stage: EmmaStage) -> String {
-    if let Some(text) = intent {
-        // First non-blank line only — the demo's single-line rows — with
-        // whitespace collapsed and the same 120-char cap every other title
-        // source takes.
-        let collapsed: String = text
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !collapsed.is_empty() {
-            return collapsed.chars().take(120).collect();
-        }
+/// One line, whitespace collapsed, capped. Titles are laid out, not wrapped.
+fn collapse(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let joined = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.is_empty() {
+        return None;
     }
-    if let Some(prd_line) = read_prefix(prd, MAX_ARTIFACT_BYTES)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| {
-            text.lines()
-                .map(str::trim)
-                .find(|line| line.starts_with("# "))
-                .map(|line| line.trim_start_matches("# ").trim().to_owned())
-        })
-    {
-        return prd_line.chars().take(120).collect();
-    }
-    stage.label_en().to_owned()
-}
-
-impl EmmaStage {
-    pub fn label_en(self) -> &'static str {
-        match self {
-            EmmaStage::Shape => "Design & planning",
-            EmmaStage::Plan => "Planning (legacy)",
-            EmmaStage::Build => "Implementation & verification",
-            EmmaStage::Hunt => "Investigation",
-            EmmaStage::Direct => "Direct edit (legacy)",
-            EmmaStage::Stashed => "Paused",
-            EmmaStage::Released => "Regular session",
-            EmmaStage::Completed => "Completed",
-        }
-    }
-}
-
-fn first_line(text: &str) -> Option<String> {
-    text.lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .find(|line| !line.is_empty())
-        .map(|line| line.chars().take(120).collect())
-}
-
-fn read_json(path: PathBuf) -> Option<Value> {
-    read_prefix(&path, MAX_ARTIFACT_BYTES)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    Some(joined.chars().take(MAX_TITLE_CHARS).collect())
 }
 
 fn read_prefix(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
@@ -510,9 +383,44 @@ fn read_prefix(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Parses the `2026-09-29T10:21:05.623Z` shape Emma writes into
-/// `updatedAt`. Kept local for the same reason the Pi scanner's
-/// parser was: a relative timestamp does not need a date/time dependency.
+/// The end of a file, and whether the read started short of its beginning.
+fn read_suffix(path: &Path, max_bytes: u64) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let truncated = len > max_bytes;
+    if truncated {
+        file.seek(SeekFrom::Start(len - max_bytes))?;
+    }
+    let mut bytes = Vec::with_capacity(len.min(max_bytes) as usize);
+    file.take(max_bytes).read_to_end(&mut bytes)?;
+    Ok((bytes, truncated))
+}
+
+/// Build only arguments, never a positional prompt. The identifier is
+/// validated first; the caller supplies the executable and the actual pane
+/// shell once the pane lands.
+pub(crate) fn resume_arguments(conversation: &RecentConversation) -> Option<Vec<String>> {
+    if !valid_session_id(&conversation.session_id) {
+        return None;
+    }
+    match conversation.agent {
+        CLIAgent::Pi => Some(vec!["--session".into(), conversation.session_id.clone()]),
+        CLIAgent::Claude => Some(vec!["--resume".into(), conversation.session_id.clone()]),
+        _ => None,
+    }
+}
+
+pub(crate) fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// Parses the `2026-09-29T10:21:05.623Z` shape both stores write. Kept local
+/// so a relative timestamp does not need a date/time dependency.
 pub(crate) fn iso_unix_seconds_public(value: &str) -> Option<u64> {
     iso_unix_seconds(value)
 }
@@ -578,791 +486,418 @@ fn file_mtime(path: &Path) -> Option<u64> {
         .ok()
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-}
-
-/// A session directory's 14-digit UTC stamp (`YYYYMMDDhhmmss`) — a coarse
-/// last-resort ordering key
-/// that only has to rank sibling sessions, not match wall-clock truth.
-fn dir_stamp_to_unix(stamp: u64) -> u64 {
-    let (year, month, day, hour, minute, second) = (
-        (stamp / 10000000000) as i64,
-        ((stamp / 100000000) % 100) as i64,
-        ((stamp / 1000000) % 100) as i64,
-        ((stamp / 10000) % 100) as u64,
-        ((stamp / 100) % 100) as u64,
-        (stamp % 100) as u64,
-    );
-    let days = days_from_civil(year, month, day).unwrap_or(0);
-    days * 86400 + hour * 3600 + minute * 60 + second
-}
-
-/// Build only arguments, never a positional prompt. Both identifiers are
-/// validated before quoting, including the exact Pi suffix of the task target.
-/// The caller supplies the bundled executable and actual pane shell only
-/// after the pane lands; this function never creates a bare PATH command.
-pub(crate) fn resume_arguments(session: &RecentSession) -> Option<Vec<String>> {
-    if !valid_session_id(&session.id)
-        || !is_session_dir_name(&session.task_dir)
-        || session.task_dir.split_once('_')?.1 != session.id
-    {
-        return None;
-    }
-    Some(vec![
-        "--session".into(),
-        session.id.clone(),
-        format!("--emma-resume={}", session.task_dir),
-    ])
-}
-
-pub(crate) fn valid_session_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        .map(|duration| duration.as_secs())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn emma_workspace() -> tempfile::TempDir {
+    fn root() -> tempfile::TempDir {
         tempfile::TempDir::new().unwrap()
     }
 
-    fn session_dir(workspace: &Path, name: &str) -> PathBuf {
-        let dir = workspace.join(".emma").join("sessions").join(name);
+    fn pi_log(store: &Path, project: &str, stamp: &str, id: &str, body: &str) -> PathBuf {
+        let dir = store.join(project);
         fs::create_dir_all(&dir).unwrap();
-        dir
+        let path = dir.join(format!("{stamp}_{id}.jsonl"));
+        fs::write(&path, body).unwrap();
+        path
     }
 
-    fn write_status(dir: &Path, body: serde_json::Value) {
-        let mut merged = serde_json::Map::new();
-        merged.insert("status".into(), serde_json::json!(""));
-        // Fixtures default to a consistent retained stage; explicit commands
-        // below can still exercise malformed combinations.
-        merged.insert(
-            "command".into(),
-            body.get("status")
-                .filter(|value| {
-                    !matches!(value.as_str(), Some("stashed" | "completed" | "released"))
-                })
-                .cloned()
-                .unwrap_or(serde_json::json!("build")),
-        );
-        merged.insert(
-            "updatedAt".into(),
-            serde_json::json!("2026-09-29T10:21:05.000Z"),
-        );
-        if let Some(extra) = body.as_object() {
-            for (key, value) in extra {
-                merged.insert(key.clone(), value.clone());
-            }
-        }
-        fs::write(
-            dir.join("status.json"),
-            serde_json::to_string_pretty(&serde_json::Value::Object(merged)).unwrap(),
-        )
-        .unwrap();
+    fn claude_log(store: &Path, project: &str, id: &str, body: &str) -> PathBuf {
+        let dir = store.join(project);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        fs::write(&path, body).unwrap();
+        path
     }
 
     #[test]
-    fn scans_stages_intent_titles_and_ordering() {
-        let workspace = emma_workspace();
-        // Active sessions of each stage.
-        let shape = session_dir(
-            workspace.path(),
-            "20260929054846_01a0ebb1-97d5-7551-8e41-02c0821274c8",
+    fn pi_heads_give_the_workspace_and_the_first_user_prompt() {
+        let body = concat!(
+            r#"{"type":"session","version":3,"id":"fixture-pi","timestamp":"2026-11-12T13:08:08.756Z","cwd":"D:\\Personal\\vibe-coding\\essrj"}"#,
+            "\n",
+            r#"{"type":"model_change","provider":"anthropic","modelId":"x"}"#,
+            "\n",
+            r##"{"type":"message","message":{"role":"system","content":[{"type":"text","text":"# Behavior Contract\nrules"}]}}"##,
+            "\n",
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"  把 recent 改成历史对话\n第二行"}]}}"#,
+            "\n",
         );
-        write_status(
-            &shape,
-            serde_json::json!({
-                "status": "shape",
-                "command": "shape",
-                "intent": "shape 已确认：RECENT 改读 Emma sessions\n第二行不应出现",
-                "updatedAt": "2026-09-29T10:21:05.000Z",
-            }),
+        let store = root();
+        pi_log(
+            store.path(),
+            "--D--Personal-vibe-coding-essrj--",
+            "2026-11-12T13-08-08-756Z",
+            "fixture-pi-session",
+            body,
         );
-        let done = session_dir(
-            workspace.path(),
-            "20260928065326_01a0e6c9-cd39-7234-848a-1fc7b5dca8b6",
-        );
-        write_status(
-            &done,
-            serde_json::json!({
-                "status": "completed",
-                "intent": "把 tab 活动徽章移到图标右下角",
-                "updatedAt": "2026-09-28T08:00:00.000Z",
-            }),
-        );
-        // A paused task retains its original command in the same status file.
-        let stashed = session_dir(
-            workspace.path(),
-            "20260928144046_01a0e874-95db-7766-a61f-ea98e52728c7",
-        );
-        write_status(
-            &stashed,
-            serde_json::json!({
-                "status": "stashed",
-                "command": "direct",
-                "title": "修复已批准问题",
-                "intent": "执行 issue.md 已批准的修复",
-                "updatedAt": "2026-09-28T23:58:01.000Z",
-            }),
-        );
-        // No intent anywhere: falls back to the prd heading.
-        let prd_only = session_dir(
-            workspace.path(),
-            "20260927120000_01a0d000-0000-0000-0000-000000000001",
-        );
-        write_status(
-            &prd_only,
-            serde_json::json!({
-                "status": "build",
-                "command": "build",
-                "intent": "",
-                "updatedAt": "2026-09-27T12:00:00.000Z",
-            }),
-        );
-        fs::write(
-            prd_only.join("prd.md"),
-            "# Diff overlay over the terminal pane\n\nbody",
-        )
-        .unwrap();
-        // No intent and no prd: falls back to the stage name.
-        let bare = session_dir(
-            workspace.path(),
-            "20260926120000_01a0d000-0000-0000-0000-000000000002",
-        );
-        write_status(
-            &bare,
-            serde_json::json!({
-                "status": "hunt",
-                "command": "hunt",
-                "intent": "",
-                "updatedAt": "2026-09-26T12:00:00.000Z",
-            }),
-        );
-        // Not a session directory: ignored.
-        session_dir(workspace.path(), "run-child");
-        fs::write(
-            workspace
-                .path()
-                .join(".emma")
-                .join("sessions")
-                .join("notes.txt"),
-            b"x",
-        )
-        .unwrap();
-        // Neither file: skipped entirely.
-        session_dir(
-            workspace.path(),
-            "20260925120000_01a0d000-0000-0000-0000-000000000003",
-        );
-
-        let found = scan_for_workspace(Some(workspace.path()));
-        assert_eq!(found.len(), 5, "{found:#?}");
-        // Newest first.
-        assert_eq!(found[0].stage, EmmaStage::Shape);
-        assert_eq!(found[0].title, "shape 已确认：RECENT 改读 Emma sessions");
-        assert_eq!(found[1].stage, EmmaStage::Stashed);
-        assert_eq!(found[1].stashed_from, Some(EmmaStage::Direct));
-        // The canonical title wins over the intent.
-        assert_eq!(found[1].title, "修复已批准问题");
-        assert_eq!(found[2].stage, EmmaStage::Completed);
-        assert_eq!(found[2].title, "把 tab 活动徽章移到图标右下角");
-        assert_eq!(found[3].title, "Diff overlay over the terminal pane");
-        assert_eq!(found[4].title, "Investigation");
-        // The id is the pi session id, not the directory name.
-        assert_eq!(found[0].id, "01a0ebb1-97d5-7551-8e41-02c0821274c8");
-    }
-
-    #[test]
-    fn a_tab_shows_twenty_rows_but_counts_every_session() {
-        let workspace = emma_workspace();
-        for n in 0..25 {
-            let dir = session_dir(
-                workspace.path(),
-                &format!("202601010000{:02}_01a0c000-0000-0000-0000-{:012x}", n, n),
-            );
-            write_status(
-                &dir,
-                serde_json::json!({
-                    "status": "plan",
-                    "command": "plan",
-                    "intent": format!("Task {n}"),
-                    "updatedAt": format!("2026-01-01T00:{:02}:00.000Z", n % 60),
-                }),
-            );
-        }
-        let scanned = scan_for_workspace(Some(workspace.path()));
-        assert_eq!(scanned.len(), 25);
-        let (total, visible) = bucket_rows(&scanned, RecentBucket::Open);
-        assert_eq!(total, 25);
-        assert_eq!(visible.len(), MAX_VISIBLE_PER_BUCKET);
-        // Newest first: the highest number leads, the cap drops the oldest.
-        assert_eq!(visible[0].seq, 25);
-        assert_eq!(visible[MAX_VISIBLE_PER_BUCKET - 1].seq, 6);
-        assert_eq!(bucket_rows(&scanned, RecentBucket::Closed).0, 0);
-        // No .emma directory at all.
-        let empty = emma_workspace();
-        assert!(scan_for_workspace(Some(empty.path())).is_empty());
-        assert!(scan_for_workspace(None).is_empty());
-    }
-
-    #[test]
-    fn tags_follow_intent_wording_and_defect_evidence() {
-        let dir = std::path::Path::new("/none");
-        let tags = |intent: &str, stage: EmmaStage| classify_tags(intent, stage, dir);
+        let found = scan_roots(store.path(), &store.path().join("none"), None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].agent, CLIAgent::Pi);
+        assert_eq!(found[0].session_id, "fixture-pi-session");
         assert_eq!(
-            tags(
-                "定位并修复关闭 group 后仍逐个弹出确认的问题",
-                EmmaStage::Shape
+            found[0].cwd.as_deref(),
+            Some(Path::new(r"D:\Personal\vibe-coding\essrj"))
+        );
+        // The system preamble is not a prompt; the first user line is.
+        assert_eq!(found[0].title, "把 recent 改成历史对话");
+    }
+
+    #[test]
+    fn claude_heads_skip_bookkeeping_records() {
+        let body = concat!(
+            r#"{"type":"mode","mode":"normal","sessionId":"5e7885f0"}"#,
+            "\n",
+            r#"{"type":"file-history-snapshot","messageId":"m"}"#,
+            "\n",
+            r#"{"type":"user","isMeta":true,"isSidechain":false,"cwd":"D:\\Personal\\vibe-coding\\essrj","message":{"role":"user","content":"<local-command-caveat>run directly</local-command-caveat>"}}"#,
+            "\n",
+            r#"{"type":"user","isSidechain":false,"cwd":"D:\\Personal\\vibe-coding\\essrj","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
+            "\n",
+            r#"{"type":"user","isSidechain":true,"cwd":"D:\\Personal\\vibe-coding\\essrj","message":{"role":"user","content":"subagent errand"}}"#,
+            "\n",
+            r#"{"type":"user","isSidechain":false,"cwd":"D:\\Personal\\vibe-coding\\essrj","message":{"role":"user","content":[{"type":"text","text":"Ship the recent page"}]}}"#,
+            "\n",
+        );
+        let store = root();
+        claude_log(
+            store.path(),
+            "D--Personal-vibe-coding-essrj",
+            "5e7885f0-1",
+            body,
+        );
+        let found = scan_roots(&store.path().join("none"), store.path(), None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].agent, CLIAgent::Claude);
+        assert_eq!(found[0].title, "Ship the recent page");
+        assert_eq!(
+            found[0].cwd.as_deref(),
+            Some(Path::new(r"D:\Personal\vibe-coding\essrj"))
+        );
+    }
+
+    #[test]
+    fn both_stores_merge_newest_first_and_cap_the_list() {
+        let store = root();
+        let pi = store.path().join("pi");
+        let claude = store.path().join("claude");
+        for n in 0..3 {
+            let path = pi_log(
+                &pi,
+                "--w--",
+                &format!("2026-01-0{}T00-00-00-000Z", n + 1),
+                &format!("pi-{n}"),
+                &format!(r#"{{"type":"session","cwd":"/w","id":"pi-{n}"}}"#),
+            );
+            // Give each log a distinct, known mtime.
+            filetime_set(&path, 1_000 + n);
+        }
+        let path = claude_log(
+            &claude,
+            "w",
+            "claude-9",
+            r#"{"type":"mode"}
+{"type":"user","cwd":"/c","message":{"role":"user","content":"newest"}}"#,
+        );
+        filetime_set(&path, 2_000);
+
+        let found = scan_roots(&pi, &claude, None);
+        assert_eq!(found.len(), 4);
+        assert_eq!(found[0].agent, CLIAgent::Claude);
+        assert_eq!(found[0].session_id, "claude-9");
+        assert_eq!(found[1].session_id, "pi-2");
+        assert_eq!(found[3].session_id, "pi-0");
+    }
+
+    #[test]
+    fn subagent_trees_and_stray_files_are_not_conversations() {
+        let store = root();
+        let claude = store.path().join("claude");
+        let project = claude.join("proj");
+        // A Claude per-session subagent directory: its logs belong to the
+        // parent conversation.
+        let nested = project.join("session-a").join("subagents");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("agent-1.jsonl"), "{}").unwrap();
+        fs::write(project.join("notes.txt"), "not a log").unwrap();
+        fs::write(project.join("session-b.jsonl"), "{}").unwrap();
+        let found = scan_roots(&store.path().join("none"), &claude, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].session_id, "session-b");
+    }
+
+    #[test]
+    fn recorded_titles_beat_the_first_prompt_and_prompts_never_start_with_markup() {
+        let store = root();
+        let titles = store.path().join("titles");
+        let pi = store.path().join("pi");
+        pi_log(
+            &pi,
+            "--w--",
+            "2026-01-01T00-00-00-000Z",
+            "titled-1",
+            concat!(
+                r#"{"type":"session","cwd":"/w","id":"titled-1"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"original prompt"}]}}"#,
             ),
-            [TaskTag::Bug]
         );
-        assert_eq!(
-            tags("把供应商配置页改成截图中的类型", EmmaStage::Shape),
-            [TaskTag::Feature]
-        );
-        // Wording wins the earlier slot when a task reads as several kinds.
-        assert_eq!(
-            tags("重构 sidebar 并修复对齐问题", EmmaStage::Build),
-            [TaskTag::Bug, TaskTag::Refactor, TaskTag::Ui]
-        );
-        // A hunt left an issue.md: evidence outranks wording and leads.
-        assert_eq!(tags("看一下缓存", EmmaStage::Hunt), [TaskTag::Bug]);
-        assert_eq!(tags("", EmmaStage::Build), []);
-        // Every match comes back, in priority order; the row keeps three and
-        // reports the rest as `+N` — so trimming here would hide that count.
-        let crowded = tags(
-            "重构并新增测试用例，同时优化性能、整理文档与依赖",
-            EmmaStage::Build,
-        );
-        assert!(crowded.len() > MAX_TAGS, "{crowded:?}");
-        assert_eq!(
-            &crowded[..MAX_TAGS],
-            [TaskTag::Feature, TaskTag::Perf, TaskTag::Refactor]
-        );
-    }
+        session_titles::save_at(&titles, CLIAgent::Pi, "titled-1", "Renamed").unwrap();
 
-    #[test]
-    fn english_stems_match_whole_words_only() {
-        let dir = std::path::Path::new("/none");
-        let tags = |intent: &str| classify_tags(intent, EmmaStage::Build, dir);
-        assert_eq!(tags("fix the crash when merging"), [TaskTag::Bug]);
-        assert_eq!(tags("add support for grouped tabs"), [TaskTag::Feature]);
-        assert_eq!(tags("optimize the sidebar render path"), [TaskTag::Perf]);
-        assert_eq!(tags("refactor the session scanner"), [TaskTag::Refactor]);
-        // `build` must not answer for `ui`, nor `address` for `add`: a mistag a
-        // reader could not explain is worse than no tag at all.
-        assert_eq!(tags("build the release"), [TaskTag::Chore]);
-        assert_eq!(tags("address the layout"), [TaskTag::Ui]);
-        // Chinese still matches inside the text — no word breaks to respect.
-        assert_eq!(tags("把供应商配置页改成截图中的类型"), [TaskTag::Feature]);
-    }
+        // A log with no user prompt at all keeps its workspace's last segment.
+        pi_log(
+            &pi,
+            "--w--",
+            "2026-01-02T00-00-00-000Z",
+            "bare-2",
+            r#"{"type":"session","cwd":"/work/checkout","id":"bare-2"}"#,
+        );
 
-    #[test]
-    fn defect_artifacts_tag_a_row_without_keyword_evidence() {
-        let workspace = emma_workspace();
-        let dir = session_dir(workspace.path(), "20261001000000_issue-only");
-        write_status(
-            &dir,
-            serde_json::json!({
-                "status": "build", "command": "build", "intent": "看一下缓存",
-            }),
-        );
-        fs::write(dir.join("issue.md"), "# bug").unwrap();
-        let rows = scan_for_workspace(Some(workspace.path()));
-        assert_eq!(rows[0].tags, [TaskTag::Bug]);
-    }
-
-    #[test]
-    fn buckets_split_open_from_closed_and_drop_released_rows() {
-        let workspace = emma_workspace();
-        // A paused record keeps its retired command, so `stashed` cannot be its
-        // own command — the pair below is what the runtime actually writes.
-        for (index, (status, command)) in [
-            ("shape", "shape"),
-            ("hunt", "hunt"),
-            ("build", "build"),
-            ("plan", "plan"),
-            ("direct", "direct"),
-            ("stashed", "hunt"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let dir = session_dir(
-                workspace.path(),
-                &format!("2026100100000{index}_open-{index}"),
-            );
-            write_status(
-                &dir,
-                serde_json::json!({ "status": status, "command": command, "intent": "x" }),
-            );
-        }
-        for (index, status) in ["completed", "released"].into_iter().enumerate() {
-            let dir = session_dir(
-                workspace.path(),
-                &format!("2026100200000{index}_closed-{index}"),
-            );
-            write_status(
-                &dir,
-                serde_json::json!({ "status": status, "command": "build", "intent": "x" }),
-            );
-        }
-        let rows = scan_for_workspace(Some(workspace.path()));
-        let (open, open_rows) = bucket_rows(&rows, RecentBucket::Open);
-        let (closed, closed_rows) = bucket_rows(&rows, RecentBucket::Closed);
-        assert_eq!(open, 6);
-        assert_eq!(closed, 1);
-        assert!(
-            open_rows
-                .iter()
-                .all(|row| row.stage != EmmaStage::Completed)
-        );
-        assert_eq!(closed_rows[0].stage, EmmaStage::Completed);
-        assert!(rows.iter().all(|row| row.stage != EmmaStage::Released));
-        // Released took number 8 even though it renders nowhere.
-        assert_eq!(closed_rows[0].seq, 7);
-    }
-
-    #[test]
-    fn legacy_residue_is_hidden_until_migration_finishes() {
-        let workspace = emma_workspace();
-        let name = "20261013102000_conflict";
-        let dir = session_dir(workspace.path(), name);
-        write_status(
-            &dir,
-            serde_json::json!({ "status": "hunt", "command": "hunt", "intent": "Task" }),
-        );
-        assert_eq!(scan_for_workspace(Some(workspace.path())).len(), 1);
-        for legacy in [
-            r#"{"status":"stashed","lastCommand":"hunt"}"#,
-            r#"{"status":"hunt","command":"hunt"}"#,
-        ] {
-            fs::write(dir.join("resume.json"), legacy).unwrap();
-            assert!(scan_for_workspace(Some(workspace.path())).is_empty());
-        }
-        fs::remove_file(dir.join("resume.json")).unwrap();
-        assert_eq!(scan_for_workspace(Some(workspace.path())).len(), 1);
-    }
-
-    #[test]
-    fn released_records_are_hidden_before_the_cap_without_modifying_history() {
-        let workspace = emma_workspace();
-        let mut originals = Vec::new();
-        for n in 0..25 {
-            let dir = session_dir(workspace.path(), &format!("20261001000000_released-{n}"));
-            write_status(
-                &dir,
-                serde_json::json!({
-                    "status": "released", "command": "hunt", "intent": "Exited workflow",
-                    "closedAt": "2026-10-01T00:00:00Z",
-                }),
-            );
-            // Even stale handoff metadata must not revive an exited workflow.
-            fs::write(
-                dir.join("resume.json"),
-                r#"{"status":"stashed","lastCommand":"build"}"#,
-            )
-            .unwrap();
-            originals.push((
-                dir.join("status.json"),
-                fs::read(dir.join("status.json")).unwrap(),
-            ));
-            originals.push((
-                dir.join("resume.json"),
-                fs::read(dir.join("resume.json")).unwrap(),
-            ));
-        }
-        assert!(scan_for_workspace(Some(workspace.path())).is_empty());
-        for n in 0..20 {
-            let dir = session_dir(workspace.path(), &format!("20260901000000_visible-{n}"));
-            write_status(
-                &dir,
-                serde_json::json!({
-                    "status": (["shape", "build", "hunt", "plan", "direct", "completed"][n % 6]),
-                    "intent": format!("Visible {n}"), "updatedAt": "2026-09-01T00:00:00Z",
-                }),
-            );
-        }
-        let found = scan_for_workspace(Some(workspace.path()));
-        assert_eq!(found.len(), 20);
-        assert!(found.iter().all(|row| row.id.starts_with("visible-")));
-        for (path, contents) in originals {
-            assert_eq!(fs::read(path).unwrap(), contents);
-        }
-    }
-
-    #[test]
-    fn malformed_states_cannot_fall_back_to_a_supported_command() {
-        let workspace = emma_workspace();
-        let dir = session_dir(
-            workspace.path(),
-            "20260929140335_01a0ed61-560d-7551-8e41-02c2ce4e2d6b",
-        );
-        write_status(
-            &dir,
-            serde_json::json!({
-                "status": "plan",
-                "command": "build",
-                "intent": "x",
-                "updatedAt": "2026-09-29T14:03:35.000Z",
-            }),
-        );
-        let found = scan_for_workspace(Some(workspace.path()));
-        assert!(found.is_empty());
-        for (status, command) in [
-            ("future", Some("build")),
-            ("build.ready", Some("build")),
-            ("shape", Some("build")),
-            ("build", None),
-            ("stashed", None),
-            ("completed", Some("future")),
-            ("released", Some("future")),
-            ("stashed", Some("stashed")),
-        ] {
-            assert_eq!(EmmaStage::from_status(status, command), None);
-        }
-
-        // A retired legacy stage (define) has no glyph: `from_status`
-        // returns None rather than guessing, and the scan skips the row
-        // until the runtime normalizes the file.
-        assert!(EmmaStage::from_status("define", None).is_none());
-        assert!(EmmaStage::from_status("completed", Some("build")) == Some(EmmaStage::Completed));
-        assert!(EmmaStage::from_status("build.ready", None).is_none());
-    }
-
-    #[test]
-    fn current_and_historical_stages_and_closed_states_are_distinct() {
-        for (command, expected) in [
-            ("shape", EmmaStage::Shape),
-            ("build", EmmaStage::Build),
-            ("hunt", EmmaStage::Hunt),
-            ("plan", EmmaStage::Plan),
-            ("direct", EmmaStage::Direct),
-        ] {
-            assert_eq!(
-                EmmaStage::from_status(command, Some(command)),
-                Some(expected)
-            );
-            assert_eq!(
-                EmmaStage::from_status("completed", Some(command)),
-                Some(EmmaStage::Completed)
-            );
-            assert_eq!(
-                EmmaStage::from_status("released", Some(command)),
-                Some(EmmaStage::Released)
-            );
-        }
-        assert_eq!(EmmaStage::from_status("released", None), None);
-        assert_eq!(EmmaStage::from_status("released", Some("future")), None);
-        assert_eq!(EmmaStage::from_status("future", None), None);
-    }
-
-    #[test]
-    fn creation_order_numbers_rows_and_outranks_updated_at() {
-        let workspace = emma_workspace();
-        for (id, status, updated, closed) in [
-            (
-                "released",
-                "released",
-                "2026-09-28T10:00:00Z",
-                "2026-09-30T10:00:00Z",
-            ),
-            (
-                "completed",
-                "completed",
-                "2026-09-29T10:00:00Z",
-                "2026-09-25T10:00:00Z",
-            ),
-            (
-                "active",
-                "build",
-                "2026-09-28T10:00:00Z",
-                "2026-10-01T10:00:00Z",
-            ),
-            (
-                "legacy-plan",
-                "plan",
-                "2026-09-27T10:00:00Z",
-                "2026-09-30T99:00:00Z",
-            ),
-        ] {
-            let dir = session_dir(workspace.path(), &format!("20260928000000_{id}"));
-            write_status(
-                &dir,
-                serde_json::json!({
-                    "status": status,
-                    "command": (if status == "plan" { "plan" } else { "build" }),
-                    "updatedAt": updated, "closedAt": closed,
-                }),
-            );
-        }
-        let found = scan_for_workspace(Some(workspace.path()));
-        // Numbers follow creation, so `updatedAt` and the retired `closedAt`
-        // field cannot reorder rows; `released` keeps its number without a row.
-        assert_eq!(
-            found.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
-            ["legacy-plan", "completed", "active"]
-        );
-        assert_eq!(
-            found.iter().map(|row| row.seq).collect::<Vec<_>>(),
-            [3, 2, 1]
-        );
-        assert_eq!(found[0].stage, EmmaStage::Plan);
-        assert_eq!(found[2].stage, EmmaStage::Build);
-        // The time still rides along for the row's relative clock.
-        assert_eq!(
-            found[0].updated_at,
-            iso_unix_seconds("2026-09-27T10:00:00Z").unwrap()
-        );
-    }
-
-    #[test]
-    fn displayed_numbers_are_unique_across_buckets_and_follow_creation_order() {
-        let workspace = emma_workspace();
-        // Creation order interleaves the two tabs, and hides history the way
-        // the lifecycle and migration both do: a released session takes a
-        // number without ever rendering, and a legacy-residue directory holds
-        // its creation slot too.
-        for (stamp, status, command, intent) in [
-            ("20261001090000", "completed", "build", "first"),
-            ("20261001100000", "shape", "shape", "second"),
-            ("20261001110000", "released", "hunt", "fourth"),
-            ("20261001120000", "build", "build", "fifth"),
-            ("20261001130000", "completed", "build", "sixth"),
-            ("20261001140000", "hunt", "hunt", "seventh"),
-        ] {
-            let dir = session_dir(workspace.path(), &format!("{stamp}_seq-{intent}"));
-            write_status(
-                &dir,
-                serde_json::json!({ "status": status, "command": command, "intent": intent }),
-            );
-        }
-        let residue = session_dir(workspace.path(), "20261001103000_seq-residue");
-        write_status(
-            &residue,
-            serde_json::json!({ "status": "build", "command": "build", "intent": "residue" }),
-        );
-        fs::write(
-            residue.join("resume.json"),
-            r#"{"status":"stashed","lastCommand":"build"}"#,
-        )
-        .unwrap();
-
-        let rows = scan_for_workspace(Some(workspace.path()));
-        let (open_total, open_visible) = bucket_rows(&rows, RecentBucket::Open);
-        let (closed_total, closed_visible) = bucket_rows(&rows, RecentBucket::Closed);
-        assert_eq!(open_total, 3);
-        assert_eq!(closed_total, 2);
-        // Each tab reads newest first, and a row's number follows its
-        // creation, not its tab or its visible position: "seventh" leads the
-        // Open tab as #7 while "first" stays #1 at the bottom of the Closed
-        // tab.
-        assert_eq!(open_visible[0].title, "seventh");
-        assert_eq!(open_visible[0].seq, 7);
-        assert_eq!(closed_visible[1].title, "first");
-        assert_eq!(closed_visible[1].seq, 1);
-        assert_eq!(
-            open_visible.iter().map(|row| row.seq).collect::<Vec<_>>(),
-            [7, 5, 2]
-        );
-        assert_eq!(
-            closed_visible.iter().map(|row| row.seq).collect::<Vec<_>>(),
-            [6, 1]
-        );
-        // One numbering space over both tabs: the shown numbers are unique,
-        // and the hidden residue (#3) and released (#4) sessions keep their
-        // slots instead of making the shown history renumber.
-        let mut shown: Vec<u32> = open_visible
+        let found = scan_roots(&pi, &store.path().join("none"), Some(&titles));
+        let titled = found
             .iter()
-            .chain(closed_visible.iter())
-            .map(|row| row.seq)
-            .collect();
-        shown.sort_unstable();
-        assert_eq!(shown, [1, 2, 5, 6, 7]);
-        assert_eq!(shown.len(), open_total + closed_total);
-    }
-
-    #[test]
-    fn paused_rows_retain_current_and_historical_origins() {
-        let workspace = emma_workspace();
-        for (command, expected) in [
-            ("shape", Some(EmmaStage::Shape)),
-            ("build", Some(EmmaStage::Build)),
-            ("hunt", Some(EmmaStage::Hunt)),
-            ("plan", Some(EmmaStage::Plan)),
-            ("direct", Some(EmmaStage::Direct)),
-        ] {
-            let name = format!("20260928000000_{command}");
-            let dir = session_dir(workspace.path(), &name);
-            write_status(
-                &dir,
-                serde_json::json!({
-                    "status": "stashed", "command": command, "updatedAt": "2026-09-29T10:00:00Z",
-                    "lastCommand": "hunt",
-                }),
-            );
-            let row = scan_session(&dir, &name).unwrap();
-            assert_eq!(row.stage, EmmaStage::Stashed);
-            assert_eq!(row.stashed_from, expected);
-        }
-    }
-
-    #[test]
-    fn missing_timestamps_use_file_mtime_instead_of_hiding_rows() {
-        let workspace = emma_workspace();
-        let name = "20260928000000_missing-time";
-        let dir = session_dir(workspace.path(), name);
-        fs::write(
-            dir.join("status.json"),
-            r#"{"status":"released","command":"shape"}"#,
-        )
-        .unwrap();
-        let row = scan_session(&dir, name).unwrap();
-        assert_eq!(
-            row.updated_at,
-            file_mtime(&dir.join("status.json")).unwrap()
-        );
-        fs::write(
-            dir.join("status.json"),
-            r#"{"status":"stashed","command":"hunt"}"#,
-        )
-        .unwrap();
-        let row = scan_session(&dir, name).unwrap();
-        assert_eq!(
-            row.updated_at,
-            file_mtime(&dir.join("status.json")).unwrap()
-        );
-        assert_eq!(row.stashed_from, Some(EmmaStage::Hunt));
-    }
-
-    #[test]
-    fn resume_only_and_damaged_records_are_skipped_without_legacy_fallback() {
-        let workspace = emma_workspace();
-        for (index, status) in [
-            None,
-            Some("not json"),
-            Some(r#"{"status":"future","command":"build"}"#),
-            Some(r#"{"status":"stashed","lastCommand":"build"}"#),
-            Some(r#"{"status":"build","command":42}"#),
-            Some(r#"{"status":"completed"}"#),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let name = format!("20261001000000_damaged-{index}");
-            let dir = session_dir(workspace.path(), &name);
-            fs::write(
-                dir.join("resume.json"),
-                r#"{"status":"stashed","lastCommand":"build"}"#,
-            )
+            .find(|row| row.session_id == "titled-1")
             .unwrap();
-            if let Some(status) = status {
-                fs::write(dir.join("status.json"), status).unwrap();
-            }
-            assert!(scan_session(&dir, &name).is_none());
-        }
-        assert!(scan_for_workspace(Some(workspace.path())).is_empty());
+        let bare = found.iter().find(|row| row.session_id == "bare-2").unwrap();
+        // A title the reader gave the session outranks its own first line; a
+        // conversation with nothing to say falls back to its workspace.
+        assert_eq!(titled.title, "Renamed");
+        assert_eq!(bare.title, "checkout");
+        let sidecar = session_titles::load_at(&titles, CLIAgent::Pi, "titled-1");
+        assert_eq!(sidecar.as_deref(), Some("Renamed"));
     }
 
     #[test]
-    fn same_pi_tasks_keep_full_directory_identity_and_deterministic_sorting() {
-        let workspace = emma_workspace();
-        for (name, title, status) in [
-            ("20261001000000_shared_pi", "Older paused task", "stashed"),
-            ("20261002000000_shared_pi", "Newer closed task", "completed"),
-        ] {
-            write_status(
-                &session_dir(workspace.path(), name),
-                serde_json::json!({
-                    "status": status, "command": "shape", "intent": title,
-                    "updatedAt": "2026-10-02T00:00:00Z",
-                }),
-            );
-        }
-        let rows = scan_for_workspace(Some(workspace.path()));
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].id, "shared_pi");
-        assert_eq!(rows[1].id, rows[0].id);
-        assert_eq!(rows[0].task_dir, "20261002000000_shared_pi");
-        assert_eq!(rows[1].task_dir, "20261001000000_shared_pi");
-        assert_eq!(rows[0].seq, 2);
-        assert_eq!(rows[1].seq, 1);
-        assert_eq!(rows[1].stashed_from, Some(EmmaStage::Shape));
-        assert_ne!(rows[0].title, rows[1].title);
+    fn a_missing_workspace_leaves_the_row_visible_but_not_openable() {
+        let store = root();
+        claude_log(&store.path().join("claude"), "proj", "no-cwd", "{}");
+        let found = scan_roots(
+            &store.path().join("none"),
+            &store.path().join("claude"),
+            None,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].cwd, None);
+        assert!(!found[0].can_open());
+        assert!(resume_arguments(&found[0]).is_some(), "id is still valid");
+        assert!(!found[0].can_open());
     }
 
     #[test]
-    fn resume_command_uses_only_flags_and_quotes_for_the_actual_pane_shell() {
-        let row = RecentSession {
-            id: "shared_pi-123".into(),
-            task_dir: "20261001000000_shared_pi-123".into(),
+    fn a_truncated_last_line_does_not_lose_the_head() {
+        let store = root();
+        pi_log(
+            &store.path().join("pi"),
+            "--w--",
+            "2026-01-01T00-00-00-000Z",
+            "cut-1",
+            concat!(
+                r#"{"type":"session","cwd":"/w","id":"cut-1"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"do the thing"}]}}"#,
+                "\n",
+                r#"{"type":"mess"#,
+            ),
+        );
+        let found = scan_roots(&store.path().join("pi"), &store.path().join("none"), None);
+        assert_eq!(found[0].title, "do the thing");
+    }
+
+    #[test]
+    fn the_second_line_is_the_last_prompt_the_user_typed() {
+        let store = root();
+        let pi = store.path().join("pi");
+        pi_log(
+            &pi,
+            "--w--",
+            "2026-01-01T00-00-00-000Z",
+            "talk-1",
+            concat!(
+                r#"{"type":"session","cwd":"/w","id":"talk-1"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"先看侧栏"}]}}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"看完了。"}]}}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"再顺手看下最近页的排序"}]}}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"排序是按修改时间倒序。"}]}}"#,
+                "\n",
+            ),
+        );
+        // Claude writes the assistant's tool calls and the results around the
+        // words; none of that is something the user typed.
+        claude_log(
+            &store.path().join("claude"),
+            "w",
+            "talk-2",
+            concat!(
+                r#"{"type":"user","cwd":"/c","message":{"role":"user","content":"先看侧栏"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"我先读一下文件。"},{"type":"tool_use","name":"Read"}]}}"#,
+                "\n",
+                r#"{"type":"user","toolUseResult":{},"message":{"role":"user","content":[{"type":"tool_result","content":"..."}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"那圆点呢？"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"子代理的独白"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"圆点是状态灯。"}]}}"#,
+                "\n",
+            ),
+        );
+        let found = scan_roots(&pi, &store.path().join("claude"), None);
+        let talk = |id: &str| found.iter().find(|row| row.session_id == id).unwrap();
+        assert_eq!(
+            talk("talk-1").preview.as_deref(),
+            Some("再顺手看下最近页的排序")
+        );
+        assert_eq!(talk("talk-2").preview.as_deref(), Some("那圆点呢？"));
+    }
+
+    #[test]
+    fn a_long_log_is_read_from_its_end_for_the_last_words() {
+        let store = root();
+        let pi = store.path().join("pi");
+        let mut body = String::from(r#"{"type":"session","cwd":"/w","id":"long-1"}"#);
+        // Filler far past the tail window, so the last words are only reachable
+        // by reading the end of the file.
+        for n in 0..4_000 {
+            body.push_str(&format!(
+                "\n{{\"type\":\"note\",\"n\":{n},\"pad\":\"{}\"}}",
+                "x".repeat(48)
+            ));
+        }
+        body.push_str(
+            "\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"最后一句在这里\"}]}}",
+        );
+        let path = pi_log(&pi, "--w--", "2026-01-01T00-00-00-000Z", "long-1", &body);
+        assert!(fs::metadata(&path).unwrap().len() > MAX_TAIL_BYTES);
+        let found = scan_roots(&pi, &store.path().join("none"), None);
+        assert_eq!(found[0].preview.as_deref(), Some("最后一句在这里"));
+    }
+
+    #[test]
+    fn the_sidecar_kind_rides_along_with_the_title() {
+        let store = root();
+        let titles = store.path().join("titles");
+        let pi = store.path().join("pi");
+        pi_log(
+            &pi,
+            "--w--",
+            "2026-01-01T00-00-00-000Z",
+            "typed-1",
+            concat!(
+                r#"{"type":"session","cwd":"/w","id":"typed-1"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":"侧栏圆点不显示"}}"#,
+                "\n",
+            ),
+        );
+        pi_log(
+            &pi,
+            "--w--",
+            "2026-01-02T00-00-00-000Z",
+            "typed-2",
+            r#"{"type":"session","cwd":"/w","id":"typed-2"}"#,
+        );
+        session_titles::save_titled_at(&titles, CLIAgent::Pi, "typed-1", "侧栏圆点", Some("bug"))
+            .unwrap();
+        let found = scan_roots(&pi, &store.path().join("none"), Some(&titles));
+        let row = |id: &str| found.iter().find(|row| row.session_id == id).unwrap();
+        assert_eq!(row("typed-1").title, "侧栏圆点");
+        assert_eq!(row("typed-1").kind, Some(IdeaKind::Bug));
+        // A conversation titled before kinds existed still has a title, and no
+        // chip to show for it.
+        assert_eq!(row("typed-2").kind, None);
+    }
+
+    #[test]
+    fn resume_arguments_are_per_agent_and_validate_the_id() {
+        let row = |agent, id: &str| RecentConversation {
+            agent,
+            session_id: id.into(),
             title: "Not a prompt; $(danger)".into(),
-            stage: EmmaStage::Stashed,
-            stashed_from: Some(EmmaStage::Build),
+            preview: None,
+            kind: None,
+            cwd: Some(PathBuf::from("/workspace")),
             updated_at: 0,
-            seq: 1,
-            tags: Vec::new(),
         };
-        for shell in [
-            "/bin/bash",
-            "/bin/zsh",
-            r"C:\Program Files\PowerShell\7\pwsh.exe",
-            "powershell.exe",
+        assert_eq!(
+            resume_arguments(&row(CLIAgent::Pi, "abc-123")),
+            Some(vec!["--session".into(), "abc-123".into()])
+        );
+        assert_eq!(
+            resume_arguments(&row(CLIAgent::Claude, "5e78-85f0")),
+            Some(vec!["--resume".into(), "5e78-85f0".into()])
+        );
+        // Agents this page cannot resume get no arguments at all.
+        assert_eq!(resume_arguments(&row(CLIAgent::Codex, "abc")), None);
+        for unsafe_id in [
+            "", "a b", "a'b", "a\"b", "a;b", "$(id)", "a&b", "%PATH%", "a`b", "a\nb", "a/b",
         ] {
-            assert_eq!(
-                crate::core::shell_quote::executable_command(
-                    "/bundled/tty7",
-                    &resume_arguments(&row).unwrap(),
-                    Some(shell)
-                )
-                .unwrap(),
-                if shell.contains("powershell") || shell.contains("pwsh") {
-                    "& '/bundled/tty7' '--session' 'shared_pi-123' '--emma-resume=20261001000000_shared_pi-123'"
-                } else {
-                    "'/bundled/tty7' '--session' 'shared_pi-123' '--emma-resume=20261001000000_shared_pi-123'"
-                }
+            assert!(
+                resume_arguments(&row(CLIAgent::Pi, unsafe_id)).is_none(),
+                "{unsafe_id:?}"
             );
         }
+        // The pane shell still quotes the flags it is handed.
         assert_eq!(
             crate::core::shell_quote::executable_command(
-                "C:/bundled/tty7.exe",
-                &resume_arguments(&row).unwrap(),
-                Some("CMD.EXE")
+                "/bundled/tty7",
+                &resume_arguments(&row(CLIAgent::Pi, "shared-123")).unwrap(),
+                Some("/bin/bash")
             )
             .unwrap(),
-            "\"C:/bundled/tty7.exe\" \"--session\" \"shared_pi-123\" \"--emma-resume=20261001000000_shared_pi-123\""
+            "'/bundled/tty7' '--session' 'shared-123'"
         );
-        for unsafe_id in [
-            "", "a b", "a'b", "a\"b", "a;b", "$(id)", "a&b", "%PATH%", "a`b", "a\nb",
-        ] {
-            let unsafe_row = RecentSession {
-                id: unsafe_id.into(),
-                task_dir: format!("20261001000000_{unsafe_id}"),
-                ..row.clone()
-            };
-            assert!(resume_arguments(&unsafe_row).is_none(), "{unsafe_id:?}");
-        }
-        for invalid_target in [
-            "20261001000000_other_shared_pi-123",
-            "../20261001000000_shared_pi-123",
-            "shared_pi-123",
-        ] {
-            let invalid_row = RecentSession {
-                task_dir: invalid_target.into(),
-                ..row.clone()
-            };
-            assert!(resume_arguments(&invalid_row).is_none());
-        }
     }
 
     #[test]
-    fn iso_parser_handles_the_shapes_emma_writes() {
+    fn row_keys_separate_agents_sharing_one_session_id() {
+        let row = |agent| RecentConversation {
+            agent,
+            session_id: "same-id".into(),
+            title: String::new(),
+            preview: None,
+            kind: None,
+            cwd: None,
+            updated_at: 0,
+        };
+        assert_ne!(row(CLIAgent::Pi).key(), row(CLIAgent::Claude).key());
+        assert_eq!(row(CLIAgent::Pi).key(), "pi:same-id");
+        assert_eq!(row(CLIAgent::Claude).key(), "claude:same-id");
+    }
+
+    #[test]
+    fn file_names_yield_the_session_id_only_in_the_shape_its_agent_writes() {
+        assert_eq!(
+            session_id_from_file_name(CLIAgent::Pi, "2026-11-12T13-08-08-756Z_01a1cfdf-6db2.jsonl")
+                .as_deref(),
+            Some("01a1cfdf-6db2")
+        );
+        assert_eq!(
+            session_id_from_file_name(CLIAgent::Claude, "5e7885f0-1b.jsonl").as_deref(),
+            Some("5e7885f0-1b")
+        );
+        assert_eq!(
+            session_id_from_file_name(CLIAgent::Pi, "no-underscore.jsonl"),
+            None
+        );
+        assert_eq!(
+            session_id_from_file_name(CLIAgent::Claude, "5e7885f0.json"),
+            None
+        );
+        assert_eq!(
+            session_id_from_file_name(CLIAgent::Claude, "a b; rm -rf /.jsonl"),
+            None
+        );
+    }
+
+    #[test]
+    fn iso_parser_handles_the_shapes_both_stores_write() {
         assert_eq!(
             iso_unix_seconds("2026-09-29T10:21:05.123Z"),
             Some(1_790_677_265)
@@ -1390,36 +925,14 @@ mod tests {
     }
 
     #[test]
-    fn title_chain_collapses_whitespace_and_caps_length() {
+    fn titles_collapse_whitespace_and_cap_length() {
         let long = "a".repeat(300);
+        assert_eq!(collapse(&long).unwrap().len(), MAX_TITLE_CHARS);
         assert_eq!(
-            title_from(Some(&long), Path::new("/none"), EmmaStage::Plan).len(),
-            120
+            collapse("  first   line\n\nsecond").as_deref(),
+            Some("first line")
         );
-        assert_eq!(
-            title_from(
-                Some("  first   line\n\nsecond"),
-                Path::new("/none"),
-                EmmaStage::Plan
-            ),
-            "first line"
-        );
-        assert_eq!(
-            title_from(Some(""), Path::new("/none"), EmmaStage::Hunt),
-            "Investigation"
-        );
-        assert_eq!(
-            title_from(Some(" \n "), Path::new("/none"), EmmaStage::Stashed),
-            "Paused"
-        );
-        assert_eq!(
-            title_from(None, Path::new("/none"), EmmaStage::Stashed),
-            "Paused"
-        );
-        assert_eq!(
-            title_from(None, Path::new("/none"), EmmaStage::Released),
-            "Regular session"
-        );
+        assert_eq!(collapse(" \n "), None);
     }
 
     #[test]
@@ -1435,14 +948,10 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn session_directory_names_are_validated() {
-        assert!(is_session_dir_name(
-            "20260929140335_01a0ed61-560d-7551-8e41-02c2ce4e2d6b"
-        ));
-        assert!(!is_session_dir_name("20260929140335"));
-        assert!(!is_session_dir_name("run-child"));
-        assert!(!is_session_dir_name("2026092914035_extra; rm -rf /"));
-        assert!(!valid_session_id("abc; rm -rf /"));
+    /// Sets a file's mtime so ordering tests do not depend on write speed.
+    fn filetime_set(path: &Path, seconds: u64) {
+        let time = UNIX_EPOCH + Duration::from_secs(seconds);
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
     }
 }

@@ -3731,6 +3731,12 @@ pub(crate) fn notify_agent_ask_for_pane(
             agent: sanitize_notification_text(agent, NOTIFY_TITLE_MAX),
             context: sanitize_notification_text(context, NOTIFY_BODY_MAX),
             window,
+            gate: crate::core::managed_pi::parse_gate_notice(body).map(|notice| {
+                super::notification::AgentAskGate {
+                    pane_key: notice.pane_key,
+                    request_id: notice.request_id,
+                }
+            }),
         },
     );
 }
@@ -4283,6 +4289,7 @@ mod notification_tests {
                 agent: "Cursor".into(),
                 context: "northwind · session".into(),
                 window: owner.into(),
+                gate: None,
             },
         );
         dispatcher.submit(ask.clone());
@@ -4306,7 +4313,7 @@ mod notification_tests {
         assert_eq!(first.pane, Some(91));
         assert_eq!(first.body, "请确认权限");
         assert!(
-            matches!(first.kind, Kind::AgentAsk { agent, context, window } if agent == "Cursor" && context == "northwind · session" && window == owner.into())
+            matches!(first.kind, Kind::AgentAsk { agent, context, window, gate: None } if agent == "Cursor" && context == "northwind · session" && window == owner.into())
         );
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).unwrap().kind,

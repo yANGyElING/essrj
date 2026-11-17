@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -26,6 +27,219 @@ pub fn control_dir() -> Result<PathBuf> {
         .join("agent")
         .join("extensions")
         .join("tty7"))
+}
+
+/// Prefix of the one-line notice tty7's Pi bridge folds into the pane's status
+/// message for an Emma stage gate. The message only names the private request
+/// file; the full prompt never rides the bounded OSC/status path.
+pub const EMMA_GATE_NOTICE_PREFIX: &str = "TTY7_GATE_V1|";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmmaGateNotice {
+    pub pane_key: String,
+    pub request_id: String,
+}
+
+/// Parse the first line of a gate notice. Ordinary ask text never carries this
+/// prefix, so old/plain notifications stay on the existing card.
+pub fn parse_gate_notice(body: &str) -> Option<EmmaGateNotice> {
+    let first = body.lines().next()?.trim_end_matches('\n');
+    let rest = first.strip_prefix(EMMA_GATE_NOTICE_PREFIX)?;
+    let (pane_key, request_id) = rest.split_once('|')?;
+    if !gate_key_ok(pane_key) || !gate_key_ok(request_id) {
+        return None;
+    }
+    Some(EmmaGateNotice {
+        pane_key: pane_key.to_owned(),
+        request_id: request_id.to_owned(),
+    })
+}
+
+fn gate_key_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn gate_key(value: &str) -> Result<&str> {
+    if gate_key_ok(value) {
+        Ok(value)
+    } else {
+        bail!("invalid Emma gate key")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmmaGateOption {
+    #[serde(default)]
+    pub index: usize,
+    #[serde(default)]
+    pub label: String,
+    /// `continue`, `fix`, `finish` or `stash`; the card puts `stash` on the
+    /// secondary button and every other action on the primary button.
+    #[serde(default)]
+    pub action: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmmaGateRequest {
+    #[serde(default)]
+    pub v: u32,
+    pub pane_id: String,
+    #[serde(default)]
+    pub connection_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub request_id: String,
+    pub tool_call_id: String,
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub question: String,
+    /// Full markdown alignment document, kept out of the bounded status path.
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default)]
+    pub options: Vec<EmmaGateOption>,
+}
+
+pub fn gate_request_path(pane_key: &str, request_id: &str) -> Result<PathBuf> {
+    let pane_key = gate_key(pane_key)?;
+    let request_id = gate_key(request_id)?;
+    Ok(control_dir()?.join(format!("gate-request-{pane_key}-{request_id}.json")))
+}
+
+/// The single per-pane answer slot. Emma's bridge polls it, validates the
+/// `requestId`/`toolCallId` pair and removes it after the answer-result ack.
+pub fn gate_answer_path(pane_key: &str) -> Result<PathBuf> {
+    Ok(control_dir()?.join(format!("gate-answer-{}.json", gate_key(pane_key)?)))
+}
+
+/// Read the full prompt the bridge wrote for a gate notice. The pane and
+/// request ids are checked again here so a stale notification cannot submit an
+/// answer for another pane's gate.
+pub fn read_gate_request(pane_key: &str, request_id: &str) -> Result<EmmaGateRequest> {
+    let path = gate_request_path(pane_key, request_id)?;
+    let bytes = std::fs::read(&path)
+        .with_context(|| format!("reading Emma gate request {}", path.display()))?;
+    let request: EmmaGateRequest = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parsing Emma gate request {}", path.display()))?;
+    if request.pane_id != pane_key || request.request_id != request_id {
+        bail!("Emma gate request does not match its notice");
+    }
+    Ok(request)
+}
+
+/// Refresh the request file's mtime while the card is on screen. Emma's bridge
+/// treats a stale lease as a disconnected UI and cancels the gate, so a hard
+/// tty7 exit cannot leave the questionnaire waiting forever.
+pub fn touch_gate_request(request: &EmmaGateRequest) -> Result<()> {
+    let path = gate_request_path(&request.pane_id, &request.request_id)?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("opening Emma gate request {}", path.display()))?;
+    file.set_modified(std::time::SystemTime::now())
+        .with_context(|| format!("touching Emma gate request {}", path.display()))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmmaGateAnswerEntry {
+    question_index: usize,
+    option_indexes: Vec<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmmaGateAnswer {
+    v: u32,
+    pane_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    request_id: String,
+    tool_call_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancel: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answers: Option<Vec<EmmaGateAnswerEntry>>,
+}
+
+/// Submit a stage-gate choice, or decline it with `cancel`, into the per-pane
+/// answer slot. The bridge owns the actual `emma:ask-user:answer` emission and
+/// its answer-result acknowledgement. A consumed marker makes the choice
+/// one-shot: a duplicate click or stale notification cannot answer it twice.
+pub fn write_gate_answer(
+    request: &EmmaGateRequest,
+    choice: Option<usize>,
+    cancel: bool,
+) -> Result<()> {
+    let pane_key = gate_key(&request.pane_id)?;
+    let request_id = gate_key(&request.request_id)?;
+    // The tool-call id is only echoed to Emma; it is not part of a path, so
+    // provider-specific punctuation (`:`, `.`, `+`) must stay valid.
+    let tool_call_id = request.tool_call_id.as_str();
+    let answers = if cancel {
+        None
+    } else {
+        let choice = choice.context("a gate answer needs an option index")?;
+        if !request.options.iter().any(|option| option.index == choice) {
+            bail!("option index {choice} is not part of this gate");
+        }
+        Some(vec![EmmaGateAnswerEntry {
+            question_index: 0,
+            option_indexes: vec![choice],
+        }])
+    };
+    let answer = EmmaGateAnswer {
+        v: 1,
+        pane_id: pane_key.to_owned(),
+        connection_id: request.connection_id.clone(),
+        session_id: request.session_id.clone(),
+        request_id: request_id.to_owned(),
+        tool_call_id: tool_call_id.to_owned(),
+        cancel: cancel.then_some(true),
+        answers,
+    };
+    let directory = control_dir()?;
+    std::fs::create_dir_all(&directory)?;
+    // A single card decides once, but a restarted process or a late duplicate
+    // notification must not write a second answer onto the same request. The
+    // bridge removes this marker once Emma acknowledges (or rejects) the gate.
+    let consumed = directory.join(format!("gate-consumed-{pane_key}-{request_id}"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let marker = match options.open(&consumed) {
+        Ok(marker) => marker,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!("Emma gate {request_id} was already answered");
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("claiming Emma gate {request_id}"));
+        }
+    };
+    let written = write_atomic_private(
+        &directory.join(format!("gate-answer-{pane_key}.json")),
+        &serde_json::to_vec(&answer)?,
+    );
+    if written.is_err() {
+        drop(marker);
+        let _ = std::fs::remove_file(&consumed);
+    }
+    Ok(written?)
 }
 
 // A persistent OS-locked file serializes marker inspection/replacement/removal.
@@ -773,6 +987,16 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gate_notice_names_only_safe_pane_and_request_keys() {
+        let notice = parse_gate_notice("TTY7_GATE_V1|7|3f2a-11\nbody").expect("valid notice");
+        assert_eq!(notice.pane_key, "7");
+        assert_eq!(notice.request_id, "3f2a-11");
+        assert!(parse_gate_notice("ordinary question").is_none());
+        assert!(parse_gate_notice("TTY7_GATE_V1|../x|req").is_none());
+        assert!(parse_gate_notice("TTY7_GATE_V1|7|").is_none());
+    }
 
     fn fixture() -> Config {
         let provider = AgentProvider {

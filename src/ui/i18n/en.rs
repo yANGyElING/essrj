@@ -1806,6 +1806,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::CmdHideLeftSidebar => "Hide Left Sidebar",
         L10nKey::CmdHideRightPanel => "Hide Right Panel",
         L10nKey::CmdShowRightPanel => "Show Right Panel",
+        L10nKey::CmdToggleSubagentSide => "Toggle Subagent Panel",
+        L10nKey::SubagentShowPanel => "Show Subagent Panel",
+        L10nKey::SubagentHidePanel => "Hide Subagent Panel",
         L10nKey::CmdShowCodePanel => "Show Code Panel",
         L10nKey::CmdTabBarMoveToTop => "Tab Bar: Move to Top",
         L10nKey::CmdTabBarMoveToLeftSidebar => "Tab Bar: Move to Left Sidebar",
@@ -2180,7 +2183,14 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SidebarRecentFilterOpen => "Open",
         L10nKey::SidebarRecentFilterClosed => "Closed",
         L10nKey::SidebarSessionsTitle => "Sessions",
-        L10nKey::SidebarNoRecentSessions => "No Emma sessions yet.",
+        L10nKey::SidebarNoRecentSessions => "No conversations yet.",
+        L10nKey::SidebarRecentContinue => "Continue",
+        L10nKey::SidebarRecentAllProjects => "All projects",
+        L10nKey::SidebarRecentSummary => "{sessions} conversations · {projects} projects",
+        L10nKey::SidebarRecentSummaryLive => {
+            "{sessions} conversations · {projects} projects · {live} running"
+        }
+        L10nKey::SidebarRecentNoMatches => "No matching conversations",
         L10nKey::SidebarNoIdeas => "No Emma ideas yet.",
         L10nKey::SidebarNoIdeasInBucket => "No ideas in this tab.",
         L10nKey::SidebarIdeaPending => "To do",
