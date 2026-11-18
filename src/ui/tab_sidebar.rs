@@ -36,8 +36,8 @@ pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
 const GRAB_HANDLE_W: f32 = 48.;
 
 /// Air between two session rows, so a hovered row never fuses with the
-/// selected one into a single block. 38 for the row plus this 2px is the
-/// list's 40px pitch.
+/// selected one into a single block. 46 for the row plus this 2px is the
+/// list's 48px pitch.
 pub(crate) const ROW_GAP: f32 = 2.;
 
 /// What marks a kept group, and what the header button that keeps one reads.
@@ -55,11 +55,11 @@ const PIN_MARK_SIZE: f32 = 10.;
 /// divider's drag area.
 const ROW_HEIGHT: f32 = 48.;
 
-/// One session row, named or not. Two lines of title and directory are 34, so
-/// the same box holds both with the same air around them — and a list whose
-/// rows never change height needs no interpolation, no group-fold sum and no
-/// selection pill of a second size.
-const ROW_HEIGHT_SESSION: f32 = 38.;
+/// One session row, named or not. Two lines of title and directory are 34,
+/// leaving 6 above and below — the same air the row keeps at its sides — and a
+/// list whose rows never change height needs no interpolation, no group-fold
+/// sum and no selection pill of a second size.
+const ROW_HEIGHT_SESSION: f32 = 46.;
 
 /// The selected row's surface as it crosses the list.
 ///
