@@ -217,7 +217,7 @@ mod row_metrics {
     pub(super) const BORDER: f32 = 1.;
     /// The scrolling list uses the rail's own side rhythm.
     pub(super) const LIST_PAD: f32 = 6.;
-    /// `px_1p5` on the row.
+    /// Fixed pixel padding shared by session rows and navigation rows.
     pub(super) const ROW_PAD: f32 = 6.;
     /// The slot the session's card stack sits in: a front card and the two
     /// slivers behind it fill it exactly, so a label starts at the same x
@@ -225,15 +225,16 @@ mod row_metrics {
     pub(super) const AVATAR: f32 = crate::ui::sidebar_panes::STACK_SLOT;
     /// The fixed gap between the icon slot and the label.
     pub(super) const GAP: f32 = 6.;
-    /// The trailing status mark, when the row has one.
-    pub(super) const STATUS: f32 = crate::ui::tab_strip::ROW_STATUS_SLOT;
-    /// The ⌘N badge, when one is shown.
-    pub(super) const BADGE: f32 = 20.;
+    /// One trailing column for status marks, Inbox counts, group chevrons
+    /// and the section actions. A mark's own width never moves its centre.
+    pub(super) const STATUS: f32 = 20.;
+    /// The ⌘N badge occupies the same trailing column.
+    pub(super) const BADGE: f32 = STATUS;
     /// The zoom mark, when the tab has a pane zoomed over the others.
     pub(super) const ZOOM: f32 = 16.;
     /// `gap_1p5`, between a branch and the counts after it.
     pub(super) const META_GAP: f32 = 6.;
-    /// `px_1p5` on a group header.
+    /// `px(row_metrics::ROW_PAD)` on a group header.
     pub(super) const HEADER_PAD: f32 = 6. + 6.;
     /// The chevron a header opens with, and the pin that marks a folder
     /// group: both `xsmall` icons, which resolve to 12px.
@@ -603,6 +604,13 @@ impl Tty7App {
             Button::new(id)
                 .ghost()
                 .xsmall()
+                .w(px(row_metrics::STATUS))
+                .h(px(20.))
+                .px_0()
+                .flex_none()
+                .when(cfg!(test), |button| {
+                    button.debug_selector(move || id.into())
+                })
                 .text_color(caption_ink.opacity(0.85))
         };
         let section_more = {
@@ -633,7 +641,10 @@ impl Tty7App {
                 .h(px(24.))
                 .flex_shrink_0()
                 .items_center()
-                .gap_1()
+                // Match the rows' trailing inset; the ellipsis occupies the
+                // same fixed column as the Inbox count and session status.
+                .pr(px(row_metrics::ROW_PAD))
+                .gap(px(4.))
                 .text_size(px(0.6875 * window.rem_size().as_f32()))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(caption_ink.opacity(0.7))
@@ -1045,8 +1056,18 @@ impl Tty7App {
                         }
                         None => (fade.unwrap_or(1.), 0.),
                     };
+                    let dot = div()
+                        .flex_shrink_0()
+                        .w(px(row_metrics::STATUS))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(cfg!(test), |slot| {
+                            slot.debug_selector(move || format!("sidebar-status-{i}").into())
+                        })
+                        .child(dot);
                     match (arriving, fade) {
-                        (None, None) => dot,
+                        (None, None) => dot.into_any_element(),
                         _ => div()
                             .flex_none()
                             .relative()
@@ -1475,7 +1496,7 @@ impl Tty7App {
                     .items_center()
                     .justify_between()
                     .gap(px(row_metrics::GAP))
-                    .px_1p5()
+                    .px(px(row_metrics::ROW_PAD))
                     .rounded(crate::ui::rounding::ROW_RADIUS)
                     // A row waiting on the user wears a still, faint wash under
                     // the selected pill. It used to breathe the whole row at up
@@ -1701,6 +1722,11 @@ impl Tty7App {
                             };
                             let mut fade_from = backing;
                             fade_from.a = 0.;
+                            // The close mark replaces the status mark on the
+                            // same axis, including while the sidebar is resized.
+                            let close_size = 22.;
+                            let close_right =
+                                row_metrics::ROW_PAD + (row_metrics::STATUS - close_size) / 2.;
                             row.child(
                                 // The row's full height, not the button's: on a
                                 // two-line row the diff count sits under the
@@ -1713,9 +1739,9 @@ impl Tty7App {
                                     .map(|d| match motion_on {
                                         // Fades in while sliding 4px leftward.
                                         true => d
-                                            .right(px(2. - 4. * (1. - close_reveal)))
+                                            .right(px(close_right - 4. * (1. - close_reveal)))
                                             .opacity(close_reveal),
-                                        false => d.right(px(2.)).opacity(0.).group_hover(
+                                        false => d.right(px(close_right)).opacity(0.).group_hover(
                                             SharedString::from(format!("tab-row-{i}")),
                                             |s| s.opacity(1.),
                                         ),
@@ -1731,12 +1757,15 @@ impl Tty7App {
                                                 .icon(Icon::new(IconName::Close).size(px(9.)))
                                                 .ghost()
                                                 .xsmall()
-                                                // 22×22 at `right(px(2.))`: the mark's
-                                                // centre sits 13px from the row edge,
-                                                // aligned with the 14px trailing slot's
-                                                // centre and its 7px status dot.
-                                                .w(px(22.))
-                                                .h(px(22.))
+                                                // The hit target is wider than the
+                                                // trailing slot, but shares its centre.
+                                                .w(px(close_size))
+                                                .h(px(close_size))
+                                                .when(cfg!(test), |button| {
+                                                    button.debug_selector(move || {
+                                                        format!("sidebar-close-{i}").into()
+                                                    })
+                                                })
                                                 .rounded(px(6.))
                                                 .tooltip(t(L10nKey::TabContextCloseTab))
                                                 // Held here, because the row behind it
@@ -1907,8 +1936,8 @@ impl Tty7App {
                 let label = elide_label(&ts, &header_font, header_size, &name, avail);
                 let hover_group = SharedString::from(format!("sidebar-group-{group_ix}"));
                 // The chevron closes the line instead of leading it: it
-                // shares the 14px slot a row's status dot centres in, so
-                // every trailing mark in the column stands on one axis.
+                // shares the fixed trailing slot with the session status,
+                // Inbox count and section actions.
                 let chevron = {
                     let chevron =
                         Icon::new(IconName::ChevronRight).size(px(row_metrics::HEADER_ICON));
@@ -1960,7 +1989,7 @@ impl Tty7App {
                     .w_full()
                     .items_center()
                     .gap(px(row_metrics::GAP))
-                    .px_1p5()
+                    .px(px(row_metrics::ROW_PAD))
                     .rounded(px(6.))
                     // The air above a heading is the list's `GROUP_GAP`;
                     // the heading itself is one short caption line.
@@ -2016,12 +2045,46 @@ impl Tty7App {
                             _ if pinned => "icons/sidebar-group-inbox.svg",
                             _ => "icons/sidebar-group-folder.svg",
                         };
+                        // The mark is the same size as Inbox / Recent and
+                        // starts at the same inset, so its center shares the
+                        // nav icons' vertical axis. Centering a smaller icon
+                        // in the 28px slot left it both too small and off-axis.
                         div()
+                            .relative()
+                            .left(px(-1.))
                             .flex_shrink_0()
                             .w(px(row_metrics::AVATAR))
                             .flex()
                             .items_center()
-                            .child(Icon::empty().path(mark).size(px(14.)))
+                            .justify_start()
+                            .when(cfg!(test), |slot| {
+                                slot.debug_selector(|| "sidebar-group-icon-slot".into())
+                            })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .size(px(17. * sidebar_scale))
+                                    .when(cfg!(test), |icon| {
+                                        icon.debug_selector(|| "sidebar-group-icon-box".into())
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_start()
+                                            .h_full()
+                                            .w_full()
+                                            .when(cfg!(test), |icon| {
+                                                icon.debug_selector(|| "sidebar-group-icon".into())
+                                            })
+                                            .child(
+                                                Icon::empty()
+                                                    .path(mark)
+                                                    .size(px(17. * sidebar_scale))
+                                                    .flex_shrink_0(),
+                                            ),
+                                    ),
+                            )
                     })
                     // The name and its metadata are one cluster: the pin and
                     // the count sit against the name the way a lock and a
@@ -2469,7 +2532,7 @@ impl Tty7App {
         // not a reason to look.
         let inbox_count = self.todo_attention(cx);
         let workspace_head = v_flex()
-            .w(px(width - 1.))
+            .w_full()
             .flex_shrink_0()
             .px(px(row_metrics::LIST_PAD))
             .pt(px(6.))
@@ -2483,6 +2546,9 @@ impl Tty7App {
                 h_flex()
                     .id("sidebar-todo")
                     .w_full()
+                    .when(cfg!(test), |row| {
+                        row.debug_selector(|| "sidebar-todo".into())
+                    })
                     .h(px(36. * sidebar_scale))
                     .flex_shrink_0()
                     .items_center()
@@ -2500,15 +2566,23 @@ impl Tty7App {
                         row.hover(move |s| s.bg(gpui::rgb(sf.hover)))
                     })
                     .child(
-                        // Same 28px leading slot as a session row's card
-                        // stack, with the glyph centred in it: the two columns
-                        // line up even though this mark has no plate.
+                        // The session's front card is left-aligned in the 28px
+                        // slot, not centred: its plate starts at the slot's
+                        // left edge. Start the bare glyph there too, with the
+                        // same small optical pull-in the SVG's own margin
+                        // needs. Centring the glyph left it ~6px too far
+                        // right of the cards below.
                         div()
+                            .relative()
+                            .left(px(-1.))
                             .flex_shrink_0()
                             .w(px(row_metrics::AVATAR))
                             .flex()
                             .items_center()
-                            .justify_center()
+                            .justify_start()
+                            .when(cfg!(test), |slot| {
+                                slot.debug_selector(|| "sidebar-todo-icon".into())
+                            })
                             .child(
                                 Icon::empty()
                                     .path("icons/sidebar-group-inbox.svg")
@@ -2534,21 +2608,32 @@ impl Tty7App {
                             .text_color(cx.theme().foreground)
                             .child("Inbox"),
                     )
-                    .when(inbox_count > 0, |row| {
-                        row.child(
-                            // The demo's list keeps counts as plain figures,
-                            // not a capsule: the row already carries a plate
-                            // when it is open, and two weights of grey chip
-                            // made the nav shout over the sessions.
-                            div()
-                                .flex_shrink_0()
-                                .font_family(sidebar_family.clone())
-                                .font_features(tabular())
-                                .text_size(px(11. * sidebar_scale))
-                                .text_color(cx.theme().muted_foreground.opacity(0.85))
-                                .child(inbox_count.to_string()),
-                        )
-                    })
+                    // The slot stays in place when the count clears, so the
+                    // row's right inset never moves with the task list.
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(row_metrics::STATUS))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(cfg!(test), |count| {
+                                count.debug_selector(|| "sidebar-inbox-count".into())
+                            })
+                            .when(inbox_count > 0, |count| {
+                                // The demo's list keeps counts as plain figures,
+                                // not a capsule: the row already carries a plate
+                                // when it is open, and two weights of grey chip
+                                // made the nav shout over the sessions.
+                                count
+                                    .font_family(sidebar_family.clone())
+                                    .font_features(tabular())
+                                    .text_size(px(11. * sidebar_scale))
+                                    .text_color(cx.theme().muted_foreground.opacity(0.85))
+                                    .child(inbox_count.to_string())
+                            }),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.open_todo(window, cx))),
             );
 
@@ -2557,6 +2642,9 @@ impl Tty7App {
             h_flex()
                 .id("sidebar-recent")
                 .w_full()
+                .when(cfg!(test), |row| {
+                    row.debug_selector(|| "sidebar-recent".into())
+                })
                 .h(px(36. * sidebar_scale))
                 .items_center()
                 .gap(px(row_metrics::GAP))
@@ -2568,12 +2656,21 @@ impl Tty7App {
                     row.hover(move |s| s.bg(gpui::rgb(sf.hover)))
                 })
                 .child(
+                    // The session's front card starts at the slot's left
+                    // edge, not centred: a bare glyph centred in the 28px
+                    // slot sat ~6px too far right. Left-align the same slot,
+                    // with the SVG's own small optical margin.
                     div()
-                        .w(px(row_metrics::AVATAR))
+                        .relative()
+                        .left(px(-1.))
                         .flex_shrink_0()
+                        .w(px(row_metrics::AVATAR))
                         .flex()
                         .items_center()
-                        .justify_center()
+                        .justify_start()
+                        .when(cfg!(test), |slot| {
+                            slot.debug_selector(|| "sidebar-recent-icon".into())
+                        })
                         .child(
                             Icon::empty()
                                 .path("icons/clock.svg")
@@ -5891,6 +5988,182 @@ impl Tty7App {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod nav_alignment_tests {
+    use super::*;
+    use crate::core::cli_agent::{AgentSessionState, AgentStatus, CLIAgent};
+    use crate::daemon::protocol::DaemonMsg;
+    use crate::ui::app::test_window::harness_with_tabs;
+    use gpui::TestAppContext;
+
+    /// Inbox and Recent sit outside the scrolling list, but their glyphs start
+    /// where a session's front card starts. Match that inset rather than the
+    /// slot alone: the card sits inside the slot, and centring a bare glyph
+    /// left it ~6px too far right of the cards below.
+    #[gpui::test]
+    fn inbox_and_recent_icons_line_up_with_the_session_front_card(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        let (tab, leaf) = app.update_in(&mut vcx, |app, window, cx| {
+            app.open_todo(window, cx);
+            (
+                app.tabs[0].tree_id.get(),
+                app.tab_pane_faces(0, window, cx)
+                    .first()
+                    .map(|face| face.leaf.as_u64()),
+            )
+        });
+        vcx.run_until_parked();
+        let front = vcx
+            .debug_bounds(format!("stack-card-{tab}-{}", leaf.unwrap()).leak())
+            .expect("the session front card is drawn");
+        for (nav, icon) in [
+            ("sidebar-todo", "sidebar-todo-icon"),
+            ("sidebar-recent", "sidebar-recent-icon"),
+        ] {
+            let row = vcx
+                .debug_bounds(nav)
+                .unwrap_or_else(|| panic!("{nav} is drawn"));
+            let icon = vcx
+                .debug_bounds(icon)
+                .unwrap_or_else(|| panic!("{icon} is drawn"));
+            assert_eq!(
+                icon.left(),
+                front.left(),
+                "{nav}'s leading icon starts at the session card's left edge; row={row:?}, icon={icon:?}, front={front:?}"
+            );
+        }
+    }
+
+    /// A group mark is a glyph from the same set as Inbox / Recent, so it
+    /// matches their box and their vertical axis. The old 14px mark sat in a
+    /// centred 28px slot: visibly smaller, and off the axis.
+    #[gpui::test]
+    fn group_icon_matches_nav_icons_in_size_and_center(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.open_todo(window, cx);
+            let group = PinnedGroup::label("work");
+            let group_id = group.id;
+            app.edit_groups(cx, |groups| groups.pinned.push(group));
+            app.set_tab_group(0, Some(group_id), cx);
+        });
+        vcx.run_until_parked();
+
+        let group_icon = vcx
+            .debug_bounds("sidebar-group-icon")
+            .expect("the group mark is drawn");
+        let group_box = vcx
+            .debug_bounds("sidebar-group-icon-box")
+            .expect("the group glyph box is drawn");
+        let nav_icon = vcx
+            .debug_bounds("sidebar-todo-icon")
+            .expect("the Inbox icon is drawn");
+
+        assert_eq!(
+            group_box.size,
+            gpui::size(px(17.), px(17.)),
+            "the group glyph box is 17px at the default sidebar scale: {group_box:?}"
+        );
+        assert_eq!(
+            group_icon.left(),
+            group_box.left(),
+            "the group mark starts at the box's left edge: icon={group_icon:?}, box={group_box:?}"
+        );
+        assert_eq!(
+            group_icon.center().y,
+            group_box.center().y,
+            "the group mark is centered in its box: icon={group_icon:?}, box={group_box:?}"
+        );
+        assert_eq!(
+            group_box.center().x,
+            nav_icon.left() + px(17. / 2.),
+            "their centers share one vertical axis: group={group_box:?}, nav={nav_icon:?}"
+        );
+    }
+
+    /// A session's status dot, the Inbox count and EMMA's trailing action share
+    /// one fixed column: same centre, same right inset. The plus is the action
+    /// immediately before the ellipsis in that cluster, so it shares the row
+    /// rather than the rightmost column.
+    #[gpui::test]
+    fn trailing_marks_share_one_axis(cx: &mut TestAppContext) {
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 1);
+        DaemonMsg::Agent(Some(CLIAgent::Claude))
+            .encode(&mut streams[0])
+            .unwrap();
+        DaemonMsg::AgentStatus(Some(AgentSessionState {
+            status: AgentStatus::Done,
+            session_id: Some("sid-axis".into()),
+            launch_argv: Some(vec!["claude".into()]),
+            rich: true,
+            ..Default::default()
+        }))
+        .encode(&mut streams[0])
+        .unwrap();
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.open_todo(window, cx);
+            let group = PinnedGroup::label("work");
+            let group_id = group.id;
+            app.edit_groups(cx, |groups| groups.pinned.push(group));
+            app.set_tab_group(0, Some(group_id), cx);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if vcx.debug_bounds("sidebar-status-0").is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the agent status never reached the row"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        vcx.run_until_parked();
+
+        let axis = [
+            "sidebar-status-0",
+            "sidebar-inbox-count",
+            "sidebar-section-more",
+        ];
+        let boxes: Vec<_> = axis
+            .iter()
+            .map(|id| {
+                vcx.debug_bounds(*id)
+                    .unwrap_or_else(|| panic!("{id} is drawn"))
+            })
+            .collect();
+        for (id, bounds) in axis.iter().zip(&boxes) {
+            assert_eq!(
+                bounds.center().x,
+                boxes[0].center().x,
+                "{id} shares the trailing column's centre: {boxes:?}"
+            );
+            assert_eq!(
+                bounds.right(),
+                boxes[0].right(),
+                "{id} shares the trailing column's right inset: {boxes:?}"
+            );
+        }
+
+        let add = vcx
+            .debug_bounds("sidebar-section-add")
+            .expect("the add action is drawn");
+        let more = boxes[2];
+        assert_eq!(add.size, more.size, "both section actions keep one hit box");
+        assert_eq!(
+            add.center().y,
+            more.center().y,
+            "both section actions sit on one row"
+        );
+        assert_eq!(
+            add.right() + px(4.),
+            more.left(),
+            "the add action sits immediately before the ellipsis"
+        );
     }
 }
 
