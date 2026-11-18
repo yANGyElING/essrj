@@ -164,8 +164,8 @@ const META_REM: f32 = 0.625;
 /// The rail's side inset, for its header tiles and controls.
 const RAIL_INSET: f32 = 8.;
 
-/// A session row's second line always shows the available cwd. The panes of a
-/// split session are carried by the stack in the icon slot instead.
+/// A session row's second line names the directory the session runs in. The
+/// panes of a split session are carried by the stack in the icon slot instead.
 fn second_line(text: String, cx: &gpui::App) -> gpui::Div {
     let muted = cx.theme().muted_foreground;
     h_flex()
@@ -176,7 +176,9 @@ fn second_line(text: String, cx: &gpui::App) -> gpui::Div {
         .text_xs()
         .line_height(px(15.))
         .text_color(muted)
-        .child(div().min_w_0().truncate().child(text))
+        // A definite width is what lets truncate() ellipsize: without it the
+        // text measures at ~0 and only the ellipsis itself gets drawn.
+        .child(div().w_full().min_w_0().truncate().child(text))
 }
 
 /// The title a session states for itself, when that is a name rather than a
@@ -400,8 +402,8 @@ impl Tty7App {
             .clamp(MIN_SIDEBAR_WIDTH, self.sidebar_max_px(window, cx))
     }
 
-    /// Each row's `(title, cwd, tooltip)`. Keep the cwd visible independently
-    /// of the title, including when the title falls back to the directory name.
+    /// Each row's `(title, directory, tooltip)`. Keep the directory visible
+    /// independently of the title, including when the title falls back to it.
     fn sidebar_titles(
         &self,
         window: &Window,
@@ -436,9 +438,9 @@ impl Tty7App {
                     .or_else(|| dir.clone())
                     .or_else(|| self.full_tab_label(tab, Some(window), cx))
                     .unwrap_or_else(|| fallback.clone());
-                // A basename title is not a substitute for the session's cwd.
-                // Preserve the path (and roots) even when the title repeats it.
-                let second = cwd.clone();
+                // The second line names the project, not the whole path: the
+                // full cwd stays on the tooltip and in search.
+                let second = dir.clone();
                 let tooltip = cwd.or_else(|| Some(title.clone()));
                 (title, second, tooltip)
             })
@@ -4031,24 +4033,18 @@ mod fold_tests {
                 app.sidebar_titles(window, cx)[0].2.as_deref(),
                 Some("d:/ddd/xxx")
             );
-            // Even a basename title keeps its full cwd on the second line.
-            assert_eq!(
-                app.sidebar_titles(window, cx)[0].1.as_deref(),
-                Some("d:/ddd/xxx")
-            );
+            // The second line names the project, even when the title does too.
+            assert_eq!(app.sidebar_titles(window, cx)[0].1.as_deref(), Some("xxx"));
             app.tabs[1].name = Some("manual".into());
             let titles = app.sidebar_titles(window, cx);
             assert_eq!(titles[0].0, "xxx");
             // A named row keeps its name and moves the directory down a line.
             assert_eq!(titles[1].0, "manual");
-            assert_eq!(titles[1].1.as_deref(), Some("d:/eee/xxx"));
-            assert_eq!(titles[0].1.as_deref(), Some("d:/ddd/xxx"));
+            assert_eq!(titles[1].1.as_deref(), Some("xxx"));
+            assert_eq!(titles[0].1.as_deref(), Some("xxx"));
             app.tabs[1].name = None;
             assert_eq!(app.sidebar_titles(window, cx)[0].0, "xxx");
-            assert_eq!(
-                app.sidebar_titles(window, cx)[0].1.as_deref(),
-                Some("d:/ddd/xxx")
-            );
+            assert_eq!(app.sidebar_titles(window, cx)[0].1.as_deref(), Some("xxx"));
             app.tabs.pop();
             assert_eq!(app.sidebar_titles(window, cx)[0].0, "xxx");
         });
@@ -4119,10 +4115,7 @@ mod fold_tests {
         });
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, window, cx| {
-            assert_eq!(
-                app.sidebar_titles(window, cx)[0].1.as_deref(),
-                Some("d:/ddd/xxx")
-            );
+            assert_eq!(app.sidebar_titles(window, cx)[0].1.as_deref(), Some("xxx"));
         });
         app.update(&mut vcx, |app, _| {
             assert_eq!(row_heights(app), vec![ROW_HEIGHT_SESSION; 2]);
