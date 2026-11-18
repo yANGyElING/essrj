@@ -160,7 +160,7 @@ pub(crate) fn init(cx: &mut App) {
     })
     .detach();
     observe_owner_close(cx);
-    crate::ui::emma_gate::observe_owner_close(cx);
+    crate::ui::emma_gate::init(cx);
 }
 
 fn observe_owner_close(cx: &mut App) {

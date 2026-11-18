@@ -107,7 +107,17 @@ pub(crate) fn open(
     }
 }
 
-pub(crate) fn observe_owner_close(cx: &mut App) {
+/// Register the gate's global state together with its close observer.
+///
+/// Both `open()` and the observer below read `ActiveGate`, so the global must
+/// exist before either path can run. Reachable through
+/// `agent_ask_notification::init`, which calls this exactly once at startup.
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(ActiveGate::default());
+    observe_owner_close(cx);
+}
+
+fn observe_owner_close(cx: &mut App) {
     cx.on_window_closed(|cx, id| {
         let active = cx.global::<ActiveGate>().0;
         let Some(active) = active else { return };
@@ -329,5 +339,28 @@ mod tests {
         assert_eq!(card.size, size(px(WIDTH), px(HEIGHT)));
         assert_eq!(card.right(), work.right() - px(MARGIN));
         assert_eq!(card.top(), work.top() + px(MARGIN));
+    }
+
+    /// The close observer reads `ActiveGate` on *every* window close, not just
+    /// the gate's own. Before `init` registered the global, closing any window
+    /// (including the Agent Ask card that shares the observer set) panicked with
+    /// `no state of type ...ActiveGate exists`. Registering through `init` must
+    /// make that path a no-op while no gate is open.
+    #[gpui::test]
+    fn init_registers_the_global_so_window_closes_do_not_panic(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let owner = cx.add_window(|_, _| gpui::EmptyView);
+        cx.update(|cx| {
+            init(cx);
+        });
+        // This used to panic before the observer could return early.
+        owner
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.global::<ActiveGate>().0.is_none());
+        });
     }
 }
