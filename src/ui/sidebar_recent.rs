@@ -337,6 +337,11 @@ impl Tty7App {
                     let kind = conversation.kind;
                     let kind_ink = kind.map(|kind| kind_ink(kind, cx));
                     let project = conversation.project_name();
+                    let mark_ink = recent_mark_ink(
+                        conversation.agent,
+                        cx.theme().sidebar,
+                        cx.theme().sidebar_foreground,
+                    );
                     let row = h_flex()
                         .id(SharedString::from(format!("sidebar-recent-{key}")))
                         .group(hover_group.clone())
@@ -399,15 +404,12 @@ impl Tty7App {
                                         .items_center()
                                         .gap(px(7.))
                                         .overflow_hidden()
-                                        // The mark carries its own colours, so
-                                        // it is not tinted: the icon is what
-                                        // tells the two agents apart, and a
-                                        // recoloured logo would tell it worse.
                                         .child(
                                             gpui::svg()
                                                 .path(conversation.agent.icon_path())
                                                 .flex_shrink_0()
-                                                .size(px(14. * scale.max(1.))),
+                                                .size(px(14. * scale.max(1.)))
+                                                .text_color(mark_ink),
                                         )
                                         .child(
                                             div()
@@ -647,6 +649,22 @@ fn dim_ink(cx: &gpui::App) -> gpui::Hsla {
     cx.theme().muted_foreground.opacity(0.7)
 }
 
+/// The agent SVG is a single-colour alpha mask: it needs an ink or it paints
+/// nothing. The brand plate matches the approved demo; when it would vanish
+/// into the sidebar, the row's own foreground keeps the mark legible.
+fn recent_mark_ink(
+    agent: crate::core::cli_agent::CLIAgent,
+    surface: gpui::Hsla,
+    foreground: gpui::Hsla,
+) -> gpui::Hsla {
+    let (plate, _) = crate::ui::presets::agent_plate(agent);
+    if crate::ui::presets::needs_edge(plate, surface) {
+        foreground
+    } else {
+        gpui::Hsla::from(gpui::rgb(plate))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -656,6 +674,7 @@ mod tests {
     use crate::core::cli_agent::CLIAgent;
     use crate::ui::app::test_window::harness_with_tabs;
     use crate::ui::recent_sessions::RecentConversation;
+    use crate::ui::sidebar_recent::recent_mark_ink;
 
     fn conversation(index: usize, agent: CLIAgent) -> RecentConversation {
         RecentConversation {
@@ -667,6 +686,22 @@ mod tests {
             cwd: Some(PathBuf::from("D:/Personal/vibe-coding/essrj")),
             updated_at: index as u64,
         }
+    }
+
+    #[test]
+    fn recent_mark_uses_the_brand_plate_unless_it_would_vanish() {
+        let dark = gpui::Hsla::from(gpui::rgb(0x191b20));
+        let light = gpui::Hsla::from(gpui::rgb(0xffffff));
+        let foreground = gpui::Hsla::from(gpui::rgb(0x222222));
+        assert_eq!(
+            recent_mark_ink(CLIAgent::Claude, dark, foreground),
+            gpui::Hsla::from(gpui::rgb(0xd97757))
+        );
+        assert_eq!(
+            recent_mark_ink(CLIAgent::Pi, dark, foreground),
+            gpui::Hsla::from(gpui::rgb(0xf4f4f2))
+        );
+        assert_eq!(recent_mark_ink(CLIAgent::Pi, light, foreground), foreground);
     }
 
     #[gpui::test]
