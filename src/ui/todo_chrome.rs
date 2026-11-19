@@ -522,11 +522,6 @@ impl Tty7App {
                 cx.notify();
             }))
             .id("todo-compose-project")
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.todo_ui.compose_project_open = !this.todo_ui.compose_project_open;
-                cx.notify();
-            }))
             .when(cfg!(test), |trigger| {
                 trigger.debug_selector(|| "todo-compose-project".into())
             })
@@ -683,6 +678,9 @@ impl Tty7App {
                     .w_full()
                     .min_w_0()
                     .mt(px(2.))
+                    .when(cfg!(test), |d| {
+                        d.debug_selector(|| "todo-compose-input".into())
+                    })
                     .child(
                         Input::new(&self.todo_compose)
                             .appearance(false)
@@ -1326,6 +1324,66 @@ mod header_layout_tests {
             vcx.debug_bounds("todo-compose-polish").is_some(),
             "the draft is still open after dismissing the list"
         );
+    }
+
+    /// Clicking the project badge opens the list once, and it stays open
+    /// after the mouse is released.
+    #[gpui::test]
+    fn a_single_click_opens_the_project_list(cx: &mut gpui::TestAppContext) {
+        use gpui::Modifiers;
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        vcx.simulate_resize(size(px(1200.), px(800.)));
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.open_todo(window, cx);
+            app.begin_todo_compose(window, cx);
+        });
+        vcx.run_until_parked();
+        let picker = vcx
+            .debug_bounds("todo-compose-project")
+            .expect("the picker is drawn");
+        vcx.simulate_click(picker.center(), Modifiers::none());
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("todo-compose-project-menu").is_some(),
+            "a click opens the list and it stays open after mouse-up"
+        );
+    }
+
+    /// Focusing the draft by clicking it never shifts the composer: the
+    /// picker and actions stay put. The composer extends to the input, so a
+    /// focused border and shadow change only paint — not layout.
+    #[gpui::test]
+    fn clicking_the_input_keeps_its_height(cx: &mut gpui::TestAppContext) {
+        use gpui::{Focusable as _, Modifiers};
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        vcx.simulate_resize(size(px(1200.), px(800.)));
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.open_todo(window, cx);
+            app.begin_todo_compose(window, cx);
+        });
+        vcx.run_until_parked();
+        let opened = vcx
+            .debug_bounds("todo-compose-input")
+            .expect("the draft is open");
+        vcx.simulate_click(
+            opened.origin + gpui::point(px(30.), px(20.)),
+            Modifiers::none(),
+        );
+        vcx.run_until_parked();
+        let focused = vcx
+            .debug_bounds("todo-compose-input")
+            .expect("the draft is still open");
+        assert_eq!(
+            (opened.origin.y, opened.size.height),
+            (focused.origin.y, focused.size.height),
+            "focusing the draft moves or resizes it: {opened:?} -> {focused:?}"
+        );
+        let focused_now = vcx.update(|window, cx| {
+            app.read_with(cx, |app, cx| {
+                app.todo_compose.read(cx).focus_handle(cx).is_focused(window)
+            })
+        });
+        assert!(focused_now, "the click lands in the draft");
     }
 
     /// A closed composer offers one way in — the plus. 优化 only appears once
