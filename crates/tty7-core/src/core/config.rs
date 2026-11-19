@@ -220,6 +220,11 @@ pub struct Config {
     pub tab_bar_position: TabBarPosition,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
+    /// Whether the rail picks its own width from the titles it holds. A drag
+    /// turns this off (and persists the width it landed on); double-clicking
+    /// the divider turns it back on.
+    #[serde(default = "default_true")]
+    pub sidebar_width_auto: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]
@@ -720,6 +725,7 @@ impl Default for Config {
             new_tab_position: NewTabPosition::AfterCurrent,
             tab_bar_position: TabBarPosition::Left,
             sidebar_width: default_sidebar_width(),
+            sidebar_width_auto: true,
             sidebar_collapsed: false,
             right_panel_visible: false,
             right_panel_width: default_right_panel_width(),

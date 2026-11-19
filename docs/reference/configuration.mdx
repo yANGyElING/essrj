@@ -94,7 +94,8 @@ their id from the file name. [More about themes →](/customization/themes)
 | `new_tab_position` | enum | `"after-current"` | Or `end`. |
 | `sidebar_grouping` | enum | `"repo"` | Or `repo-or-directory` to group non-repo tabs by their folder, or `none` for a flat list. |
 | `sidebar_diff_preview` | bool | `true` | Clicking a row's `+N −M` opens the diff overlay. |
-| `sidebar_width` | number | `220` | Pixels (100–2000). |
+| `sidebar_width` | number | `260` | Pixels (100–2000); a hand drag saves the width it rests at here. The rail is never drawn narrower than 180 or wider than 420, 42% of the window, or the room the columns beside it leave — whichever is least. Ignored while `sidebar_width_auto` is on. |
+| `sidebar_width_auto` | bool | `true` | Let the rail fit its width to the session titles. Dragging the divider turns it off and saves the resting width; double-clicking the divider turns it back on. |
 | `sidebar_collapsed` | bool | `false` | |
 | `right_panel_visible` | bool | `false` | |
 | `right_panel_width` | number | `260` | Pixels (100–2000). |

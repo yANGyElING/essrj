@@ -21,7 +21,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until an editing key such as `Backspace` or `Left` authorizes them, so typing
   at a shell prompt does not flicker. Off by default.
 
+- **The sidebar fits its own width to the session titles, and the divider is
+  magnetic.** `sidebar_width_auto` (on by default) measures every visible title
+  in the face the rows paint and rests the rail on their 80th percentile, so one
+  unusually long title elides instead of widening the whole rail while the
+  ordinary titles read in full; short titles keep a comfortable 260px floor.
+  The resting width is never below 180 or above 420, 42% of the window, or the
+  room the columns beside it leave. A drag is 1:1 until it comes within 80px of
+  that width, where it is pulled in and locks at 26px, and letting go within
+  86px springs back to it. Dragging saves the width it rests at as
+  `sidebar_width`; double-clicking the divider returns the rail to auto.
+
 ### Changed
+
+- **An existing `sidebar_width` no longer sets the rail on the first launch
+  after upgrade.** Auto width ships on, so a hand-tuned width is replaced by the
+  fitted one until the divider is dragged or double-clicked. The value stays in
+  the config and comes back if auto is turned off before a drag. The rail is
+  also never drawn wider than 420px or 42% of the window, so an older value
+  above that is kept but paints at the cap.
 
 - **The completion menu's rows breathe, and its descriptions line up.** A row
   was exactly one terminal line tall, and every row carried the same square

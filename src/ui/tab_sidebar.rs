@@ -1,5 +1,6 @@
 use gpui::{
-    AnimationExt as _, AnyElement, Axis, Bounds, Context, Div, ExternalPaths, FontWeight,
+    AnimationExt as _, AnyElement, Axis, Bounds, Context, DispatchPhase, Div, ExternalPaths,
+    FontWeight,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful,
     Window, canvas, deferred, div, linear_color_stop, linear_gradient, prelude::*, px, radians,
 };
@@ -27,11 +28,39 @@ use crate::ui::right_panel::RESIZE_HANDLE_WIDTH;
 use crate::ui::sidebar_motion::{
     MOVE, MOVE_MS, STATE, STATE_MS, StickyValue, TRAVEL, sticky, sticky_animation,
 };
+use crate::ui::sidebar_width::{
+    AUTO_SPRING, FitKey, RELEASE, SNAP_SPRING, WidthDrag, WidthSpring, ideal_px, magnetized,
+    rail_max_px,
+};
 use crate::ui::tab_strip::{
     DragTab, attention_badge_rgb, badge_motion_enabled, elide_keep_edges, elide_label, measure_text,
 };
 
 pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
+
+/// The rail's ceiling, from the window and what the columns beside it already
+/// claim. The mouse handlers only see a `Window`, so they need this without
+/// the app's context; the layout uses the same inputs, so the two cannot
+/// disagree about how wide the rail may be painted.
+fn rail_ceiling(window: &Window, others_floor: f32) -> f32 {
+    let viewport = window.viewport_size().width.as_f32();
+    rail_max_px(
+        viewport,
+        crate::ui::app::side_panel_max(viewport, MIN_SIDEBAR_WIDTH, others_floor),
+    )
+}
+
+/// Everything a row spends on something other than its title: the hairline,
+/// the list's side rhythm, the row's own padding, the session slot and its
+/// gap, and the trailing mark's column and gap. The width that fits a title is
+/// this plus the title itself.
+const ROW_CHROME: f32 = row_metrics::BORDER
+    + 2. * row_metrics::LIST_PAD
+    + 2. * row_metrics::ROW_PAD
+    + row_metrics::AVATAR
+    + row_metrics::GAP
+    + row_metrics::STATUS
+    + row_metrics::GAP;
 
 const GRAB_HANDLE_W: f32 = 48.;
 
@@ -386,17 +415,37 @@ impl Tty7App {
     }
 
     pub(crate) fn sidebar_max_px(&self, window: &Window, cx: &gpui::App) -> f32 {
-        crate::ui::app::side_panel_max(
+        rail_max_px(
             window.viewport_size().width.as_f32(),
-            MIN_SIDEBAR_WIDTH,
-            self.right_panel_floor(window, cx) + self.document_floor(cx),
+            crate::ui::app::side_panel_max(
+                window.viewport_size().width.as_f32(),
+                MIN_SIDEBAR_WIDTH,
+                self.right_panel_floor(window, cx) + self.document_floor(cx),
+            ),
         )
     }
 
-    /// How wide the sidebar is drawn, given the live cell and the cap the rest
-    /// of the window leaves it. Read here rather than clamped at each caller so
-    /// the document column's budget and the sidebar itself can never disagree
-    /// about how much width is already spoken for.
+    /// Sample the width spring. Called by the parent before it reads
+    /// [`Self::sidebar_px`], because the terminal's budget and the rail's box
+    /// have to come from the same instant of the spring.
+    pub(crate) fn sidebar_width_tick(&self, window: &mut Window) {
+        let now = Instant::now();
+        let Some(spring) = *self.sidebar_width_spring.borrow() else {
+            return;
+        };
+        self.sidebar_width.set(spring.value(now));
+        if spring.running(now) {
+            window.request_animation_frame();
+        } else {
+            self.sidebar_width_spring.borrow_mut().take();
+        }
+    }
+
+    /// How wide the sidebar is drawn: the live cell, held between the divider's
+    /// floor and the rail's own ceiling (which already accounts for what the
+    /// rest of the window leaves free). Read here rather than clamped at each
+    /// caller so the document column's budget and the sidebar itself can never
+    /// disagree about how much width is already spoken for.
     pub(crate) fn sidebar_px(&self, window: &Window, cx: &gpui::App) -> f32 {
         self.sidebar_width
             .get()
@@ -455,6 +504,89 @@ impl Tty7App {
     ) -> impl IntoElement + use<> {
         let active = self.active;
         let titles = self.sidebar_titles(window, cx);
+        // The width was sampled by [`Self::sidebar_width_tick`] before the
+        // layout read it, so this render only reads.
+        let now = Instant::now();
+        // The width the titles ask for. Measured against the same face and
+        // size the rows paint, and cached until one of the three inputs moves.
+        let layout_max = self.sidebar_max_px(window, cx);
+        let rem = window.rem_size().as_f32();
+        let viewport = window.viewport_size().width.as_f32();
+        let fit_font = cx.theme().font_family.clone();
+        // Auto mode keeps the width on the ideal, travelling there rather than
+        // snapping; a drag owns the width until the divider is double-clicked.
+        let dragging = self.sidebar_dragging.get();
+        // A drag freezes the ideal. The magnet's centre is what the pointer
+        // feels, so it must not move under the hand because a session retitled
+        // itself mid-gesture; the next frame after the release refits.
+        let ideal = if dragging {
+            self.sidebar_ideal.get()
+        } else {
+            let key = FitKey::new(
+                &titles.iter().map(|row| row.0.clone()).collect::<Vec<_>>(),
+                &fit_font,
+                rem,
+                viewport,
+                layout_max,
+            );
+            let cached = self
+                .sidebar_width_fit
+                .borrow()
+                .as_ref()
+                .filter(|(seen, _)| *seen == key)
+                .map(|(_, ideal)| *ideal);
+            match cached {
+                Some(ideal) => ideal,
+                None => {
+                    let title_font = gpui::Font {
+                        family: fit_font,
+                        features: Default::default(),
+                        fallbacks: None,
+                        weight: FontWeight::MEDIUM,
+                        style: Default::default(),
+                    };
+                    let title_size = 0.78125 * rem;
+                    let mut widths: Vec<f32> = titles
+                        .iter()
+                        .map(|row| measure_text(window.text_system(), &title_font, title_size, &row.0))
+                        .collect();
+                    let ideal = ideal_px(&mut widths, ROW_CHROME, viewport, layout_max);
+                    *self.sidebar_width_fit.borrow_mut() = Some((key, ideal));
+                    ideal
+                }
+            }
+        };
+        self.sidebar_ideal.set(ideal);
+        // Auto mode keeps the width on the ideal, travelling there rather than
+        // snapping; a drag owns the width until the divider is double-clicked.
+        if !self.sidebar_width_primed.get() {
+            if self.sidebar_width_auto.get() {
+                self.sidebar_width.set(ideal);
+            }
+            self.sidebar_width_primed.set(true);
+        } else if self.sidebar_width_auto.get() && !dragging {
+            let current = self.sidebar_width.get();
+            let aimed = self
+                .sidebar_width_spring
+                .borrow()
+                .as_ref()
+                .map(WidthSpring::target);
+            if aimed != Some(ideal) && (current - ideal).abs() > 0.5 {
+                if badge_motion_enabled() {
+                    let from = self
+                        .sidebar_width_spring
+                        .borrow()
+                        .as_ref()
+                        .map(|spring| spring.value(now))
+                        .unwrap_or(current);
+                    *self.sidebar_width_spring.borrow_mut() =
+                        Some(WidthSpring::new(now, from, ideal, 0., AUTO_SPRING));
+                    window.request_animation_frame();
+                } else {
+                    self.sidebar_width.set(ideal);
+                }
+            }
+        }
         // Where the active row was drawn last frame, in the list's own content
         // coordinates. The row canvases below write this map every frame;
         // reading it before they clear and rewrite it gives the pill its
@@ -2690,6 +2822,7 @@ impl Tty7App {
         );
 
         let container: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+        let drag_sample = self.sidebar_width_drag.clone();
         // Read while there is still a `cx` to read it from: the drag handler
         // below only ever sees a `Window`, and the cap it clamps against has to
         // be the same one the layout applies or the sidebar springs back from
@@ -2704,42 +2837,90 @@ impl Tty7App {
                 let container = container.clone();
                 let width_cell = self.sidebar_width.clone();
                 let dragging = self.sidebar_dragging.clone();
+                let ideal_cell = self.sidebar_ideal.clone();
+                let spring = self.sidebar_width_spring.clone();
+                let auto = self.sidebar_width_auto.clone();
+                let sample = drag_sample.clone();
                 move |_bounds, _state, window, _cx| {
                     window.on_mouse_event({
                         let container = container.clone();
                         let width_cell = width_cell.clone();
                         let dragging = dragging.clone();
-                        move |ev: &MouseMoveEvent, _phase, window, _cx| {
-                            if !dragging.get() {
+                        let ideal_cell = ideal_cell.clone();
+                        let sample = sample.clone();
+                        move |ev: &MouseMoveEvent, phase, window, _cx| {
+                            // `on_mouse_event` runs every listener once per
+                            // phase; the second pass would resample the same
+                            // pointer and zero the speed the release needs.
+                            if phase != DispatchPhase::Bubble || !dragging.get() {
                                 return;
                             }
                             let Some(b) = container.get() else {
                                 return;
                             };
-                            let raw = (ev.position.x - b.origin.x).as_f32();
-                            let max = crate::ui::app::side_panel_max(
-                                window.viewport_size().width.as_f32(),
-                                MIN_SIDEBAR_WIDTH,
-                                others_floor,
-                            );
-                            width_cell.set(raw.clamp(MIN_SIDEBAR_WIDTH, max));
+                            let Some(mut gesture) = sample.get() else { return; };
+                            let raw = gesture.update((ev.position.x - b.origin.x).as_f32(), Instant::now());
+                            sample.set(Some(gesture));
+                            let max = rail_ceiling(window, others_floor);
+                            // The pointer's own travel sets the width and the
+                            // magnet bends it near the ideal; the rails are
+                            // this layout's own, so the drag stops where the
+                            // window would refuse to paint it anyway.
+                            let width =
+                                magnetized(raw, ideal_cell.get()).clamp(MIN_SIDEBAR_WIDTH, max);
+                            width_cell.set(width);
                             window.refresh();
                         }
                     });
                     window.on_mouse_event({
                         let width_cell = width_cell.clone();
                         let dragging = dragging.clone();
-                        move |_ev: &MouseUpEvent, _phase, window, cx| {
-                            if !dragging.get() {
+                        let ideal_cell = ideal_cell.clone();
+                        let spring = spring.clone();
+                        let auto = auto.clone();
+                        let sample = sample.clone();
+                        move |_ev: &MouseUpEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble || !dragging.get() {
                                 return;
                             }
                             dragging.set(false);
-                            let w = width_cell.get();
-                            let cfg = cx.global_mut::<Config>();
-                            if cfg.sidebar_width != w {
-                                cfg.sidebar_width = w;
-                                cfg.save();
+                            let Some(gesture) = sample.replace(None) else { return; };
+                            if !gesture.moved {
+                                window.refresh();
+                                return;
                             }
+                            let speed = gesture.release_speed(Instant::now());
+                            let w = width_cell.get();
+                            let max = rail_ceiling(window, others_floor);
+                            let ideal = ideal_cell.get();
+                            // Drop near the ideal is caught by the magnet;
+                            // a stretched rail comes back to its rail.
+                            let target = if (w - ideal).abs() <= RELEASE {
+                                Some(ideal)
+                            } else if w < MIN_SIDEBAR_WIDTH || w > max {
+                                Some(w.clamp(MIN_SIDEBAR_WIDTH, max))
+                            } else {
+                                None
+                            };
+                            // What the rail will actually rest at, so the next
+                            // launch opens where the gesture left it rather
+                            // than where the magnet caught it.
+                            let resting = target.unwrap_or(w).clamp(MIN_SIDEBAR_WIDTH, max);
+                            if let Some(target) = target {
+                                if badge_motion_enabled() {
+                                    *spring.borrow_mut() =
+                                        Some(WidthSpring::new(Instant::now(), w, target, speed, SNAP_SPRING));
+                                } else {
+                                    width_cell.set(target);
+                                }
+                            }
+                            auto.set(false);
+                            let cfg = cx.global_mut::<Config>();
+                            cfg.sidebar_width_auto = false;
+                            if cfg.sidebar_width != resting {
+                                cfg.sidebar_width = resting;
+                            }
+                            cfg.save();
                             window.refresh();
                         }
                     });
@@ -2749,7 +2930,16 @@ impl Tty7App {
         .absolute()
         .size_full();
 
+        // The divider wears the same affordance as the rest of the rail: a
+        // grip at rest, the ideal's guide line while the pointer is near, and
+        // the live number beside it. The accent is the magnet's own feedback.
+        let snapped = self.sidebar_dragging.get() && (width - ideal).abs() < 0.6;
+        let show_guide = self.sidebar_dragging.get() || self.sidebar_width_hover.get();
+        let accent = cx.theme().accent;
+        let muted = cx.theme().muted_foreground;
         let handle = div()
+            .id("sidebar-resize-handle")
+            .when(cfg!(test), |handle| handle.debug_selector(|| "sidebar-resize-handle".into()))
             .group("sidebar-resize")
             .occlude()
             .absolute()
@@ -2761,13 +2951,88 @@ impl Tty7App {
             .items_center()
             .justify_center()
             .cursor_col_resize()
+            .on_hover({
+                let hover = self.sidebar_width_hover.clone();
+                move |hovered: &bool, window, _cx| {
+                    if hover.get() != *hovered {
+                        hover.set(*hovered);
+                        window.refresh();
+                    }
+                }
+            })
             .on_mouse_down(MouseButton::Left, {
                 let dragging = self.sidebar_dragging.clone();
-                move |_ev, window, _cx| {
+                let spring = self.sidebar_width_spring.clone();
+                let sample = drag_sample.clone();
+                let width_cell = self.sidebar_width.clone();
+                let container = container.clone();
+                move |ev, window, _cx| {
+                    // A fresh grab owns the width from this pixel, even if a
+                    // restore was still travelling.
+                    spring.borrow_mut().take();
+                    let Some(bounds) = container.get() else { return; };
+                    // The cell can hold a width the window is too narrow to
+                    // paint (a saved value from a wider display, or a layout
+                    // that grew a right panel). The divider is drawn at the
+                    // clamped width, so the gesture has to start from there or
+                    // its grab offset is measured against a rail that is not
+                    // on screen and the first pixels of travel do nothing.
+                    let drawn = width_cell
+                        .get()
+                        .clamp(MIN_SIDEBAR_WIDTH, rail_ceiling(window, others_floor));
+                    sample.set(Some(WidthDrag::new(
+                        (ev.position.x - bounds.origin.x).as_f32(),
+                        drawn,
+                        Instant::now(),
+                    )));
                     dragging.set(true);
                     window.refresh();
                 }
-            });
+            })
+            .on_click({
+                let ideal_cell = self.sidebar_ideal.clone();
+                let width_cell = self.sidebar_width.clone();
+                let spring = self.sidebar_width_spring.clone();
+                let auto = self.sidebar_width_auto.clone();
+                move |event: &gpui::ClickEvent, window, cx| {
+                    if event.click_count() < 2 {
+                        return;
+                    }
+                    auto.set(true);
+                    {
+                        let cfg = cx.global_mut::<Config>();
+                        cfg.sidebar_width_auto = true;
+                        cfg.save();
+                    }
+                    let now = Instant::now();
+                    let target = ideal_cell.get();
+                    if badge_motion_enabled() {
+                        *spring.borrow_mut() =
+                            Some(WidthSpring::new(now, width_cell.get(), target, 0., AUTO_SPRING));
+                    } else {
+                        width_cell.set(target);
+                    }
+                    window.request_animation_frame();
+                    window.refresh();
+                }
+            })
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(if snapped { 30. } else { 26. }))
+                    .rounded(px(1.5))
+                    .bg(if snapped { accent } else { muted })
+                    .opacity(if show_guide { 1. } else { 0. })
+                    .when(snapped, |grip| {
+                        grip.shadow(vec![gpui::BoxShadow {
+                            color: accent.opacity(0.45),
+                            offset: gpui::point(px(0.), px(0.)),
+                            blur_radius: px(10.),
+                            spread_radius: px(2.),
+                            inset: false,
+                        }])
+                    }),
+            );
 
         div()
             .relative()
@@ -2810,6 +3075,53 @@ impl Tty7App {
                     .child(self.model_bar(sidebar_family.clone(), sidebar_scale, cx)),
             )
             .child(handle)
+            // Where the rail would settle on its own, shown while the pointer
+            // is at the divider. A rail dragged narrower than its ideal has no
+            // inside to draw the line in, so it simply disappears.
+            .when(show_guide && ideal <= width, |rail| {
+                rail.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(ideal))
+                        .w(px(1.))
+                        .bg(accent)
+                        .opacity(if self.sidebar_dragging.get() { 0.85 } else { 0.3 }),
+                )
+            })
+            .when(show_guide, |rail| {
+                rail.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(10.))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(crate::ui::pane_surface::workspace_color(cx))
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .text_size(px(10.5))
+                                .font_family(cx.theme().font_family.clone())
+                                .text_color(if snapped { accent } else { muted })
+                                // Say why the number is what it is: the magnet
+                                // holding it, or the rail choosing for itself.
+                                .child(match (snapped, self.sidebar_width_auto.get()) {
+                                    (true, _) => format!("{width:.0} px · snap"),
+                                    (false, true) if !self.sidebar_dragging.get() => {
+                                        format!("{width:.0} px · auto")
+                                    }
+                                    _ => format!("{width:.0} px"),
+                                }),
+                        ),
+                )
+            })
             .when(auto_hide_chrome, |rail| {
                 rail.child(crate::ui::app::hover_sheet(
                     "sidebar-chrome-hover",

@@ -56,6 +56,7 @@ pub(crate) mod sidebar_motion;
 pub(crate) mod sidebar_panes;
 pub mod sidebar_recent;
 pub mod sidebar_rows;
+pub(crate) mod sidebar_width;
 pub mod ssh_connect;
 pub mod ssh_prompt;
 pub mod subagent_runtime;

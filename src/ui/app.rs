@@ -1140,6 +1140,25 @@ pub struct Tty7App {
     pub(crate) editor: crate::ui::code_editor::EditorPanelState,
     pub(crate) sidebar_width: Rc<Cell<f32>>,
     pub(crate) sidebar_dragging: Rc<Cell<bool>>,
+    pub(crate) sidebar_width_drag: Rc<Cell<Option<crate::ui::sidebar_width::WidthDrag>>>,
+    /// The width the titles ask for, recomputed each frame from the labels
+    /// (see `sidebar_width`). The drag handlers read it as the magnet's
+    /// centre; the guide line is drawn at it.
+    pub(crate) sidebar_ideal: Rc<Cell<f32>>,
+    /// Whether the rail owns its width (`true`) or the user's last drag does.
+    pub(crate) sidebar_width_auto: Rc<Cell<bool>>,
+    /// The restore spring. `Some` only while the width is travelling; the
+    /// render loop samples it and asks for the next frame.
+    pub(crate) sidebar_width_spring: Rc<RefCell<Option<crate::ui::sidebar_width::WidthSpring>>>,
+    /// The first painted frame puts the width at the ideal without animating
+    /// in from the config value.
+    pub(crate) sidebar_width_primed: Rc<Cell<bool>>,
+    /// The divider is hovered: the guide and the width chip are showing.
+    pub(crate) sidebar_width_hover: Rc<Cell<bool>>,
+    /// What the last ideal measurement was taken over, so titles and window
+    /// size that did not change are not re-shaped every frame.
+    pub(crate) sidebar_width_fit:
+        Rc<RefCell<Option<(crate::ui::sidebar_width::FitKey, f32)>>>,
     /// The floating subagent viewer's live position (`subagent_view.rs`):
     /// `Some` once it has been dragged this session (then it shadows the
     /// persisted config value); the in-flight drag offset while held.
@@ -1701,6 +1720,7 @@ impl Tty7App {
             InputState::new(window, cx).placeholder(t(L10nKey::AppPlaceholderDescription))
         });
         let sidebar_width = cx.global::<Config>().sidebar_width;
+        let sidebar_width_auto = cx.global::<Config>().sidebar_width_auto;
         let right_panel_width = cx.global::<Config>().right_panel_width;
         let document_ratio = cx.global::<Config>().document_ratio;
         let right_panel_visible = cx.global::<Config>().right_panel_visible;
@@ -1929,6 +1949,13 @@ impl Tty7App {
             editor,
             sidebar_width: Rc::new(Cell::new(sidebar_width)),
             sidebar_dragging: Rc::new(Cell::new(false)),
+            sidebar_width_drag: Rc::new(Cell::new(None)),
+            sidebar_ideal: Rc::new(Cell::new(sidebar_width)),
+            sidebar_width_auto: Rc::new(Cell::new(sidebar_width_auto)),
+            sidebar_width_spring: Rc::new(RefCell::new(None)),
+            sidebar_width_primed: Rc::new(Cell::new(false)),
+            sidebar_width_hover: Rc::new(Cell::new(false)),
+            sidebar_width_fit: Rc::new(RefCell::new(None)),
             subagent_view_pos: Rc::new(Cell::new(None)),
             subagent_view_drag: Rc::new(Cell::new(None)),
             subagent_view_esc: None,
@@ -8748,7 +8775,17 @@ impl Tty7App {
                     .map(crate::core::config::gpui_font_features),
             )
         };
-        self.sidebar_width.set(cx.global::<Config>().sidebar_width);
+        // In auto mode the cell tracks the titles, not the config, and the
+        // config's width is only what the last hand drag rested at: adopting
+        // it on every unrelated config change would yank the rail and spring
+        // it back. Hand the auto cell back to the next render instead.
+        let cfg = cx.global::<Config>();
+        self.sidebar_width_auto.set(cfg.sidebar_width_auto);
+        if cfg.sidebar_width_auto {
+            self.sidebar_width_spring.borrow_mut().take();
+        } else if self.sidebar_width_spring.borrow().is_none() && !self.sidebar_dragging.get() {
+            self.sidebar_width.set(cfg.sidebar_width);
+        }
         self.right_panel_width
             .set(cx.global::<Config>().right_panel_width);
         self.document_ratio
@@ -10112,6 +10149,14 @@ impl Render for Tty7App {
             .sidebar_motion
             .filter(|_| self.sidebar_motion_enabled());
         let sidebar = self.sidebar_present(cx).then(|| {
+            // Sample the width spring before anything in this frame reads the
+            // rail's width, so its box and the terminal's budget agree.
+            self.sidebar_width_tick(window);
+            // Build the rail before reading its width: its first frame primes
+            // the cell to the fitted ideal, and with motion off it also sets
+            // new widths in place, so the wrapper has to read afterwards or it
+            // paints the box one frame behind its own content.
+            let content = self.tab_sidebar(window, cx);
             let full_w = self.sidebar_px(window, cx);
             // One number drives the width, the fade and the 6px slide, so
             // they cannot disagree about where the spring is this frame.
@@ -10130,7 +10175,7 @@ impl Render for Tty7App {
                 .flex_none()
                 .h_full()
                 .w(px(full_w))
-                .child(self.tab_sidebar(window, cx));
+                .child(content);
             div()
                 .flex_shrink_0()
                 .h_full()
@@ -10150,6 +10195,16 @@ impl Render for Tty7App {
                 .child(panel)
                 .into_any_element()
         });
+        if sidebar.is_none() {
+            // Nothing in the rail is painted, so nothing clears its pointer
+            // state: a pointer left on the divider as the rail closes would
+            // reopen it with the readout already showing, and a gesture
+            // interrupted by the close would leave the rail resizing on plain
+            // pointer motion with no button held.
+            self.sidebar_width_hover.set(false);
+            self.sidebar_dragging.set(false);
+            self.sidebar_width_drag.set(None);
+        }
         // Re-render while any aside spring runs: the widths the grid is handed
         // are read during render, so the terminal must see every frame of the
         // spring, not only the toggle's first frame.
@@ -16028,6 +16083,128 @@ mod sidebar_width_gpui_tests {
     use crate::ui::sidebar_motion::{MOVE_MS, STATE_MS};
     use gpui::{TestAppContext, px};
     use std::time::{Duration, Instant};
+
+    #[gpui::test]
+    fn magnetic_drag_survives_repaint_and_saves_the_resting_width(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_width_auto.set(false);
+            app.sidebar_width.set(300.);
+            app.sidebar_width_primed.set(true);
+            app.sidebar_motion_for_test.set(Some(false));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let bounds = vcx.debug_bounds("sidebar-resize-handle").expect("divider is drawn");
+        let grab = bounds.center();
+        vcx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let ideal = app.update_in(&mut vcx, |app, _, _| app.sidebar_ideal.get());
+        let delta = ideal - 300. + 10.;
+        vcx.simulate_mouse_move(point(grab.x + px(delta), grab.y), Some(MouseButton::Left), Modifiers::none());
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, _| {
+            assert!((app.sidebar_width.get() - ideal).abs() < 0.1, "nearby drag locks to ideal");
+            let gesture = app.sidebar_width_drag.get().expect("gesture survives redraw");
+            assert!(gesture.moved);
+            // The listener runs once per dispatch phase; the capture pass must
+            // not resample the same pointer and zero the release speed.
+            assert!(gesture.speed.abs() > 1., "velocity survived the dispatch");
+        });
+        vcx.simulate_mouse_up(point(grab.x + px(delta), grab.y), MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, cx| {
+            assert!(!app.sidebar_dragging.get());
+            assert!(!app.sidebar_width_auto.get());
+            assert!(!cx.global::<Config>().sidebar_width_auto);
+            assert!((cx.global::<Config>().sidebar_width - ideal).abs() < 0.1);
+        });
+    }
+
+    /// A saved width from a wider window (or from before the rail's cap) is
+    /// drawn narrower than the cell holds. The grab has to start at the pixel
+    /// the divider is painted on; seeding from the cell leaves a dead zone the
+    /// width of the unpaintable overhang.
+    #[gpui::test]
+    fn a_saved_width_wider_than_the_rail_is_grabbed_where_it_is_drawn(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton};
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cfg.sidebar_width_auto = false;
+            cfg.sidebar_width = 800.;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_width_auto.set(false);
+            app.sidebar_width.set(800.);
+            app.sidebar_width_primed.set(true);
+            app.sidebar_motion_for_test.set(Some(false));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let drawn = app.update_in(&mut vcx, |app, window, cx| app.sidebar_px(window, cx));
+        assert!(drawn < 799., "the rail is drawn narrower than the stored width");
+        let bounds = vcx.debug_bounds("sidebar-resize-handle").expect("divider is drawn");
+        let grab = bounds.center();
+        vcx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, _| {
+            let gesture = app.sidebar_width_drag.get().expect("gesture started");
+            let expected = grab.x.as_f32() - drawn;
+            assert!(
+                (gesture.offset - expected).abs() < 1.5,
+                "grab offset measured against an invisible width: {} vs {}",
+                gesture.offset,
+                expected
+            );
+        });
+        vcx.simulate_mouse_up(grab, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    /// A config edit that has nothing to do with the rail must not hand the
+    /// auto width back to the stale number the config remembers.
+    #[gpui::test]
+    fn an_unrelated_config_change_keeps_the_auto_width(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cfg.sidebar_width_auto = true;
+            // A stale manual width the auto rail has long since abandoned.
+            cfg.sidebar_width = 333.;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_width_auto.set(true);
+            app.sidebar_width_primed.set(false);
+            app.sidebar_motion_for_test.set(Some(false));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let before = app.update_in(&mut vcx, |app, _, _| app.sidebar_width.get());
+        assert!((before - 333.).abs() > 0.1, "auto took the fitted width");
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.cursor_blink = !cfg.cursor_blink;
+            cx.set_global(cfg);
+        });
+        vcx.run_until_parked();
+        let after = app.update_in(&mut vcx, |app, _, _| app.sidebar_width.get());
+        assert!((after - before).abs() < 0.1, "the rail jumped on an unrelated edit");
+        assert!((after - 333.).abs() > 0.1, "the stale config width came back");
+    }
 
     /// The rail's width is a live value: while it closes the terminal takes
     /// the columns back frame by frame instead of waiting for the fade.
