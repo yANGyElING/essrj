@@ -1207,12 +1207,11 @@ impl Tty7App {
     /// does.
     pub(crate) fn theme_mode_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mode = AppearanceMode::current(cx);
-        let icon = match mode {
-            AppearanceMode::Light => "icons/sun.svg",
-            AppearanceMode::Dark => "icons/moon.svg",
-            AppearanceMode::System => "icons/sun-moon.svg",
+        let (icon, next) = match mode {
+            AppearanceMode::Light => ("icons/sun.svg", AppearanceMode::Dark),
+            AppearanceMode::Dark => ("icons/moon.svg", AppearanceMode::System),
+            AppearanceMode::System => ("icons/sun-moon.svg", AppearanceMode::Light),
         };
-        let app = cx.entity().downgrade();
         div()
             .flex()
             .items_center()
@@ -1235,29 +1234,12 @@ impl Tty7App {
                     cx,
                 )
                 .tooltip(t(L10nKey::SettingsNavAppearance))
-                .dropdown_menu_with_anchor(
-                    gpui::Anchor::TopRight,
-                    move |menu, _window, _cx| {
-                        let mut menu = menu.min_w(px(190.));
-                        for (label, choice) in [
-                            (L10nKey::AppearanceLight, AppearanceMode::Light),
-                            (L10nKey::AppearanceDark, AppearanceMode::Dark),
-                            (L10nKey::AppearanceSystem, AppearanceMode::System),
-                        ] {
-                            let app = app.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(t(label))
-                                    .checked(mode == choice)
-                                    .on_click(move |_, window, cx| {
-                                        let _ = app.update(cx, |this, cx| {
-                                            this.set_appearance_mode(choice, window, cx)
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    },
-                ),
+                // A single press walks the three modes instead of opening a
+                // menu to choose among them: light → dark → follow system →
+                // light. The icon always names the mode now live.
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_appearance_mode(next, window, cx);
+                })),
             )
     }
 
