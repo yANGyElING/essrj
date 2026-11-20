@@ -383,15 +383,21 @@ impl Tty7App {
                                     .bg(cx.theme().accent),
                             )
                         })
-                        // The sidebar's own status mark, moved to the leading
-                        // edge: a 14px slot, a 7px lamp. Every row keeps one, so
-                        // the column reads as status before it ever changes.
-                        .when_some(dot, |row, dot| row.child(dot))
-                        // Two lines, the way a conversation reads: the agent's
-                        // mark and the title it was given, then the last thing
-                        // the user asked it. The column is the row's only
-                        // flexible child, so a long title truncates instead of
-                        // pushing the controls off the edge.
+                        // The agent's mark stands on its own at the leading
+                        // edge, held on the row's centre line against both
+                        // lines, the way a session row carries its pane's mark.
+                        .child(
+                            gpui::svg()
+                                .path(conversation.agent.icon_path())
+                                .flex_shrink_0()
+                                .size(px(14. * scale.max(1.)))
+                                .text_color(mark_ink),
+                        )
+                        // Two lines, the way a conversation reads: the title it
+                        // was given, then the last thing the user asked it. The
+                        // column is the row's only flexible child, so a long
+                        // title truncates instead of pushing the controls off
+                        // the edge.
                         .child(
                             v_flex()
                                 .min_w_0()
@@ -404,13 +410,6 @@ impl Tty7App {
                                         .items_center()
                                         .gap(px(7.))
                                         .overflow_hidden()
-                                        .child(
-                                            gpui::svg()
-                                                .path(conversation.agent.icon_path())
-                                                .flex_shrink_0()
-                                                .size(px(14. * scale.max(1.)))
-                                                .text_color(mark_ink),
-                                        )
                                         .child(
                                             div()
                                                 .min_w_0()
@@ -556,15 +555,38 @@ impl Tty7App {
                                 })),
                         )
                         .child(
-                            div()
+                            h_flex()
                                 .flex_shrink_0()
-                                .w(px(40.))
-                                .flex()
-                                .justify_end()
-                                .text_size(px(0.625 * rem))
-                                .text_color(dim)
-                                .font_family(sidebar_family.clone())
-                                .child(compact_time_ago(now, conversation.updated_at)),
+                                .items_center()
+                                .gap(px(6.))
+                                // The sidebar's own status mark, at the trailing
+                                // edge beside the time it qualifies: a 14px slot,
+                                // a 7px lamp. Every row keeps one, so the column
+                                // reads as status before it ever changes.
+                                .when_some(dot, |trail, dot| {
+                                    let key = key.clone();
+                                    trail.child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("sidebar-recent-status-{key}")
+                                            })
+                                            .child(dot),
+                                    )
+                                })
+                                .child({
+                                    let key = key.clone();
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("sidebar-recent-time-{key}")
+                                        })
+                                        .w(px(40.))
+                                        .flex()
+                                        .justify_end()
+                                        .text_size(px(0.625 * rem))
+                                        .text_color(dim)
+                                        .font_family(sidebar_family.clone())
+                                        .child(compact_time_ago(now, conversation.updated_at))
+                                })
                         )
                         .on_click(cx.listener({
                             let key = key.clone();
@@ -686,6 +708,35 @@ mod tests {
             cwd: Some(PathBuf::from("D:/Personal/vibe-coding/essrj")),
             updated_at: index as u64,
         }
+    }
+
+    #[gpui::test]
+    fn the_status_lamp_sits_left_of_the_time_and_on_the_rows_center_line(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(600.)));
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.open_recent(window, cx);
+            app.recent_sessions = vec![conversation(0, CLIAgent::Pi)];
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let lamp = vcx
+            .debug_bounds("sidebar-recent-status-pi:session-0")
+            .expect("the status lamp is on screen");
+        let time = vcx
+            .debug_bounds("sidebar-recent-time-pi:session-0")
+            .expect("the time is on screen");
+        // The lamp leads the time it qualifies, at the row's trailing edge.
+        assert!(lamp.right() <= time.left(), "lamp {lamp:?} time {time:?}");
+        assert!(
+            lamp.left() > time.left() - gpui::px(30.),
+            "lamp {lamp:?} time {time:?}"
+        );
+        // Both ride the row's centre line, so the lamp cannot drift off the
+        // time it belongs to.
+        assert_eq!(lamp.center().y, time.center().y);
     }
 
     #[test]
