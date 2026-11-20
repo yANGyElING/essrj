@@ -16,18 +16,28 @@ fn chrome_buttons_are_centered_and_window_controls_have_top_inset(cx: &mut TestA
             cx.notify();
         });
         vcx.run_until_parked();
-        let appearance = vcx.debug_bounds("titlebar-appearance-button").unwrap();
+        let appearance = vcx
+            .debug_bounds("titlebar-appearance-button")
+            .unwrap_or_else(|| panic!("no appearance tile in the {position:?} layout"));
         let appearance_wrapper = vcx.debug_bounds("titlebar-appearance-bounds").unwrap();
-        let menu = vcx.debug_bounds("titlebar-menu-button").unwrap();
-        let menu_wrapper = vcx.debug_bounds("titlebar-menu-bounds").unwrap();
         assert_eq!(appearance.size.width, gpui::px(TILE_SIZE));
+        // The menu lives in the rail's footer while the rail is up and in the
+        // collapsed title bar's row when it is not; either way it is the same
+        // tile as the appearance button.
+        let menu = vcx.debug_bounds("titlebar-menu-button").unwrap();
+        let menu_wrapper = ["sidebar-app-menu", "titlebar-menu-bounds"]
+            .into_iter()
+            .find_map(|selector| vcx.debug_bounds(selector))
+            .unwrap();
         assert_eq!(menu.size.width, appearance.size.width);
         assert_eq!(menu.size.height, appearance.size.height);
         assert_eq!(appearance.center(), appearance_wrapper.center());
         assert_eq!(menu.center(), menu_wrapper.center());
         assert_eq!(appearance.size.height, gpui::px(TILE_SIZE));
-        assert_eq!(appearance.top(), menu.top());
         if position == TabBarPosition::Left {
+            // Rail up: the appearance tile rides the rail's own top row, the
+            // app menu sits in the rail's footer at the window's foot.
+            assert!(menu.top() > appearance.top());
             let restore = app.read_with(&vcx, |app, _| app.right_panel_visible);
             for visible in [false, true] {
                 app.update(&mut vcx, |app, cx| {
@@ -61,6 +71,10 @@ fn chrome_buttons_are_centered_and_window_controls_have_top_inset(cx: &mut TestA
                 cx.notify();
             });
             vcx.run_until_parked();
+        } else {
+            // No rail: both tiles ride the collapsed title bar's own row, so
+            // the top-strip layout keeps them at the same height.
+            assert_eq!(appearance.top(), menu.top());
         }
     }
 }
@@ -395,10 +409,14 @@ fn constrained_nested_split_matches_visible_bounds_and_chrome(cx: &mut TestAppCo
     let title = vcx
         .debug_bounds(format!("pane-title-{}", ids[1].as_u64()).leak())
         .unwrap();
+    // The rail layout's trailing cluster: the panel toggle alone, since the
+    // appearance and app-menu tiles live in the rail.
+    let rail_tiles = 1.;
     let chrome_left = vcx.update(|window, _| {
         window.viewport_size().width
             - gpui::px(crate::ui::tab_strip::trailing_chrome_w(
                 window.is_fullscreen(),
+                rail_tiles,
             ))
     });
     assert!(title.right() <= chrome_left);

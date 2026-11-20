@@ -17,6 +17,10 @@ pub(crate) const INSET: f32 = 6.;
 const MARK_SIZE: f32 = 16.;
 /// Width of the drag grip drawn left of the mark on split panes.
 const GRIP_W: f32 = 10.;
+/// How long the title must be held before it lifts the pane. A press this long
+/// is a deliberate "pick this up", never the front half of a double-click, so
+/// the rename gesture on the same text stays reachable.
+pub(crate) const LIFT_MS: u64 = 300;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Reservation {
@@ -60,6 +64,13 @@ struct HeaderState {
     focus: FocusHandle,
     close_focus: FocusHandle,
     zoom_focus: FocusHandle,
+    /// The title has been held long enough to lift this pane out of its split.
+    lifted: bool,
+    /// The pointer is currently down on the title.
+    pressed: bool,
+    /// Bumped on every press so a timer armed by an older press cannot lift a
+    /// newer one.
+    press: u64,
 }
 
 fn header_button(
@@ -211,6 +222,9 @@ impl Tty7App {
                     focus: cx.focus_handle(),
                     close_focus: cx.focus_handle(),
                     zoom_focus: cx.focus_handle(),
+                    lifted: false,
+                    pressed: false,
+                    press: 0,
                 }
             });
         let focus = state.read(cx).focus.clone();
@@ -222,13 +236,24 @@ impl Tty7App {
         let grip_focus = terminal_focus.clone();
         let rename_prefill = title.clone();
         let ready = slot.terminal().is_some();
+        // A hold on the name lifts that pane: in a split the name is the one
+        // part of the header that does not drag the window, which is what makes
+        // the hold unambiguous, and the lifted pane can be dropped among the
+        // tabs to become a tab of its own.
+        let lifted = state.read(cx).lifted && draggable && rename_input.is_none();
+        let lift = state.clone();
+        let let_go = state.clone();
+        let lift_done = state.clone();
         let title_area = div()
             .id(("pane-title", id.as_u64() as usize))
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-title-{}", id.as_u64()).into())
             })
             .h_full()
-            .flex_1()
+            // The name hugs its own text. The length to its right is the
+            // window-drag region, so the pointer only loses the drag where it
+            // is actually over the name.
+            .flex_shrink(1.)
             .min_w_0()
             .flex()
             .items_center()
@@ -254,6 +279,58 @@ impl Tty7App {
                         cx.stop_propagation();
                         window.focus(&terminal_focus, cx);
                     })
+                    .on_mouse_down(MouseButton::Left, {
+                        let state = lift.clone();
+                        move |_, _, cx| {
+                            let state = state.clone();
+                            let press = state.update(cx, |s, cx| {
+                                s.press = s.press.wrapping_add(1);
+                                s.pressed = true;
+                                s.lifted = false;
+                                cx.notify();
+                                s.press
+                            });
+                            // The press itself starts no drag — gpui only
+                            // begins one on the first move after a press, so a
+                            // hold that completes before that move arms the
+                            // drag and the move that follows lifts the pane.
+                            cx.spawn(async move |cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(LIFT_MS))
+                                    .await;
+                                state.update(cx, |s, cx| {
+                                    if s.pressed && s.press == press {
+                                        s.lifted = true;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        let_go.update(cx, |s, cx| {
+                            s.pressed = false;
+                            s.press = s.press.wrapping_add(1);
+                            if s.lifted {
+                                s.lifted = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_mouse_down_out({
+                        let state = lift.clone();
+                        move |_, _, cx| {
+                            state.update(cx, |s, cx| {
+                                s.pressed = false;
+                                s.press = s.press.wrapping_add(1);
+                                if s.lifted {
+                                    s.lifted = false;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                         // Double-clicking the name renames what it belongs to:
                         // the tab when this is its only pane, otherwise this
@@ -275,14 +352,60 @@ impl Tty7App {
                             }
                         }
                     }))
+                    .when(lifted, |area| {
+                        let drag = drag.clone();
+                        let state = lift_done.clone();
+                        area.map(crate::ui::reorder::cursor_grab).on_drag(
+                            DragPane,
+                            move |_, _, _, cx| {
+                                // The drag takes the pointer away from this
+                                // area, so no mouse-up ever lands here to end
+                                // the hold: the press is cleared at the moment
+                                // it becomes a drag, or the header stays lifted
+                                // (and keeps announcing a pane that is no
+                                // longer being picked up) for the rest of the
+                                // session.
+                                state.update(cx, |s, cx| {
+                                    s.pressed = false;
+                                    s.press = s.press.wrapping_add(1);
+                                    if s.lifted {
+                                        s.lifted = false;
+                                        cx.notify();
+                                    }
+                                });
+                                cx.stop_propagation();
+                                pane_drag::begin(&drag, id);
+                                cx.new(|_| DragPane)
+                            },
+                        )
+                    })
                     .child(
                         div()
-                            .flex_1()
+                            .id(("pane-title-text", id.as_u64() as usize))
                             .min_w_0()
                             .truncate()
+                            // The pill's own padding must not push the name off
+                            // the terminal's text column, so it is inset by the
+                            // same amount it pads.
+                            .ml(px(-6.))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(6.))
                             .text_size(px(self.font_size))
                             .text_color(cx.theme().foreground)
                             .font_weight(gpui::FontWeight::MEDIUM)
+                            .hover(|s| s.bg(cx.theme().muted.opacity(0.55)))
+                            .when(lifted, |text| {
+                                text.bg(cx.theme().muted.opacity(0.75))
+                            })
+                            // The lift itself is a colour with no other
+                            // readback, so the tests that drive the hold ask
+                            // the pill whether it is still up.
+                            .when(cfg!(test) && lifted, |text| {
+                                text.debug_selector(move || {
+                                    format!("pane-title-lifted-{}", id.as_u64()).into()
+                                })
+                            })
                             .child(title),
                     ),
             });
@@ -314,6 +437,14 @@ impl Tty7App {
                 cx.theme().muted_foreground,
                 !current,
             ));
+        // Everything in the header except the name drags the window, the disc
+        // included — the grip is the one exception, and it rearranges panes.
+        let mark = crate::ui::app::window_move_gesture(
+            mark,
+            ("pane-header-mark-drag", id.as_u64() as usize),
+            window,
+            cx,
+        );
         // A dedicated grip left of the mark is the pane's only drag handle;
         // it exists only when there is a split to rearrange.
         let handle = draggable.then(|| {
@@ -383,6 +514,8 @@ impl Tty7App {
             .children(handle)
             .child(mark)
             .child(title_area)
+            // The rest of the row — the length right of the name — drags the
+            // window. A header with a long name simply leaves less of it.
             .child(crate::ui::app::window_move_gesture(
                 div()
                     .id(("pane-header-window-drag", id.as_u64() as usize))

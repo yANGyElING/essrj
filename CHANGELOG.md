@@ -21,25 +21,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until an editing key such as `Backspace` or `Left` authorizes them, so typing
   at a shell prompt does not flicker. Off by default.
 
-- **The sidebar fits its own width to the session titles, and the divider is
-  magnetic.** `sidebar_width_auto` (on by default) measures every visible title
-  in the face the rows paint and rests the rail on their 80th percentile, so one
-  unusually long title elides instead of widening the whole rail while the
-  ordinary titles read in full; short titles keep a comfortable 260px floor.
-  The resting width is never below 180 or above 420, 42% of the window, or the
-  room the columns beside it leave. A drag is 1:1 until it comes within 80px of
-  that width, where it is pulled in and locks at 26px, and letting go within
-  86px springs back to it. Dragging saves the width it rests at as
-  `sidebar_width`; double-clicking the divider returns the rail to auto.
+- **The sidebar divider is magnetic, and its snap point fits the session
+  titles.** The rail's width stays under the user's control; changing titles
+  recompute the magnetic centre, never the width itself. Every
+  session title is measured in the face the rows paint and the snap point is
+  set at their 80th percentile, so one unusually long title elides instead of
+  moving the magnet for the ordinary titles. Short titles keep a 260px centre;
+  the centre never drops below the 180px minimum or exceeds 420px, 42% of the
+  window, or the room the columns beside it leave. A drag is 1:1 until it comes
+  within 44px of that centre, where the pointer's travel is compressed more and
+  more — heavier near the middle, but never stopped, so the divider can always
+  be pulled through. The rail eases toward the compressed width instead of
+  jumping between pointer events, and letting go within 44px springs back to
+  the centre. Dragging saves the width it rests at as `sidebar_width`;
+  double-clicking fits the width to the current titles once and saves it.
+
+- **The rail folds in stages, measured in icon widths.** Below 2.5× the row's
+  icon slot the rows drop their text and show the icon alone; letting go there
+  springs to 1.5× and saves that width. Above 2.5× there is deliberately no
+  magnetism, so a wide rail is not pulled by a magnet the pointer is nowhere
+  near. Below 1.2× the rail folds away without waiting for the release, using
+  the same motion as the panel toggle, and reopening it restores the comfortable
+  width rather than the icon rail it folded from.
+
+- **Opening and closing a split pane is one spring, felt on both sides.** A
+  split's share is handed over on a damped spring (response 0.36s, damping
+  ratio 0.9) sampled from its closed form, so the newcomer grows while its
+  neighbour gives up the same width on the same beat, at the same feel on a
+  60Hz and a 144Hz display. Nothing overshoots: terminal geometry never
+  bounces. The newcomer's colour comes up ahead of its width and the leaver's
+  goes out before it is done narrowing, so neither is ever seen as a half-drawn
+  pane. Closing waits for the collapse to land and then removes the pane by
+  identity — the tab and pane the motion started on — so switching tabs or
+  focus during the animation cannot close the wrong one. Their terminal grids
+  take a new size at most every 200 ms of the beat and once when it lands, so
+  wrapped output is not re-laid-out dozens of times per open or close.
 
 ### Changed
 
-- **An existing `sidebar_width` no longer sets the rail on the first launch
-  after upgrade.** Auto width ships on, so a hand-tuned width is replaced by the
-  fitted one until the divider is dragged or double-clicked. The value stays in
-  the config and comes back if auto is turned off before a drag. The rail is
-  also never drawn wider than 420px or 42% of the window, so an older value
-  above that is kept but paints at the cap.
+- **The rail is never drawn wider than 420px or 42% of the window**, so an
+  older `sidebar_width` above that is kept but paints at the cap. Dynamic
+  titles do not replace a hand-set width.
 
 - **The completion menu's rows breathe, and its descriptions line up.** A row
   was exactly one terminal line tall, and every row carried the same square

@@ -41,7 +41,12 @@ impl Tty7App {
         // `DocumentChrome::header_padding` is the same reservation, and this
         // page keeps its own margins around it.
         let local = self.local_window_chrome(cx);
-        let (lead, tail) = header_padding(local, self.sidebar_open(cx), window.is_fullscreen());
+        let (lead, tail) = header_padding(
+            local,
+            self.sidebar_open(cx),
+            window.is_fullscreen(),
+            crate::ui::tab_strip::chrome_tiles(cx),
+        );
         // With no title-bar row above, dragging the header moves the window.
         let slack = div()
             .id("todo-header-slack")
@@ -954,7 +959,7 @@ impl Tty7App {
 
 /// The page margin on both sides of the Inbox header, widened to clear the
 /// floating window chrome when the app draws its own title row.
-fn header_padding(local: bool, sidebar_open: bool, fullscreen: bool) -> (f32, f32) {
+fn header_padding(local: bool, sidebar_open: bool, fullscreen: bool, tiles: f32) -> (f32, f32) {
     const MARGIN: f32 = 24.;
     if !local {
         return (MARGIN, MARGIN);
@@ -965,7 +970,7 @@ fn header_padding(local: bool, sidebar_open: bool, fullscreen: bool) -> (f32, f3
         } else {
             crate::ui::tab_strip::collapsed_chrome_w()
         };
-    let tail = MARGIN + crate::ui::tab_strip::trailing_chrome_w(fullscreen);
+    let tail = MARGIN + crate::ui::tab_strip::trailing_chrome_w(fullscreen, tiles);
     (lead, tail)
 }
 
@@ -973,27 +978,33 @@ fn header_padding(local: bool, sidebar_open: bool, fullscreen: bool) -> (f32, f3
 mod header_padding_tests {
     use super::*;
 
+    /// The tile count the strip layout reserves; the rail layout reserves one.
+    const STRIP: f32 = 3.;
+
     #[test]
     fn plain_title_rows_keep_the_page_margin() {
-        assert_eq!(header_padding(false, true, false), (24., 24.));
-        assert_eq!(header_padding(false, false, true), (24., 24.));
+        assert_eq!(header_padding(false, true, false, STRIP), (24., 24.));
+        assert_eq!(header_padding(false, false, true, STRIP), (24., 24.));
     }
 
     #[test]
     fn floating_chrome_is_reserved_on_the_edge_it_occupies() {
-        let chrome = crate::ui::tab_strip::trailing_chrome_w(false);
+        let chrome = crate::ui::tab_strip::trailing_chrome_w(false, STRIP);
         // Sidebar open: only the trailing cluster floats over this page.
-        assert_eq!(header_padding(true, true, false), (24., 24. + chrome));
+        assert_eq!(
+            header_padding(true, true, false, STRIP),
+            (24., 24. + chrome)
+        );
         // Collapsed: the leading cluster joins it, and fullscreen drops the
         // OS window buttons from the trailing width.
         let collapsed = crate::ui::tab_strip::collapsed_chrome_w();
         assert_eq!(
-            header_padding(true, false, false),
+            header_padding(true, false, false, STRIP),
             (24. + collapsed, 24. + chrome)
         );
         assert_eq!(
-            header_padding(true, false, true).1,
-            24. + crate::ui::tab_strip::trailing_chrome_w(true)
+            header_padding(true, false, true, STRIP).1,
+            24. + crate::ui::tab_strip::trailing_chrome_w(true, STRIP)
         );
     }
 }

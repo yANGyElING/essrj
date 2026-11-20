@@ -1,22 +1,25 @@
-//! The rail's "right width": fit the titles, then let the pointer detour.
+//! The rail's magnetic centre: fit the titles, then let the pointer detour.
 //!
-//! The sidebar's width was a number the user owned outright. This module gives
-//! it a resting place derived from what the rail actually holds:
+//! The sidebar's width stays a number the user owns. This module computes the
+//! point the divider snaps to from what the rail actually holds:
 //!
 //! 1. Measure every session title. Fit the 80th percentile, not the longest —
 //!    one unusually long title should ellipsize, not widen the whole rail, and
 //!    the handful of ordinary titles should all read in full.
 //! 2. Never go below [`COMFY`] (the config's default width) when the titles
 //!    are short; a rail that hugs two-word labels feels cramped, not smart.
-//! 3. Cap the resting width at [`MAX_IDEAL`] and at [`VIEWPORT_SHARE`] of the
-//!    window, so a laptop screen does not lose its editor to a chatty title.
+//! 3. Cap the centre at [`MAX_IDEAL`] and at [`VIEWPORT_SHARE`] of the window,
+//!    so a laptop screen does not lose its editor to a chatty title.
 //!
-//! Around that resting width sits a magnetic field. A drag is 1:1 until it
-//! comes within [`ATTRACT`] of the ideal, where it is pulled toward it with a
-//! smoothstep that reaches full lock at [`LOCK`]; letting go within
-//! [`RELEASE`] hands the width to the restoring spring. The rails
-//! ([`MIN_PX`] and [`rail_max_px`]) are the same ones the layout applies, so
-//! the gesture cannot promise a width the window will not paint.
+//! Dynamic titles move that centre, never the width itself. Around the
+//! centre sits a magnetic field with no hard stop: a drag is 1:1 until it
+//! comes within [`ATTRACT`] of the centre, then the pointer's travel is
+//! compressed by [`magnetized`]. It can always be pulled through, just more
+//! slowly near the middle. Letting go
+//! within [`RELEASE`] hands the width to the restoring spring. Double-clicking
+//! uses the same centre for a one-shot fit. The rails ([`MIN_PX`] and
+//! [`rail_max_px`]) are the same ones the layout applies, so the gesture
+//! cannot promise a width the window will not paint.
 //!
 //! The restore itself is a closed-form damped oscillator: `gpui` renders at
 //! whatever cadence the compositor gives it, so integrating frame by frame
@@ -25,13 +28,13 @@
 //! analytic solution keeps the feel identical and the tests deterministic.
 use std::time::{Duration, Instant};
 
-/// The width a rail with short titles keeps. Matches
-/// `config::default_sidebar_width`, so "auto" never feels narrower than the
-/// width a fresh install used to ship with.
+/// The width a rail with short titles keeps as its magnetic centre. Matches
+/// `config::default_sidebar_width`, so a short list snaps to the width a
+/// fresh install ships with.
 pub(super) const COMFY: f32 = 260.;
-/// The widest the titles may push the resting width.
+/// The widest the titles may push the magnetic centre.
 pub(super) const MAX_IDEAL: f32 = 420.;
-/// No resting width takes more than this share of the window.
+/// No magnetic centre takes more than this share of the window.
 pub(super) const VIEWPORT_SHARE: f32 = 0.42;
 /// The rail's hard floor, matching the divider's own minimum.
 pub(super) const MIN_PX: f32 = 180.;
@@ -39,25 +42,39 @@ pub(super) const MIN_PX: f32 = 180.;
 /// the text it sits beside.
 pub(super) const BREATH: f32 = 4.;
 
-/// Inside this distance the drag is held exactly at the ideal.
-pub(super) const LOCK: f32 = 26.;
-/// Where the magnetic field starts pulling.
-pub(super) const ATTRACT: f32 = 80.;
-/// A release inside this distance is caught by the spring.
-pub(super) const RELEASE: f32 = 86.;
-/// The release snap: a little overshoot, the way a magnet lets go late.
+/// The local field around the fitted title width. Outside it, travel is 1:1.
+pub(super) const ATTRACT: f32 = 44.;
+/// A release inside the same local field is caught by the spring.
+pub(super) const RELEASE: f32 = ATTRACT;
+
+/// Stages share the actual rendered icon slot, not a separate pixel guess.
+pub(super) fn icon_only(width: f32, icon: f32) -> bool {
+    width < icon * 2.5
+}
+
+pub(super) fn icon_rest(icon: f32) -> f32 {
+    icon * 1.5
+}
+
+pub(super) fn should_collapse(raw: f32, icon: f32) -> bool {
+    raw < icon * 1.2
+}
+/// The drag follower: critically damped and quick, so the width approaches
+/// the magnet as a short animation instead of snapping between pointer events.
+pub(super) const MAGNET_SPRING: (f32, f32) = (900., 60.);
+/// The restore spring: a little overshoot, the way a magnet lets go late.
 pub(super) const SNAP_SPRING: (f32, f32) = (520., 38.);
-/// The automatic follow: softer, and critically damped, so titles changing
-/// under the user do not bounce the layout.
-pub(super) const AUTO_SPRING: (f32, f32) = (280., 34.);
+/// One-shot fit on a double-click: softer, and critically damped, so the rail
+/// never bounces when it is asked to take a new width.
+pub(super) const FIT_SPRING: (f32, f32) = (280., 34.);
 
 /// How long either spring is sampled before it is declared landed. Both
 /// curves are below a tenth of a pixel well before this.
 const SPRING_LEN: Duration = Duration::from_millis(520);
 
 /// Pointer travel below this is a click, not a drag. Trackpad drift on a
-/// button press must not count as a gesture: a "drag" would turn auto mode off
-/// and save a width the user never asked for.
+/// button press must not count as a gesture: a "drag" would save a width the
+/// user never asked for.
 const DRAG_SLOP: f32 = 2.;
 
 /// Gesture data survives repainting: every move redraws the sidebar.
@@ -168,21 +185,32 @@ pub(super) fn rail_max_px(viewport: f32, layout_max: f32) -> f32 {
         .max(MIN_PX)
 }
 
+/// The easing both halves of the magnet share: the resistance the pointer
+/// feels and the strength the grip shows have to be the same curve, or the
+/// feedback stops describing the feel.
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 /// Where a raw drag width lands once the magnet has had its say.
+///
+/// Attraction increases toward the line: `out = distance * smoothstep(distance / 44)`.
+/// The mapping is continuous and monotonic, with no dead zone or hard stop.
 pub(super) fn magnetized(raw: f32, ideal: f32) -> f32 {
     let d = raw - ideal;
     let ad = d.abs();
-    if ad <= LOCK {
-        return ideal;
+    if ad >= ATTRACT {
+        return raw;
     }
-    if ad < ATTRACT {
-        // Full pull at `LOCK`, none at `ATTRACT`, meeting both ends without a
-        // step: smoothstep rather than a linear ramp.
-        let t = (ATTRACT - ad) / (ATTRACT - LOCK);
-        let pull = LOCK * (t * t * (3. - 2. * t));
-        return raw - d.signum() * pull;
-    }
-    raw
+    let ease = smoothstep(ad / ATTRACT);
+    ideal + d * ease
+}
+
+/// How strongly the magnet holds a width, from 0 at the edge of the field to
+/// 1 at its centre. Drives the grip and the readout as the divider approaches.
+pub(super) fn magnet_strength(width: f32, ideal: f32) -> f32 {
+    smoothstep(1. - (width - ideal).abs() / ATTRACT)
 }
 
 /// A width travelling on a damped spring, sampled at an arbitrary time.
@@ -222,6 +250,17 @@ impl WidthSpring {
 
     pub(super) fn target(&self) -> f32 {
         self.target
+    }
+
+    /// Re-aim a spring that is already following a drag. The rail keeps the
+    /// value it has at `now` and eases from there to the new target, so a
+    /// pointer event never makes it jump; starting at zero velocity keeps a
+    /// fast stream of pointer events from accumulating overshoot.
+    pub(super) fn retarget(&mut self, now: Instant, target: f32) {
+        self.from = self.value(now);
+        self.target = target;
+        self.velocity = 0.;
+        self.started = now;
     }
 
     /// Whether another frame is still needed.
@@ -335,8 +374,8 @@ mod tests {
         let mut widths = vec![900.];
         let narrow = ideal_px(&mut widths, 85., 800., 700.);
         assert_eq!(narrow, (800. * VIEWPORT_SHARE).round());
-        // A hand drag is held to the same ceiling, so "auto" and the pointer
-        // cannot disagree about how wide the rail is allowed to be.
+        // A hand drag is held to the same ceiling, so the magnet and the
+        // pointer cannot disagree about how wide the rail is allowed to be.
         assert_eq!(rail_max_px(800., 700.), narrow);
         // A window so narrow that the other columns leave less than the rail's
         // floor still hands the divider its minimum, not a negative budget.
@@ -348,38 +387,68 @@ mod tests {
     }
 
     #[test]
-    fn the_magnet_locks_attracts_and_lets_go() {
+    fn the_magnet_resists_but_never_holds() {
         let ideal = 300.;
-        assert_eq!(magnetized(300. + LOCK - 1., ideal), ideal);
-        assert_eq!(magnetized(300. - LOCK, ideal), ideal);
-        // Halfway through the field the pull is half a lock.
-        let mid = magnetized(300. + (LOCK + ATTRACT) / 2., ideal);
-        assert!((mid - (300. + (LOCK + ATTRACT) / 2. - LOCK / 2.)).abs() < 0.01);
-        // Outside the field the pointer owns the width.
-        assert_eq!(magnetized(300. + ATTRACT, ideal), 380.);
-        // Symmetric.
+        assert_eq!(magnetized(ideal, ideal), ideal);
+        // Attraction is strongest right by the line, and increases locally.
+        assert!((magnetized(ideal + 1., ideal) - ideal).abs() < 0.01);
+        assert_eq!(magnetized(ideal + ATTRACT / 2., ideal), ideal + ATTRACT / 4.);
+        assert!(magnetized(ideal - 1., ideal) < ideal);
+        // There is no dead zone: every extra pixel of pointer travel moves
+        // the width further, across the centre and in both directions.
+        let mut previous = f32::NEG_INFINITY;
+        let mut raw = ideal - ATTRACT;
+        while raw <= ideal + ATTRACT {
+            let width = magnetized(raw, ideal);
+            assert!(width > previous, "the magnet stuck at raw {raw}");
+            previous = width;
+            raw += 0.5;
+        }
+        // Outside the field the pointer owns the width again.
+        assert_eq!(magnetized(ideal + ATTRACT, ideal), ideal + ATTRACT);
+        assert_eq!(magnetized(ideal - ATTRACT, ideal), ideal - ATTRACT);
+        // And the resistance is symmetric.
         assert_eq!(
-            magnetized(200., ideal),
-            2. * ideal - magnetized(400., ideal)
+            magnetized(ideal - 40., ideal),
+            2. * ideal - magnetized(ideal + 40., ideal)
         );
     }
 
     #[test]
-    fn the_field_is_continuous_at_both_edges() {
+    fn stages_use_the_rendered_icon_unit_and_strict_boundaries() {
+        for icon in [24., 28., 36.] {
+            assert!(!icon_only(icon * 2.5, icon));
+            assert!(icon_only(icon * 2.5 - 0.01, icon));
+            assert_eq!(icon_rest(icon), icon * 1.5);
+            assert!(!should_collapse(icon * 1.2, icon));
+            assert!(should_collapse(icon * 1.2 - 0.01, icon));
+            assert!(icon_only(icon_rest(icon), icon));
+            assert!(!should_collapse(icon_rest(icon), icon));
+            // The icon stage has no field of its own above the entry point.
+            assert_eq!(magnetized(icon * 2.5, COMFY), icon * 2.5);
+        }
+    }
+
+    #[test]
+    fn the_field_is_continuous_at_the_outer_edge() {
         let ideal = 300.;
-        // Just inside the lock the pull is already the full lock, so the
-        // width meets the held ideal; just outside the field the pull is
-        // zero, so it meets the raw pointer.
-        let just_in = magnetized(ideal + LOCK + 0.001, ideal);
-        assert!((just_in - ideal).abs() < 0.01);
-        let just_out = magnetized(ideal + ATTRACT - 0.001, ideal);
-        assert!((just_out - (ideal + ATTRACT - 0.001)).abs() < 0.01);
+        let just_in = magnetized(ideal + ATTRACT - 0.001, ideal);
+        assert!((just_in - (ideal + ATTRACT - 0.001)).abs() < 0.01);
+        assert!((magnetized(ideal + 0.001, ideal) - ideal).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_magnet_strength_drives_the_feedback() {
+        let ideal = 300.;
+        assert_eq!(magnet_strength(ideal, ideal), 1.);
+        assert_eq!(magnet_strength(ideal + ATTRACT, ideal), 0.);
+        assert!(magnet_strength(ideal + ATTRACT / 2., ideal) > 0.4);
     }
 
     #[test]
     fn a_spring_leaves_from_where_it_is_and_lands_on_target() {
         let now = at(Duration::ZERO);
-        let spring = WidthSpring::new(now, 340., 302., 0., AUTO_SPRING);
+        let spring = WidthSpring::new(now, 340., 302., 0., FIT_SPRING);
         assert!((spring.value(now) - 340.).abs() < 0.001);
         assert!(spring.running(now));
         let landed = now + SPRING_LEN;
@@ -397,9 +466,23 @@ mod tests {
     }
 
     #[test]
-    fn the_auto_spring_never_overshoots() {
+    fn a_drag_spring_retargets_from_where_it_is() {
         let now = at(Duration::ZERO);
-        let spring = WidthSpring::new(now, 240., 302., 0., AUTO_SPRING);
+        let mut spring = WidthSpring::new(now, 340., 302., 0., FIT_SPRING);
+        let later = now + Duration::from_millis(40);
+        let current = spring.value(later);
+        spring.retarget(later, 320.);
+        // Retargeting does not move the rail; it only changes where it is
+        // heading, which is what makes a stream of pointer events smooth.
+        assert!((spring.value(later) - current).abs() < 0.001);
+        assert_eq!(spring.target(), 320.);
+        assert_eq!(spring.value(later + SPRING_LEN), 320.);
+    }
+
+    #[test]
+    fn the_fit_spring_never_overshoots() {
+        let now = at(Duration::ZERO);
+        let spring = WidthSpring::new(now, 240., 302., 0., FIT_SPRING);
         for step in 1..80 {
             let t = now + Duration::from_millis(step * 8);
             let v = spring.value(t);

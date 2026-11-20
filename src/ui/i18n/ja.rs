@@ -348,6 +348,11 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsDimInactivePanesDesc => {
             "分割内のフォーカスされていないペインを暗くし、アクティブなペインを目立たせる"
         }
+        L10nKey::SettingsPaneShadow => "ペインの浮遊シャドウ",
+        L10nKey::SettingsPaneShadowDesc => {
+            "2 層の柔らかい影でペインをワークスペースから浮かせます。ぼかしが縞状に見える場合は \
+             オフにしてください。代わりに輪郭が強くなります。"
+        }
         L10nKey::SettingsOpenThemesFolder => "テーマフォルダを開く",
         L10nKey::SettingsChangeThemeImage => "変更…",
         L10nKey::SettingsChooseThemeImage => "選択…",
@@ -1060,6 +1065,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchFocusFollowsMouseKeywords => {
             "ペイン ホバー アクティブ focus follows mouse pane hover activate"
+        }
+        L10nKey::SettingsSearchPaneShadowKeywords => {
+            "影 シャドウ 浮遊 ペイン ぼかし 輪郭 shadow elevation float pane blur banding"
         }
         L10nKey::SettingsSearchFontFamilyKeywords => {
             "タイプフェイス 等幅 タイポグラフィ font family monospace typography typeface"

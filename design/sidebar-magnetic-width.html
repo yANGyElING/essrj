@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>sidebar · 自适应宽度 + 磁吸</title>
+<title>sidebar · 动态磁吸位置</title>
 <style>
 /* ── 配色沿用 design/current-ui 的 dark tokens ─────────────────────────── */
 :root{
@@ -116,7 +116,7 @@ body.dragging{cursor:col-resize; user-select:none}
   transition:opacity .16s var(--ease-out), transform .22s var(--ease-out),
              background .16s var(--ease-out), box-shadow .22s var(--ease-out);
 }
-/* 磁吸锁定时的光晕与脉冲环 */
+/* 磁吸中心附近的光晕与脉冲环 */
 .grip::after{
   content:""; position:absolute; inset:-11px -11px; border-radius:999px;
   background:radial-gradient(closest-side, rgba(120,168,245,.34), transparent 72%);
@@ -129,28 +129,20 @@ body.snapped .grip{
   box-shadow:0 0 14px rgba(120,168,245,.65);
 }
 body.snapped .grip::after{opacity:1; transform:scale(1)}
+body.dragging .grip{
+  height:calc(26px + var(--magnet,0) * 6px);
+  opacity:1;
+}
+body.dragging .grip::after{
+  opacity:calc(var(--magnet,0) * .9);
+  transform:scale(calc(.55 + .45 * var(--magnet,0)));
+}
 body.dragging:not(.snapped) .grip{opacity:.75}
 
 @media (hover:hover) and (pointer:fine){
   .divider:hover::before{background:var(--accent)}
   .divider:hover .grip{opacity:.6; transform:translate(-50%,-50%) scaleY(1.12)}
 }
-
-/* 理想宽度参考线：拖动/悬停时出现，用 transform 移动 */
-.guide{
-  position:absolute; top:0; bottom:0; left:0; width:1px; z-index:30;
-  background:var(--accent); opacity:0; pointer-events:none;
-  transform:translateX(var(--gx,0px));
-  transition:transform .3s var(--ease-out), opacity .14s ease,
-             box-shadow .25s var(--ease-out);
-}
-.guide::after{
-  content:""; position:absolute; top:12px; left:-2.5px; width:6px; height:6px;
-  border-radius:50%; background:var(--accent); box-shadow:0 0 8px rgba(120,168,245,.6);
-}
-body.snapped .guide{box-shadow:0 0 22px 2px rgba(120,168,245,.5)}
-.guide.max{background:var(--faint); box-shadow:none}
-.guide.max::after{background:var(--faint); box-shadow:none}
 
 /* 宽度读数 */
 .chip{
@@ -195,7 +187,7 @@ body.snapped .guide{box-shadow:0 0 22px 2px rgba(120,168,245,.5)}
 
 @media (prefers-reduced-motion:reduce){
   .dot.work,.term .caret{animation:none}
-  .guide,.grip,.grip::after,.chip,.t1{transition-duration:.01ms}
+  .grip,.grip::after,.chip,.t1{transition-duration:.01ms}
 }
 </style>
 
@@ -265,7 +257,7 @@ body.snapped .guide{box-shadow:0 0 22px 2px rgba(120,168,245,.5)}
     <div class="sb-foot">+&nbsp;&nbsp;New session</div>
   </aside>
 
-  <div class="divider" id="divider" title="拖动调整 · 双击回到自动宽度">
+  <div class="divider" id="divider" title="拖动调整 · 双击按当前标题适配一次">
     <div class="grip"></div>
   </div>
 
@@ -288,8 +280,6 @@ body.snapped .guide{box-shadow:0 0 22px 2px rgba(120,168,245,.5)}
     </div>
   </main>
 
-  <div class="guide" id="guide"></div>
-  <div class="guide max" id="guideMax"></div>
   <div class="chip" id="chip">280px</div>
 </div>
 
@@ -308,22 +298,22 @@ body.snapped .guide{box-shadow:0 0 22px 2px rgba(120,168,245,.5)}
 const app     = document.getElementById('app');
 const sidebar = document.getElementById('sidebar');
 const divider = document.getElementById('divider');
-const guide   = document.getElementById('guide');
-const guideMax= document.getElementById('guideMax');
 const chip    = document.getElementById('chip');
 const workTitle = document.getElementById('workTitle');
 
 const RAIL = 48, MIN = 180, MAX_CAP = 420, COMFY = 260, CHROME = 92, BREATH = 4;
-const LOCK = 26;        // 完全锁在 ideal 的半径
+const RESIST = 0.32;    // 在磁吸中心，指针的行程只有 32% 传到宽度上——更重，但不会停住
 const ATTRACT = 80;     // 磁力场的半径
 const RELEASE = 86;     // 松手后仍会被吸过去
 const RUBBER = 0.22;    // 越过 min/max 的阻尼
 const SNAP_SPRING = { stiffness: 520, damping: 38 };   // 松手吸附：快、轻微回弹
-const AUTO_SPRING = { stiffness: 280, damping: 34 };   // 标题变化时自动跟随：无回弹
+const FIT_SPRING = { stiffness: 280, damping: 34 };    // 双击时一次性适配：无回弹
+const MAGNET_SPRING = { stiffness: 900, damping: 60 }; // 拖动跟随：让宽度动画着靠近磁吸点
 
 let width = 0, idealNow = 0;
-let manual = false, dragging = false, moved = false, hovering = false;
+let dragging = false, moved = false, hovering = false;
 let lastX = 0, lastT = 0, dragV = 0, grabOffset = 0;
+let dragTarget = null, dragIdeal = 0, followV = 0, followLast = 0, followRAF = 0;
 let springRAF = 0;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -353,23 +343,18 @@ function setWidth(w){
   sidebar.style.width = width + 'px';
   paint();
 }
-function snapped(){
-  return dragging && Math.abs(width - idealNow) < 0.6;
+function magnetStrength(center = dragging ? dragIdeal : idealNow){
+  const t = clamp(1 - Math.abs(width - center) / ATTRACT, 0, 1);
+  return t * t * (3 - 2 * t);
 }
 function paint(){
-  const s = snapped();
+  const s = dragging && magnetStrength() > 0.55;
   document.body.classList.toggle('snapped', s);
   document.body.classList.toggle('dragging', dragging);
-
-  const showGuide = dragging || hovering;
-  guide.style.setProperty('--gx', (RAIL + idealNow) + 'px');
-  guideMax.style.setProperty('--gx', (RAIL + maxWidth()) + 'px');
-  guide.style.opacity = showGuide ? (dragging ? 0.95 : 0.38) : 0;
-  guideMax.style.opacity = dragging && (maxWidth() - Math.max(width, idealNow) < 64 || Math.abs(width - maxWidth()) < 0.6)
-    ? 0.4 : 0;
+  document.body.style.setProperty('--magnet', magnetStrength());
 
   chip.style.setProperty('--x', (RAIL + width + 10) + 'px');
-  chip.textContent = Math.round(width) + 'px' + (!manual && !dragging ? ' · auto' : '') + (s ? ' · snap' : '');
+  chip.textContent = Math.round(width) + 'px' + (s ? ' · magnet' : '');
   chip.classList.toggle('show', dragging || hovering);
   chip.classList.toggle('snap', s);
 }
@@ -378,8 +363,28 @@ function paint(){
 function cancelSpring(){
   if (springRAF) cancelAnimationFrame(springRAF);
   springRAF = 0;
+  if (followRAF) cancelAnimationFrame(followRAF);
+  followRAF = 0;
 }
-function springTo(target, velocity = 0, cfg = AUTO_SPRING){
+function followTo(target){
+  dragTarget = target;
+  if (reduced){ setWidth(target); return; }
+  if (followRAF) return;
+  followV = 0; followLast = performance.now();
+  const k = MAGNET_SPRING.stiffness, c = MAGNET_SPRING.damping;
+  const step = now => {
+    let dt = Math.min((now - followLast) / 1000, 1 / 32); followLast = now;
+    followV += (-k * (width - dragTarget) - c * followV) * dt;
+    const next = width + followV * dt;
+    if (Math.abs(next - dragTarget) < 0.15 && Math.abs(followV) < 2){
+      setWidth(dragTarget); followRAF = 0; return;
+    }
+    setWidth(next);
+    followRAF = requestAnimationFrame(step);
+  };
+  followRAF = requestAnimationFrame(step);
+}
+function springTo(target, velocity = 0, cfg = SNAP_SPRING){
   cancelSpring();
   if (reduced){ setWidth(target); return; }
   const k = cfg.stiffness, c = cfg.damping;
@@ -398,21 +403,20 @@ function springTo(target, velocity = 0, cfg = AUTO_SPRING){
 }
 
 function recalc(){
+  // 标题只移动磁吸位置，不改 sidebar 宽度。
   idealNow = computeIdeal();
-  if (!manual && !dragging) springTo(idealNow, 0, AUTO_SPRING);
-  else paint();
+  paint();
 }
 
 /* ── 拖动：track 阶段 1:1；磁力 + 边界橡皮筋；release 交给弹簧 ──────────── */
-function magnet(raw){
-  const d = raw - idealNow, ad = Math.abs(d);
-  if (ad <= LOCK) return idealNow;
-  if (ad < ATTRACT){
-    // 越靠近 ideal 拉力越强；到 LOCK 处与理想值无缝衔接
-    const t = (ATTRACT - ad) / (ATTRACT - LOCK);
-    return raw - Math.sign(d) * LOCK * (t * t * (3 - 2 * t));
-  }
-  return raw;
+function magnet(raw, center = idealNow){
+  const d = raw - center, ad = Math.abs(d);
+  if (ad >= ATTRACT) return raw;
+  // 中心不是一堵墙：指针在中心仍有 RESIST 的行程能传出去，
+  // 越靠近中心越重，越往外越轻，直到 ATTRACT 处完全 1:1。
+  const t = ad / ATTRACT;
+  const ease = t * t * (3 - 2 * t);
+  return center + d * (RESIST + (1 - RESIST) * ease);
 }
 function rubber(w){
   const hi = maxWidth();
@@ -426,12 +430,22 @@ function dragTo(clientX, t){
   const dt = Math.max(t - lastT, 1);
   dragV = (raw - lastX) / dt * 1000;
   lastX = raw; lastT = t;
-  setWidth(rubber(magnet(raw)));
+
+  const target = rubber(magnet(raw, dragIdeal));
+  dragTarget = target;
+  if (Math.abs(raw - dragIdeal) < ATTRACT || followRAF){
+    followTo(target);          // 靠近磁吸点时，宽度带着动效追过去
+  } else {
+    cancelSpring();
+    setWidth(target);          // 场外仍然 1:1
+  }
 }
 divider.addEventListener('pointerdown', e => {
   e.preventDefault();
   cancelSpring();
   dragging = true; moved = false;
+  dragTarget = width;
+  dragIdeal = idealNow;
   grabOffset = (e.clientX - app.getBoundingClientRect().left - RAIL) - width;
   lastX = width;
   lastT = performance.now();
@@ -447,16 +461,19 @@ divider.addEventListener('pointermove', e => {
 function endDrag(e){
   if (!dragging) return;
   dragging = false;
+  cancelSpring();
   divider.releasePointerCapture?.(e.pointerId);
-  if (moved) manual = true;
   if (!moved){ paint(); return; }
 
   const hi = maxWidth();
   const v = clamp(dragV, -2400, 2400) * 0.55;
-  if (Math.abs(width - idealNow) <= RELEASE){
-    springTo(idealNow, v, SNAP_SPRING);          // 松手仍被磁场接住
-  } else if (width < MIN || width > hi){
-    springTo(clamp(width, MIN, hi), v, SNAP_SPRING); // 橡皮筋回位
+  const intended = dragTarget ?? width;
+  if (Math.abs(intended - dragIdeal) <= RELEASE){
+    springTo(dragIdeal, v, SNAP_SPRING);         // 松手仍被磁场接住
+  } else if (intended < MIN || intended > hi){
+    springTo(clamp(intended, MIN, hi), v, SNAP_SPRING); // 橡皮筋回位
+  } else if (Math.abs(intended - width) > 0.5){
+    springTo(intended, v, SNAP_SPRING);          // 跟随落后一点，松手后补上
   } else {
     paint();
   }
@@ -466,9 +483,8 @@ divider.addEventListener('pointercancel', endDrag);
 divider.addEventListener('pointerenter', () => { hovering = true; paint(); });
 divider.addEventListener('pointerleave', () => { if (!dragging){ hovering = false; paint(); } });
 divider.addEventListener('dblclick', () => {
-  manual = false;
   idealNow = computeIdeal();
-  springTo(idealNow, 0, AUTO_SPRING);
+  springTo(idealNow, 0, FIT_SPRING);
 });
 
 /* ── 动态标题：agent 每走一步，分位宽度变化 → ideal 变化 ───────────────── */
@@ -477,7 +493,7 @@ const steps = [
   'Measure session titles, not the longest',
   'Clamp drag to document floor',
   'Test snap hysteresis on release',
-  'Keep auto width until user drags'
+  'Move the magnet as titles change'
 ];
 let step = 0;
 setInterval(() => {
@@ -493,9 +509,9 @@ setInterval(() => {
 
 /* 窗口尺寸变化：max 变了，ideal 与手拖宽度都要重算 */
 new ResizeObserver(() => {
+  // 视口变化时磁吸位置随之上限调整；宽度只在超出新上限时收回来。
   idealNow = computeIdeal();
-  if (!manual && !dragging) springTo(idealNow, 0, AUTO_SPRING);
-  else if (!dragging) setWidth(Math.min(width, maxWidth()));
+  if (!dragging) setWidth(Math.min(width, maxWidth()));
   else paint();
 }).observe(app);
 

@@ -16,7 +16,7 @@ use crate::core::actions::{
     ForkAgentSession, MarkTabUnread, NewWorktreeTab, OpenSettings, RenameTab, SplitDown,
     SplitRight, TogglePalette,
 };
-use crate::core::config::RightPanelTab;
+use crate::core::config::{Config, RightPanelTab, TabBarPosition};
 use crate::core::shells::DetectedShell;
 use crate::daemon::protocol::ShellSpec;
 use crate::ui::app::{
@@ -610,12 +610,163 @@ fn elide_tail_clusters(
     SharedString::from(out)
 }
 
+/// What a lifted row carries with it: the handful of things the card draws,
+/// read once when the hold completes so the preview never reaches back into
+/// the app state for them. Everything else — the rail's surface, the inks, the
+/// status colour — is the theme's, and the card reads it the way the row does.
 #[derive(Clone)]
-pub(crate) struct DragTab;
+pub(crate) struct DragCard {
+    pub(crate) title: SharedString,
+    /// The directory under the title, when the row was drawing one.
+    pub(crate) subtitle: Option<SharedString>,
+    /// The front pane's program: the plate the row leads with.
+    pub(crate) agent: Option<crate::core::cli_agent::CLIAgent>,
+    pub(crate) status: Option<crate::core::cli_agent::AgentStatus>,
+    /// Whether the row was the selected one, which decides its title's ink.
+    pub(crate) active: bool,
+    /// The row's own rectangle, so the card is the row lifted rather than a
+    /// chip of some other size.
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+}
+
+/// The tab being dragged. A chip in the strip carries nothing with it — the
+/// chip under the pointer is the tab itself — while a session row lifts as a
+/// card, which is why the payload keeps one.
+#[derive(Clone)]
+pub(crate) struct DragTab {
+    card: Option<DragCard>,
+}
+
+impl DragTab {
+    /// The bare payload the tab strip drags.
+    pub(crate) fn bare() -> Self {
+        Self { card: None }
+    }
+
+    /// The payload a held session row drags, drawn as the row lifted off the
+    /// rail.
+    pub(crate) fn lifted(card: DragCard) -> Self {
+        Self { card: Some(card) }
+    }
+}
+
+/// How much wider and taller than its row the lifted card is drawn. A layout
+/// element cannot be scaled or turned here, so the lift is carried by the
+/// shadow, the hairline and this small oversize instead of a transform.
+const DRAG_CARD_BLEED: (f32, f32) = (8., 4.);
 
 impl Render for DragTab {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(card) = self.card.clone() else {
+            return div().into_any_element();
+        };
+        let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
+        let ink = match card.active {
+            true => sf.text_selected,
+            false => sf.text_resting,
+        };
+        // The plate the row leads with, standing on its own instead of in the
+        // row's cut-out ring: the same field and ink the stack paints.
+        let (field, mark_ink) = crate::ui::sidebar_panes::pane_plate(card.agent);
+        let mark = match card.agent {
+            Some(agent) => Icon::empty()
+                .path(agent.icon_path())
+                .size(px(13.))
+                .text_color(gpui::rgb(mark_ink))
+                .into_any_element(),
+            // The terminal's chevron is drawn in the card's own square.
+            None => Icon::empty()
+                .path("icons/tty7-terminal-card.svg")
+                .size(px(24.))
+                .text_color(gpui::rgb(mark_ink))
+                .into_any_element(),
+        };
+        let dot = card.status.map(|status| {
+            let fills = *cx.global::<crate::ui::presets::ActiveFills>();
+            let fill: gpui::Hsla = match status {
+                crate::core::cli_agent::AgentStatus::Working => {
+                    gpui::rgb(fills.sidebar_warning).into()
+                }
+                crate::core::cli_agent::AgentStatus::Done => {
+                    gpui::rgb(fills.sidebar_success).into()
+                }
+                crate::core::cli_agent::AgentStatus::Error => {
+                    gpui::rgb(fills.sidebar_danger).into()
+                }
+                crate::core::cli_agent::AgentStatus::Waiting => {
+                    gpui::rgb(fills.sidebar_waiting).into()
+                }
+                _ => cx.theme().muted_foreground,
+            };
+            let hollow = status == crate::core::cli_agent::AgentStatus::Waiting;
+            div()
+                .flex_shrink_0()
+                .size(px(ROW_STATUS_DOT))
+                .rounded_full()
+                .when(!hollow, |d| d.bg(fill))
+                .when(hollow, |d| d.border_1().border_color(fill))
+        });
+        h_flex()
+            .w(px(card.width + DRAG_CARD_BLEED.0))
+            .h(px(card.height + DRAG_CARD_BLEED.1))
+            .items_center()
+            .gap(px(8.))
+            .pl(px(6.))
+            .pr(px(8.))
+            .rounded(px(7.))
+            // The rail's own surface: the row lifted, not a generic chip. It
+            // stays fully opaque — a drag that faded its subject out was the
+            // thing this replaced.
+            .bg(gpui::rgb(sf.base))
+            .border_1()
+            .border_color(cx.theme().border)
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::rgba(0x00000059).into(),
+                offset: gpui::point(px(0.), px(6.)),
+                blur_radius: px(16.),
+                spread_radius: px(-2.),
+                inset: false,
+            }])
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.))
+                    .rounded(px(6.))
+                    .bg(gpui::rgb(field))
+                    .child(mark),
+            )
+            .child(
+                gpui::div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(gpui::rgb(ink))
+                            .child(card.title),
+                    )
+                    .when_some(card.subtitle.clone(), |col, dir| {
+                        col.child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(dir),
+                        )
+                    }),
+            )
+            .when_some(dot, |row, dot| row.child(dot))
+            .into_any_element()
     }
 }
 
@@ -766,13 +917,23 @@ pub(crate) fn titlebar_tile(button: Button, glyph: f32, cx: &App) -> Button {
     chrome_tile_sized(button, TILE_SIZE, glyph, false, cx)
 }
 
-/// How wide the three chrome tiles at the trailing end of the title bar are, with
+/// How many tiles ride the title bar's trailing cluster in this layout: the
+/// panel toggle alone while the rail hosts the appearance and app-menu tiles,
+/// three in the strip layout, which has no rail to host them.
+pub(crate) fn chrome_tiles(cx: &App) -> f32 {
+    match cx.global::<Config>().tab_bar_position {
+        TabBarPosition::Left => 1.,
+        TabBarPosition::Top => 3.,
+    }
+}
+
+/// How wide `tiles` chrome tiles at the trailing end of the title bar are, with
 /// the padding around them.
-pub(crate) fn trailing_chrome_tiles_w() -> f32 {
+pub(crate) fn trailing_chrome_tiles_w(tiles: f32) -> f32 {
     // Keep the reservation identical to the actual titlebar row inset.
     // The previous Windows-only 4px value left the buttons one pixel off.
     let trailing_pad = tile_trailing_inset();
-    trailing_pad + 3. * titlebar_tile_width() + 2. * 2.
+    trailing_pad + tiles * titlebar_tile_width() + (tiles - 1.).max(0.) * 2.
 }
 
 /// The whole trailing cluster: those tiles and the OS window buttons beyond
@@ -781,17 +942,18 @@ pub(crate) fn trailing_chrome_tiles_w() -> f32 {
 /// Anything else drawn into that end of the title bar has to stop short of it —
 /// which for the hoisted document header means the case where the detail panel
 /// is closed and the document column runs to the window's right edge.
-pub(crate) fn trailing_chrome_w(fullscreen: bool) -> f32 {
-    trailing_chrome_tiles_w() + crate::ui::app::window_controls_w(fullscreen)
+pub(crate) fn trailing_chrome_w(fullscreen: bool, tiles: f32) -> f32 {
+    trailing_chrome_tiles_w(tiles) + crate::ui::app::window_controls_w(fullscreen)
 }
 
 pub(crate) fn collapsed_chrome_w() -> f32 {
-    // Window mark + its padding, two existing tiles and their two gaps.
+    // Window mark + its padding, the four tiles that ride this row when the
+    // rail is down (appearance, new tab, expand, app menu) and their gaps.
     crate::ui::app::CONTENT_INSET - tile_trailing_inset()
         + crate::ui::app::WINDOW_MARK_SIZE
         + 4.
         + 4.
-        + 2. * titlebar_tile_width()
+        + 4. * titlebar_tile_width()
 }
 
 pub(crate) fn chrome_tile_sized(
@@ -1243,8 +1405,21 @@ impl Tty7App {
             )
     }
 
-    pub(crate) fn app_menu_tile(
+    /// The app menu's trigger and card, dressed as a title-bar tile so both
+    /// hosts (the rail's footer, the collapsed title bar) draw the same
+    /// button. Three bars, not an ellipsis: at the footer's leading edge the
+    /// mark reads as the window's own "more", not as a row's overflow.
+    ///
+    /// `anchor` is which corner of the trigger the card hangs from, and the
+    /// two hosts need different ones: the title bar sits at the window's top
+    /// and the card must drop below it (`TopLeft`), the rail's footer sits at
+    /// the window's foot and the card must rise above it (`BottomLeft`). The
+    /// popover snaps a card that would overflow back inside the window rather
+    /// than flipping it to the other side, so the wrong corner here is a card
+    /// drawn over its own trigger, not one drawn off-screen.
+    pub(crate) fn app_menu_trigger(
         &self,
+        anchor: gpui::Anchor,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1254,6 +1429,29 @@ impl Tty7App {
             .and_then(|t| t.pane.focused_or_first(window, cx))
             .map(|leaf| leaf.read(cx).focus_handle.clone())
             .unwrap_or_else(|| self.home_focus.clone());
+        titlebar_tile(
+            Button::new("app-menu")
+                .when(cfg!(test), |button| {
+                    button.debug_selector(|| "titlebar-menu-button".into())
+                })
+                .icon(Icon::empty().path("icons/menu.svg")),
+            TILE_GLYPH,
+            cx,
+        )
+        .tooltip(t(L10nKey::TabTooltipMore))
+        .dropdown_menu_with_anchor(anchor, move |menu, _window, _cx| {
+            menu.min_w(px(200.))
+                .action_context(action_ctx.clone())
+                .menu(t(L10nKey::AppMenuCommandPalette), Box::new(TogglePalette))
+                .menu(t(L10nKey::AppMenuSettings), Box::new(OpenSettings))
+        })
+    }
+
+    pub(crate) fn app_menu_tile(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         div()
             .flex()
             .items_center()
@@ -1263,27 +1461,8 @@ impl Tty7App {
             .when(cfg!(test), |d| {
                 d.debug_selector(|| "titlebar-menu-bounds".into())
             })
-            .child(
-                titlebar_tile(
-                    Button::new("titlebar-app-menu")
-                        .when(cfg!(test), |button| {
-                            button.debug_selector(|| "titlebar-menu-button".into())
-                        })
-                        .icon(IconName::Ellipsis),
-                    TILE_GLYPH,
-                    cx,
-                )
-                .tooltip(t(L10nKey::TabTooltipMore))
-                .dropdown_menu_with_anchor(
-                    gpui::Anchor::TopRight,
-                    move |menu, _window, _cx| {
-                        menu.min_w(px(200.))
-                            .action_context(action_ctx.clone())
-                            .menu(t(L10nKey::AppMenuCommandPalette), Box::new(TogglePalette))
-                            .menu(t(L10nKey::AppMenuSettings), Box::new(OpenSettings))
-                    },
-                ),
-            )
+            // A title-bar tile: the card drops below it, into the window.
+            .child(self.app_menu_trigger(gpui::Anchor::TopLeft, window, cx))
     }
 
     pub(crate) fn window_controls(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1358,7 +1537,10 @@ impl Tty7App {
                 .absolute()
                 .top(px(crate::ui::pane_header::INSET))
                 .right(px(crate::ui::pane_header::INSET))
-                .w(px(trailing_chrome_w(window.is_fullscreen())))
+                .w(px(trailing_chrome_w(
+                    window.is_fullscreen(),
+                    chrome_tiles(cx),
+                )))
                 .h(px(crate::ui::app::TITLE_BAR_HEIGHT))
                 .occlude()
                 .child(chrome)
@@ -1376,7 +1558,14 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let panel_open = self.right_panel_open(cx);
-        h_flex()
+        // The theme and the app menu live in the rail's own corners while the
+        // rail is up (and in the collapsed band when it is down). The strip
+        // layout has no rail at all, so there they keep riding this corner —
+        // otherwise a top-tab window would have no way into the palette or
+        // settings short of a chord.
+        let rail_hosts_tiles =
+            cx.global::<Config>().tab_bar_position == TabBarPosition::Left;
+        let mut chrome = h_flex()
             .h_full()
             .flex_shrink_0()
             .items_center()
@@ -1415,9 +1604,13 @@ impl Tty7App {
                         }
                     })),
                 ),
-            )
-            .child(self.theme_mode_tile(cx))
-            .child(self.app_menu_tile(window, cx))
+            );
+        if !rail_hosts_tiles {
+            chrome = chrome
+                .child(self.theme_mode_tile(cx))
+                .child(self.app_menu_tile(window, cx));
+        }
+        chrome
     }
 
     /// The right panel's tabs: words, the current one in body ink and medium
@@ -2248,7 +2441,7 @@ impl Tty7App {
         let corner_w = if !strip_chrome || panel_w > 0. {
             0.
         } else {
-            chrome_band_w.unwrap_or_else(trailing_chrome_tiles_w)
+            chrome_band_w.unwrap_or_else(|| trailing_chrome_tiles_w(chrome_tiles(cx)))
         } + if cfg!(target_os = "macos") {
             // Already taken out of `strip_w` above; charging it here too would
             // narrow the chips by a column's width twice over.
@@ -2346,7 +2539,7 @@ impl Tty7App {
             let close_id = tab.tree_id.get();
             let chip = h_flex()
                 .id(("tab-chip", i))
-                .on_drag(DragTab, {
+                .on_drag(DragTab::bare(), {
                     let state = self.reorder.clone();
                     let slots = slots.clone();
                     let id = tab.tree_id.get();
@@ -2363,7 +2556,7 @@ impl Tty7App {
                             )
                             .of_tab(id),
                         );
-                        cx.new(|_| DragTab)
+                        cx.new(|_| DragTab::bare())
                     }
                 })
                 .occlude()
@@ -2581,7 +2774,7 @@ impl Tty7App {
             .child(self.new_tab_button("tab-add", cx));
 
         let rail_collapsed = !show_chips && !self.left_panel_open(cx);
-        let left_group = rail_collapsed.then(|| self.collapsed_window_chrome(cx));
+        let left_group = rail_collapsed.then(|| self.collapsed_window_chrome(window, cx));
 
         // macOS places these controls in the open panel's own title bar, and
         // drops them while a docked document holds the right edge.
@@ -2620,6 +2813,7 @@ impl Tty7App {
 
     pub(crate) fn collapsed_window_chrome(
         &self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         h_flex()
@@ -2639,9 +2833,11 @@ impl Tty7App {
                         .child(mark),
                 )
             })
-            // The logo above stays put: it is the window's mark, not a
-            // control, and a window that loses its identity when nobody is
-            // pointing at it reads as a different window.
+            // The theme and the app menu live in the rail's own corners while
+            // the rail is up. With the rail gone they come back here rather
+            // than disappearing with it: a window that loses its way into
+            // settings the moment it is narrowed is a window with no way back.
+            .child(self.theme_mode_tile(cx))
             .child(
                 h_flex()
                     .occlude()
@@ -2668,6 +2864,7 @@ impl Tty7App {
                     .on_click(cx.listener(|this, _, _window, cx| this.toggle_left_panel(cx))),
                 ),
             )
+            .child(self.app_menu_tile(window, cx))
     }
 }
 

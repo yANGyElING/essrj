@@ -340,6 +340,11 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsDimInactivePanesDesc => {
             "Fade unfocused panes in a split so the active one stands out."
         }
+        L10nKey::SettingsPaneShadow => "Floating pane shadow",
+        L10nKey::SettingsPaneShadowDesc => {
+            "Lift the pane off the workspace with a soft two-layer shadow. Turn it off if the \
+             blur bands on your display: the pane keeps a stronger outline instead."
+        }
         L10nKey::SettingsOpenThemesFolder => "Open themes folder",
         L10nKey::SettingsChangeThemeImage => "Change…",
         L10nKey::SettingsChooseThemeImage => "Choose…",
@@ -1021,6 +1026,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::SettingsSearchDimInactivePanesKeywords => {
             "fade unfocused inactive split pane focus opacity highlight active dimming"
+        }
+        L10nKey::SettingsSearchPaneShadowKeywords => {
+            "shadow elevation float pane drop blur banding outline"
         }
         L10nKey::SettingsSearchFocusFollowsMouseKeywords => "pane hover activate",
         L10nKey::SettingsSearchFontFamilyKeywords => "typeface monospace typography",

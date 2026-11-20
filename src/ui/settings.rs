@@ -540,6 +540,11 @@ fn settings_search_entries() -> &'static [SearchEntry] {
         },
         SearchEntry {
             section: Appearance,
+            title: SettingsPaneShadow,
+            keywords: SettingsSearchPaneShadowKeywords,
+        },
+        SearchEntry {
+            section: Appearance,
             title: SettingsFontSize,
             keywords: SettingsSearchFontSizeKeywords,
         },
@@ -927,6 +932,7 @@ impl SearchEntry {
     fn config_key(&self) -> &'static str {
         match self.title {
             L10nKey::SettingsDimInactivePanes => "dim_inactive_panes",
+            L10nKey::SettingsPaneShadow => "pane_shadow",
             L10nKey::SettingsCursorBlink => "cursor_blink",
             L10nKey::SettingsCursorShape => "cursor_style",
             L10nKey::SettingsCursorMotion => "cursor_motion",
@@ -1009,6 +1015,7 @@ impl SearchEntry {
             L10nKey::SettingsBlur => t(L10nKey::SettingsBlurDesc),
             L10nKey::SettingsBackdrop => t(L10nKey::SettingsBackdropDesc),
             L10nKey::SettingsDimInactivePanes => t(L10nKey::SettingsDimInactivePanesDesc),
+            L10nKey::SettingsPaneShadow => t(L10nKey::SettingsPaneShadowDesc),
             L10nKey::SettingsFontSize => t(L10nKey::SettingsFontSizeDesc),
             L10nKey::SettingsUiFontFamily => t(L10nKey::SettingsUiFontFamilyDesc),
             L10nKey::SettingsSidebarFontFamily => t(L10nKey::SettingsSidebarFontFamilyDesc),
@@ -1084,6 +1091,7 @@ impl SearchEntry {
             L10nKey::SettingsDimInactivePanes => {
                 cfg.dim_inactive_panes != defaults.dim_inactive_panes
             }
+            L10nKey::SettingsPaneShadow => cfg.pane_shadow != defaults.pane_shadow,
             L10nKey::SettingsCursorBlink => cfg.cursor_blink != defaults.cursor_blink,
             L10nKey::SettingsCursorShape => cfg.cursor_style != defaults.cursor_style,
             L10nKey::SettingsCursorMotion => cfg.cursor_motion != defaults.cursor_motion,
@@ -3889,6 +3897,7 @@ impl Tty7App {
         let config = cx.global::<Config>();
         let overridden = window_overrides_active(config, cfg!(target_os = "windows"));
         let dim_inactive_panes = config.dim_inactive_panes;
+        let pane_shadow = config.pane_shadow;
         let opacity = Tty7App::effective_window_opacity(cx);
 
         let opacity_control = h_flex()
@@ -3976,6 +3985,10 @@ impl Tty7App {
             .checked(dim_inactive_panes)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_dim_inactive_panes(*on, cx)))
             .into_any_element();
+        let shadow_switch = crate::ui::theme::switch("pane-shadow", cx)
+            .checked(pane_shadow)
+            .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_pane_shadow(*on, cx)))
+            .into_any_element();
 
         v_flex()
             .child(self.section_header(t(L10nKey::SettingsTransparency), cx))
@@ -4016,6 +4029,12 @@ impl Tty7App {
                 t(L10nKey::SettingsDimInactivePanes),
                 t(L10nKey::SettingsDimInactivePanesDesc),
                 dim_switch,
+                cx,
+            ))
+            .child(self.settings_row(
+                t(L10nKey::SettingsPaneShadow),
+                t(L10nKey::SettingsPaneShadowDesc),
+                shadow_switch,
                 cx,
             ))
             .into_any_element()

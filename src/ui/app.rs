@@ -19,7 +19,7 @@ use crate::core::config::{
     MouseZoomModifier, NewTabPosition, RightClickBehavior, RightPanelTab, ShellConfig,
     TabBarPosition, WindowBackdrop,
 };
-use crate::core::group_key::{AutoKey, GroupId, GroupKey};
+use crate::core::group_key::{AutoKey, GroupId};
 use crate::core::session::{
     Session, SessionAxis, SessionPane, SessionTab, WorkspaceId, WorkspaceStore,
 };
@@ -1011,6 +1011,23 @@ struct ZoomMotion {
 const PANE_ZOOM_MOTION_MS: u64 = 220;
 const PANE_ZOOM_CLEANUP_MS: u64 = PANE_ZOOM_MOTION_MS + 40;
 
+/// A split handing its width from one pane to another — the pane arriving, or
+/// the one on its way out — while the layout settles instead of snapping.
+///
+/// The width lives in the pane tree (`SplitHandle`); this is only the record
+/// of where it is travelling, so a newer move can supersede an older one and
+/// so a close can be finished after the collapse has been seen.
+struct PaneLayoutMotion {
+    generation: u64,
+    tab: tty7_core::core::machine::TabId,
+    pane: gpui::EntityId,
+    split: crate::ui::pane::SplitHandle,
+    from: f32,
+    to: f32,
+    /// `true` when the motion is a close waiting on its own collapse.
+    closing: bool,
+}
+
 pub struct Tty7App {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: usize,
@@ -1070,6 +1087,10 @@ pub struct Tty7App {
     pub(crate) maximized: Option<Entity<TerminalView>>,
     /// The pane/tab that owns the short zoom settle animation.
     pub(crate) zoom_motion: Option<ZoomMotion>,
+    /// The split whose width is still travelling: a pane arriving, or one
+    /// whose close is waiting for its collapse to be seen.
+    pane_layout_motion: Option<PaneLayoutMotion>,
+    pane_layout_gen: u64,
     pub(crate) mod_hint_badges: bool,
     pub(crate) mod_hint_gen: u64,
     pub(crate) record_gen: u64,
@@ -1141,19 +1162,13 @@ pub struct Tty7App {
     pub(crate) sidebar_width: Rc<Cell<f32>>,
     pub(crate) sidebar_dragging: Rc<Cell<bool>>,
     pub(crate) sidebar_width_drag: Rc<Cell<Option<crate::ui::sidebar_width::WidthDrag>>>,
-    /// The width the titles ask for, recomputed each frame from the labels
-    /// (see `sidebar_width`). The drag handlers read it as the magnet's
-    /// centre; the guide line is drawn at it.
+    /// The current magnetic centre, recomputed from the visible titles. It
+    /// moves the magnet and the snap, never the width the user chose.
     pub(crate) sidebar_ideal: Rc<Cell<f32>>,
-    /// Whether the rail owns its width (`true`) or the user's last drag does.
-    pub(crate) sidebar_width_auto: Rc<Cell<bool>>,
     /// The restore spring. `Some` only while the width is travelling; the
     /// render loop samples it and asks for the next frame.
     pub(crate) sidebar_width_spring: Rc<RefCell<Option<crate::ui::sidebar_width::WidthSpring>>>,
-    /// The first painted frame puts the width at the ideal without animating
-    /// in from the config value.
-    pub(crate) sidebar_width_primed: Rc<Cell<bool>>,
-    /// The divider is hovered: the guide and the width chip are showing.
+    /// The divider is hovered: the grip and the width chip are showing.
     pub(crate) sidebar_width_hover: Rc<Cell<bool>>,
     /// What the last ideal measurement was taken over, so titles and window
     /// size that did not change are not re-shaped every frame.
@@ -1720,7 +1735,6 @@ impl Tty7App {
             InputState::new(window, cx).placeholder(t(L10nKey::AppPlaceholderDescription))
         });
         let sidebar_width = cx.global::<Config>().sidebar_width;
-        let sidebar_width_auto = cx.global::<Config>().sidebar_width_auto;
         let right_panel_width = cx.global::<Config>().right_panel_width;
         let document_ratio = cx.global::<Config>().document_ratio;
         let right_panel_visible = cx.global::<Config>().right_panel_visible;
@@ -1884,6 +1898,8 @@ impl Tty7App {
             worktree_prompt: None,
             maximized: None,
             zoom_motion: None,
+            pane_layout_motion: None,
+            pane_layout_gen: 0,
             mod_hint_badges: false,
             mod_hint_gen: 0,
             record_gen: 0,
@@ -1951,9 +1967,7 @@ impl Tty7App {
             sidebar_dragging: Rc::new(Cell::new(false)),
             sidebar_width_drag: Rc::new(Cell::new(None)),
             sidebar_ideal: Rc::new(Cell::new(sidebar_width)),
-            sidebar_width_auto: Rc::new(Cell::new(sidebar_width_auto)),
             sidebar_width_spring: Rc::new(RefCell::new(None)),
-            sidebar_width_primed: Rc::new(Cell::new(false)),
             sidebar_width_hover: Rc::new(Cell::new(false)),
             sidebar_width_fit: Rc::new(RefCell::new(None)),
             subagent_view_pos: Rc::new(Cell::new(None)),
@@ -4208,6 +4222,11 @@ impl Tty7App {
         self.update_config(cx, |cfg| cfg.dim_inactive_panes = on);
     }
 
+    pub(crate) fn set_pane_shadow(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(cx, |cfg| cfg.pane_shadow = on);
+        cx.notify();
+    }
+
     pub(crate) fn set_cursor_blink(&mut self, on: bool, cx: &mut Context<Self>) {
         self.update_config(cx, |cfg| cfg.cursor_blink = on);
         if !on {
@@ -4270,6 +4289,9 @@ impl Tty7App {
             TabBarPosition::Left => (TabBarPosition::Left, !self.sidebar_collapsed),
         };
         self.sidebar_collapsed = collapsed;
+        if !collapsed && self.sidebar_width.get() < crate::ui::sidebar_width::COMFY {
+            self.sidebar_width.set(cx.global::<Config>().sidebar_width.max(crate::ui::sidebar_width::COMFY));
+        }
         self.update_config(cx, |cfg| {
             cfg.tab_bar_position = pos;
             cfg.sidebar_collapsed = collapsed;
@@ -5151,6 +5173,7 @@ impl Tty7App {
         if self.todo_open {
             return;
         }
+        self.settle_running_pane_motion(window, cx);
         let Some(target) = self
             .tabs
             .get(self.active)
@@ -5221,6 +5244,7 @@ impl Tty7App {
             {
                 self.invalidate_zoom_motion();
                 self.maximized = None;
+                self.start_pane_open(new.entity_id(), window, cx);
                 self.focus_leaf(&new, window, cx);
                 self.save_session(cx);
                 self.split_confirmation_gen = self.split_confirmation_gen.wrapping_add(1);
@@ -5406,12 +5430,47 @@ impl Tty7App {
         if self.todo_open {
             return;
         }
-        self.close_pane_inner(window, cx);
+        self.close_pane_inner(true, window, cx);
+    }
+
+    /// Close one pane by identity. Deferred closes must not resolve the pane
+    /// from whichever one happens to be focused when the animation ends.
+    fn close_pane_of(
+        &mut self,
+        tab: tty7_core::core::machine::TabId,
+        pane: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The warning belongs to the pane being closed, not to whichever pane
+        // happens to hold the focus when the animation ends.
+        let reason = self
+            .tabs
+            .iter()
+            .position(|candidate| candidate.tree_id.get() == tab)
+            .and_then(|index| {
+                self.tabs[index]
+                    .pane
+                    .leaves()
+                    .into_iter()
+                    .find(|slot| slot.entity_id() == pane)
+                    .and_then(|slot| slot.terminal().cloned())
+            })
+            .and_then(|leaf| self.leaf_close_reason(&leaf, cx));
+        if let Some(reason) = reason {
+            self.ask_before_closing(CloseTarget::Pane { tab, leaf: pane }, reason, window, cx);
+            return;
+        }
+        self.close_confirmed_pane(tab, pane, window, cx);
     }
 
     /// Only unconfirmed closes resolve the current focus. A confirmation
     /// closes the original pane by identity through `close_confirmed_pane`.
-    fn close_pane_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// `settle` asks for the collapse to be seen: a split pane hands its share
+    /// of the width over before it goes, and only then does the tree change.
+    fn close_pane_inner(&mut self, settle: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_running_pane_motion(window, cx);
         if let Some(reason) = self.focused_pane_close_reason(window, cx) {
             if let Some(tab) = self.tabs.get(self.active)
                 && let Some(leaf) = tab.pane.focused_or_first(window, cx)
@@ -5426,6 +5485,9 @@ impl Tty7App {
                     cx,
                 );
             }
+            return;
+        }
+        if settle && self.start_pane_close(window, cx) {
             return;
         }
         self.invalidate_zoom_motion();
@@ -6097,6 +6159,208 @@ impl Tty7App {
         self.zoom_motion = None;
     }
 
+    /// Grows a pane into the split it was just placed in.
+    ///
+    /// The tree is already final by the time this runs — what moves is the
+    /// width the two panes share, handed over on one clock, so the pane
+    /// staying behind stretches exactly as fast as the newcomer takes shape.
+    /// With motion off (the OS setting, or a test) the split simply stands at
+    /// its resting size, which is what every geometry test measures.
+    fn start_pane_open(&mut self, pane: gpui::EntityId, window: &Window, cx: &mut Context<Self>) {
+        if !crate::ui::tab_strip::badge_motion_enabled() {
+            return;
+        }
+        let Some(split) = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.pane.split_above(pane))
+        else {
+            return;
+        };
+        let (from, to) = (split.opened(), split.ratio());
+        if (from - to).abs() < 0.01 {
+            return;
+        }
+        split.set_moving(true);
+        split.set(from);
+        split.freeze_neighbour_grid(pane);
+        crate::ui::pane::start_layout_motion(pane, false);
+        let generation = self.next_pane_layout_generation();
+        self.drive_pane_layout_motion(
+            PaneLayoutMotion {
+                generation,
+                tab: self.tabs.get(self.active).map(|tab| tab.tree_id.get()).unwrap(),
+                pane,
+                split,
+                from,
+                to,
+                closing: false,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Starts the collapse a split pane is owed before it closes. Answers
+    /// `false` when there is nothing to animate — the last pane in a tab, or a
+    /// pane whose split is not on screen.
+    fn start_pane_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !crate::ui::tab_strip::badge_motion_enabled() {
+            return false;
+        }
+        // `close_pane_inner` settles whatever beat was running before it
+        // arrives here, so there is never one to defer to: a close always
+        // collapses what is on screen now.
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        if tab.pane.leaves().len() < 2 {
+            return false;
+        }
+        let Some(pane) = tab
+            .pane
+            .leaves()
+            .into_iter()
+            .find(|leaf| leaf.contains_focused(window, cx))
+            .map(|leaf| leaf.entity_id())
+        else {
+            return false;
+        };
+        let tab_id = self.tabs.get(self.active).map(|tab| tab.tree_id.get());
+        tab_id.is_some_and(|tab| self.start_named_pane_close(tab, pane, window, cx))
+    }
+
+    fn start_named_pane_close(
+        &mut self,
+        tab_id: tty7_core::core::machine::TabId,
+        pane: gpui::EntityId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !crate::ui::tab_strip::badge_motion_enabled() { return false; }
+        let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.tree_id.get() == tab_id) else { return false; };
+        let Some(split) = tab.pane.split_above(pane) else {
+            return false;
+        };
+        let (from, to) = (split.ratio(), split.collapsed());
+        if (from - to).abs() < 0.01 {
+            return false;
+        }
+        split.set_moving(true);
+        split.freeze_grids();
+        crate::ui::pane::start_layout_motion(pane, true);
+        let generation = self.next_pane_layout_generation();
+        self.drive_pane_layout_motion(
+            PaneLayoutMotion {
+                generation,
+                tab: self.tabs.get(self.active).map(|tab| tab.tree_id.get()).unwrap(),
+                pane,
+                split,
+                from,
+                to,
+                closing: true,
+            },
+            window,
+            cx,
+        );
+        true
+    }
+
+    fn next_pane_layout_generation(&mut self) -> u64 {
+        self.pane_layout_gen = self.pane_layout_gen.wrapping_add(1);
+        self.pane_layout_gen
+    }
+
+    /// Hands the width over frame by frame, then lets go of the pane.
+    ///
+    /// The clock is the app's own: a `with_animation` element cannot drive a
+    /// number that lives in the pane tree, and the tree is where the width has
+    /// to move for the layout to actually reflow. Sixteen milliseconds a step
+    /// is one frame at the rate the window repaints anyway.
+    fn drive_pane_layout_motion(
+        &mut self,
+        motion: PaneLayoutMotion,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = motion.generation;
+        let closing = motion.closing;
+        let pane = motion.pane;
+        let split = motion.split.clone();
+        let (from, to) = (motion.from, motion.to);
+        let tab = motion.tab;
+        split.set_moving(true);
+        self.pane_layout_motion = Some(motion);
+        cx.spawn_in(window, async move |this, cx| {
+            let started = std::time::Instant::now();
+            let total = crate::ui::pane::LAYOUT_MOTION_MS as f32;
+            let mut landed = false;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+                let t = (started.elapsed().as_secs_f32() * 1000. / total).min(1.);
+                // A user on the divider owns the width from then on; the beat
+                // stops rather than fight for the number.
+                let progress = if t >= 1. { 1. } else { crate::ui::pane::layout_progress(started.elapsed().as_secs_f32()) };
+                if !split.set(from + (to - from) * progress) {
+                    break;
+                }
+                crate::ui::pane::update_layout_progress(pane, progress);
+                landed = t >= 1.;
+                let keep = this
+                    .update_in(cx, |this, _window, cx| {
+                        if !this.pane_layout_motion.as_ref().is_some_and(|running| {
+                            running.generation == generation
+                        }) {
+                            return false;
+                        }
+                        cx.notify();
+                        !landed
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this
+                    .pane_layout_motion
+                    .as_ref()
+                    .is_some_and(|running| running.generation == generation)
+                {
+                    return;
+                }
+                split.set_moving(false);
+                crate::terminal::element::clear_frozen_grids();
+                this.pane_layout_motion = None;
+                crate::ui::pane::clear_layout_motion(pane);
+                if closing {
+                    this.remove_confirmed_pane(tab, pane, window, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Ends whatever width beat is in flight. An opening pane lands where it
+    /// was headed; a collapse finishes its close now, so the pane it was
+    /// letting go of is gone by the time the caller changes the tree.
+    fn settle_running_pane_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(motion) = self.pane_layout_motion.take() else {
+            return;
+        };
+        motion.split.set(motion.to);
+        motion.split.set_moving(false);
+        crate::terminal::element::clear_frozen_grids();
+        crate::ui::pane::clear_layout_motion(motion.pane);
+        if motion.closing {
+            self.remove_confirmed_pane(motion.tab, motion.pane, window, cx);
+        }
+    }
+
     fn start_zoom_motion(
         &mut self,
         pane: gpui::EntityId,
@@ -6261,6 +6525,31 @@ impl Tty7App {
     }
 
     fn close_confirmed_pane(
+        &mut self,
+        tab_id: tty7_core::core::machine::TabId,
+        leaf_id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settle_running_pane_motion(window, cx);
+        if crate::ui::tab_strip::badge_motion_enabled()
+            && self.tabs.get(self.active).is_some_and(|tab| tab.tree_id.get() == tab_id)
+        {
+            if let Some(split) = self.tabs[self.active].pane.split_above(leaf_id) {
+                let from = split.ratio();
+                let to = split.collapsed();
+                crate::ui::pane::start_layout_motion(leaf_id, true);
+                let generation = self.next_pane_layout_generation();
+                self.drive_pane_layout_motion(PaneLayoutMotion {
+                    generation, tab: tab_id, pane: leaf_id, split, from, to, closing: true,
+                }, window, cx);
+                return;
+            }
+        }
+        self.remove_confirmed_pane(tab_id, leaf_id, window, cx);
+    }
+
+    fn remove_confirmed_pane(
         &mut self,
         tab_id: tty7_core::core::machine::TabId,
         leaf_id: gpui::EntityId,
@@ -8775,16 +9064,20 @@ impl Tty7App {
                     .map(crate::core::config::gpui_font_features),
             )
         };
-        // In auto mode the cell tracks the titles, not the config, and the
-        // config's width is only what the last hand drag rested at: adopting
-        // it on every unrelated config change would yank the rail and spring
-        // it back. Hand the auto cell back to the next render instead.
-        let cfg = cx.global::<Config>();
-        self.sidebar_width_auto.set(cfg.sidebar_width_auto);
-        if cfg.sidebar_width_auto {
+        // A config change can arrive while the divider is held or the width
+        // is still travelling. Adopting the config then would fight the hand
+        // (or the spring) and save a width nobody chose; the next release or
+        // fit writes the new width back to the config. Outside a gesture, an
+        // edit that names a different width wins and cancels the old spring.
+        let cfg_width = cx.global::<Config>().sidebar_width;
+        let aiming = self
+            .sidebar_width_spring
+            .borrow()
+            .as_ref()
+            .map(|spring| spring.target());
+        if !self.sidebar_dragging.get() && aiming != Some(cfg_width) {
             self.sidebar_width_spring.borrow_mut().take();
-        } else if self.sidebar_width_spring.borrow().is_none() && !self.sidebar_dragging.get() {
-            self.sidebar_width.set(cfg.sidebar_width);
+            self.sidebar_width.set(cfg_width);
         }
         self.right_panel_width
             .set(cx.global::<Config>().right_panel_width);
@@ -10127,7 +10420,7 @@ impl Render for Tty7App {
             && (self.todo_open
                 || (!self.right_panel_present(cx) && self.document_dock_px(window, cx).is_none()));
         let local_leading_controls = (local_chrome && !rail).then(|| {
-            let controls = self.collapsed_window_chrome(cx);
+            let controls = self.collapsed_window_chrome(window, cx);
             title_bar_drag(
                 div()
                     .id("local-leading-chrome")
@@ -10260,7 +10553,10 @@ impl Render for Tty7App {
                     0.
                 };
                 let trailing = if local_chrome && panel_w == 0. && document_w == 0. {
-                    crate::ui::tab_strip::trailing_chrome_w(window.is_fullscreen())
+                    crate::ui::tab_strip::trailing_chrome_w(
+                        window.is_fullscreen(),
+                        crate::ui::tab_strip::chrome_tiles(cx),
+                    )
                 } else {
                     0.
                 };
@@ -10297,7 +10593,10 @@ impl Render for Tty7App {
                     h: (viewport.height.as_f32() - 2. * crate::ui::pane_header::INSET).max(0.),
                 };
                 let patches = if local_chrome {
-                    let width = crate::ui::tab_strip::trailing_chrome_w(window.is_fullscreen());
+                    let width = crate::ui::tab_strip::trailing_chrome_w(
+                        window.is_fullscreen(),
+                        crate::ui::tab_strip::chrome_tiles(cx),
+                    );
                     let mut patches = vec![Bounds {
                         origin: point(
                             viewport.width - px(width),
@@ -10460,6 +10759,34 @@ impl Render for Tty7App {
                     .relative()
                     .py(px(crate::ui::pane_header::INSET))
                     .pr(px(crate::ui::pane_header::INSET))
+                    .child({
+                        // The pane's elevation, painted here rather than inside
+                        // the pane itself: a pane clips its own overflow, so a
+                        // shadow drawn there would be cut off at the very edge
+                        // it is meant to soften. Underneath everything, the
+                        // blur spills into the workspace frame the panel
+                        // floats over.
+                        let radius = crate::ui::pane_surface::radius(cx);
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| {
+                                let inset = px(crate::ui::pane_header::INSET);
+                                let area = gpui::Bounds {
+                                    origin: gpui::point(
+                                        bounds.origin.x,
+                                        bounds.origin.y + inset,
+                                    ),
+                                    size: gpui::size(
+                                        bounds.size.width - inset,
+                                        bounds.size.height - inset * 2.,
+                                    ),
+                                };
+                                crate::ui::pane_surface::paint_shadow(area, radius, window, cx);
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                    })
                     .child(
                         // Paint only the frame, not underneath the transparent
                         // terminal: wallpaper/material must stay unobscured.
@@ -10714,6 +11041,7 @@ impl Render for Tty7App {
                                         .when(panel_px <= 0., |d| {
                                             d.pr(px(crate::ui::tab_strip::trailing_chrome_w(
                                                 window.is_fullscreen(),
+                                                crate::ui::tab_strip::chrome_tiles(cx),
                                             )))
                                         })
                                         .child(header),
@@ -12800,9 +13128,10 @@ mod tests {
             !cfg!(target_os = "macos")
         );
         assert_eq!(super::window_controls_w(false), super::WINDOW_CONTROLS_W);
+        let tiles = 3.;
         assert_eq!(
-            crate::ui::tab_strip::trailing_chrome_w(true),
-            crate::ui::tab_strip::trailing_chrome_tiles_w()
+            crate::ui::tab_strip::trailing_chrome_w(true, tiles),
+            crate::ui::tab_strip::trailing_chrome_tiles_w(tiles)
         );
     }
 
@@ -16095,10 +16424,10 @@ mod sidebar_width_gpui_tests {
             cx.set_global(cfg);
         });
         app.update_in(&mut vcx, |app, _, cx| {
-            app.sidebar_width_auto.set(false);
             app.sidebar_width.set(300.);
-            app.sidebar_width_primed.set(true);
-            app.sidebar_motion_for_test.set(Some(false));
+            // The follower only exists when the rail may animate; the magnet
+            // itself is still checked through the spring it eases toward.
+            app.sidebar_motion_for_test.set(Some(true));
             cx.notify();
         });
         vcx.run_until_parked();
@@ -16111,7 +16440,16 @@ mod sidebar_width_gpui_tests {
         vcx.simulate_mouse_move(point(grab.x + px(delta), grab.y), Some(MouseButton::Left), Modifiers::none());
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _, _| {
-            assert!((app.sidebar_width.get() - ideal).abs() < 0.1, "nearby drag locks to ideal");
+            let target = app
+                .sidebar_width_spring
+                .borrow()
+                .as_ref()
+                .map(|spring| spring.target())
+                .expect("nearby drag eases toward the magnet");
+            assert!(
+                (target - ideal).abs() > 1.,
+                "the magnet is a resistance, not a lock"
+            );
             let gesture = app.sidebar_width_drag.get().expect("gesture survives redraw");
             assert!(gesture.moved);
             // The listener runs once per dispatch phase; the capture pass must
@@ -16122,9 +16460,48 @@ mod sidebar_width_gpui_tests {
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _, cx| {
             assert!(!app.sidebar_dragging.get());
-            assert!(!app.sidebar_width_auto.get());
-            assert!(!cx.global::<Config>().sidebar_width_auto);
             assert!((cx.global::<Config>().sidebar_width - ideal).abs() < 0.1);
+        });
+    }
+
+    /// The magnet is a detent, not a wall: a drag that goes past the field
+    /// must stay where the pointer left it instead of being caught on release.
+    #[gpui::test]
+    fn a_drag_past_the_magnet_keeps_its_width(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_width.set(300.);
+            app.sidebar_motion_for_test.set(Some(false));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let bounds = vcx.debug_bounds("sidebar-resize-handle").expect("divider is drawn");
+        let grab = bounds.center();
+        vcx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        let ideal = app.update_in(&mut vcx, |app, _, _| app.sidebar_ideal.get());
+        let delta = ideal - 300. + 120.;
+        vcx.simulate_mouse_move(
+            point(grab.x + px(delta), grab.y),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        vcx.run_until_parked();
+        vcx.simulate_mouse_up(point(grab.x + px(delta), grab.y), MouseButton::Left, Modifiers::none());
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, cx| {
+            assert!(!app.sidebar_dragging.get());
+            assert!(
+                (cx.global::<Config>().sidebar_width - ideal).abs() > 60.,
+                "the magnet caught a drag that had left its field"
+            );
         });
     }
 
@@ -16140,14 +16517,11 @@ mod sidebar_width_gpui_tests {
             let mut cfg = cx.global::<Config>().clone();
             cfg.tab_bar_position = TabBarPosition::Left;
             cfg.sidebar_collapsed = false;
-            cfg.sidebar_width_auto = false;
             cfg.sidebar_width = 800.;
             cx.set_global(cfg);
         });
         app.update_in(&mut vcx, |app, _, cx| {
-            app.sidebar_width_auto.set(false);
             app.sidebar_width.set(800.);
-            app.sidebar_width_primed.set(true);
             app.sidebar_motion_for_test.set(Some(false));
             cx.notify();
         });
@@ -16172,38 +16546,137 @@ mod sidebar_width_gpui_tests {
         vcx.run_until_parked();
     }
 
-    /// A config edit that has nothing to do with the rail must not hand the
-    /// auto width back to the stale number the config remembers.
+    /// Dynamic titles move the magnet's centre; they must never move the rail.
     #[gpui::test]
-    fn an_unrelated_config_change_keeps_the_auto_width(cx: &mut TestAppContext) {
+    fn changing_a_title_moves_the_magnet_not_the_width(cx: &mut TestAppContext) {
         let (app, mut vcx, _stream) = harness_with_pane(cx);
         vcx.update(|_, cx| {
             let mut cfg = cx.global::<Config>().clone();
             cfg.tab_bar_position = TabBarPosition::Left;
             cfg.sidebar_collapsed = false;
-            cfg.sidebar_width_auto = true;
-            // A stale manual width the auto rail has long since abandoned.
-            cfg.sidebar_width = 333.;
+            cfg.sidebar_width = 300.;
             cx.set_global(cfg);
         });
         app.update_in(&mut vcx, |app, _, cx| {
-            app.sidebar_width_auto.set(true);
-            app.sidebar_width_primed.set(false);
+            app.sidebar_width.set(300.);
+            app.tabs[0].name = Some("short".into());
             app.sidebar_motion_for_test.set(Some(false));
             cx.notify();
         });
         vcx.run_until_parked();
-        let before = app.update_in(&mut vcx, |app, _, _| app.sidebar_width.get());
-        assert!((before - 333.).abs() > 0.1, "auto took the fitted width");
+        let before = app.update_in(&mut vcx, |app, _, _| {
+            (app.sidebar_width.get(), app.sidebar_ideal.get())
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.tabs[0].name = Some(
+                "a much longer live session title that the agent just emitted".into(),
+            );
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let after = app.update_in(&mut vcx, |app, _, _| {
+            (app.sidebar_width.get(), app.sidebar_ideal.get())
+        });
+        assert!(
+            after.1 > before.1 + 10.,
+            "the magnet did not follow the longer title: {} -> {}",
+            before.1,
+            after.1
+        );
+        assert!(
+            (after.0 - 300.).abs() < 0.1,
+            "the rail followed the title instead of staying put: {}",
+            after.0
+        );
+    }
+
+    /// A double-click fits the width to the current titles once and saves the
+    /// result; later title changes must leave that width alone.
+    #[gpui::test]
+    fn double_clicking_the_divider_fits_and_saves_once(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cfg.sidebar_width = 300.;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_width.set(300.);
+            app.tabs[0].name =
+                Some("a much longer live session title that the agent just emitted".into());
+            app.sidebar_motion_for_test.set(Some(false));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let ideal = app.update_in(&mut vcx, |app, _, _| app.sidebar_ideal.get());
+        let bounds = vcx
+            .debug_bounds("sidebar-resize-handle")
+            .expect("divider is drawn");
+        let at = bounds.center();
+        vcx.simulate_event(MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_event(MouseUpEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, cx| {
+            assert!(
+                (app.sidebar_width.get() - ideal).abs() < 0.1,
+                "double-click did not fit the rail: {} -> {}",
+                300.,
+                app.sidebar_width.get()
+            );
+            assert!(
+                (cx.global::<Config>().sidebar_width - ideal).abs() < 0.1,
+                "the fitted width was not saved"
+            );
+            app.sidebar_dragging.set(false);
+        });
+    }
+
+    /// A config edit that has nothing to do with the rail must not yank the
+    /// width out from under a drag that is still in progress.
+    #[gpui::test]
+    fn an_unrelated_config_change_does_not_yank_a_drag(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = false;
+            cfg.sidebar_width = 333.;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_width.set(300.);
+            app.sidebar_dragging.set(true);
+            app.sidebar_motion_for_test.set(Some(false));
+            cx.notify();
+        });
+        vcx.run_until_parked();
         vcx.update(|_, cx| {
             let mut cfg = cx.global::<Config>().clone();
             cfg.cursor_blink = !cfg.cursor_blink;
             cx.set_global(cfg);
         });
         vcx.run_until_parked();
-        let after = app.update_in(&mut vcx, |app, _, _| app.sidebar_width.get());
-        assert!((after - before).abs() < 0.1, "the rail jumped on an unrelated edit");
-        assert!((after - 333.).abs() > 0.1, "the stale config width came back");
+        app.update_in(&mut vcx, |app, _, _| {
+            assert!(
+                (app.sidebar_width.get() - 300.).abs() < 0.1,
+                "the rail jumped on an unrelated edit"
+            );
+            app.sidebar_dragging.set(false);
+        });
     }
 
     /// The rail's width is a live value: while it closes the terminal takes

@@ -12,8 +12,8 @@ use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, Font,
     FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, Hsla, IntoElement,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
-    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, Window, fill, outline, point, px,
-    relative, size,
+    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, Window, EntityId, fill, outline,
+    point, px, relative, size,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -23,6 +23,51 @@ use super::view::{TerminalView, should_show_context_menu};
 use crate::core::config::Config;
 
 const DIM_OPACITY: f32 = 0.66;
+
+/// Leaves a split beat is moving, with the instant each last let its grid
+/// resize. A pane's bounds change every frame of the spring; resizing the grid
+/// on every one of those frames is a PTY resize and a reflow of wrapped lines
+/// dozens of times per beat, so a moving pane resizes at most once per
+/// [`GRID_STEP`] and catches up on the frame the beat lands.
+static FROZEN_GRIDS: std::sync::Mutex<Vec<(u64, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// How far apart a moving pane's resizes are allowed to be. Long enough that a
+/// 650ms beat reflows a handful of times, short enough that a growing pane
+/// never shows a wide strip of empty grid.
+const GRID_STEP: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Registers every leaf whose width the current beat is moving.
+pub(crate) fn freeze_grids(ids: &[EntityId]) {
+    let now = std::time::Instant::now();
+    let mut frozen = FROZEN_GRIDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    frozen.clear();
+    frozen.extend(ids.iter().map(|id| (id.as_u64(), now)));
+}
+
+pub(crate) fn clear_frozen_grids() {
+    FROZEN_GRIDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+}
+
+/// Whether this terminal should keep its current grid for this frame.
+pub(crate) fn grid_frozen(id: EntityId) -> bool {
+    let mut frozen = FROZEN_GRIDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(entry) = frozen.iter_mut().find(|entry| entry.0 == id.as_u64()) else {
+        return false;
+    };
+    if entry.1.elapsed() < GRID_STEP {
+        return true;
+    }
+    entry.1 = std::time::Instant::now();
+    false
+}
 
 /// How much of the text's own colour a link's underline keeps before the
 /// modifier is down. Low enough to read as a hint rather than as markup, high
@@ -2853,16 +2898,22 @@ impl Element for TerminalElement {
             .floor()
             .max(1.0) as usize;
 
-        self.view.update(cx, |view, cx| {
-            view.set_grid_size(
-                cols,
-                rows,
-                cell_width,
-                line_height,
-                window.scale_factor(),
-                cx,
-            );
-        });
+        // The split's spring changes the pane's bounds every frame. Resizing
+        // the grid on all of them reflows wrapped lines dozens of times per
+        // beat, so a moving pane only takes a new size every GRID_STEP and the
+        // last frame of the beat settles the rest.
+        if !grid_frozen(self.view.entity_id()) {
+            self.view.update(cx, |view, cx| {
+                view.set_grid_size(
+                    cols,
+                    rows,
+                    cell_width,
+                    line_height,
+                    window.scale_factor(),
+                    cx,
+                );
+            });
+        }
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 

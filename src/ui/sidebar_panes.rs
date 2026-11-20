@@ -284,6 +284,15 @@ struct CardPaint {
     nudge: (f32, f32),
 }
 
+/// The plate one pane's card is painted with, and the ink of its mark. The
+/// stack draws these itself; a row lifted out of the rail draws one plate on
+/// its own, and it has to be the same plate or the card is a different object
+/// from the row it came from.
+pub(crate) fn pane_plate(agent: Option<CLIAgent>) -> (u32, u32) {
+    let paint = card_paint(agent);
+    (paint.field, paint.ink)
+}
+
 fn card_paint(agent: Option<CLIAgent>) -> CardPaint {
     let Some(agent) = agent else {
         // A shell, or a pane still connecting: the terminal's own dark tile.

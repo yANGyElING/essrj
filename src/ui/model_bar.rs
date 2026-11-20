@@ -15,6 +15,7 @@ use crate::core::config::Config;
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
 use crate::ui::sidebar_motion::{MOVE, STATE, sticky, sticky_animation};
+#[cfg(test)]
 use tty7_core::core::agent_provider::AgentProvider;
 
 /// Stable local pane captured at click time, with an explicit running/startup
@@ -913,6 +914,7 @@ impl Tty7App {
         &self,
         family: gpui::SharedString,
         scale: f32,
+        leading: Option<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
@@ -1113,6 +1115,10 @@ impl Tty7App {
             // rail's bottom edge.
             .pt(px(10.))
             .pb(px(14.))
+            // The app menu rides in this row rather than the title bar: the
+            // footer already owns "what this window is thinking with", and
+            // the three-bar mark reads as the rail's own more/less control.
+            .when_some(leading, |row, leading| row.child(leading))
             .child(trigger)
             .child(pill)
             .into_any_element()

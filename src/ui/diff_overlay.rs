@@ -658,6 +658,7 @@ impl Tty7App {
             self.left_panel_open(cx),
             self.right_panel_open(cx),
             window.is_fullscreen(),
+            crate::ui::tab_strip::chrome_tiles(cx),
         );
         let mono = SharedString::from(self.font_family.clone());
         let subject = source_subject(&overlay.source, branch);

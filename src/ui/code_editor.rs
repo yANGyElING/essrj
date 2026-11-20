@@ -1395,6 +1395,7 @@ impl Tty7App {
             self.left_panel_open(cx),
             self.right_panel_open(cx),
             window.is_fullscreen(),
+            crate::ui::tab_strip::chrome_tiles(cx),
         );
         let row = h_flex().id("editor-header");
         let row = if chrome.header_is_title_strip(local) {

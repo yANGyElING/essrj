@@ -8,7 +8,8 @@
 //! | [`PRESS`] | 90 | the squish under the pointer, before the release acts |
 //! | [`STATE`] | 200 | a state or ink change: status marks, bucket ink, a closing panel |
 //! | [`MOVE`] | 300 | structure inside the rail: rows entering, gaps closing, a fold, a pill |
-//! | [`TRAVEL`] | 380 | a piece moving across the list: the selection pill, a promoted card |
+//! | [`TRAVEL`] | 380 | a piece moving across the list: a promoted card |
+//! | [`SELECTION_TRAVEL`] | 240 | the selection pill — same spring, shorter clock |
 //! | [`POP_MS`] | 420 | a confirmation glyph or a port's dot popping into place |
 //!
 //! Everything above the hover beat uses [`sticky`] — a critically damped
@@ -49,8 +50,14 @@ pub(crate) const PRESS_MS: u64 = 90;
 pub(crate) const STATE_MS: u64 = 200;
 /// Structure inside the rail: a row unfolding, a gap closing, a fold, a pill.
 pub(crate) const MOVE_MS: u64 = 300;
-/// A piece travelling across the list: the selection pill, a promoted card.
+/// A piece travelling across the list: a promoted card.
 pub(crate) const TRAVEL_MS: u64 = 380;
+/// The selection pill's own clock. Same [`sticky`] curve, a shorter length:
+/// at 380ms the last third of the spring still had visible travel after the
+/// eye had already arrived, which read as "still going" after a click. Only
+/// the pill takes this shorter beat — a card promoted in the pane stack keeps
+/// [`TRAVEL_MS`], because that is a bigger object crossing more distance.
+pub(crate) const SELECTION_TRAVEL_MS: u64 = 240;
 /// A mark landing outside a session row: the confirmation glyph, the port
 /// badge. The reference notification badge pops over 500ms; this is one step
 /// shorter and still gets its overshoot and its slide in that time.
@@ -61,6 +68,7 @@ pub(crate) const PRESS: Duration = Duration::from_millis(PRESS_MS);
 pub(crate) const STATE: Duration = Duration::from_millis(STATE_MS);
 pub(crate) const MOVE: Duration = Duration::from_millis(MOVE_MS);
 pub(crate) const TRAVEL: Duration = Duration::from_millis(TRAVEL_MS);
+pub(crate) const SELECTION_TRAVEL: Duration = Duration::from_millis(SELECTION_TRAVEL_MS);
 
 /// The spring's natural frequency. Critically damped, so no overshoot; 7.0
 /// leaves a visible last third without feeling slow.
@@ -225,6 +233,11 @@ struct Inner {
     /// The row under the pointer while the button is down, and the row that
     /// was just released: the press squishes in and back out on [`PRESS`].
     pressed: Option<(TabId, Instant)>,
+    /// Which press is in hand. Every press takes a new number, so the hold
+    /// timer that started on one cannot arm a later one.
+    press_serial: u64,
+    /// The row whose hold has completed: it can be dragged now.
+    armed: Option<TabId>,
     released: Option<(TabId, Instant)>,
     /// The same two slots for rows that are not tabs — Recent rows and group
     /// headers — keyed by the id they already carry.
@@ -363,6 +376,7 @@ impl RowMotion {
         // of staying squished until it next appears.
         if m.pressed.is_some_and(|(id, _)| !drawn.contains(&id)) {
             m.pressed = None;
+            m.armed = None;
         }
         if m.released.is_some_and(|(id, _)| !drawn.contains(&id)) {
             m.released = None;
@@ -468,13 +482,45 @@ impl RowMotion {
                 m.released = Some((prev, now));
             }
             m.pressed = Some((id, now));
+            m.press_serial = m.press_serial.wrapping_add(1);
+            m.armed = None;
             if m.released.is_some_and(|(prev, _)| prev == id) {
                 m.released = None;
             }
         } else if m.pressed.is_some_and(|(prev, _)| prev == id) {
             m.pressed = None;
+            m.armed = None;
             m.released = Some((id, now));
         }
+    }
+
+    /// The press in hand, as a number: a hold timer reads it when it starts
+    /// and hands it back to [`Self::arm`], so a hold that outlives its press
+    /// arms nothing.
+    pub(crate) fn press_serial(&self) -> u64 {
+        self.inner.borrow().press_serial
+    }
+
+    /// The hold completed: the row may be dragged now. Arms only while the
+    /// press that started the timer is still the one in hand.
+    pub(crate) fn arm(&self, id: TabId, serial: u64) -> bool {
+        let mut m = self.inner.borrow_mut();
+        if m.press_serial != serial || !m.pressed.is_some_and(|(p, _)| p == id) {
+            return false;
+        }
+        m.armed = Some(id);
+        true
+    }
+
+    /// Whether a hold on the row has completed, so the row drags on the next
+    /// move instead of waiting for one more.
+    pub(crate) fn is_armed(&self, id: TabId) -> bool {
+        self.inner.borrow().armed == Some(id)
+    }
+
+    /// Lets the lift go: the drag has begun, or the gesture ended.
+    pub(crate) fn disarm(&self) {
+        self.inner.borrow_mut().armed = None;
     }
 
     /// Drops any press. Called when the sidebar leaves the screen: its rows
@@ -482,6 +528,7 @@ impl RowMotion {
     pub(crate) fn release_pressed(&self) {
         let mut m = self.inner.borrow_mut();
         m.pressed = None;
+        m.armed = None;
         m.released = None;
     }
 

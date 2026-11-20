@@ -86,6 +86,7 @@ impl DocumentChrome {
         left_open: bool,
         right_open: bool,
         fullscreen: bool,
+        chrome_tiles: f32,
     ) -> (f32, f32) {
         let mut lead = if left_open || self.is_dock() {
             crate::ui::app::CONTENT_INSET
@@ -98,7 +99,7 @@ impl DocumentChrome {
                 lead += crate::ui::tab_strip::collapsed_chrome_w();
             }
             if self.renders_own_header() && !right_open {
-                tail += crate::ui::tab_strip::trailing_chrome_w(fullscreen);
+                tail += crate::ui::tab_strip::trailing_chrome_w(fullscreen, chrome_tiles);
             }
         }
         (lead, tail)

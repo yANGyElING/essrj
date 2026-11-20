@@ -78,7 +78,18 @@ pub(crate) fn backdrop(inactive: bool, cx: &App) -> impl IntoElement {
 
 pub(crate) fn frame(cx: &App) -> impl IntoElement {
     let radius = radius(cx);
-    let edge = cx.theme().foreground.opacity(0.12);
+    // The fallback: with no shadow to carry the elevation, the stroke has to do
+    // it alone, so it is drawn a step stronger. Reading the switch rather than
+    // calling [`pane_shadow`] keeps this off the frame's hot path: the shadow
+    // list is two boxes and a heap allocation, and all this needs is the one
+    // bit the config already holds.
+    let edge = cx.theme().foreground.opacity(
+        if cx.global::<crate::core::config::Config>().pane_shadow {
+            0.12
+        } else {
+            0.22
+        },
+    );
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -99,6 +110,54 @@ pub(crate) fn frame(cx: &App) -> impl IntoElement {
     )
     .absolute()
     .size_full()
+}
+
+/// The two layers that lift the pane off the workspace: a close, tight one and
+/// a far, soft one. The far layer is what reads as height; the close layer
+/// keeps the edge from floating in fog.
+///
+/// `None` switches the whole pane to the fallback — no shadow at all, a
+/// stronger stroke instead (see [`frame`]). A wide blur is the one thing on
+/// this list that can render worse than nothing on Windows 10, where a large
+/// radius sometimes bands instead of fading; the config switch lets a user who
+/// sees that turn the shadow off without losing the pane's edge.
+pub(crate) fn pane_shadow(cx: &App) -> Option<Vec<gpui::BoxShadow>> {
+    if !cx.global::<crate::core::config::Config>().pane_shadow {
+        return None;
+    }
+    let ink = gpui::black();
+    Some(vec![
+        gpui::BoxShadow {
+            color: ink.opacity(0.38),
+            offset: point(px(0.), px(6.)),
+            blur_radius: px(20.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: ink.opacity(0.55),
+            offset: point(px(0.), px(24.)),
+            blur_radius: px(70.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ])
+}
+
+/// Paint that shadow around `area` — the pane's own rectangle, already inset
+/// from the workspace edge. Called from a canvas that is not clipped by the
+/// pane, so the blur can spill into the frame the pane floats over.
+pub(crate) fn paint_shadow(
+    area: gpui::Bounds<gpui::Pixels>,
+    radius: f32,
+    window: &mut gpui::Window,
+    cx: &App,
+) {
+    let Some(shadows) = pane_shadow(cx) else {
+        return;
+    };
+    let r = fitted_radius(radius, area.size.width.as_f32(), area.size.height.as_f32());
+    window.paint_drop_shadows(area, gpui::Corners::all(px(r)), &shadows);
 }
 
 #[cfg(test)]

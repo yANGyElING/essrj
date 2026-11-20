@@ -3,7 +3,6 @@ use std::rc::Rc;
 
 use gpui::{App, Bounds, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window, canvas, div};
 use gpui::{Axis, Entity, InteractiveElement as _, prelude::*, px};
-use gpui_component::ActiveTheme as _;
 
 use crate::terminal::view::TerminalView;
 use crate::ui::pending_pane::PendingPane;
@@ -11,6 +10,70 @@ use crate::ui::pending_pane::PendingPane;
 const MIN_RATIO: f32 = 0.1;
 const MAX_RATIO: f32 = 0.9;
 const DIVIDER_THICKNESS: f32 = 5.;
+
+/// The beat a pane takes to grow into a split, and the one it takes to leave.
+/// One clock for both: the width is the same width being handed over, and two
+/// lengths would read as the newcomer and the leaver moving at two speeds.
+pub(crate) const LAYOUT_MOTION_MS: u64 = 650;
+
+/// One critically damped spring progress for geometry and paint. No overshoot
+/// in terminal geometry; response is a tuning parameter, not a deadline.
+pub(crate) fn layout_progress(seconds: f32) -> f32 {
+    let x = (2. * std::f32::consts::PI / 0.36) * seconds.max(0.);
+    let z = 0.9_f32;
+    let d = (1. - z * z).sqrt();
+    (1. - (-z * x).exp() * ((d * x).cos() + z / d * (d * x).sin())).clamp(0., 1.)
+}
+
+static MOVING_SPLITS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+fn display_ratio(ratio: &Rc<Cell<f32>>, room: f32, a: f32, b: f32) -> f32 {
+    if MOVING_SPLITS.lock().unwrap().contains(&(ratio.as_ptr() as usize)) {
+        ratio.get().clamp(0., 1.)
+    } else {
+        constrained_ratio(ratio.get(), room, a, b)
+    }
+}
+
+static LAYOUT_MOTION: std::sync::Mutex<Vec<(u64, std::time::Instant, bool, f32)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn live_layout_motions(now: std::time::Instant) -> std::sync::MutexGuard<'static, Vec<(u64, std::time::Instant, bool, f32)>> {
+    let mut table = LAYOUT_MOTION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    table.retain(|(_, started, _, _)| {
+        now.saturating_duration_since(*started).as_millis() < LAYOUT_MOTION_MS as u128
+    });
+    table
+}
+
+/// Puts `id` on the beat: it is arriving (`leaving == false`) or leaving.
+pub(crate) fn start_layout_motion(id: gpui::EntityId, leaving: bool) {
+    let now = std::time::Instant::now();
+    let mut table = live_layout_motions(now);
+    table.retain(|(entry, _, _, _)| *entry != id.as_u64());
+    table.push((id.as_u64(), now, leaving, 0.));
+}
+
+pub(crate) fn update_layout_progress(id: gpui::EntityId, progress: f32) {
+    if let Some(entry) = live_layout_motions(std::time::Instant::now()).iter_mut().find(|e| e.0 == id.as_u64()) {
+        entry.3 = progress;
+    }
+}
+
+/// `Some(leaving)` while `id` is on the beat — the pane owes a repaint until
+/// this answers `None` again.
+pub(crate) fn layout_motion(id: gpui::EntityId) -> Option<bool> {
+    let now = std::time::Instant::now();
+    live_layout_motions(now)
+        .iter()
+        .find(|(entry, _, _, _)| *entry == id.as_u64())
+        .map(|(_, _, leaving, _)| *leaving)
+}
+
+pub(crate) fn clear_layout_motion(id: gpui::EntityId) {
+    live_layout_motions(std::time::Instant::now())
+        .retain(|(entry, _, _, _)| *entry != id.as_u64());
+}
 
 fn constrained_ratio(ratio: f32, room: f32, minimum_a: f32, minimum_b: f32) -> f32 {
     let ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
@@ -177,6 +240,83 @@ pub enum CloseOutcome {
     NotFound,
     Collapsed,
     RemoveSelf,
+}
+
+/// One split's live width, as something outside the tree can drive: the pane
+/// tree owns the number, the app animates it while a pane arrives or leaves.
+#[derive(Clone)]
+pub struct SplitHandle {
+    ratio: Rc<Cell<f32>>,
+    dragging: Rc<Cell<bool>>,
+    /// Which side of the split the pane in question lives on.
+    in_a: bool,
+    /// Every leaf whose width this split is moving, both sides included.
+    moved: Vec<gpui::EntityId>,
+}
+
+impl SplitHandle {
+    /// The width the first pane holds, as it stands right now.
+    pub fn ratio(&self) -> f32 {
+        self.ratio.get()
+    }
+
+    /// Writes the width. A user dragging the divider owns it from then on, so
+    /// this answers `false` once they have taken hold, and the caller's
+    /// animation should stop rather than fight them for the number.
+    pub fn set(&self, ratio: f32) -> bool {
+        if self.dragging.get() {
+            return false;
+        }
+        self.ratio.set(ratio.clamp(0., 1.));
+        true
+    }
+
+    /// Which side of the split the pane in question lives on.
+    pub fn in_a(&self) -> bool {
+        self.in_a
+    }
+
+    /// The width that leaves the pane in question holding none of the split.
+    pub fn collapsed(&self) -> f32 {
+        if self.in_a { 0. } else { 1. }
+    }
+
+    pub(crate) fn set_moving(&self, moving: bool) {
+        let key = self.ratio.as_ptr() as usize;
+        let mut entries = MOVING_SPLITS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.retain(|entry| *entry != key);
+        if moving {
+            entries.push(key);
+        }
+    }
+
+    /// Holds every terminal on both sides of this split at its current grid
+    /// size until the beat lands, so the split's per-frame width does not
+    /// become a per-frame PTY resize.
+    pub(crate) fn freeze_grids(&self) {
+        crate::terminal::element::freeze_grids(&self.moved);
+    }
+
+    /// The pane arriving has nothing to reflow yet — its terminal is blank and
+    /// still sizing itself — so opening freezes only the terminals handing the
+    /// width over.
+    pub(crate) fn freeze_neighbour_grid(&self, arriving: gpui::EntityId) {
+        let neighbours: Vec<gpui::EntityId> = self
+            .moved
+            .iter()
+            .copied()
+            .filter(|id| *id != arriving)
+            .collect();
+        crate::terminal::element::freeze_grids(&neighbours);
+    }
+
+    /// The width the split opens from: the pane in question holding none of
+    /// it, before it grows in.
+    pub fn opened(&self) -> f32 {
+        self.collapsed()
+    }
 }
 
 impl<L: Clone> Pane<L> {
@@ -837,7 +977,7 @@ impl<L: Clone> Pane<L> {
                 if *axis == Axis::Horizontal {
                     let room = (area.w - DIVIDER_THICKNESS).max(0.);
                     let (minimum_a, minimum_b) = self.split_minimums(edges);
-                    let r = constrained_ratio(r, room, minimum_a, minimum_b);
+                    let r = display_ratio(ratio, room, minimum_a, minimum_b);
                     a.collect_pixel_rects(
                         Rect {
                             w: room * r,
@@ -1033,6 +1173,43 @@ impl<L: Clone> Pane<L> {
             Pane::Empty => false,
         }
     }
+
+    /// The split whose own two children carry this leaf directly — the one
+    /// whose width is shared with the pane staying behind. `holds` decides
+    /// which leaf is meant.
+    pub fn split_holding(&self, holds: &dyn Fn(&L) -> bool) -> Option<SplitHandle> {
+        let Pane::Split {
+            a,
+            b,
+            ratio,
+            dragging,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let direct = |pane: &Pane<L>| match pane {
+            Pane::Leaf(v) => holds(v),
+            _ => false,
+        };
+        if direct(a) {
+            return Some(SplitHandle {
+                ratio: ratio.clone(),
+                dragging: dragging.clone(),
+                in_a: true,
+                moved: Vec::new(),
+            });
+        }
+        if direct(b) {
+            return Some(SplitHandle {
+                ratio: ratio.clone(),
+                dragging: dragging.clone(),
+                in_a: false,
+                moved: Vec::new(),
+            });
+        }
+        a.split_holding(holds).or_else(|| b.split_holding(holds))
+    }
 }
 
 impl Pane<PaneSlot> {
@@ -1107,6 +1284,33 @@ impl Pane<PaneSlot> {
         self.split_leaf_where(&|v| v.entity_id() == target, axis, before, new)
     }
 
+    /// The split that directly holds `target`, when there is one.
+    ///
+    /// A pane opening or closing hands its width over through exactly one
+    /// split — the one it shares with the pane staying behind. Callers getting
+    /// this back can move that width instead of snapping it.
+    pub fn split_above(&self, target: gpui::EntityId) -> Option<SplitHandle> {
+        let mut handle = self.split_holding(&|slot: &PaneSlot| slot.entity_id() == target)?;
+        handle.moved = self.moved_leaves(target).unwrap_or_default();
+        Some(handle)
+    }
+
+    /// Every leaf whose width moves when the split directly holding `target`
+    /// changes — both sides, at every depth.
+    fn moved_leaves(&self, target: gpui::EntityId) -> Option<Vec<gpui::EntityId>> {
+        let Pane::Split { a, b, .. } = self else {
+            return None;
+        };
+        let holds = |pane: &Pane<PaneSlot>| matches!(pane, Pane::Leaf(slot) if slot.entity_id() == target);
+        if !holds(a) && !holds(b) {
+            return a.moved_leaves(target).or_else(|| b.moved_leaves(target));
+        }
+        let ids = |pane: &Pane<PaneSlot>| -> Vec<gpui::EntityId> {
+            pane.leaves().iter().map(|slot| slot.entity_id()).collect()
+        };
+        Some(ids(a).into_iter().chain(ids(b)).collect())
+    }
+
     pub fn replace_leaf(&mut self, target: gpui::EntityId, new: PaneSlot) -> bool {
         self.replace_leaf_where(&|v| v.entity_id() == target, new)
     }
@@ -1140,7 +1344,7 @@ impl Pane<PaneSlot> {
                 // The pane's own strip, on its right edge — every split pane
                 // carries the surface for its own terminal.
                 let side = chrome.sides.remove(&id);
-                div()
+                let pane = div()
                     .id(("terminal-pane", id.as_u64() as usize))
                     .when(cfg!(test), |d| {
                         d.debug_selector(move || format!("terminal-pane-{}", id.as_u64()).into())
@@ -1187,8 +1391,23 @@ impl Pane<PaneSlot> {
                             )
                             .when_some(side, |row, side| row.child(side)),
                     )
-                    .child(crate::ui::pane_surface::frame(cx))
-                    .into_any_element()
+                    .child(crate::ui::pane_surface::frame(cx));
+                match layout_motion(id) {
+                    // The width is already moving underneath — the pane grows
+                    // in from nothing as its share of the split opens. What is
+                    // left is the light: the newcomer comes up out of the
+                    // workspace colour, the leaver sinks back into it.
+                    Some(leaving) => {
+                        let t = live_layout_motions(std::time::Instant::now())
+                            .iter().find(|e| e.0 == id.as_u64()).map(|e| e.3).unwrap_or(1.);
+                        // Light leads the geometry: the newcomer has caught up
+                        // at two thirds of the travel, and the leaver is gone by
+                        // then, so neither is seen as a half-drawn pane.
+                        let q = if leaving { 1. - t } else { t };
+                        pane.opacity((q * 1.45).min(1.)).into_any_element()
+                    }
+                    None => pane.into_any_element(),
+                }
             }
             Pane::Split {
                 axis,
@@ -1200,7 +1419,7 @@ impl Pane<PaneSlot> {
                 let row = *axis == Axis::Horizontal;
                 let (minimum_a, minimum_b) = self.split_minimums(edges);
                 let room = (width - DIVIDER_THICKNESS).max(0.);
-                let r = constrained_ratio(ratio.get(), room, minimum_a, minimum_b);
+                let r = display_ratio(ratio, room, minimum_a, minimum_b);
 
                 let container: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
 
@@ -1462,6 +1681,62 @@ mod tests {
             _ => panic!("root should still be the original horizontal split"),
         }
         assert_well_formed(&pane);
+    }
+
+    #[test]
+    fn spring_progress_is_bounded_and_settles() {
+        assert_eq!(layout_progress(0.), 0.);
+        assert!(layout_progress(0.1) > 0.45);
+        assert!(layout_progress(0.36) > 0.98);
+        for frame in 0..1000 {
+            assert!((0. ..=1.).contains(&layout_progress(frame as f32 / 1000.)));
+        }
+        assert!((layout_progress(0.65) - 1.).abs() < 0.001);
+    }
+
+    #[test]
+    fn animated_split_can_reach_zero_without_changing_manual_limits() {
+        let pane = TestPane::split_node(Axis::Horizontal, 0.5, TestPane::leaf(0), TestPane::leaf(1));
+        let split = pane.split_holding(&is(0)).unwrap();
+        split.set_moving(true);
+        assert!(split.set(split.collapsed()));
+        assert_eq!(display_ratio(&split.ratio, 1000., 84., 84.), 0.);
+        split.set_moving(false);
+        assert_eq!(display_ratio(&split.ratio, 1000., 84., 84.), MIN_RATIO);
+    }
+
+    #[test]
+    fn grid_freeze_holds_both_sides_until_cleared() {
+        let a = gpui::EntityId::from(0x_5F1_u64);
+        let b = gpui::EntityId::from(0x_5F2_u64);
+        crate::terminal::element::freeze_grids(&[a, b]);
+        assert!(crate::terminal::element::grid_frozen(a));
+        assert!(crate::terminal::element::grid_frozen(b));
+        assert!(!crate::terminal::element::grid_frozen(gpui::EntityId::from(0x_5F3_u64)));
+        crate::terminal::element::clear_frozen_grids();
+        assert!(!crate::terminal::element::grid_frozen(a));
+        assert!(!crate::terminal::element::grid_frozen(b));
+    }
+
+    #[test]
+    fn split_above_finds_the_direct_parent_not_an_ancestor() {
+        // Leaf 2 is nested under the root's `b`; the width it shares with 1
+        // belongs to that inner split, never to the root divider between 0 and
+        // [1, 2]. Returning the root here would collapse the whole window.
+        let mut pane = TestPane::leaf(0);
+        split(&mut pane, 0, Axis::Horizontal, 1);
+        split(&mut pane, 1, Axis::Vertical, 2);
+        let inner = pane.split_holding(&is(2)).expect("inner split");
+        assert!(!inner.in_a);
+        let Pane::Split { b, .. } = &pane else {
+            panic!("root should be a split");
+        };
+        let Pane::Split { ratio, .. } = b.as_ref() else {
+            panic!("b should be the inner split");
+        };
+        assert!(std::rc::Rc::ptr_eq(&inner.ratio, ratio));
+        assert!(pane.split_holding(&is(0)).is_some_and(|s| s.in_a));
+        assert!(pane.split_holding(&is(99)).is_none());
     }
 
     #[test]

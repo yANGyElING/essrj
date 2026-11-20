@@ -182,6 +182,11 @@ pub struct Config {
     pub window_backdrop: WindowBackdrop,
     #[serde(default = "default_true")]
     pub dim_inactive_panes: bool,
+    /// The two-layer shadow that lifts the terminal pane off the workspace.
+    /// Off is the fallback: no shadow, a stronger stroke instead — for a
+    /// machine whose large-radius blur bands instead of fading.
+    #[serde(default = "default_true")]
+    pub pane_shadow: bool,
     /// Lenient one entry at a time, for the same reason the nested keys below
     /// are: this is hand-edited, and it used to be all-or-nothing. A single
     /// value serde could not read — `"ActivateTab1": null`, a number, an object
@@ -220,11 +225,6 @@ pub struct Config {
     pub tab_bar_position: TabBarPosition,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
-    /// Whether the rail picks its own width from the titles it holds. A drag
-    /// turns this off (and persists the width it landed on); double-clicking
-    /// the divider turns it back on.
-    #[serde(default = "default_true")]
-    pub sidebar_width_auto: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]
@@ -711,6 +711,7 @@ impl Default for Config {
             window_blur: None,
             window_backdrop: WindowBackdrop::default(),
             dim_inactive_panes: true,
+            pane_shadow: true,
             keybindings: HashMap::new(),
             keybinding_preset: default_preset(),
             prefix: default_prefix(),
@@ -725,7 +726,6 @@ impl Default for Config {
             new_tab_position: NewTabPosition::AfterCurrent,
             tab_bar_position: TabBarPosition::Left,
             sidebar_width: default_sidebar_width(),
-            sidebar_width_auto: true,
             sidebar_collapsed: false,
             right_panel_visible: false,
             right_panel_width: default_right_panel_width(),
@@ -929,7 +929,9 @@ impl Config {
         if !self.sidebar_width.is_finite() || self.sidebar_width <= 0.0 {
             self.sidebar_width = default_sidebar_width();
         }
-        self.sidebar_width = self.sidebar_width.clamp(100.0, 2000.0);
+        // The rail is allowed to rest at its icon-only width, so the floor is
+        // the narrowest stage it can be left in rather than the old 100px.
+        self.sidebar_width = self.sidebar_width.clamp(40.0, 2000.0);
         if !self.right_panel_width.is_finite() || self.right_panel_width <= 0.0 {
             self.right_panel_width = default_right_panel_width();
         }
