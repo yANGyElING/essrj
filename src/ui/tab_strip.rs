@@ -2861,7 +2861,7 @@ impl Tty7App {
                         "ToggleLeftPanel",
                         cx,
                     ))
-                    .on_click(cx.listener(|this, _, _window, cx| this.toggle_left_panel(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_left_panel(window, cx))),
                 ),
             )
             .child(self.app_menu_tile(window, cx))

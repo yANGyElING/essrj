@@ -4282,19 +4282,28 @@ impl Tty7App {
         self.set_tab_bar_position(next, cx);
     }
 
-    pub(crate) fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_left_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was_open = self.left_panel_open(cx);
         let (pos, collapsed) = match cx.global::<Config>().tab_bar_position {
             TabBarPosition::Top => (TabBarPosition::Left, false),
             TabBarPosition::Left => (TabBarPosition::Left, !self.sidebar_collapsed),
         };
         self.sidebar_collapsed = collapsed;
-        if !collapsed && self.sidebar_width.get() < crate::ui::sidebar_width::COMFY {
-            self.sidebar_width.set(cx.global::<Config>().sidebar_width.max(crate::ui::sidebar_width::COMFY));
+        // A rail that was collapsed may have been icon-only when it left, and
+        // its remembered centre may be from before the titles changed. Measure
+        // the titles again so reopening lands on the magnet, not on whatever
+        // width the rail happened to be at when it closed.
+        let reopened = (!collapsed).then(|| self.sidebar_ideal_px(window, cx));
+        if let Some(ideal) = reopened {
+            self.sidebar_ideal.set(ideal);
+            self.sidebar_width.set(ideal);
         }
         self.update_config(cx, |cfg| {
             cfg.tab_bar_position = pos;
             cfg.sidebar_collapsed = collapsed;
+            if let Some(ideal) = reopened {
+                cfg.sidebar_width = ideal;
+            }
         });
         if was_open && !self.left_panel_open(cx) {
             self.sidebar_close_confirm = None;
@@ -7582,7 +7591,7 @@ impl Tty7App {
             ToggleMaximizePane => self.toggle_maximize(window, cx),
             ToggleFullscreen => self.toggle_fullscreen(window, cx),
             ToggleTabSidebar => self.toggle_tab_sidebar(cx),
-            ToggleLeftPanel => self.toggle_left_panel(cx),
+            ToggleLeftPanel => self.toggle_left_panel(window, cx),
             ToggleRightPanel => self.toggle_right_panel(cx),
             ToggleSubagentSide => self.toggle_focused_subagent_side(window, cx),
             ShowRightPanel(tab) => self.set_right_panel_tab(tab, cx),
@@ -11206,8 +11215,8 @@ impl Render for Tty7App {
                     this.toggle_tab_sidebar(cx)
                 }))
                 .on_action(
-                    cx.listener(|this, _: &ToggleLeftPanel, _window, cx| {
-                        this.toggle_left_panel(cx)
+                    cx.listener(|this, _: &ToggleLeftPanel, window, cx| {
+                        this.toggle_left_panel(window, cx)
                     }),
                 )
                 .on_action(cx.listener(|this, _: &ToggleRightPanel, _window, cx| {
@@ -16436,9 +16445,17 @@ mod sidebar_width_gpui_tests {
         vcx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
         let ideal = app.update_in(&mut vcx, |app, _, _| app.sidebar_ideal.get());
-        let delta = ideal - 300. + 10.;
-        vcx.simulate_mouse_move(point(grab.x + px(delta), grab.y), Some(MouseButton::Left), Modifiers::none());
-        vcx.run_until_parked();
+        // `raw` is the pointer's raw width; the magnet turns it into a target.
+        let raw = ideal + 10.;
+        let step = |vcx: &mut gpui::VisualTestContext, raw: f32| {
+            vcx.simulate_mouse_move(
+                point(grab.x + px(raw - 300.), grab.y),
+                Some(MouseButton::Left),
+                Modifiers::none(),
+            );
+            vcx.run_until_parked();
+        };
+        step(&mut vcx, raw);
         app.update_in(&mut vcx, |app, _, _| {
             let target = app
                 .sidebar_width_spring
@@ -16446,17 +16463,40 @@ mod sidebar_width_gpui_tests {
                 .as_ref()
                 .map(|spring| spring.target())
                 .expect("nearby drag eases toward the magnet");
-            assert!(
-                (target - ideal).abs() > 1.,
-                "the magnet is a resistance, not a lock"
-            );
+            assert!((target - ideal).abs() < 0.5, "the magnet captures inside ±18px");
             let gesture = app.sidebar_width_drag.get().expect("gesture survives redraw");
-            assert!(gesture.moved);
+            assert!(gesture.moved && gesture.captured);
             // The listener runs once per dispatch phase; the capture pass must
             // not resample the same pointer and zero the release speed.
             assert!(gesture.speed.abs() > 1., "velocity survived the dispatch");
         });
-        vcx.simulate_mouse_up(point(grab.x + px(delta), grab.y), MouseButton::Left, Modifiers::none());
+        // Still held while the pointer stays inside the release radius.
+        step(&mut vcx, ideal - 24.);
+        app.update_in(&mut vcx, |app, _, _| {
+            let target = app
+                .sidebar_width_spring
+                .borrow()
+                .as_ref()
+                .map(|spring| spring.target())
+                .expect("the held drag still drives the spring");
+            assert!((target - ideal).abs() < 0.5);
+            assert!(app.sidebar_width_drag.get().unwrap().captured);
+        });
+        // Past RELEASE the magnet lets go.
+        step(&mut vcx, ideal - 34.);
+        app.update_in(&mut vcx, |app, _, _| {
+            let target = app
+                .sidebar_width_spring
+                .borrow()
+                .as_ref()
+                .map(|spring| spring.target())
+                .expect("the freed drag still drives the spring");
+            assert!((target - ideal).abs() > 20., "the magnet released past ±30px");
+            assert!(!app.sidebar_width_drag.get().unwrap().captured);
+        });
+        // Coming back inside recaptures, so the release snaps to ideal.
+        step(&mut vcx, ideal - 12.);
+        vcx.simulate_mouse_up(point(grab.x + px(ideal - 12. - 300.), grab.y), MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _, cx| {
             assert!(!app.sidebar_dragging.get());
@@ -16771,5 +16811,36 @@ mod sidebar_width_gpui_tests {
             settled.map_or(true, |width| width < px(1.)),
             "the surface must not repaint at full width: {settled:?}"
         );
+    }
+
+    /// Reopening a collapsed rail lands on the magnet, not on the width it
+    /// happened to hold while it was icon-only.
+    #[gpui::test]
+    fn reopening_a_collapsed_sidebar_opens_on_the_magnet(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = true;
+            cfg.sidebar_width = 300.;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.sidebar_collapsed = true;
+            app.sidebar_width.set(42.);
+            app.sidebar_motion_for_test.set(Some(false));
+            let magnet = app.sidebar_ideal_px(window, cx);
+            app.toggle_left_panel(window, cx);
+            assert!(!app.sidebar_collapsed, "the rail did not reopen");
+            assert!(
+                (app.sidebar_width.get() - magnet).abs() < 0.1,
+                "the rail reopened at {} instead of the magnet {magnet}",
+                app.sidebar_width.get()
+            );
+            assert!(
+                (cx.global::<Config>().sidebar_width - magnet).abs() < 0.1,
+                "the reopened width was not saved"
+            );
+        });
     }
 }

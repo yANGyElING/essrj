@@ -1,8 +1,8 @@
 use gpui::{
     AnimationExt as _, AnyElement, Axis, Bounds, Context, DispatchPhase, Div, ExternalPaths,
-    FontWeight,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful,
-    Window, canvas, deferred, div, linear_color_stop, linear_gradient, prelude::*, px, radians,
+    FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString,
+    Stateful, Window, canvas, deferred, div, linear_color_stop, linear_gradient, prelude::*, px,
+    radians,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent};
@@ -29,8 +29,8 @@ use crate::ui::sidebar_motion::{
     MOVE, MOVE_MS, SELECTION_TRAVEL, STATE, STATE_MS, StickyValue, sticky, sticky_animation,
 };
 use crate::ui::sidebar_width::{
-    ATTRACT, FIT_SPRING, FitKey, MAGNET_SPRING, RELEASE, SNAP_SPRING, WidthDrag, WidthSpring,
-    ideal_px, icon_only, icon_rest, magnet_strength, magnetized, rail_max_px, should_collapse,
+    ATTRACT, CAPTURE, FIT_SPRING, FitKey, MAGNET_SPRING, SNAP_RADIUS, SNAP_SPRING, WidthDrag,
+    WidthSpring, icon_only, icon_rest, ideal_px, magnet_strength, rail_max_px, should_collapse,
 };
 use crate::ui::tab_strip::{
     DragCard, DragTab, attention_badge_rgb, badge_motion_enabled, elide_keep_edges, elide_label,
@@ -211,7 +211,9 @@ pub(crate) fn default_group_name() -> SharedString {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        SharedString::from(DEFAULT_GROUP_NAMES[(nanos % DEFAULT_GROUP_NAMES.len() as u128) as usize])
+        SharedString::from(
+            DEFAULT_GROUP_NAMES[(nanos % DEFAULT_GROUP_NAMES.len() as u128) as usize],
+        )
     })
     .clone()
 }
@@ -425,11 +427,7 @@ impl Tty7App {
     /// and settings — drawn as the rail's own three-bar mark. It opens upward
     /// (the trigger is the last row in the rail, so a card hung from its
     /// bottom edge would be off-screen when the rail is at the window's foot).
-    pub(crate) fn sidebar_menu_tile(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(crate) fn sidebar_menu_tile(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .occlude()
             .flex_shrink_0()
@@ -474,6 +472,53 @@ impl Tty7App {
                 self.right_panel_floor(window, cx) + self.document_floor(cx),
             ),
         )
+    }
+
+    /// The width the titles ask the rail to snap to, measured now. A collapsed
+    /// rail is not rendered, so the remembered centre can be stale by the time
+    /// the user reopens it.
+    pub(crate) fn sidebar_ideal_px(&self, window: &Window, cx: &gpui::App) -> f32 {
+        let titles: Vec<String> = self
+            .sidebar_titles(window, cx)
+            .into_iter()
+            .map(|row| row.0)
+            .collect();
+        self.measured_sidebar_ideal(window, cx, &titles)
+    }
+
+    fn measured_sidebar_ideal(&self, window: &Window, cx: &gpui::App, titles: &[String]) -> f32 {
+        let viewport = window.viewport_size().width.as_f32();
+        let layout_max = self.sidebar_max_px(window, cx);
+        let key = FitKey::new(
+            titles,
+            &cx.theme().font_family,
+            window.rem_size().as_f32(),
+            viewport,
+            layout_max,
+        );
+        if let Some((_, ideal)) = self
+            .sidebar_width_fit
+            .borrow()
+            .as_ref()
+            .filter(|(seen, _)| *seen == key)
+        {
+            return *ideal;
+        }
+        let title_font = gpui::Font {
+            family: cx.theme().font_family.clone(),
+            features: Default::default(),
+            fallbacks: None,
+            weight: FontWeight::MEDIUM,
+            style: Default::default(),
+        };
+        let title_size = 0.78125 * window.rem_size().as_f32();
+        let mut widths: Vec<f32> = titles
+            .iter()
+            .map(|title| measure_text(window.text_system(), &title_font, title_size, title))
+            .collect();
+        let ideal = ideal_px(&mut widths, ROW_CHROME, viewport, layout_max);
+        *self.sidebar_width_fit.borrow_mut() = Some((key, ideal));
+        ideal
     }
 
     /// Sample the width spring. Called by the parent before it reads
@@ -562,46 +607,11 @@ impl Tty7App {
         // The centre is recomputed when the visible titles or the window
         // change; while dragging it is frozen so it cannot move under the hand.
         let dragging = self.sidebar_dragging.get();
-        let layout_max = self.sidebar_max_px(window, cx);
-        let rem = window.rem_size().as_f32();
-        let viewport = window.viewport_size().width.as_f32();
-        let fit_font = cx.theme().font_family.clone();
         let ideal = if dragging {
             self.sidebar_ideal.get()
         } else {
-            let key = FitKey::new(
-                &titles.iter().map(|row| row.0.clone()).collect::<Vec<_>>(),
-                &fit_font,
-                rem,
-                viewport,
-                layout_max,
-            );
-            let cached = self
-                .sidebar_width_fit
-                .borrow()
-                .as_ref()
-                .filter(|(seen, _)| *seen == key)
-                .map(|(_, ideal)| *ideal);
-            match cached {
-                Some(ideal) => ideal,
-                None => {
-                    let title_font = gpui::Font {
-                        family: fit_font,
-                        features: Default::default(),
-                        fallbacks: None,
-                        weight: FontWeight::MEDIUM,
-                        style: Default::default(),
-                    };
-                    let title_size = 0.78125 * rem;
-                    let mut widths: Vec<f32> = titles
-                        .iter()
-                        .map(|row| measure_text(window.text_system(), &title_font, title_size, &row.0))
-                        .collect();
-                    let ideal = ideal_px(&mut widths, ROW_CHROME, viewport, layout_max);
-                    *self.sidebar_width_fit.borrow_mut() = Some((key, ideal));
-                    ideal
-                }
-            }
+            let names: Vec<String> = titles.iter().map(|row| row.0.clone()).collect();
+            self.measured_sidebar_ideal(window, cx, &names)
         };
         self.sidebar_ideal.set(ideal);
         // Widths are never recomputed from titles. A double-click asks for a
@@ -741,7 +751,11 @@ impl Tty7App {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
-            .px(px(if icons_only { 0. } else { row_metrics::LIST_PAD }))
+            .px(px(if icons_only {
+                0.
+            } else {
+                row_metrics::LIST_PAD
+            }))
             .pt(px(4.))
             .pb(px(8.))
             .gap(px(GROUP_GAP));
@@ -785,6 +799,7 @@ impl Tty7App {
                         .rotate(radians(std::f32::consts::FRAC_PI_2 * fold_share)),
                 )
                 .on_click(cx.listener(|this, _, _window, cx| {
+                    cx.stop_propagation();
                     this.toggle_sidebar_group(None, cx);
                 }))
         };
@@ -806,44 +821,61 @@ impl Tty7App {
             .icon(Icon::empty().path("icons/plus.svg").size(px(12.)))
             .tooltip(t(L10nKey::AppMenuNewTab))
             .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
                 this.new_tab(window, cx);
             }));
-        list = list.when(!icons_only, |list| list.child(
-            h_flex()
-                .w_full()
-                .h(px(HEADER_HEIGHT))
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(4.))
-                .px(px(row_metrics::ROW_PAD))
-                .rounded(px(6.))
-                .group(default_hover.clone())
-                .text_size(px(0.75 * window.rem_size().as_f32()))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(group_title_ink)
-                .when(cfg!(test), |header| {
-                    header.debug_selector(|| "sidebar-default-group".into())
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(default_group_name()),
-                )
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        // 4px, the rhythm the caption's two actions kept: the
-                        // pair reads as one unit and each keeps its own 20px
-                        // hit box.
-                        .gap(px(4.))
-                        .opacity(0.)
-                        .group_hover(default_hover, |s| s.opacity(1.))
-                        .child(section_add)
-                        .when(!ungrouped_has_header, |trail| trail.child(section_fold)),
-                ),
-        ));
+        list = list.when(!icons_only, |list| {
+            list.child(
+                h_flex()
+                    .w_full()
+                    .h(px(HEADER_HEIGHT))
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(row_metrics::ROW_PAD))
+                    .rounded(px(6.))
+                    .group(default_hover.clone())
+                    .id("sidebar-default-group")
+                    .text_size(px(0.75 * window.rem_size().as_f32()))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(group_title_ink)
+                    .when(cfg!(test), |header| {
+                        header.debug_selector(|| "sidebar-default-group".into())
+                    })
+                    // The header only folds rows while it is their header.
+                    // Once the ungrouped rows draw their own "Ungrouped"
+                    // header (see `ungrouped_has_header`), a click here would
+                    // flip a fold this row shows no state for, so the row
+                    // stops being a control.
+                    .when(!ungrouped_has_header, |header| {
+                        header
+                            .cursor_pointer()
+                            .hover(|s| s.bg(gpui::rgb(sf.hover)))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.toggle_sidebar_group(None, cx)
+                            }))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(default_group_name()),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            // 4px, the rhythm the caption's two actions kept: the
+                            // pair reads as one unit and each keeps its own 20px
+                            // hit box.
+                            .gap(px(4.))
+                            .opacity(0.)
+                            .group_hover(default_hover, |s| s.opacity(1.))
+                            .child(section_add)
+                            .when(!ungrouped_has_header, |trail| trail.child(section_fold)),
+                    ),
+            )
+        });
 
         // The selected surface, drawn once for the whole list. Absolute in
         // the list's content coordinates, so it scrolls with the rows and the
@@ -1222,16 +1254,14 @@ impl Tty7App {
                 let dot_scale = arriving.map(|t| 0.55 + 0.45 * sticky(t)).unwrap_or(1.);
                 let status_dot = match show_badges && badge_pos < 9 || close_confirm.is_some() {
                     true => None,
-                    false => {
-                        self.row_status_dot(
-                            agent_status,
-                            agent_unread,
-                            rail_fill,
-                            dot_scale,
-                            false,
-                            cx,
-                        )
-                    }
+                    false => self.row_status_dot(
+                        agent_status,
+                        agent_unread,
+                        rail_fill,
+                        dot_scale,
+                        false,
+                        cx,
+                    ),
                 }
                 // A changed status fades in rather than snapping over the last.
                 .map(|dot| {
@@ -1677,9 +1707,7 @@ impl Tty7App {
                                 .get(slot)
                                 .map(|bounds| bounds.size.width.as_f32())
                                 .filter(|width| *width > 1.)
-                                .unwrap_or_else(|| {
-                                    (self.sidebar_px(window, cx) - 16.).max(120.)
-                                }),
+                                .unwrap_or_else(|| (self.sidebar_px(window, cx) - 16.).max(120.)),
                             height: row_h,
                         };
                         row.on_drag(DragTab::lifted(drag_card), {
@@ -1934,56 +1962,57 @@ impl Tty7App {
                         window,
                         cx,
                     ))
-                    .when(!icons_only, |row| row
-                    // Leading, like the chip's: the trailing end of a row is
-                    // the badge's, and the close button fades in over it.
-                    .when(zoomed, |row| {
-                        row.child(self.zoom_mark(("sidebar-zoom", i), cx))
-                    })
-                    .child(label_region)
-                    // The trailing end holds only the status mark; the panes
-                    // are drawn as the card stack in the leading slot.
-                    .children(status_dot)
-                    .when(
-                        show_badges && badge_pos < 9 && close_confirm.is_none(),
-                        |row| {
-                            row.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(20.))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_active {
-                                        gpui::rgb(sf.text_selected).into()
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    })
-                                    .child(tab_badge_label(badge_pos)),
+                    .when(!icons_only, |row| {
+                        row
+                            // Leading, like the chip's: the trailing end of a row is
+                            // the badge's, and the close button fades in over it.
+                            .when(zoomed, |row| {
+                                row.child(self.zoom_mark(("sidebar-zoom", i), cx))
+                            })
+                            .child(label_region)
+                            // The trailing end holds only the status mark; the panes
+                            // are drawn as the card stack in the leading slot.
+                            .children(status_dot)
+                            .when(
+                                show_badges && badge_pos < 9 && close_confirm.is_none(),
+                                |row| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(20.))
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if is_active {
+                                                gpui::rgb(sf.text_selected).into()
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            })
+                                            .child(tab_badge_label(badge_pos)),
+                                    )
+                                },
                             )
-                        },
-                    )
-                    .when(
-                        close_confirm.is_some() || !(show_badges && badge_pos < 9),
-                        |row| {
-                            if let Some(confirm) = close_confirm {
-                                return row.child(self.sidebar_row_confirm(i, confirm, cx));
-                            }
-                            let backing: gpui::Hsla = if is_active {
-                                gpui::rgb(sf.selected).into()
-                            } else {
-                                gpui::rgb(sf.hover).into()
-                            };
-                            let mut fade_from = backing;
-                            fade_from.a = 0.;
-                            // The close mark replaces the status mark on the
-                            // same axis, including while the sidebar is resized.
-                            let close_size = 22.;
-                            let close_right =
-                                row_metrics::ROW_PAD + (row_metrics::STATUS - close_size) / 2.;
-                            row.child(
+                            .when(
+                                close_confirm.is_some() || !(show_badges && badge_pos < 9),
+                                |row| {
+                                    if let Some(confirm) = close_confirm {
+                                        return row.child(self.sidebar_row_confirm(i, confirm, cx));
+                                    }
+                                    let backing: gpui::Hsla = if is_active {
+                                        gpui::rgb(sf.selected).into()
+                                    } else {
+                                        gpui::rgb(sf.hover).into()
+                                    };
+                                    let mut fade_from = backing;
+                                    fade_from.a = 0.;
+                                    // The close mark replaces the status mark on the
+                                    // same axis, including while the sidebar is resized.
+                                    let close_size = 22.;
+                                    let close_right = row_metrics::ROW_PAD
+                                        + (row_metrics::STATUS - close_size) / 2.;
+                                    row.child(
                                 // The row's full height, not the button's: on a
                                 // two-line row the diff count sits under the
                                 // button's band, and a band-high backing left the
@@ -2044,8 +2073,9 @@ impl Tty7App {
                                         ),
                                     ),
                             )
-                        },
-                    ));
+                                },
+                            )
+                    });
 
                 let menu_app = cx.entity().downgrade();
                 rows.push(row.context_menu(move |menu, window, cx| {
@@ -2169,7 +2199,12 @@ impl Tty7App {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .child(div().size(px(4.)).rounded_full().bg(cx.theme().muted_foreground))
+                        .child(
+                            div()
+                                .size(px(4.))
+                                .rounded_full()
+                                .bg(cx.theme().muted_foreground),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_sidebar_group(key.as_ref(), cx)
                         }))
@@ -2794,7 +2829,9 @@ impl Tty7App {
                         "ToggleLeftPanel",
                         cx,
                     ))
-                    .on_click(cx.listener(|this, _, _window, cx| this.toggle_left_panel(cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_left_panel(window, cx)),
+                    ),
                 ),
             );
         let sidebar_family = cx
@@ -2810,7 +2847,11 @@ impl Tty7App {
         let workspace_head = v_flex()
             .w_full()
             .flex_shrink_0()
-            .px(px(if icons_only { 0. } else { row_metrics::LIST_PAD }))
+            .px(px(if icons_only {
+                0.
+            } else {
+                row_metrics::LIST_PAD
+            }))
             .pt(px(6.))
             .pb(px(8.))
             .child(
@@ -3008,23 +3049,31 @@ impl Tty7App {
                             let Some(b) = container.get() else {
                                 return;
                             };
-                            let Some(mut gesture) = sample.get() else { return; };
-                            let raw = gesture.update((ev.position.x - b.origin.x).as_f32(), Instant::now());
+                            let Some(mut gesture) = sample.get() else {
+                                return;
+                            };
+                            let raw = gesture
+                                .update((ev.position.x - b.origin.x).as_f32(), Instant::now());
                             let moved = gesture.moved;
-                            sample.set(Some(gesture));
                             // Sub-slop jitter is a click, not a drag. Acting on
                             // it would pull the rail toward the magnet on a
                             // twitch the user never meant, and the release path
                             // deliberately saves nothing for a click.
                             if !moved {
+                                sample.set(Some(gesture));
                                 return;
                             }
-                            let max = rail_ceiling(window, others_floor);
                             let ideal = ideal_cell.get();
+                            // Entering the capture radius latches the rail on
+                            // the magnet; it only lets go past the wider
+                            // release radius, so pulling away costs more travel.
+                            let target = gesture.magnet_target(ideal);
+                            sample.set(Some(gesture));
+                            let max = rail_ceiling(window, others_floor);
                             // The pointer's own travel sets the width and the
-                            // magnet compresses it near the ideal; the rails
-                            // are this layout's own, so the drag stops where
-                            // the window would refuse to paint it anyway.
+                            // magnet pulls it toward the ideal; the rails are
+                            // this layout's own, so the drag stops where the
+                            // window would refuse to paint it anyway.
                             if should_collapse(raw, row_metrics::AVATAR) {
                                 dragging.set(false);
                                 sample.set(None);
@@ -3032,12 +3081,11 @@ impl Tty7App {
                                 // Use the existing panel-close motion from the
                                 // width currently on screen, without waiting for release.
                                 let _ = app.update(cx, |this, cx| {
-                                    this.toggle_left_panel(cx);
+                                    this.toggle_left_panel(window, cx);
                                 });
                                 return;
                             }
-                            let target = magnetized(raw, ideal)
-                                .clamp(row_metrics::AVATAR * 1.2, max);
+                            let target = target.clamp(row_metrics::AVATAR * 1.2, max);
                             let now = Instant::now();
                             // Only the local ideal-width field has a follower.
                             // Outside it (including the icon stage), drag is 1:1.
@@ -3057,9 +3105,7 @@ impl Tty7App {
                                             // follower seeded there would spend
                                             // its first frames travelling down
                                             // to the rail the user grabbed.
-                                            width_cell
-                                                .get()
-                                                .clamp(row_metrics::AVATAR * 1.2, max),
+                                            width_cell.get().clamp(row_metrics::AVATAR * 1.2, max),
                                             target,
                                             0.,
                                             MAGNET_SPRING,
@@ -3085,7 +3131,9 @@ impl Tty7App {
                                 return;
                             }
                             dragging.set(false);
-                            let Some(gesture) = sample.replace(None) else { return; };
+                            let Some(gesture) = sample.replace(None) else {
+                                return;
+                            };
                             let now = Instant::now();
                             // The drag follower may still be a frame behind
                             // the pointer. Take its live value before the
@@ -3113,7 +3161,9 @@ impl Tty7App {
                             // magnet just because the rail is still behind.
                             let target = if icon_only(gesture.last, row_metrics::AVATAR) {
                                 Some(icon_rest(row_metrics::AVATAR))
-                            } else if (gesture.last - ideal).abs() <= RELEASE {
+                            } else if gesture.captured
+                                || (gesture.last - ideal).abs() <= SNAP_RADIUS
+                            {
                                 Some(ideal.clamp(row_metrics::AVATAR * 1.2, max))
                             } else if intended < row_metrics::AVATAR * 1.2 || intended > max {
                                 Some(intended.clamp(row_metrics::AVATAR * 1.2, max))
@@ -3124,9 +3174,8 @@ impl Tty7App {
                             // follower finish catching up to the pointer; no
                             // target means the rail was already at the width
                             // the gesture asked for.
-                            let settle = target.or_else(|| {
-                                ((intended - w).abs() > 0.5).then_some(intended)
-                            });
+                            let settle =
+                                target.or_else(|| ((intended - w).abs() > 0.5).then_some(intended));
                             // What the rail will actually rest at, so the next
                             // launch opens where the gesture left it rather
                             // than where the magnet caught it.
@@ -3164,16 +3213,19 @@ impl Tty7App {
         let magnet = magnet_strength(width, ideal);
         let caught = self.sidebar_dragging.get() && magnet > 0.55;
         let show_hint = self.sidebar_dragging.get() || self.sidebar_width_hover.get();
-        let grip_height = 26. + if self.sidebar_dragging.get() {
-            6. * magnet
-        } else {
-            0.
-        };
+        let grip_height = 26.
+            + if self.sidebar_dragging.get() {
+                6. * magnet
+            } else {
+                0.
+            };
         let accent = cx.theme().accent;
         let muted = cx.theme().muted_foreground;
         let handle = div()
             .id("sidebar-resize-handle")
-            .when(cfg!(test), |handle| handle.debug_selector(|| "sidebar-resize-handle".into()))
+            .when(cfg!(test), |handle| {
+                handle.debug_selector(|| "sidebar-resize-handle".into())
+            })
             .group("sidebar-resize")
             .occlude()
             .absolute()
@@ -3199,26 +3251,34 @@ impl Tty7App {
                 let spring = self.sidebar_width_spring.clone();
                 let sample = drag_sample.clone();
                 let width_cell = self.sidebar_width.clone();
+                let ideal_cell = self.sidebar_ideal.clone();
                 let container = container.clone();
                 move |ev, window, _cx| {
                     // A fresh grab owns the width from this pixel, even if a
                     // restore was still travelling.
                     spring.borrow_mut().take();
-                    let Some(bounds) = container.get() else { return; };
+                    let Some(bounds) = container.get() else {
+                        return;
+                    };
                     // The cell can hold a width the window is too narrow to
                     // paint (a saved value from a wider display, or a layout
                     // that grew a right panel). The divider is drawn at the
                     // clamped width, so the gesture has to start from there or
                     // its grab offset is measured against a rail that is not
                     // on screen and the first pixels of travel do nothing.
-                    let drawn = width_cell
-                        .get()
-                        .clamp(row_metrics::AVATAR * 1.2, rail_ceiling(window, others_floor));
-                    sample.set(Some(WidthDrag::new(
+                    let drawn = width_cell.get().clamp(
+                        row_metrics::AVATAR * 1.2,
+                        rail_ceiling(window, others_floor),
+                    );
+                    let mut gesture = WidthDrag::new(
                         (ev.position.x - bounds.origin.x).as_f32(),
                         drawn,
                         Instant::now(),
-                    )));
+                    );
+                    // A grab that starts on the magnet is already held; one
+                    // that starts outside it must enter the capture radius.
+                    gesture.captured = (drawn - ideal_cell.get()).abs() <= CAPTURE;
+                    sample.set(Some(gesture));
                     dragging.set(true);
                     window.refresh();
                 }
@@ -3237,8 +3297,13 @@ impl Tty7App {
                     let now = Instant::now();
                     let target = ideal_cell.get();
                     if rail_motion {
-                        *spring.borrow_mut() =
-                            Some(WidthSpring::new(now, width_cell.get(), target, 0., FIT_SPRING));
+                        *spring.borrow_mut() = Some(WidthSpring::new(
+                            now,
+                            width_cell.get(),
+                            target,
+                            0.,
+                            FIT_SPRING,
+                        ));
                     } else {
                         width_cell.set(target);
                     }
@@ -3292,21 +3357,36 @@ impl Tty7App {
                 v_flex()
                     .w(px(width))
                     .h_full()
-                    .when(!icons_only, |col| col.child(crate::ui::app::title_bar_drag(
-                        controls.id("sidebar-titlebar-drag"),
-                        "sidebar-titlebar-drag",
-                        window,
-                        cx,
-                    )).child(workspace_head))
+                    .when(!icons_only, |col| {
+                        col.child(crate::ui::app::title_bar_drag(
+                            controls.id("sidebar-titlebar-drag"),
+                            "sidebar-titlebar-drag",
+                            window,
+                            cx,
+                        ))
+                        .child(workspace_head)
+                    })
                     .when(icons_only, |col| {
-                        col.child(v_flex().w_full().items_center()
-                            .child(self.new_tab_button("sidebar-icon-add", cx))
-                            .child(Button::new("sidebar-icon-inbox")
-                                .icon(Icon::empty().path("icons/sidebar-group-inbox.svg"))
-                                .on_click(cx.listener(|this, _, window, cx| this.open_todo(window, cx))))
-                            .child(Button::new("sidebar-icon-recent")
-                                .icon(Icon::empty().path("icons/clock.svg"))
-                                .on_click(cx.listener(|this, _, window, cx| this.open_recent(window, cx)))))
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .items_center()
+                                .child(self.new_tab_button("sidebar-icon-add", cx))
+                                .child(
+                                    Button::new("sidebar-icon-inbox")
+                                        .icon(Icon::empty().path("icons/sidebar-group-inbox.svg"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_todo(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("sidebar-icon-recent")
+                                        .icon(Icon::empty().path("icons/clock.svg"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_recent(window, cx)
+                                        })),
+                                ),
+                        )
                     })
                     .child({
                         let col = v_flex().relative().flex_1().min_h_0().w_full().child(
@@ -3321,15 +3401,22 @@ impl Tty7App {
                     // The rail's last row: the app menu, the model trigger and
                     // the thinking pill. Outside the scrolling column, so no
                     // amount of list content can push it off the bottom.
-                    .when(!icons_only, |col| col.child(self.model_bar(
-                        sidebar_family.clone(),
-                        sidebar_scale,
-                        Some(self.sidebar_menu_tile(window, cx)),
-                        cx,
-                    )))
-                    .when(icons_only, |col| col.child(
-                        h_flex().w_full().justify_center().child(self.sidebar_menu_tile(window, cx))
-                    ))
+                    .when(!icons_only, |col| {
+                        col.child(self.model_bar(
+                            sidebar_family.clone(),
+                            sidebar_scale,
+                            Some(self.sidebar_menu_tile(window, cx)),
+                            cx,
+                        ))
+                    })
+                    .when(icons_only, |col| {
+                        col.child(
+                            h_flex()
+                                .w_full()
+                                .justify_center()
+                                .child(self.sidebar_menu_tile(window, cx)),
+                        )
+                    }),
             )
             .child(handle)
             .when(show_hint, |rail| {
@@ -3616,17 +3703,22 @@ impl Tty7App {
 
     /// A name no pinned group is using yet, for a group about to be made.
     ///
-    /// The placeholder only has to be unique — the rename box opens on it
-    /// selected, so the first keystroke replaces it. Unique still matters:
-    /// two headers reading the same name are two groups nobody can tell
-    /// apart.
-    fn fresh_group_name(&self) -> String {
+    /// Name a new group from the same pool as the default group, skipping
+    /// names already shown in the rail — including the default group's. Two
+    /// headers reading one name are two groups nobody can tell apart, and a
+    /// name taken at creation is a name that survives every restart.
+    fn generated_group_name(&self) -> String {
         let taken: Vec<String> = self
             .pinned_group_names()
             .into_iter()
             .map(|(_, n)| n)
+            .chain(std::iter::once(default_group_name().to_string()))
             .collect();
-        let base = t(L10nKey::SidebarNewGroupName).to_string();
+        let base = DEFAULT_GROUP_NAMES
+            .iter()
+            .map(|name| name.to_string())
+            .find(|name| !taken.contains(name))
+            .unwrap_or_else(|| DEFAULT_GROUP_NAMES[0].to_string());
         (1..)
             .map(|n| match n {
                 1 => base.clone(),
@@ -3636,34 +3728,31 @@ impl Tty7App {
             .expect("an unbounded range always reaches an untaken name")
     }
 
-    /// Make a new label group, put tab `index` in it, and open its header for
-    /// renaming.
+    /// Make a new label group, put tab `index` in it.
     ///
-    /// No dialog: the tab is in the group before a character is typed, so
-    /// what the name is being given to is on screen while it is chosen.
+    /// It is named on creation, like the default group: the rail never shows
+    /// an unnamed placeholder, and dismissing a box cannot make the group
+    /// disappear. Its header can still be renamed afterwards.
     pub(crate) fn new_tab_group(
         &mut self,
         index: usize,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let group = PinnedGroup::label(self.fresh_group_name());
-        let id = group.id;
+        let group = PinnedGroup::label(self.generated_group_name());
         if let Some(tab) = self.tabs.get(index) {
-            tab.group.set(Some(id));
+            tab.group.set(Some(group.id));
         }
         self.edit_groups(cx, |groups| groups.pinned.push(group));
-        self.start_group_rename(id, window, cx);
     }
 
-    /// Make a new, empty label group and open its header for renaming — the
-    /// palette's "New Group". It stays on screen empty until a tab is dragged
-    /// into it or opened from its header.
-    pub(crate) fn new_empty_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let group = PinnedGroup::label(self.fresh_group_name());
-        let id = group.id;
+    /// Make a new, empty label group — the palette's "New Group". It reads
+    /// like a peer of the default group (a name out of the same pool), sits at
+    /// the same level, and stays empty until a tab is dragged into it or
+    /// opened from its header.
+    pub(crate) fn new_empty_group(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let group = PinnedGroup::label(self.generated_group_name());
         self.edit_groups(cx, |groups| groups.pinned.push(group));
-        self.start_group_rename(id, window, cx);
     }
 
     /// Keep the auto group `key`: pin it, with the tabs in it now.
@@ -4638,6 +4727,107 @@ mod fold_tests {
         vcx.run_until_parked();
     }
 
+    /// Clicking the default group's header — the one carrying the process's
+    /// group name (e.g. "Nova") — folds and unfolds its rows, the same way a
+    /// named group's header does.
+    #[gpui::test]
+    fn clicking_the_default_group_header_toggles_its_fold(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.run_until_parked();
+
+        let center = vcx
+            .debug_bounds("sidebar-default-group")
+            .expect("the default group's header is drawn")
+            .center();
+        vcx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+        vcx.simulate_mouse_down(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        settle_fold(&mut vcx);
+
+        app.update(&mut vcx, |app, _| {
+            assert!(
+                app.sidebar_groups.ungrouped_collapsed,
+                "clicking the header folds the group"
+            );
+            assert!(!drawn(app, 0) && !drawn(app, 1), "its rows are gone");
+        });
+
+        let center = vcx
+            .debug_bounds("sidebar-default-group")
+            .expect("the header stays drawn while folded")
+            .center();
+        vcx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+        vcx.simulate_mouse_down(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        settle_fold(&mut vcx);
+
+        app.update(&mut vcx, |app, _| {
+            assert!(
+                !app.sidebar_groups.ungrouped_collapsed,
+                "clicking again unfolds the group"
+            );
+            assert!(drawn(app, 0) && drawn(app, 1), "its rows are back");
+        });
+    }
+
+    /// The fold arrow on the default header folds once. It calls
+    /// `stop_propagation`, so the header's own click must not run on top of
+    /// it and flip the fold straight back.
+    #[gpui::test]
+    fn clicking_the_default_group_fold_arrow_toggles_exactly_once(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.run_until_parked();
+
+        let center = vcx
+            .debug_bounds("sidebar-section-fold")
+            .expect("the fold arrow is drawn")
+            .center();
+        vcx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+        vcx.simulate_mouse_down(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        settle_fold(&mut vcx);
+
+        app.update(&mut vcx, |app, _| {
+            assert!(
+                app.sidebar_groups.ungrouped_collapsed,
+                "one click on the arrow folds the group"
+            );
+            assert!(!drawn(app, 0) && !drawn(app, 1), "its rows are gone");
+        });
+    }
+
+    /// When the ungrouped rows draw their own "Ungrouped" header, the default
+    /// header above them is not their fold control any more: clicking it must
+    /// not flip a fold it shows no state for.
+    #[gpui::test]
+    fn clicking_the_default_group_header_does_nothing_once_ungrouped_has_its_own(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update(&mut vcx, |app, cx| {
+            *app.tabs[1].auto_group.borrow_mut() = Some(AutoKey::Repo(PathBuf::from("/w/r")));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        let center = vcx
+            .debug_bounds("sidebar-default-group")
+            .expect("the default group's header is drawn")
+            .center();
+        vcx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+        vcx.simulate_mouse_down(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        settle_fold(&mut vcx);
+
+        app.update(&mut vcx, |app, _| {
+            assert!(
+                !app.sidebar_groups.ungrouped_collapsed,
+                "the fold stays where the Ungrouped header left it"
+            );
+            assert!(drawn(app, 0), "the ungrouped row is still there");
+        });
+    }
+
     /// A row's second line is the last segment of its directory: the one part
     /// of a path that names where the session runs.
     #[test]
@@ -5093,26 +5283,89 @@ mod fold_tests {
         });
     }
 
-    /// The placeholder only has to be unique — the box opens selected, so
-    /// the first keystroke replaces it. But two headers with one name are two
-    /// groups nobody can tell apart.
+    /// Two new groups get two names out of the pool: a duplicate header
+    /// would be two groups nobody could tell apart.
     #[gpui::test]
     fn a_second_new_group_does_not_land_on_the_first(cx: &mut TestAppContext) {
-        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.new_empty_group(window, cx);
+            app.new_empty_group(window, cx);
+        });
+        vcx.run_until_parked();
+
+        app.update(&mut vcx, |app, _| {
+            let names = app.pinned_group_names();
+            assert_eq!(names.len(), 2, "both groups were created");
+            assert_ne!(names[0].1, names[1].1);
+        });
+    }
+
+    /// "New Group" creates a group at the default group's level with a name
+    /// out of the same pool: no placeholder to dismiss, no box to fill in.
+    #[gpui::test]
+    fn a_new_group_is_named_on_creation(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.new_empty_group(window, cx);
+        });
+        vcx.run_until_parked();
+
+        app.update(&mut vcx, |app, _| {
+            let names = app.pinned_group_names();
+            assert_eq!(names.len(), 1, "the group exists without a rename box");
+            assert!(app.group_rename.is_none(), "no box is left open");
+            assert!(
+                DEFAULT_GROUP_NAMES.contains(&names[0].1.as_str()),
+                "{} reads like a peer of the default group",
+                names[0].1
+            );
+            assert_ne!(names[0].1, default_group_name().to_string());
+        });
+    }
+
+    /// A tab filed by the new-group command belongs to the named group from
+    /// the start; clicking away cannot take either away.
+    #[gpui::test]
+    fn a_tab_filed_in_a_new_group_stays_there(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
 
         app.update_in(&mut vcx, |app, window, cx| {
             app.new_tab_group(0, window, cx);
-            app.commit_group_rename(window, cx);
-            app.new_tab_group(1, window, cx);
+        });
+        vcx.run_until_parked();
+
+        app.update(&mut vcx, |app, _| {
+            let names = app.pinned_group_names();
+            assert_eq!(names.len(), 1);
+            assert_eq!(app.tabs[0].group.get(), Some(names[0].0));
+        });
+    }
+
+    /// A generated name is a starting point: the header still renames.
+    #[gpui::test]
+    fn a_new_group_can_be_renamed_from_its_header(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.new_empty_group(window, cx);
+            let id = app.pinned_group_names()[0].0;
+            app.start_group_rename(id, window, cx);
+            app.group_rename
+                .as_ref()
+                .expect("the box is up")
+                .input
+                .update(cx, |state, cx| state.set_value("work", window, cx));
             app.commit_group_rename(window, cx);
         });
         vcx.run_until_parked();
 
         app.update(&mut vcx, |app, _| {
             let names = app.pinned_group_names();
-            assert_eq!(names.len(), 2, "two groups, not one shared by both tabs");
-            assert_ne!(names[0].1, names[1].1);
-            assert_ne!(app.tabs[0].group.get(), app.tabs[1].group.get());
+            assert_eq!(names.len(), 1);
+            assert_eq!(names[0].1, "work");
         });
     }
 

@@ -12,11 +12,12 @@
 //!    so a laptop screen does not lose its editor to a chatty title.
 //!
 //! Dynamic titles move that centre, never the width itself. Around the
-//! centre sits a magnetic field with no hard stop: a drag is 1:1 until it
-//! comes within [`ATTRACT`] of the centre, then the pointer's travel is
-//! compressed by [`magnetized`]. It can always be pulled through, just more
-//! slowly near the middle. Letting go
-//! within [`RELEASE`] hands the width to the restoring spring. Double-clicking
+//! centre sits a magnetic field: a drag is 1:1 until it comes within
+//! [`ATTRACT`], then the rail is pulled toward the centre. Inside [`CAPTURE`]
+//! it holds, and it only lets go after the pointer travels [`RELEASE`] away
+//! from the centre — pulling away takes more travel than entering. Letting go
+//! while held, or within [`SNAP_RADIUS`], hands the width to the restoring
+//! spring. Double-clicking
 //! uses the same centre for a one-shot fit. The rails ([`MIN_PX`] and
 //! [`rail_max_px`]) are the same ones the layout applies, so the gesture
 //! cannot promise a width the window will not paint.
@@ -44,8 +45,18 @@ pub(super) const BREATH: f32 = 4.;
 
 /// The local field around the fitted title width. Outside it, travel is 1:1.
 pub(super) const ATTRACT: f32 = 44.;
-/// A release inside the same local field is caught by the spring.
-pub(super) const RELEASE: f32 = ATTRACT;
+/// Inside this radius the rail is held on the centre; the pointer can keep
+/// moving without moving the divider.
+pub(super) const CAPTURE: f32 = 18.;
+/// A held rail lets go only after the pointer reaches this distance from the
+/// centre. The gap between [`CAPTURE`] and `RELEASE` is what makes pulling
+/// away take more travel than entering.
+pub(super) const RELEASE: f32 = 30.;
+/// A release this close to the centre is still caught by the spring.
+pub(super) const SNAP_RADIUS: f32 = CAPTURE + 4.;
+/// How far the field pulls the divider toward the centre just outside
+/// [`CAPTURE`]. Fades to zero at [`ATTRACT`].
+const PULL: f32 = 10.;
 
 /// Stages share the actual rendered icon slot, not a separate pixel guess.
 pub(super) fn icon_only(width: f32, icon: f32) -> bool {
@@ -88,6 +99,8 @@ pub(crate) struct WidthDrag {
     pub(crate) at: Instant,
     pub(crate) speed: f32,
     pub(crate) moved: bool,
+    /// Whether the pointer is currently held on the magnetic centre.
+    pub(crate) captured: bool,
 }
 
 impl WidthDrag {
@@ -99,6 +112,25 @@ impl WidthDrag {
             at: now,
             speed: 0.,
             moved: false,
+            captured: false,
+        }
+    }
+
+    /// The width this drag asks for. Entering [`CAPTURE`] latches the rail on
+    /// the centre; it stays there until the pointer passes [`RELEASE`], so a
+    /// held rail resists being pulled away.
+    pub(crate) fn magnet_target(&mut self, ideal: f32) -> f32 {
+        let distance = (self.last - ideal).abs();
+        if self.captured && distance > RELEASE {
+            self.captured = false;
+        }
+        if !self.captured && distance <= CAPTURE {
+            self.captured = true;
+        }
+        if self.captured {
+            ideal
+        } else {
+            magnetized(self.last, ideal)
         }
     }
 
@@ -185,32 +217,40 @@ pub(super) fn rail_max_px(viewport: f32, layout_max: f32) -> f32 {
         .max(MIN_PX)
 }
 
-/// The easing both halves of the magnet share: the resistance the pointer
-/// feels and the strength the grip shows have to be the same curve, or the
-/// feedback stops describing the feel.
-fn smoothstep(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
-
 /// Where a raw drag width lands once the magnet has had its say.
 ///
-/// Attraction increases toward the line: `out = distance * smoothstep(distance / 44)`.
-/// The mapping is continuous and monotonic, with no dead zone or hard stop.
+/// Outside [`ATTRACT`] the pointer owns the width. Between [`CAPTURE`] and
+/// [`ATTRACT`] the target is pulled toward the centre by an amount that grows
+/// as the pointer gets closer, so the divider travels faster than the pointer.
+/// Inside [`CAPTURE`] it sits exactly on the centre. The jump at the capture
+/// edge is intentional: it is the moment the magnet takes hold, and the drag
+/// follower turns it into a short pull rather than a teleport.
 pub(super) fn magnetized(raw: f32, ideal: f32) -> f32 {
     let d = raw - ideal;
     let ad = d.abs();
     if ad >= ATTRACT {
         return raw;
     }
-    let ease = smoothstep(ad / ATTRACT);
-    ideal + d * ease
+    if ad <= CAPTURE {
+        return ideal;
+    }
+    let u = (ad - CAPTURE) / (ATTRACT - CAPTURE);
+    let pull = PULL * (1. - u) * (1. - u);
+    raw - d.signum() * pull
 }
 
 /// How strongly the magnet holds a width, from 0 at the edge of the field to
-/// 1 at its centre. Drives the grip and the readout as the divider approaches.
+/// 1 inside [`CAPTURE`]. Drives the grip and the readout as the divider
+/// approaches.
 pub(super) fn magnet_strength(width: f32, ideal: f32) -> f32 {
-    smoothstep(1. - (width - ideal).abs() / ATTRACT)
+    let ad = (width - ideal).abs();
+    if ad >= ATTRACT {
+        return 0.;
+    }
+    if ad <= CAPTURE {
+        return 1.;
+    }
+    1. - (ad - CAPTURE) / (ATTRACT - CAPTURE)
 }
 
 /// A width travelling on a damped spring, sampled at an arbitrary time.
@@ -387,31 +427,49 @@ mod tests {
     }
 
     #[test]
-    fn the_magnet_resists_but_never_holds() {
+    fn the_magnet_captures_and_holds() {
         let ideal = 300.;
         assert_eq!(magnetized(ideal, ideal), ideal);
-        // Attraction is strongest right by the line, and increases locally.
-        assert!((magnetized(ideal + 1., ideal) - ideal).abs() < 0.01);
-        assert_eq!(magnetized(ideal + ATTRACT / 2., ideal), ideal + ATTRACT / 4.);
-        assert!(magnetized(ideal - 1., ideal) < ideal);
-        // There is no dead zone: every extra pixel of pointer travel moves
-        // the width further, across the centre and in both directions.
-        let mut previous = f32::NEG_INFINITY;
-        let mut raw = ideal - ATTRACT;
-        while raw <= ideal + ATTRACT {
-            let width = magnetized(raw, ideal);
-            assert!(width > previous, "the magnet stuck at raw {raw}");
-            previous = width;
-            raw += 0.5;
-        }
+        // Inside the capture radius the width is pinned to the centre, even
+        // though the pointer keeps moving.
+        assert_eq!(magnetized(ideal + 1., ideal), ideal);
+        assert_eq!(magnetized(ideal + CAPTURE, ideal), ideal);
+        // Just outside it, the field pulls the width toward the centre.
+        let near = magnetized(ideal + CAPTURE + 1., ideal);
+        assert!(near > ideal && near < ideal + CAPTURE + 1.);
+        // Near the line the target travels faster than the pointer, so the
+        // divider visibly accelerates into the magnet.
+        let a = magnetized(ideal + CAPTURE + 2., ideal);
+        let b = magnetized(ideal + CAPTURE + 4., ideal);
+        assert!(b - a > 2.);
         // Outside the field the pointer owns the width again.
         assert_eq!(magnetized(ideal + ATTRACT, ideal), ideal + ATTRACT);
         assert_eq!(magnetized(ideal - ATTRACT, ideal), ideal - ATTRACT);
-        // And the resistance is symmetric.
-        assert_eq!(
-            magnetized(ideal - 40., ideal),
-            2. * ideal - magnetized(ideal + 40., ideal)
+        // And the field is symmetric.
+        assert!(
+            (magnetized(ideal - 40., ideal) - (2. * ideal - magnetized(ideal + 40., ideal))).abs()
+                < 0.01
         );
+    }
+
+    #[test]
+    fn the_magnet_holds_until_pulled_past_release() {
+        let ideal = 300.;
+        let now = Instant::now();
+        let mut drag = WidthDrag::new(ideal, ideal, now);
+        // Entering the capture radius latches the rail on the centre.
+        drag.last = ideal + CAPTURE;
+        assert_eq!(drag.magnet_target(ideal), ideal);
+        assert!(drag.captured);
+        // The latch survives the whole hold band, not just the capture radius.
+        drag.last = ideal + RELEASE;
+        assert_eq!(drag.magnet_target(ideal), ideal);
+        assert!(drag.captured);
+        // Only past RELEASE does the rail let go and follow the pointer out.
+        drag.last = ideal + RELEASE + 0.1;
+        let out = drag.magnet_target(ideal);
+        assert!(!drag.captured);
+        assert!(out > ideal + 20.);
     }
 
     #[test]

@@ -27,8 +27,8 @@ use crate::ui::todo::kind_ink;
 /// than a slab. Grows with the sidebar font the same way the sidebar's own rows
 /// do, and never shrinks below the 56px a two-line row needs at default size.
 fn row_height(scale: f32) -> f32 {
-    // Two 16px lines, the gap between them, and 8px above and below.
-    (40. * scale + 16.).max(56.)
+    // Two 18px lines, the gap between them, and 8px above and below.
+    (41. * scale + 16.).max(56.)
 }
 
 /// The air between rows: enough that two hover fills never touch.
@@ -406,16 +406,17 @@ impl Tty7App {
                                 .child(
                                     h_flex()
                                         .w_full()
-                                        .h(px(16. * scale))
+                                        .h(px(18. * scale))
                                         .items_center()
-                                        .gap(px(7.))
+                                        .gap(px(6.))
                                         .overflow_hidden()
                                         .child(
                                             div()
                                                 .min_w_0()
+                                                .flex_1()
                                                 .truncate()
                                                 .text_size(px(0.78125 * rem))
-                                                .line_height(px(16. * scale))
+                                                .line_height(px(18. * scale))
                                                 .font_weight(if selected {
                                                     FontWeight::SEMIBOLD
                                                 } else {
@@ -423,25 +424,114 @@ impl Tty7App {
                                                 })
                                                 .text_color(text)
                                                 .child(conversation.title.clone()),
-                                        ),
+                                        )
+                                        // 继续: carry on where the conversation
+                                        // left off. While it is being worked on
+                                        // it is already on screen, so the button
+                                        // goes to that tab; otherwise it resumes
+                                        // the conversation in a new one. It sits
+                                        // on the title line, before the time, so
+                                        // the time keeps the row's right edge.
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "sidebar-recent-continue-{key}"
+                                                )))
+                                                .flex_shrink_0()
+                                                .h(px(18.))
+                                                .px(px(8.))
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(5.))
+                                                .border_1()
+                                                .border_color(if live {
+                                                    cx.theme().accent
+                                                } else {
+                                                    cx.theme().border
+                                                })
+                                                .bg(cx.theme().muted)
+                                                .text_size(px(0.625 * rem))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if live {
+                                                    cx.theme().accent
+                                                } else {
+                                                    muted
+                                                })
+                                                .cursor_pointer()
+                                                .when(!live, |b| {
+                                                    b.opacity(0.)
+                                                        .group_hover(hover_group.clone(), |s| {
+                                                            s.opacity(1.)
+                                                        })
+                                                })
+                                                .hover(|b| {
+                                                    b.bg(gpui::rgb(0x30353d))
+                                                        .text_color(cx.theme().foreground)
+                                                })
+                                                .child(t(L10nKey::SidebarRecentContinue))
+                                                .on_click(cx.listener({
+                                                    let key = key.clone();
+                                                    move |this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.continue_recent_session(
+                                                            key.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                })),
+                                        )
+                                        // The sidebar's own status mark, at the
+                                        // trailing edge beside the time it
+                                        // qualifies. Every row keeps one, so the
+                                        // column reads as status before it ever
+                                        // changes.
+                                        .when_some(dot, |trail, dot| {
+                                            let key = key.clone();
+                                            trail.child(
+                                                div()
+                                                    .debug_selector(move || {
+                                                        format!("sidebar-recent-status-{key}")
+                                                    })
+                                                    .child(dot),
+                                            )
+                                        })
+                                        .child({
+                                            let key = key.clone();
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("sidebar-recent-time-{key}")
+                                                })
+                                                .flex_shrink_0()
+                                                .min_w(px(14.))
+                                                .flex()
+                                                .justify_end()
+                                                .text_size(px(0.625 * rem))
+                                                .text_color(dim)
+                                                .font_family(sidebar_family.clone())
+                                                .child(compact_time_ago(
+                                                    now,
+                                                    conversation.updated_at,
+                                                ))
+                                        }),
                                 )
                                 .child(
                                     h_flex()
                                         .w_full()
-                                        .h(px(16. * scale))
+                                        .h(px(18. * scale))
                                         .min_w_0()
                                         .items_center()
                                         .gap(px(8.))
                                         .overflow_hidden()
                                         // The last prompt, and nothing when
                                         // there is none: the agent's mark and
-                                        // the project text already say who and
-                                        // where, so a fallback line would only
-                                        // repeat them.
+                                        // the badges already say who and where,
+                                        // so a fallback line would only repeat
+                                        // them.
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .flex_shrink(1.)
+                                                .flex_1()
                                                 .truncate()
                                                 .font_family(sidebar_family.clone())
                                                 .text_size(px(0.6875 * rem))
@@ -459,47 +549,59 @@ impl Tty7App {
                                         // What the row is and where it was
                                         // held: the workspace's name, then the
                                         // kind of change the title helper read
-                                        // out of the conversation. Quiet text,
-                                        // not chips, so the prompt stays the
-                                        // loudest thing on the line.
+                                        // out of the conversation. Both are
+                                        // badges now, sharing the time's right
+                                        // edge one line above, so the row reads
+                                        // as one column on the right.
                                         .child(
                                             h_flex()
                                                 .flex_shrink_0()
                                                 .items_center()
-                                                .gap(px(7.))
-                                                .when_some(project, |meta, project| {
-                                                    meta.child(
+                                                .gap(px(5.))
+                                                .debug_selector({
+                                                    let key = key.clone();
+                                                    move || format!("sidebar-recent-badges-{key}")
+                                                })
+                                                .when_some(project, |badges, project| {
+                                                    badges.child(
                                                         h_flex()
-                                                            .gap(px(4.))
+                                                            .flex_shrink_0()
+                                                            .h(px(18.))
+                                                            .max_w(px(110.))
+                                                            .px(px(7.))
                                                             .items_center()
-                                                            .child(
-                                                                Icon::empty()
-                                                                    .path("icons/folder.svg")
-                                                                    .size(px(10.))
-                                                                    .text_color(dim),
+                                                            .rounded(px(5.))
+                                                            .border_1()
+                                                            .border_color(
+                                                                cx.theme().border.opacity(0.7),
                                                             )
+                                                            .bg(cx.theme().muted.opacity(0.55))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(0.65625 * rem))
-                                                                    .text_color(dim)
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .text_size(px(0.625 * rem))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(muted)
                                                                     .child(project),
                                                             ),
                                                     )
                                                 })
-                                                .when_some(kind_ink, |meta, ink| {
-                                                    meta.child(
+                                                .when_some(kind_ink, |badges, ink| {
+                                                    badges.child(
                                                         h_flex()
-                                                            .gap(px(5.))
+                                                            .flex_shrink_0()
+                                                            .h(px(18.))
+                                                            .px(px(7.))
                                                             .items_center()
+                                                            .rounded(px(5.))
+                                                            .border_1()
+                                                            .border_color(ink.opacity(0.22))
+                                                            .bg(ink.opacity(0.11))
                                                             .child(
                                                                 div()
-                                                                    .size(px(4.))
-                                                                    .rounded_full()
-                                                                    .bg(ink),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(0.65625 * rem))
+                                                                    .text_size(px(0.625 * rem))
+                                                                    .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(ink)
                                                                     .child(
                                                                         kind.map(|kind| {
@@ -512,81 +614,6 @@ impl Tty7App {
                                                 }),
                                         ),
                                 ),
-                        )
-                        // 继续: carry on where the conversation left off. While
-                        // it is being worked on it is already on screen, so the
-                        // button goes to that tab; otherwise it resumes the
-                        // conversation in a new one. A quiet action: it steps
-                        // forward on hover, and stays out while the row is at
-                        // rest unless there is live work behind it.
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("sidebar-recent-continue-{key}")))
-                                .flex_shrink_0()
-                                .h(px(26.))
-                                .px(px(12.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(if live {
-                                    cx.theme().accent
-                                } else {
-                                    cx.theme().border
-                                })
-                                .bg(cx.theme().muted)
-                                .text_size(px(0.6875 * rem))
-                                .text_color(if live { cx.theme().accent } else { muted })
-                                .cursor_pointer()
-                                .when(!live, |b| {
-                                    b.opacity(0.)
-                                        .group_hover(hover_group.clone(), |s| s.opacity(1.))
-                                })
-                                .hover(|b| {
-                                    b.bg(gpui::rgb(0x30353d)).text_color(cx.theme().foreground)
-                                })
-                                .child(t(L10nKey::SidebarRecentContinue))
-                                .on_click(cx.listener({
-                                    let key = key.clone();
-                                    move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.continue_recent_session(key.clone(), window, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap(px(6.))
-                                // The sidebar's own status mark, at the trailing
-                                // edge beside the time it qualifies: a 14px slot,
-                                // a 7px lamp. Every row keeps one, so the column
-                                // reads as status before it ever changes.
-                                .when_some(dot, |trail, dot| {
-                                    let key = key.clone();
-                                    trail.child(
-                                        div()
-                                            .debug_selector(move || {
-                                                format!("sidebar-recent-status-{key}")
-                                            })
-                                            .child(dot),
-                                    )
-                                })
-                                .child({
-                                    let key = key.clone();
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("sidebar-recent-time-{key}")
-                                        })
-                                        .w(px(40.))
-                                        .flex()
-                                        .justify_end()
-                                        .text_size(px(0.625 * rem))
-                                        .text_color(dim)
-                                        .font_family(sidebar_family.clone())
-                                        .child(compact_time_ago(now, conversation.updated_at))
-                                })
                         )
                         .on_click(cx.listener({
                             let key = key.clone();
@@ -711,9 +738,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_status_lamp_sits_left_of_the_time_and_on_the_rows_center_line(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_status_lamp_and_badges_share_the_rows_trailing_edge(cx: &mut TestAppContext) {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
         vcx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(600.)));
         app.update_in(&mut vcx, |app, window, cx| {
@@ -728,15 +753,25 @@ mod tests {
         let time = vcx
             .debug_bounds("sidebar-recent-time-pi:session-0")
             .expect("the time is on screen");
-        // The lamp leads the time it qualifies, at the row's trailing edge.
+        // The lamp leads the time it qualifies, at the title line's end.
         assert!(lamp.right() <= time.left(), "lamp {lamp:?} time {time:?}");
         assert!(
             lamp.left() > time.left() - gpui::px(30.),
             "lamp {lamp:?} time {time:?}"
         );
-        // Both ride the row's centre line, so the lamp cannot drift off the
-        // time it belongs to.
         assert_eq!(lamp.center().y, time.center().y);
+        // The badges close the second line on the same vertical edge, so the
+        // row reads as one column on the right.
+        let selector = Box::leak(
+            "sidebar-recent-badges-pi:session-0"
+                .to_string()
+                .into_boxed_str(),
+        );
+        let badges = vcx
+            .debug_bounds(selector)
+            .expect("the badges are on screen");
+        assert_eq!(badges.right(), time.right());
+        assert!(badges.center().y > time.center().y);
     }
 
     #[test]
