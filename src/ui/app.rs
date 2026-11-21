@@ -4258,6 +4258,18 @@ impl Tty7App {
     pub(crate) fn set_tab_bar_position(&mut self, pos: TabBarPosition, cx: &mut Context<Self>) {
         let was_open = self.left_panel_open(cx);
         self.update_config(cx, |cfg| cfg.tab_bar_position = pos);
+        // The rail comes back on screen here too, so it has to come back on
+        // its magnet rather than on the width it held out of view.
+        if !was_open && self.left_panel_open(cx) {
+            // The rail was not drawn while it was off screen, so its ideal may
+            // still be the empty cell; the comfortable floor is the least it
+            // should come back at.
+            let ideal = self
+                .sidebar_ideal
+                .get()
+                .max(crate::ui::sidebar_width::COMFY);
+            self.open_at_magnet(ideal, cx);
+        }
         if was_open && !self.left_panel_open(cx) {
             self.sidebar_close_confirm = None;
         }
@@ -4289,21 +4301,16 @@ impl Tty7App {
             TabBarPosition::Left => (TabBarPosition::Left, !self.sidebar_collapsed),
         };
         self.sidebar_collapsed = collapsed;
-        // A rail that was collapsed may have been icon-only when it left, and
-        // its remembered centre may be from before the titles changed. Measure
-        // the titles again so reopening lands on the magnet, not on whatever
-        // width the rail happened to be at when it closed.
-        let reopened = (!collapsed).then(|| self.sidebar_ideal_px(window, cx));
-        if let Some(ideal) = reopened {
-            self.sidebar_ideal.set(ideal);
-            self.sidebar_width.set(ideal);
+        // Only a rail that is actually coming back on screen is refitted.
+        // Entering Left from Top keeps the width the user saved there, and a
+        // rail with no sessions has no titles to measure and draws nothing.
+        if !was_open && matches!(pos, TabBarPosition::Left) && !self.tabs.is_empty() {
+            let ideal = self.sidebar_ideal_px(window, cx);
+            self.open_at_magnet(ideal, cx);
         }
         self.update_config(cx, |cfg| {
             cfg.tab_bar_position = pos;
             cfg.sidebar_collapsed = collapsed;
-            if let Some(ideal) = reopened {
-                cfg.sidebar_width = ideal;
-            }
         });
         if was_open && !self.left_panel_open(cx) {
             self.sidebar_close_confirm = None;
@@ -4312,6 +4319,18 @@ impl Tty7App {
             self.start_sidebar_motion(!self.left_panel_open(cx), cx);
         }
         cx.notify();
+    }
+
+    /// Open the rail on its magnet rather than on whatever width it happened
+    /// to hold out of view: a rail left icon-only comes back at the ideal,
+    /// while a width the user dragged wider than the magnet is theirs to keep.
+    fn open_at_magnet(&mut self, ideal: f32, cx: &mut Context<Self>) {
+        self.sidebar_ideal.set(ideal);
+        if self.sidebar_width.get() + 0.5 >= ideal {
+            return;
+        }
+        self.sidebar_width.set(ideal);
+        self.update_config(cx, |cfg| cfg.sidebar_width = ideal);
     }
 
     /// Whether the rail may animate. Tests can force it through the same
@@ -16840,6 +16859,96 @@ mod sidebar_width_gpui_tests {
             assert!(
                 (cx.global::<Config>().sidebar_width - magnet).abs() < 0.1,
                 "the reopened width was not saved"
+            );
+        });
+    }
+
+    /// Only a rail left narrower than the magnet is refitted on open. A width
+    /// the user dragged wider is theirs, whichever door open the rail came
+    /// through.
+    #[gpui::test]
+    fn opening_the_rail_keeps_a_width_wider_than_the_magnet(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Top;
+            cfg.sidebar_collapsed = false;
+            cfg.sidebar_width = 400.;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.sidebar_width.set(400.);
+            app.sidebar_ideal.set(260.);
+            app.sidebar_motion_for_test.set(Some(false));
+            app.toggle_left_panel(window, cx);
+            assert!(!app.sidebar_collapsed, "the rail did not open");
+            assert!(
+                (app.sidebar_width.get() - 400.).abs() < 0.5,
+                "opening the rail moved the saved width to {}",
+                app.sidebar_width.get()
+            );
+            assert!((cx.global::<Config>().sidebar_width - 400.).abs() < 0.5);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.set_tab_bar_position(TabBarPosition::Top, cx);
+            app.sidebar_width.set(400.);
+            app.sidebar_ideal.set(260.);
+            app.set_tab_bar_position(TabBarPosition::Left, cx);
+            assert!(
+                (app.sidebar_width.get() - 400.).abs() < 0.5,
+                "switching to the rail moved the saved width to {}",
+                app.sidebar_width.get()
+            );
+            assert!((cx.global::<Config>().sidebar_width - 400.).abs() < 0.5);
+        });
+    }
+
+    /// With no sessions the rail cannot appear, so the toggle has nothing to
+    /// fit and must not rewrite the saved width.
+    #[gpui::test]
+    fn opening_the_rail_with_no_sessions_keeps_the_saved_width(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Left;
+            cfg.sidebar_collapsed = true;
+            cfg.sidebar_width = 400.;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.sidebar_collapsed = true;
+            app.sidebar_width.set(400.);
+            app.tabs.clear();
+            app.sidebar_motion_for_test.set(Some(false));
+            app.toggle_left_panel(window, cx);
+            assert!(!app.left_panel_open(cx), "a rail with no sessions opened");
+            assert!((cx.global::<Config>().sidebar_width - 400.).abs() < 0.5);
+        });
+    }
+
+    /// The position switch is the other door onto the same rail, so a width
+    /// left icon-only has to come back at the magnet here too.
+    #[gpui::test]
+    fn switching_to_the_left_rail_fits_an_icon_width(cx: &mut TestAppContext) {
+        let (app, mut vcx, _stream) = harness_with_pane(cx);
+        vcx.update(|_, cx| {
+            let mut cfg = cx.global::<Config>().clone();
+            cfg.tab_bar_position = TabBarPosition::Top;
+            cfg.sidebar_collapsed = false;
+            cx.set_global(cfg);
+        });
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.sidebar_width.set(42.);
+            app.sidebar_ideal.set(260.);
+            app.set_tab_bar_position(TabBarPosition::Left, cx);
+            assert!(
+                (app.sidebar_width.get() - 260.).abs() < 0.5,
+                "the rail reopened icon-only at {}",
+                app.sidebar_width.get()
+            );
+            assert!(
+                (cx.global::<Config>().sidebar_width - 260.).abs() < 0.5,
+                "the fitted width was not saved"
             );
         });
     }

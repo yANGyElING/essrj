@@ -790,6 +790,12 @@ impl Tty7App {
         // a duplicate control for the same rows, so the arrow is only drawn
         // when they have no header of their own.
         let ungrouped_has_header = keys.iter().flatten().any(|k| k.auto().is_some());
+        // With every tab filed in a group there is no ungrouped row under this
+        // header. Flipping the flag then decides only how the next such row is
+        // born — folded, without anyone asking — so the header offers no fold
+        // control until it actually has rows to fold.
+        let ungrouped_has_rows = keys.iter().any(Option::is_none);
+        let ungrouped_folds_here = !ungrouped_has_header && ungrouped_has_rows;
         let section_fold = {
             let fold_share: f32 = if ungrouped_folded { 0. } else { 1. };
             section_button("sidebar-section-fold")
@@ -842,12 +848,12 @@ impl Tty7App {
                     .when(cfg!(test), |header| {
                         header.debug_selector(|| "sidebar-default-group".into())
                     })
-                    // The header only folds rows while it is their header.
-                    // Once the ungrouped rows draw their own "Ungrouped"
-                    // header (see `ungrouped_has_header`), a click here would
-                    // flip a fold this row shows no state for, so the row
-                    // stops being a control.
-                    .when(!ungrouped_has_header, |header| {
+                    // The header only folds rows while it is their header and
+                    // has rows to fold. Once the ungrouped rows draw their own
+                    // "Ungrouped" header (see `ungrouped_has_header`), a click
+                    // here would flip a fold this row shows no state for, so
+                    // the row stops being a control.
+                    .when(ungrouped_folds_here, |header| {
                         header
                             .cursor_pointer()
                             .hover(|s| s.bg(gpui::rgb(sf.hover)))
@@ -872,7 +878,7 @@ impl Tty7App {
                             .opacity(0.)
                             .group_hover(default_hover, |s| s.opacity(1.))
                             .child(section_add)
-                            .when(!ungrouped_has_header, |trail| trail.child(section_fold)),
+                            .when(ungrouped_folds_here, |trail| trail.child(section_fold)),
                     ),
             )
         });
@@ -3091,10 +3097,12 @@ impl Tty7App {
                             // Outside it (including the icon stage), drag is 1:1.
                             let mut following = spring.borrow_mut();
                             let in_field = (raw - ideal).abs() < ATTRACT;
-                            if !rail_motion {
-                                following.take();
-                                width_cell.set(target);
-                            } else if in_field {
+                            // The field follower belongs to the magnet, not to
+                            // the animation setting: it runs even when the rail
+                            // may not animate, so the capture edge stays a
+                            // short pull instead of a jump under the pointer.
+                            // Outside the field the drag is 1:1.
+                            if in_field {
                                 match following.as_mut() {
                                     Some(spring) => spring.retarget(now, target),
                                     None => {
@@ -3126,6 +3134,7 @@ impl Tty7App {
                         let ideal_cell = ideal_cell.clone();
                         let spring = spring.clone();
                         let sample = sample.clone();
+                        let app = app.clone();
                         move |_ev: &MouseUpEvent, phase, window, cx| {
                             if phase != DispatchPhase::Bubble || !dragging.get() {
                                 return;
@@ -3191,12 +3200,14 @@ impl Tty7App {
                             // A release that moved the rail is the only one
                             // worth a write: `Config::save` rewrites the whole
                             // file, and a press that ends where it started has
-                            // nothing to say.
-                            let cfg = cx.global_mut::<Config>();
-                            if cfg.sidebar_width != resting {
-                                cfg.sidebar_width = resting;
-                                cfg.save();
-                            }
+                            // nothing to say. Saving goes through the settings
+                            // path so a failed write is reported rather than
+                            // lost with the drag.
+                            let _ = app.update(cx, |this, cx| {
+                                if cx.global::<Config>().sidebar_width != resting {
+                                    this.update_config(cx, |cfg| cfg.sidebar_width = resting);
+                                }
+                            });
                             window.refresh();
                         }
                     });
@@ -3288,6 +3299,7 @@ impl Tty7App {
                 let width_cell = self.sidebar_width.clone();
                 let spring = self.sidebar_width_spring.clone();
                 let view = cx.entity_id();
+                let app = cx.entity().downgrade();
                 move |event: &gpui::ClickEvent, _window, cx| {
                     if event.click_count() < 2 {
                         return;
@@ -3307,13 +3319,13 @@ impl Tty7App {
                     } else {
                         width_cell.set(target);
                     }
-                    {
-                        let cfg = cx.global_mut::<Config>();
-                        if cfg.sidebar_width != target {
-                            cfg.sidebar_width = target;
-                            cfg.save();
+                    // Same settings path as every other saved width, so a
+                    // failed write is reported instead of vanishing.
+                    let _ = app.update(cx, |this, cx| {
+                        if cx.global::<Config>().sidebar_width != target {
+                            this.update_config(cx, |cfg| cfg.sidebar_width = target);
                         }
-                    }
+                    });
                     // An event handler runs outside paint, where
                     // `request_animation_frame` cannot identify the view it
                     // would notify. Notify this view instead; the next render's
@@ -4793,6 +4805,44 @@ mod fold_tests {
                 "one click on the arrow folds the group"
             );
             assert!(!drawn(app, 0) && !drawn(app, 1), "its rows are gone");
+        });
+    }
+
+    /// With every tab filed in a group there are no ungrouped rows under the
+    /// default header, so clicking it must not pre-fold the next tab that
+    /// lands there.
+    #[gpui::test]
+    fn clicking_the_default_group_header_does_nothing_without_ungrouped_rows(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update(&mut vcx, |app, cx| {
+            let id = label(app, "Work", cx);
+            for i in 0..2 {
+                app.tabs[i].group.set(Some(id));
+            }
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        assert!(
+            vcx.debug_bounds("sidebar-section-fold").is_none(),
+            "there is nothing to fold, so the arrow is not drawn"
+        );
+        let center = vcx
+            .debug_bounds("sidebar-default-group")
+            .expect("the default group's header is drawn")
+            .center();
+        vcx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+        vcx.simulate_mouse_down(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(center, gpui::MouseButton::Left, gpui::Modifiers::none());
+        settle_fold(&mut vcx);
+
+        app.update(&mut vcx, |app, _| {
+            assert!(
+                !app.sidebar_groups.ungrouped_collapsed,
+                "clicking leaves the fold untouched"
+            );
         });
     }
 
@@ -6894,9 +6944,12 @@ mod nav_alignment_tests {
     /// one fixed column: same centre, same right inset. The plus is the action
     /// immediately before the fold arrow in that cluster, so it shares the row
     /// rather than the rightmost column.
+    ///
+    /// The second tab stays ungrouped on purpose: the fold arrow is only drawn
+    /// while there are ungrouped rows for it to fold.
     #[gpui::test]
     fn trailing_marks_share_one_axis(cx: &mut TestAppContext) {
-        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 1);
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 2);
         DaemonMsg::Agent(Some(CLIAgent::Claude))
             .encode(&mut streams[0])
             .unwrap();

@@ -438,7 +438,7 @@ impl Tty7App {
                                                     "sidebar-recent-continue-{key}"
                                                 )))
                                                 .flex_shrink_0()
-                                                .h(px(18.))
+                                                .h(px(18. * scale))
                                                 .px(px(8.))
                                                 .flex()
                                                 .items_center()
@@ -566,7 +566,7 @@ impl Tty7App {
                                                     badges.child(
                                                         h_flex()
                                                             .flex_shrink_0()
-                                                            .h(px(18.))
+                                                            .h(px(18. * scale))
                                                             .max_w(px(110.))
                                                             .px(px(7.))
                                                             .items_center()
@@ -591,7 +591,7 @@ impl Tty7App {
                                                     badges.child(
                                                         h_flex()
                                                             .flex_shrink_0()
-                                                            .h(px(18.))
+                                                            .h(px(18. * scale))
                                                             .px(px(7.))
                                                             .items_center()
                                                             .rounded(px(5.))
