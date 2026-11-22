@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>tty7 · Recent 行内徽章</title>
+<style>
+  :root {
+    --bg: #16171b;
+    --rail: #1c1d22;
+    --hover: #26272d;
+    --active: #2c2d34;
+    --line: #2a2b31;
+    --text: #e4e4e8;
+    --muted: #9a9ba3;
+    --dim: #6c6d75;
+    --feature: #79c79a;
+    --bug: #ff9aa2;
+    --enhance: #8fb4ff;
+    --refactor: #c3a6f0;
+    --docs: #d6c184;
+    --live: #3b82f6;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 30px; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 12.5px; margin: 0 0 24px; }
+  .stage { display: flex; gap: 30px; align-items: flex-start; flex-wrap: wrap; }
+  .col h2 { font-size: 13px; font-weight: 600; margin: 0 0 10px; color: var(--muted); }
+  .col h2 b { color: var(--text); }
+
+  .rail {
+    width: 320px;
+    background: var(--rail);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .head { padding: 14px 14px 8px; }
+  .head .eyebrow { font-size: 10px; letter-spacing: .08em; color: var(--dim); text-transform: uppercase; }
+  .head .title { font-size: 14px; font-weight: 600; margin-top: 3px; }
+  .head .summary { font-size: 11px; color: var(--dim); margin-top: 3px; }
+  .filters { display: flex; gap: 5px; padding: 4px 12px 10px; flex-wrap: wrap; }
+  .filter {
+    height: 20px; padding: 0 7px; border-radius: 5px;
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 10.5px; color: var(--muted);
+    background: rgba(255,255,255,.035);
+  }
+  .filter.on { background: var(--active); color: var(--text); }
+  .filter .n { color: var(--dim); font-size: 9.5px; }
+
+  .list { padding: 0 6px 10px; }
+  .row {
+    min-height: 56px; padding: 8px 10px; margin-bottom: 1px;
+    display: flex; align-items: center; gap: 10px;
+    border-radius: 8px;
+  }
+  .row:hover { background: var(--hover); }
+  .row.sel { background: var(--active); }
+
+  /* 现有行最左侧：品牌图标，跨两行垂直居中。 */
+  .brand { width: 14px; height: 14px; flex-shrink: 0; }
+
+  .lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+
+  .title-line, .meta-line {
+    height: 18px; min-width: 0;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .title-text {
+    flex: 1; min-width: 0; overflow: hidden;
+    white-space: nowrap; text-overflow: ellipsis;
+    font-size: 12.5px; font-weight: 500; color: var(--text);
+  }
+
+  /* 方案：时间在第一行右端，徽章在第二行右端；两条右边缘同一条竖线。 */
+  .badges { flex-shrink: 0; display: flex; align-items: center; gap: 5px; }
+
+  .preview {
+    flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    font-size: 11px; color: var(--dim);
+  }
+  .row:hover .preview { color: var(--muted); }
+
+  /* 现有行最右侧：状态灯 + 时间，固定列。 */
+  .trail { flex-shrink: 0; display: flex; align-items: center; gap: 3px; }
+  .status { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+  .status.live { background: var(--live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 18%, transparent); }
+  .time {
+    min-width: 14px; text-align: right; font-variant-numeric: tabular-nums;
+    font-family: Consolas, monospace; font-size: 10px; color: var(--dim);
+  }
+
+  /* 现状：项目与类型只是第二行尾部的安静文字 */
+  .plain-meta { flex-shrink: 0; display: flex; align-items: center; gap: 7px; }
+  .plain-project, .plain-kind {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 10.5px; color: var(--dim); white-space: nowrap;
+  }
+  .plain-kind { color: var(--ink); }
+  .plain-project svg { width: 10px; height: 10px; flex-shrink: 0; }
+  .plain-kind .dot { width: 4px; height: 4px; border-radius: 50%; background: var(--ink); }
+
+  /* 新方案：两枚标签，同高、同圆角、同字号 */
+  .badge {
+    height: 18px; padding: 0 7px; border-radius: 5px;
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap;
+    max-width: 88px;
+  }
+  .badge .label { overflow: hidden; text-overflow: ellipsis; }
+  .badge.project {
+    color: #b8b9c1;
+    background: rgba(255,255,255,.055);
+    border: 1px solid rgba(255,255,255,.07);
+  }
+  .badge.kind {
+    color: var(--ink);
+    background: color-mix(in srgb, var(--ink) 11%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
+  }
+
+  .notes { max-width: 340px; font-size: 12.5px; line-height: 1.75; color: #cfd0d6; }
+  .notes h3 { font-size: 13px; margin: 0 0 8px; color: var(--text); }
+  .notes ul { margin: 0; padding-left: 18px; }
+  .notes li { margin-bottom: 7px; }
+  .notes code { font-family: Consolas, monospace; font-size: 11.5px; background: #24252b; padding: 1px 4px; border-radius: 3px; }
+  .swatches { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+  .swatch { height: 18px; padding: 0 7px; border-radius: 5px; display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 500; }
+</style>
+</head>
+<body>
+<h1>Sidebar · Recent 行内徽章</h1>
+<p class="sub">按现有行还原：行首品牌图标，第一行右端状态灯与时间；徽章放第二行右端，和时间共用同一条右边缘。</p>
+
+<div class="stage">
+  <div class="col">
+    <h2><b>现状</b> · 项目与类型在第二行尾部</h2>
+    <div class="rail">
+      <div class="head">
+        <div class="eyebrow">Recent</div>
+        <div class="title">历史对话</div>
+        <div class="summary">38 sessions · 4 projects · 1 live</div>
+      </div>
+      <div class="filters">
+        <div class="filter on">All <span class="n">38</span></div>
+        <div class="filter">essrj <span class="n">21</span></div>
+        <div class="filter">emma-home <span class="n">9</span></div>
+        <div class="filter">tty7 <span class="n">5</span></div>
+      </div>
+      <div class="list" id="before"></div>
+    </div>
+  </div>
+
+  <div class="col">
+    <h2><b>方案</b> · 徽章与时间右对齐</h2>
+    <div class="rail">
+      <div class="head">
+        <div class="eyebrow">Recent</div>
+        <div class="title">历史对话</div>
+        <div class="summary">38 sessions · 4 projects · 1 live</div>
+      </div>
+      <div class="filters">
+        <div class="filter on">All <span class="n">38</span></div>
+        <div class="filter">essrj <span class="n">21</span></div>
+        <div class="filter">emma-home <span class="n">9</span></div>
+        <div class="filter">tty7 <span class="n">5</span></div>
+      </div>
+      <div class="list" id="after"></div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <h3>这次还原了什么</h3>
+    <ul>
+      <li>行首保留品牌图标；状态灯和 <code>2m / 1h / 3d</code> 时间在第一行右端。</li>
+      <li>两枚徽章放第二行右端，与时间共用同一条右边缘，不再和时间挤在标题行。</li>
+      <li>标题因此保持整行宽度；第二行是「预览 + 徽章」，预览先省略。</li>
+      <li>徽章只保留文字，不再带文件夹或类型圆点；<code>flex-shrink: 0</code>，同高 18px、圆角 5px、字号 10px、垂直居中。</li>
+      <li>状态圆点贴着时间：时间改成按内容取宽（最小 14px），圆点与时间只留 3px；时间右边缘仍固定。</li>
+      <li>项目徽章：中性底 + 1px 细边；类型徽章：<code>kind_ink</code> 的 11% 底 + 22% 边。</li>
+      <li>没有任务类型时只显示项目徽章，右边缘仍然对齐。</li>
+    </ul>
+    <h3 style="margin-top:18px">类型色板</h3>
+    <div class="swatches">
+      <span class="swatch" style="--ink: var(--feature); color: var(--feature); background: color-mix(in srgb, var(--feature) 11%, transparent); border: 1px solid color-mix(in srgb, var(--feature) 22%, transparent)">Feature</span>
+      <span class="swatch" style="--ink: var(--bug); color: var(--bug); background: color-mix(in srgb, var(--bug) 11%, transparent); border: 1px solid color-mix(in srgb, var(--bug) 22%, transparent)">Bug</span>
+      <span class="swatch" style="--ink: var(--enhance); color: var(--enhance); background: color-mix(in srgb, var(--enhance) 11%, transparent); border: 1px solid color-mix(in srgb, var(--enhance) 22%, transparent)">Enhance</span>
+      <span class="swatch" style="--ink: var(--refactor); color: var(--refactor); background: color-mix(in srgb, var(--refactor) 11%, transparent); border: 1px solid color-mix(in srgb, var(--refactor) 22%, transparent)">Refactor</span>
+      <span class="swatch" style="--ink: var(--docs); color: var(--docs); background: color-mix(in srgb, var(--docs) 11%, transparent); border: 1px solid color-mix(in srgb, var(--docs) 22%, transparent)">Docs</span>
+    </div>
+    <p style="color:var(--dim);font-size:11.5px;margin-top:14px">demo 文件：<code>demo-sidebar-recent-badges.html</code></p>
+  </div>
+</div>
+
+<script>
+const rows = [
+  { agent: "pi", title: "收起侧栏后重开应落到磁吸线", preview: "如果左侧 sidebar 被折叠，按下折叠打开…", project: "essrj", kind: "Feature", color: "var(--feature)", time: "2m", live: true, sel: true },
+  { agent: "claude", title: "修复启动时窗口白屏", preview: "第一次启动会闪一下白色，然后才…", project: "tty7", kind: "Bug", color: "var(--bug)", time: "1h" },
+  { agent: "pi", title: "Recent 列表加项目筛选", preview: "项目多了以后找不到上次那个会话…", project: "essrj", kind: "Enhance", color: "var(--enhance)", time: "3h" },
+  { agent: "claude", title: "把分屏弹簧抽成公共模块", preview: "侧栏与分屏用了同一套阻尼参数…", project: "emma-home", kind: "Refactor", color: "var(--refactor)", time: "1d" },
+  { agent: "pi", title: "更新配置项说明", preview: "sidebar_width 的范围已经改成 40–2000…", project: "essrj", kind: "Docs", color: "var(--docs)", time: "2d" },
+  { agent: "claude", title: "继续上次的终端渲染排查", preview: "网格尺寸在动画期间每帧都变…", project: "tty7", kind: null, color: "var(--dim)", time: "1w" }
+];
+
+/* Pi 的真实品牌轮廓 */
+const piMark = `
+  <svg class="brand" viewBox="0 0 24 24" fill="currentColor" style="color:#e5c07b">
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M0 0H18V12H12V18H6V24H0V0ZM6 6V12H12V6H6Z"/>
+    <path d="M18 12H24V24H18V12Z"/>
+  </svg>`;
+
+/* Claude 的星芒轮廓（简化到 24 格，保持外轮廓） */
+const claudeMark = `
+  <svg class="brand" viewBox="0 0 24 24" fill="currentColor" style="color:#c678dd">
+    <path d="M12 0l1.6 7.1L20.7 2l-4.9 6.7L23.5 8l-6.6 4 6.6 4-7.7-.7 4.9 6.7-7.1-5.1L12 24l-1.6-7.1L3.3 22l4.9-6.7L.5 16l6.6-4-6.6-4 7.7.7L3.3 2l7.1 5.1z"/>
+  </svg>`;
+
+const brand = (name) => name === "pi" ? piMark : claudeMark;
+
+const folder = `
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+    <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 2h4A1.5 1.5 0 0 1 13.5 6.5v5A1.5 1.5 0 0 1 12 13H3.5A1.5 1.5 0 0 1 2 11.5z"/>
+  </svg>`;
+
+const projectBadge = (name) => `
+  <span class="badge project"><span class="label">${name}</span></span>`;
+
+const kindBadge = (kind, color) => kind ? `
+  <span class="badge kind" style="--ink:${color}"><span class="label">${kind}</span></span>` : "";
+
+const trail = (row) => `
+  <div class="trail">
+    <span class="status ${row.live ? "live" : ""}"></span>
+    <span class="time">${row.time}</span>
+  </div>`;
+
+function renderBefore(row) {
+  return `
+    <div class="row ${row.sel ? "sel" : ""} ${row.live ? "live" : ""}">
+      ${brand(row.agent)}
+      <div class="lines">
+        <div class="title-line"><span class="title-text">${row.title}</span></div>
+        <div class="meta-line">
+          <div class="preview">${row.preview}</div>
+          <div class="plain-meta">
+            <span class="plain-project">${folder}${row.project}</span>
+            ${row.kind ? `<span class="plain-kind" style="--ink:${row.color}"><span class="dot"></span>${row.kind}</span>` : ""}
+          </div>
+        </div>
+      </div>
+      ${trail(row)}
+    </div>`;
+}
+
+function renderAfter(row) {
+  return `
+    <div class="row ${row.sel ? "sel" : ""} ${row.live ? "live" : ""}">
+      ${brand(row.agent)}
+      <div class="lines">
+        <div class="title-line">
+          <span class="title-text">${row.title}</span>
+          ${trail(row)}
+        </div>
+        <div class="meta-line">
+          <div class="preview">${row.preview}</div>
+          <span class="badges">${projectBadge(row.project)}${kindBadge(row.kind, row.color)}</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+document.getElementById("before").innerHTML = rows.map(renderBefore).join("");
+document.getElementById("after").innerHTML = rows.map(renderAfter).join("");
+</script>
+</body>
+</html>

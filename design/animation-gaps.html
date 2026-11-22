@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>动画缺口 · 现在 vs 改后</title>
+<style>
+  :root {
+    --k: 1;                       /* 慢放倍数 */
+    --ink: #16181d;
+    --sub: #6b7280;
+    --line: #e4e4e7;
+    --line-soft: #efeff1;
+    --card: #ffffff;
+    --bg: #f4f4f5;
+    --hover: #ececee;
+    --accent: #3b82f6;
+    --out-quint: cubic-bezier(0.22, 1, 0.36, 1);   /* ≈ ease_out_quint */
+    --out-soft: cubic-bezier(0.23, 1, 0.32, 1);    /* sticky 弹簧近似 */
+  --out-damp: cubic-bezier(0.25, 0.2, 0.15, 0.95); /* 临界阻尼的贝塞尔拟合（rmse 0.7%），无回弹 */
+    --dur-hover: calc(120ms * var(--k));
+    --dur-state: calc(200ms * var(--k));
+    --dur-slide: calc(140ms * var(--k));
+    --dur-exit: calc(100ms * var(--k));
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 13px/1.5 -apple-system, "SF Pro Text", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    color: var(--ink);
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  header {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 24px;
+    background: rgba(244,244,245,.86);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--line);
+  }
+  header h1 { margin: 0; font-size: 14px; font-weight: 600; }
+  header .note { color: var(--sub); font-size: 12px; }
+  header .spacer { flex: 1; }
+  button {
+    font: inherit; color: inherit;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 5px 11px;
+    cursor: pointer;
+    transition: background var(--dur-hover) var(--out-soft), border-color var(--dur-hover) var(--out-soft);
+  }
+  button:hover { background: var(--hover); }
+  button:active { transform: scale(0.97); }
+  button[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+
+  main { padding: 24px; display: flex; flex-direction: column; gap: 22px; max-width: 1080px; margin: 0 auto; }
+  section {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 18px 20px;
+  }
+  section > h2 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
+  section > p.hint { margin: 0 0 14px; color: var(--sub); font-size: 12px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .pane { border: 1px solid var(--line-soft); border-radius: 11px; background: #fafafa; padding: 12px; }
+  .pane > .tag { font-size: 11px; letter-spacing: .02em; color: var(--sub); margin-bottom: 8px; }
+  .pane.after > .tag { color: var(--accent); }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+
+  /* ---------- 1. tab chip 增删 ---------- */
+  .tabbar { position: relative; display: flex; gap: 6px; height: 34px; align-items: center; overflow: hidden; }
+  .chip {
+    display: flex; align-items: center; gap: 6px;
+    flex: 0 0 auto;
+    width: 96px; height: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+    background: #efeff1;
+    font-size: 12px;
+    white-space: nowrap;
+    transform-origin: center;
+  }
+  .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: #9ca3af; flex: 0 0 auto; }
+  .chip.ghost { z-index: 2; pointer-events: none; background: #e6e6e9; }
+
+  /* ---------- 2. 右侧面板 tab 选中 ---------- */
+  .rp { width: 100%; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--card); overflow: hidden; }
+  .rp-tabs { position: relative; display: flex; gap: 2px; padding: 6px; border-bottom: 1px solid var(--line-soft); }
+  .rp-tab {
+    position: relative; z-index: 1;
+    padding: 4px 9px; border-radius: 6px;
+    font-size: 12px; color: var(--sub);
+    cursor: pointer;
+    transition: color var(--dur-state) var(--out-soft);
+  }
+  .rp-tab.on { color: var(--ink); }
+  .pill {
+    position: absolute; top: 6px; left: 0; height: 25px; border-radius: 6px;
+    background: var(--hover);
+    transition: transform var(--dur-state) var(--out-quint), width var(--dur-state) var(--out-quint);
+    z-index: 0;
+  }
+  .rp-body { position: relative; height: 74px; padding: 12px; }
+  .rp-pane {
+    position: absolute; inset: 12px;
+    color: var(--sub); font-size: 12px;
+    transition: opacity calc(var(--dur-state) * .9) var(--out-soft), transform calc(var(--dur-state) * .9) var(--out-soft);
+  }
+  .rp-pane.hidden { opacity: 0; transform: translateY(3px); pointer-events: none; }
+  .rp-pane .l { display: block; height: 6px; border-radius: 3px; background: var(--line-soft); margin-bottom: 7px; }
+  .rp-pane .l.s { width: 62%; }
+  .rp-pane .l.m { width: 84%; }
+
+  /* 改后：pill 与文字都按临界阻尼走，没有过冲 */
+  .after .rp-tab { transition: color var(--dur-state) var(--out-damp); }
+  .after .pill { transition: transform var(--dur-state) var(--out-damp), width var(--dur-state) var(--out-damp); }
+  .after .rp-pane { transition: opacity calc(var(--dur-state) * .9) var(--out-damp), transform calc(var(--dur-state) * .9) var(--out-damp); }
+
+  /* ---------- 3. subagent 侧栏 退出 ---------- */
+  .shell { display: flex; height: 132px; border: 1px solid var(--line-soft); border-radius: 10px; overflow: hidden; background: var(--card); }
+  .shell .main { flex: 1; padding: 12px; font-size: 12px; color: var(--sub); }
+  .shell .main .l { display: block; height: 6px; border-radius: 3px; background: var(--line-soft); margin-bottom: 7px; }
+  .shell .main .l.s { width: 48%; }
+  .strip {
+    flex: 0 0 auto;
+    min-width: 0;
+    width: 0; opacity: 0; overflow: hidden;
+    border-left: 0 solid var(--line-soft);
+    background: #fafafa;
+    transition:
+      width var(--dur-slide) var(--out-quint),
+      opacity var(--dur-slide) var(--out-quint),
+      border-left-width var(--dur-slide) var(--out-quint);
+  }
+  .strip.in { width: 116px; opacity: 1; border-left-width: 1px; }
+  .strip .in-head { padding: 8px 10px; font-size: 11px; color: var(--sub); white-space: nowrap; }
+  .strip .in-body { padding: 0 10px; font-size: 11px; color: var(--ink); white-space: nowrap; }
+  /* 现在：进入有动效，退出没有 */
+  .before .strip.instant-hide { width: 0; opacity: 0; border-left-width: 0; transition: none; }
+  /* 改后：进出都是临界阻尼，出来的尾巴比进去短（收得更快） */
+  .after .strip {
+    transition:
+      width var(--dur-exit) var(--out-damp),
+      opacity var(--dur-exit) var(--out-damp),
+      border-left-width var(--dur-exit) var(--out-damp);
+  }
+  .after .strip.in {
+    transition:
+      width var(--dur-slide) var(--out-damp),
+      opacity var(--dur-slide) var(--out-damp),
+      border-left-width var(--dur-slide) var(--out-damp);
+  }
+
+  /* ---------- 4. 分组标题 hover ---------- */
+  .list { display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 10px; background: var(--card); border: 1px solid var(--line-soft); }
+  .ghead {
+    display: flex; align-items: center; gap: 6px;
+    height: 24px; padding: 0 6px; border-radius: 6px;
+    font-size: 11px; color: var(--sub);
+    cursor: pointer;
+    transition: background var(--dur-hover) var(--out-soft), color var(--dur-hover) var(--out-soft);
+  }
+  .ghead:hover { background: var(--hover); color: var(--ink); }
+  .before .ghead { transition: none; }
+  .after .ghead { transition: background var(--dur-hover) var(--out-damp), color var(--dur-hover) var(--out-damp); }
+  .grow { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px; font-size: 12px; border-radius: 6px; }
+  .grow .dot { width: 7px; height: 7px; border-radius: 50%; background: #c4c7cc; }
+
+  footer { max-width: 1080px; margin: 0 auto; padding: 0 24px 40px; color: var(--sub); font-size: 11.5px; }
+  footer code { font-size: 11px; background: #e9e9ec; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>动画缺口 · 现在 vs 改后</h1>
+  <span class="note">点击两侧按钮对比，两侧状态同步</span>
+  <span class="spacer"></span>
+  <button id="slow" aria-pressed="false">慢放 ×4</button>
+</header>
+
+<main>
+  <!-- 1 -->
+  <section>
+    <h2>1 · 新建 / 关闭 tab</h2>
+    <p class="hint">现在：chip 当帧出现、后面的 chip 跟着跳一格。改后：照 iOS 列表增删的拆分法——新 chip 自己淡入并轻微放大，邻居被同一个阻尼拖着让位；关闭时 chip 先缩走，缺口随后被阻尼缓慢收掉，全程不回弹。点任意一个 chip 都能关它，后面的一起补位。</p>
+    <div class="pair">
+      <div class="pane before" data-strip="before">
+        <div class="tag">现在</div>
+        <div class="tabbar"></div>
+        <div class="row">
+          <button data-act="add">新建 tab</button>
+          <button data-act="closeMiddle">关闭第 2 个</button>
+        </div>
+      </div>
+      <div class="pane after" data-strip="after">
+        <div class="tag">改后 · iOS 式：临界阻尼，无回弹（本体 260ms / 邻居 280ms，逐个 12ms 错位）</div>
+        <div class="tabbar"></div>
+        <div class="row">
+          <button data-act="add">新建 tab</button>
+          <button data-act="closeMiddle">关闭第 2 个</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2 -->
+  <section>
+    <h2>2 · 右侧面板切换 tab</h2>
+    <p class="hint">现在：面板内容 200ms 淡入，选中的 chip 却当帧跳过去，一半先到、一半还在路上。改后：指示块和内容同一条 200ms 临界阻尼曲线，先冲再被拉住。</p>
+    <div class="pair">
+      <div class="pane before" data-panel="before">
+        <div class="tag">现在</div>
+        <div class="rp">
+          <div class="rp-tabs">
+            <div class="rp-tab on" data-tab="0">会话</div>
+            <div class="rp-tab" data-tab="1">审核</div>
+            <div class="rp-tab" data-tab="2">任务</div>
+          </div>
+          <div class="rp-body">
+            <div class="rp-pane"><span class="l"></span><span class="l m"></span><span class="l s"></span></div>
+            <div class="rp-pane hidden"><span class="l s"></span><span class="l"></span><span class="l m"></span></div>
+            <div class="rp-pane hidden"><span class="l m"></span><span class="l s"></span></div>
+          </div>
+        </div>
+      </div>
+      <div class="pane after" data-panel="after">
+        <div class="tag">改后 · 指示块 200ms + 内容 200ms，同一条阻尼</div>
+        <div class="rp">
+          <div class="rp-tabs">
+            <div class="pill"></div>
+            <div class="rp-tab on" data-tab="0">会话</div>
+            <div class="rp-tab" data-tab="1">审核</div>
+            <div class="rp-tab" data-tab="2">任务</div>
+          </div>
+          <div class="rp-body">
+            <div class="rp-pane"><span class="l"></span><span class="l m"></span><span class="l s"></span></div>
+            <div class="rp-pane hidden"><span class="l s"></span><span class="l"></span><span class="l m"></span></div>
+            <div class="rp-pane hidden"><span class="l m"></span><span class="l s"></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 -->
+  <section>
+    <h2>3 · subagent 侧栏的进出</h2>
+    <p class="hint">现在：进来有 140ms 淡入，出去当帧消失。改后：出去 100ms 反向走完，比进来快，两段都是临界阻尼。</p>
+    <div class="pair">
+      <div class="pane before" data-strip2="before">
+        <div class="tag">现在</div>
+        <div class="shell">
+          <div class="main"><span class="l"></span><span class="l s"></span><span class="l"></span></div>
+          <div class="strip">
+            <div class="in-head">subagent</div>
+            <div class="in-body">prompt…</div>
+          </div>
+        </div>
+        <div class="row">
+          <button data-act="toggle">显示 / 隐藏</button>
+        </div>
+      </div>
+      <div class="pane after" data-strip2="after">
+        <div class="tag">改后 · 进 140ms / 出 100ms（阻尼一致）</div>
+        <div class="shell">
+          <div class="main"><span class="l"></span><span class="l s"></span><span class="l"></span></div>
+          <div class="strip">
+            <div class="in-head">subagent</div>
+            <div class="in-body">prompt…</div>
+          </div>
+        </div>
+        <div class="row">
+          <button data-act="toggle">显示 / 隐藏</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 -->
+  <section>
+    <h2>4 · 分组标题 hover</h2>
+    <p class="hint">现在：标题的底色当帧切换，下面的行却是 120ms 过渡。改后：标题也走 120ms，且与行同一个阻尼。</p>
+    <div class="pair">
+      <div class="pane before">
+        <div class="tag">现在（把鼠标移到标题上）</div>
+        <div class="list">
+          <div class="ghead">Nova</div>
+          <div class="grow"><span class="dot"></span>tty7 · 终端</div>
+          <div class="grow"><span class="dot"></span>claude · agent</div>
+        </div>
+      </div>
+      <div class="pane after">
+        <div class="tag">改后 · 120ms，阻尼同行的 hover</div>
+        <div class="list">
+          <div class="ghead">Nova</div>
+          <div class="grow"><span class="dot"></span>tty7 · 终端</div>
+          <div class="grow"><span class="dot"></span>claude · agent</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  时长与曲线按代码里的常量：chip 滑动 <code>REORDER_SLIDE_MS = 140ms</code>、面板/选中 <code>STATE_MS = 200ms</code>、hover <code>HOVER_MS = 120ms</code>、press <code>PRESS_MS = 90ms</code>；缓动统一为临界阻尼：chip 用采样帧，其余用 <code>cubic-bezier(0.25, 0.2, 0.15, 0.95)</code> 拟合同一条曲线，全程不过冲。慢放 ×4 用来看清每一帧。
+</footer>
+
+<script>
+  const slow = document.getElementById("slow");
+  slow.addEventListener("click", () => {
+    const on = slow.getAttribute("aria-pressed") === "true";
+    slow.setAttribute("aria-pressed", String(!on));
+    document.documentElement.style.setProperty("--k", on ? "1" : "4");
+  });
+
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const scale = () => Number(document.documentElement.style.getPropertyValue("--k")) || 1;
+
+  // ---------- 1. tab chips（iOS 式增删）----------
+  // 临界阻尼（dampingRatio = 1）：起步快，越接近终点越被“拉住”，没有回弹。
+  // x(t) = 1 - (1 + wt) e^(-wt)；w·T ≈ 6.6 时基本停稳。
+  const DAMP_STEPS = 26;
+  const dampSeries = (from, to) => {
+    const w = 6.6;
+    const out = [];
+    for (let i = 0; i <= DAMP_STEPS; i++) {
+      const p = i / DAMP_STEPS;
+      const x = 1 - (1 + w * p) * Math.exp(-w * p);
+      out.push(from + (to - from) * x);
+    }
+    out[DAMP_STEPS] = to; // 末帧对齐终点，避免结束时跳 1px
+    return out;
+  };
+  // 把阻尼曲线摊成 WAAPI 帧，位移仍然走合成层，不碰布局属性
+  const playDamped = (el, duration, makeFrame, fill = "none") => {
+    const frames = dampSeries(0, 1).map((v, i) => ({
+      ...makeFrame(v),
+      offset: i / DAMP_STEPS,
+      easing: "linear",
+    }));
+    return el.animate(frames, { duration, fill });
+  };
+
+  const NUM = ["一", "二", "三", "四", "五", "六", "七"];
+
+  const strips = [...document.querySelectorAll("[data-strip]")].map((pane) => {
+    const bar = pane.querySelector(".tabbar");
+    const ios = pane.dataset.strip === "after";
+    let n = 3;
+    let seq = 3;
+
+    const build = (label) => {
+      const chip = document.createElement("div");
+      chip.className = "chip";
+      chip.innerHTML = `<span class="dot"></span><span>${label}</span>`;
+      chip.dataset.label = label;
+      return chip;
+    };
+    for (let i = 0; i < n; i++) bar.appendChild(build(`tab ${i + 1}`));
+
+    // 记下每个 chip 当前的 x，改完 DOM 后从旧位置滑到新位置（FLIP）
+    const lefts = () => {
+      const base = bar.getBoundingClientRect().left;
+      const map = new Map();
+      [...bar.querySelectorAll(".chip:not(.ghost)")].forEach((el) => {
+        map.set(el, el.getBoundingClientRect().left - base);
+      });
+      return map;
+    };
+
+    const reflow = (prev) => {
+      if (!ios) return;
+      const base = bar.getBoundingClientRect().left;
+      [...bar.querySelectorAll(".chip:not(.ghost)")].forEach((el, i) => {
+        const was = prev.get(el);
+        if (was == null) return;
+        const dx = was - (el.getBoundingClientRect().left - base);
+        if (!dx) return;
+        playDamped(
+          el,
+          (280 + Math.min(i, 4) * 12) * scale(),
+          (v) => ({ transform: `translateX(${dx * (1 - v)}px)` }),
+        );
+      });
+    };
+
+    return {
+      add() {
+        if (n >= 6) return;
+        const prev = lefts();
+        const chip = build(`tab ${++seq}`);
+        n += 1;
+        bar.appendChild(chip);
+        if (ios) {
+          playDamped(chip, 260 * scale(), (v) => ({
+            opacity: Math.min(1, v * 2.6),
+            transform: `scale(${0.9 + 0.1 * v})`,
+          }));
+        }
+        reflow(prev);
+      },
+      closeAt(index) {
+        if (n <= 1) return;
+        const chip = bar.querySelectorAll(".chip:not(.ghost)")[index];
+        if (!chip) return;
+        n -= 1;
+        if (!ios) {
+          chip.remove();
+          return;
+        }
+        const prev = lefts();
+        // 要走的 chip 脱出布局，剩下的立刻重排，再用 FLIP 把这一步补成动画
+        const barRect = bar.getBoundingClientRect();
+        const r = chip.getBoundingClientRect();
+        chip.style.position = "absolute";
+        chip.style.left = r.left - barRect.left + "px";
+        chip.style.top = r.top - barRect.top + "px";
+        chip.style.width = r.width + "px";
+        chip.classList.add("ghost");
+        playDamped(
+          chip,
+          170 * scale(),
+          (v) => ({ opacity: 1 - v, transform: `scale(${1 - 0.12 * v})` }),
+          "forwards",
+        );
+        reflow(prev);
+        setTimeout(() => chip.remove(), 190 * scale() + 40);
+      },
+      count() {
+        return bar.querySelectorAll(".chip:not(.ghost)").length;
+      },
+      close() {
+        this.closeAt(this.count() - 1);
+      },
+      bar,
+    };
+  });
+
+  // 两侧同步：点任意 chip 关掉它（按序号对齐），看后面的怎么补位
+  strips.forEach((s) => {
+    s.bar.addEventListener("click", (e) => {
+      const chip = e.target.closest(".chip");
+      if (!chip || chip.classList.contains("ghost")) return;
+      const idx = [...s.bar.querySelectorAll(".chip:not(.ghost)")].indexOf(chip);
+      if (idx < 0) return;
+      strips.forEach((other) => other.closeAt(idx));
+    });
+  });
+
+  document.querySelectorAll("[data-strip] [data-act]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const act = btn.dataset.act;
+      strips.forEach((s) => (act === "closeMiddle" ? s.closeAt(1) : s.add()));
+    });
+  });
+
+  // ---------- 2. right panel tabs ----------
+  document.querySelectorAll("[data-panel]").forEach((pane) => {
+    const tabs = [...pane.querySelectorAll(".rp-tab")];
+    const panes = [...pane.querySelectorAll(".rp-pane")];
+    const pill = pane.querySelector(".pill");
+    let current = 0;
+
+    const placePill = (i, animate) => {
+      if (!pill) return;
+      if (!animate) pill.style.transition = "none";
+      pill.style.width = tabs[i].offsetWidth + "px";
+      pill.style.transform = `translateX(${tabs[i].offsetLeft}px)`;
+      if (!animate) {
+        // 立刻生效后恢复过渡
+        void pill.offsetWidth;
+        pill.style.transition = "";
+      }
+    };
+
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => {
+        if (i === current) return;
+        current = i;
+        tabs.forEach((t, j) => t.classList.toggle("on", j === i));
+        panes.forEach((p, j) => p.classList.toggle("hidden", j !== i));
+        placePill(i, true);
+      });
+    });
+
+    const init = () => placePill(0, false);
+    if (pill) {
+      init();
+      window.addEventListener("resize", init);
+    }
+  });
+
+  // ---------- 3. subagent strip ----------
+  const stripPanes = [...document.querySelectorAll("[data-strip2]")];
+  let stripShown = false;
+  stripPanes.forEach((pane) => {
+    const strip = pane.querySelector(".strip");
+    pane.querySelector("[data-act='toggle']").addEventListener("click", () => {
+      stripShown = !stripShown;
+      stripPanes.forEach((p) => {
+        const s = p.querySelector(".strip");
+        const isBefore = p.dataset.strip2 === "before";
+        if (stripShown) {
+          s.classList.remove("instant-hide");
+          s.classList.add("in");
+        } else {
+          s.classList.remove("in");
+          if (isBefore) s.classList.add("instant-hide");
+        }
+      });
+    });
+  });
+</script>
+</body>
+</html>

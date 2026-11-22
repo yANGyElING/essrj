@@ -1,0 +1,720 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>tty7 · Sidebar 磁吸动效对比</title>
+<style>
+  :root {
+    --bg: #121317;
+    --card: #17181d;
+    --rail: #1c1d22;
+    --hover: #26272d;
+    --active: #2c2d34;
+    --line: #2a2b31;
+    --text: #e4e4e8;
+    --muted: #9a9ba3;
+    --dim: #6c6d75;
+    --accent: #7aa2f7;
+    --amber: #d6b36a;
+    --feature: #79c79a;
+    --bug: #ff9aa2;
+    --enhance: #8fb4ff;
+    --refactor: #c3a6f0;
+    --docs: #d6c184;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1180px; background: var(--bg); color: var(--text); padding: 28px 32px 48px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 5px; letter-spacing: .01em; }
+  .sub { color: var(--muted); font-size: 12.5px; margin: 0 0 20px; line-height: 1.6; }
+  .sub b { color: #cfd0d6; font-weight: 500; }
+
+  .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 22px; flex-wrap: wrap; }
+  button {
+    height: 30px; padding: 0 12px; border-radius: 7px; cursor: pointer;
+    background: #212228; color: var(--text); border: 1px solid #303138;
+    font: 500 12px/1 "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  button:hover { background: #292a31; border-color: #3a3b43; }
+  button.primary { background: #24314a; border-color: #35507a; color: #bed3ff; }
+  button.primary:hover { background: #2a3a57; }
+  .hint { color: var(--dim); font-size: 11.5px; margin-left: 4px; }
+
+  .grid { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+  .card {
+    width: 344px; background: var(--card); border: 1px solid #24252b;
+    border-radius: 12px; padding: 14px 12px 12px;
+  }
+  .card-head { height: 74px; padding: 0 4px; }
+  .tag {
+    display: inline-flex; align-items: center; height: 17px; padding: 0 6px;
+    border-radius: 4px; font-size: 9.5px; font-weight: 600; letter-spacing: .04em;
+  }
+  .tag.a { color: #a8a9b1; background: rgba(255,255,255,.055); border: 1px solid rgba(255,255,255,.07); }
+  .tag.b { color: var(--amber); background: rgba(214,179,106,.09); border: 1px solid rgba(214,179,106,.18); }
+  .tag.c { color: var(--accent); background: rgba(122,162,247,.1); border: 1px solid rgba(122,162,247,.22); }
+  .card h2 { font-size: 13px; font-weight: 600; margin: 6px 0 3px; }
+  .card-head p { margin: 0; color: var(--dim); font-size: 10.5px; line-height: 1.5; }
+
+  .app {
+    position: relative; width: 320px; height: 258px; overflow: hidden;
+    background: #0f1013; border: 1px solid #2b2c33; border-radius: 9px;
+    display: flex; user-select: none;
+  }
+  .app.collapsed .side-inner { opacity: 0; }
+
+  .side {
+    position: relative; height: 100%; width: 166px; flex-shrink: 0;
+    background: var(--rail); border-right: 1px solid #292a30; overflow: hidden;
+  }
+  .side-inner { height: 100%; padding: 9px 7px; transition: none; }
+  .brand-row {
+    display: flex; align-items: center; gap: 7px; height: 24px; padding: 0 4px;
+    margin-bottom: 7px; white-space: nowrap;
+  }
+  .brand {
+    width: 16px; height: 16px; border-radius: 4px; flex-shrink: 0;
+    background: linear-gradient(135deg, #7aa2f7, #5b7fd6);
+    display: flex; align-items: center; justify-content: center;
+    color: #0f1013; font-size: 10px; font-weight: 800;
+  }
+  .brand-row .s-label { font-size: 11px; font-weight: 600; color: #d9d9df; }
+  .tab-row {
+    display: flex; align-items: center; gap: 8px; height: 27px; padding: 0 5px;
+    border-radius: 6px; white-space: nowrap; margin-bottom: 1px;
+  }
+  .tab-row.active { background: var(--active); }
+  .tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--c, var(--dim)); flex-shrink: 0; }
+  .tab-row .s-label {
+    font-size: 10.5px; color: #c7c8cf; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tab-row.dim .s-label { color: var(--dim); }
+  .side.icons-only .s-label { display: none; }
+  .side.icons-only .brand-row, .side.icons-only .tab-row { justify-content: center; padding: 0; }
+  .side.icons-only .brand { width: 16px; height: 16px; }
+
+  .editor { flex: 1; min-width: 0; background: #101115; overflow: hidden; }
+  .ed-top {
+    height: 25px; display: flex; align-items: center; gap: 5px; padding: 0 8px;
+    border-bottom: 1px solid #22232a; white-space: nowrap; overflow: hidden;
+  }
+  .ed-dot { width: 6px; height: 6px; border-radius: 50%; background: #3a3b43; flex-shrink: 0; }
+  .ed-path { margin-left: 5px; color: #6c6d75; font-size: 9.5px; overflow: hidden; text-overflow: ellipsis; }
+  .ed-body { padding: 12px 10px; font: 10px/1.7 Consolas, monospace; color: #9a9ba3; white-space: pre; overflow: hidden; }
+  .ed-body .p { color: #6ea8fe; }
+  .ed-body .ok { color: #79c79a; }
+  .ed-body .warn { color: #d6b36a; }
+
+  .handle {
+    position: absolute; top: 0; left: 162px; width: 9px; height: 100%;
+    cursor: col-resize; z-index: 8; transform: translateX(-4px);
+  }
+  .handle::after {
+    content: ""; position: absolute; top: 50%; left: 4px; width: 1px; height: 30px;
+    margin-top: -15px; background: #3b3c44; opacity: 0; transition: opacity .12s;
+  }
+  .handle:hover::after, .app.dragging .handle::after { opacity: 1; }
+
+  /* 仅用于解释的辅助标记：真实应用里没有这条线。 */
+  .app:not(.show-guides) .guide, .app:not(.show-guides) .zone { display: none; }
+  .guide {
+    position: absolute; top: 0; bottom: 0; left: 166px; width: 1px;
+    border-left: 1px dashed rgba(122,162,247,.55); z-index: 2; pointer-events: none;
+  }
+  .guide span {
+    position: absolute; top: 3px; left: 3px; font-size: 8px; color: #7d90b8;
+    white-space: nowrap; font-family: Consolas, monospace;
+  }
+  .zone { position: absolute; top: 0; bottom: 0; background: rgba(214,179,106,.10); z-index: 1; pointer-events: none; }
+  .zone.ours { background: rgba(122,162,247,.075); }
+  .zone.ours.core { background: rgba(122,162,247,.13); }
+
+  .ghost {
+    position: absolute; top: 0; bottom: 0; width: 1px; z-index: 9;
+    border-left: 1px dashed rgba(255,255,255,.28); pointer-events: none; display: none;
+  }
+  .ghost .dot {
+    position: absolute; top: 46%; left: -4px; width: 8px; height: 8px; border-radius: 50%;
+    background: #e8e8ee; box-shadow: 0 0 0 3px rgba(232,232,238,.16);
+  }
+  .ghost .link {
+    position: absolute; top: 46%; height: 1px; background: rgba(122,162,247,.65);
+  }
+  .app.auto .ghost, .app.dragging .ghost { display: block; }
+
+  .stats {
+    display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 3px;
+    font: 10.5px/1 Consolas, monospace; color: var(--muted); white-space: nowrap;
+  }
+  .stats .num { color: #d4d5db; }
+  .stats .state {
+    margin-left: auto; font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 9.5px; color: var(--dim);
+  }
+  .stats .state.hot { color: var(--accent); }
+  .stats .state.warm { color: var(--amber); }
+  .stats .state.shut { color: #ff9aa2; }
+
+  .meter { height: 2px; background: #26272d; border-radius: 1px; margin: 0 3px 9px; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0%; background: var(--accent); border-radius: 1px; }
+
+  .chart-wrap { padding: 0 3px; }
+  .chart { display: block; width: 296px; height: 84px; overflow: visible; }
+  .chart .axis { stroke: #2c2d34; stroke-width: 1; fill: none; }
+  .chart .ref { stroke: #34353d; stroke-width: 1; stroke-dasharray: 2 3; fill: none; }
+  .chart .curve { fill: none; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .hard { stroke: #9a9ba3; }
+  .chart .detent { stroke: var(--amber); }
+  .chart .ours { stroke: var(--accent); }
+  .chart .marker { fill: #f0f0f4; stroke: #121317; stroke-width: 1.5; }
+  .chart text { font: 8px Consolas, monospace; fill: #77787f; }
+  .cap { color: var(--dim); font-size: 9.5px; padding: 2px 3px 0; }
+
+  .table {
+    margin-top: 30px; border: 1px solid #24252b; border-radius: 10px; overflow: hidden;
+    max-width: 1080px;
+  }
+  .table table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .table th, .table td { padding: 9px 13px; text-align: left; border-bottom: 1px solid #222329; vertical-align: top; }
+  .table th { color: var(--muted); font-weight: 500; background: #191a1f; }
+  .table td:first-child { color: var(--dim); width: 118px; }
+  .table tr:last-child td { border-bottom: 0; }
+  .table .ours { color: #b9cdf7; }
+
+  .conclusion { max-width: 1000px; margin-top: 28px; display: grid; grid-template-columns: 1.15fr .85fr; gap: 34px; }
+  .conclusion h3 { font-size: 13px; margin: 0 0 9px; }
+  .conclusion p, .conclusion li { font-size: 12px; line-height: 1.75; color: #c4c5cc; }
+  .conclusion ul { margin: 0; padding-left: 18px; }
+  .conclusion li { margin-bottom: 8px; }
+  .conclusion b { color: var(--text); font-weight: 600; }
+  .note { color: var(--dim); font-size: 10.5px; line-height: 1.65; margin-top: 12px; }
+  .sources { margin-top: 26px; border-top: 1px solid #24252b; padding-top: 14px; max-width: 1080px; }
+  .sources h3 { font-size: 11px; color: var(--muted); margin: 0 0 7px; letter-spacing: .05em; text-transform: uppercase; }
+  .sources a { color: #8fa9dd; text-decoration: none; font-size: 11px; margin-right: 16px; display: inline-block; margin-bottom: 5px; }
+  .sources a:hover { text-decoration: underline; }
+  code { font-family: Consolas, monospace; font-size: 10.5px; background: #24252b; padding: 1px 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>Sidebar 磁吸：业界主流 vs 我们</h1>
+<p class="sub">同一个指针轨迹、同一个 <b>260px 内容理想宽</b>，三种吸附模型并排。卡片宽度按真实像素等比缩小，数值仍是真实 px。辅助线只用于解释，真实界面里没有。</p>
+
+<div class="toolbar">
+  <button class="primary" id="btn-nudge">演示：轻推回吸</button>
+  <button class="primary" id="btn-collapse">演示：拖到折叠</button>
+  <button id="btn-reset">重置</button>
+  <button id="btn-guides">辅助线：开</button>
+  <span class="hint">也可以直接拖动每张卡片里的分隔线</span>
+</div>
+
+<div class="grid" id="grid"></div>
+
+<div class="table">
+  <table>
+    <thead>
+      <tr><th>维度</th><th>主流 A · 硬边界</th><th>主流 B · 离散热区</th><th class="ours">我们 · 连续磁场</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>代表</td><td>VS Code / Finder / Explorer</td><td>Windows Snap / iOS detent</td><td class="ours">tty7 左侧栏</td></tr>
+      <tr><td>目标位置</td><td>固定最小宽（示意 180px），不吸附</td><td>固定 detent（示意 260px）</td><td class="ours">按标题拟合，当前 260px，会随内容变化</td></tr>
+      <tr><td>拖动映射</td><td>1:1，到最小宽夹紧</td><td>1:1，进入目标区只提示</td><td class="ours">1:1 跟随；越近吸力越强，±18px 扣住，拉到 ±30px 才松开</td></tr>
+      <tr><td>松手</td><td>停在原地</td><td>命中目标区才弹到 detent</td><td class="ours">还在磁力范围内就弹回磁心，带轻微过冲</td></tr>
+      <tr><td>折叠</td><td>只能点按钮</td><td>松手时越过阈值才折叠</td><td class="ours">拖着越过 34px 就立即折叠</td></tr>
+      <tr><td>反馈</td><td>无</td><td>目标区高亮 / 预览</td><td class="ours">握把随磁力变亮变长，但目标线不可见</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="conclusion">
+  <div>
+    <h3>调研结论</h3>
+    <ul>
+      <li><b>主流桌面侧栏大多没有磁吸。</b> VS Code 的侧栏只做最小宽度夹紧（源码里 <code>minimumWidth = 170</code>），Finder、Explorer 也只是到边界停住；折叠靠按钮或菜单，不靠拖动距离。</li>
+      <li><b>“磁吸”主要出现在窗口和 sheet 上，而且多是离散热区。</b> Windows Snap 先给布局预览、松手才提交；iOS sheet 在几个 detent 高度之间用弹簧切换；macOS Dock 是邻近放大，并不是宽度吸附。共同点是：<b>目标离散、松手提交、拖动过程不做连续变形</b>。</li>
+      <li><b>我们是另一种模型：连续力场 + 内容拟合。</b> 磁心不是固定断点，而是按可见标题的 80 分位拟合出来的；±44px 内越靠近磁力越强，进入 ±18px 就扣住；已经吸住时，要把指针拉到 ±30px 才挣脱，越往外磁力越弱，松手再用欠阻尼弹簧回吸。这更接近一块有吸附范围的磁铁，而不是 VS Code/Finder 的侧栏。</li>
+      <li><b>所以不完全一样，而且我们更激进。</b> 主流把“吸附”留到松手，我们在拖动中就改变 1:1 关系，并且越过 34px 会在拖动中直接折叠。手感更连续，但用户没有可见的目标线，容易只感到“这里有点黏”。</li>
+    </ul>
+  </div>
+  <div>
+    <h3>两处值得警惕的差异</h3>
+    <ul>
+      <li><b>磁心会移动。</b> 主流 detent 是稳定的用户记忆位置；我们的目标随标题长度变化。同一个宽度，今天吸、明天可能不吸。</li>
+      <li><b>拖动中折叠。</b> 主流基本都在松手时提交，给用户反悔机会；我们在 34px 处直接触发面板关闭，手快时更容易误折叠。</li>
+      <li><b>没有目标预览。</b> 离散热区通常有高亮或预览；我们只有握把随磁力变长变亮，没有一条能看见的目标线。用户知道“黏”，但不知道“黏向哪里”。</li>
+    </ul>
+    <p class="note">说明：主流 A/B 的阈值与弹簧参数是示意值，用来还原交互模型，不代表某个应用的确切数值。我们的 260 / ±44 / 34px 来自 `src/ui/sidebar_width.rs` 与 `src/ui/tab_sidebar.rs` 的现有实现；±18px 吸住 / ±30px 挣脱半径是 demo 的手感参数。</p>
+  </div>
+</div>
+
+<div class="sources">
+  <h3>参考</h3>
+  <a href="https://raw.githubusercontent.com/microsoft/vscode/main/src/vs/workbench/browser/parts/sidebar/sidebarPart.ts" target="_blank">VS Code sidebarPart.ts（minimumWidth = 170）</a>
+  <a href="https://developer.apple.com/design/human-interface-guidelines/motion" target="_blank">Apple HIG · Motion</a>
+  <a href="https://developer.apple.com/documentation/uikit/uisheetpresentationcontroller/detents" target="_blank">UISheetPresentationController · detents</a>
+  <a href="https://m3.material.io/styles/motion/overview/specs" target="_blank">Material 3 · Motion physics</a>
+</div>
+
+<script>
+const S = 0.64;               // demo 1px = 真实 1.5625px
+const APP_W = 320;
+const IDEAL = 260;
+const FIELD = 44;
+const MAGNET_CAPTURE = 18;    // 吸住半径：指针进入这个范围，边缘被扣在磁心上
+const MAGNET_RELEASE = 30;    // 挣脱半径：吸住后要拉出这个范围才会松开
+const MAGNET_PULL = 10;       // 刚挣脱磁心时，边缘被往回拉的距离
+const SNAP_RADIUS = MAGNET_CAPTURE + 4;
+const MIN_W = 180;
+const ICON_W = 70;
+const COLLAPSE_W = 34;
+const DETENT_ZONE = 28;
+const DETENT_MIN = 48;
+const DETENT_COLLAPSE = 90;
+const MAX_W = 420;
+
+// 指针位置对应的目标宽度：越靠近磁心，边缘被拉得越过指针；进入吸附半径直接扣在磁心上。
+const magnetTarget = (raw) => {
+  const d = raw - IDEAL;
+  const ad = Math.abs(d);
+  if (ad >= FIELD) return raw;
+  if (ad <= MAGNET_CAPTURE) return IDEAL;
+  const u = (ad - MAGNET_CAPTURE) / (FIELD - MAGNET_CAPTURE);
+  const pull = MAGNET_PULL * (1 - u) * (1 - u);
+  return raw - Math.sign(d) * pull;
+};
+// 指针离磁心越近，磁力读数越强：吸附半径内 100%，磁场边缘 0%。
+const magnetPullAt = (raw) => {
+  const ad = Math.abs(raw - IDEAL);
+  if (ad >= FIELD) return 0;
+  if (ad <= MAGNET_CAPTURE) return 1;
+  return 1 - (ad - MAGNET_CAPTURE) / (FIELD - MAGNET_CAPTURE);
+};
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const easeInOut = (t) => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+
+/* 解析解，和 Rust 里的闭式阻尼弹簧同一套公式。 */
+function springValue(t, from, target, v0, omega, zeta) {
+  const x0 = from - target;
+  if (zeta < 0.999) {
+    const wd = omega * Math.sqrt(1 - zeta * zeta);
+    const a = x0;
+    const b = (v0 + zeta * omega * x0) / wd;
+    return target + Math.exp(-zeta * omega * t) * (a * Math.cos(wd * t) + b * Math.sin(wd * t));
+  }
+  return target + (x0 + (v0 + omega * x0) * t) * Math.exp(-omega * t);
+}
+
+const MODES = {
+  hard: {
+    tag: "主流 A", tagClass: "a", title: "硬边界夹紧",
+    sub: "VS Code / Finder / Explorer：拖到最小宽就停住，折叠靠按钮。",
+    color: "#9a9ba3",
+  },
+  detent: {
+    tag: "主流 B", tagClass: "b", title: "离散热区",
+    sub: "Windows Snap / iOS Sheet Detents：进入目标区才提示，松手才吸附。",
+    color: "#d6b36a",
+  },
+  ours: {
+    tag: "我们", tagClass: "c", title: "连续磁场",
+    sub: "260px 磁心 ±44px 磁场：越靠近吸力越强，±18px 内扣住；要拉到 ±30px 才松开，越往外越弱。",
+    color: "#7aa2f7",
+  },
+};
+
+const rows = [
+  ["#79c79a", "收起侧栏后重开", true],
+  ["#ff9aa2", "修复启动白屏", false],
+  ["#8fb4ff", "Recent 项目筛选", false],
+  ["#c3a6f0", "分屏弹簧抽公共模块", false],
+  ["#d6c184", "更新配置项说明", false],
+  ["#6c6d75", "终端渲染排查", false],
+];
+
+function sideHTML() {
+  const tabs = rows.map(([c, label, active]) => `
+    <div class="tab-row ${active ? "active" : "dim"}">
+      <span class="tab-dot" style="--c:${c}"></span>
+      <span class="s-label">${label}</span>
+    </div>`).join("");
+  return `
+    <div class="side-inner">
+      <div class="brand-row"><span class="brand">t</span><span class="s-label">tty7 · essrj</span></div>
+      ${tabs}
+    </div>`;
+}
+
+function editorHTML() {
+  return `
+    <div class="ed-top">
+      <span class="ed-dot"></span><span class="ed-dot"></span><span class="ed-dot"></span>
+      <span class="ed-path">essrj — tty7</span>
+    </div>
+    <div class="ed-body"><span class="p">›</span> cargo test sidebar
+    <span class="ok">running 7 tests</span>
+    <span class="ok">test result: ok. 7 passed</span>
+    <span class="warn">warning: unused variable</span>
+    <span class="p">›</span> _</div>`;
+}
+
+function chartSVG(mode) {
+  const W = 296, H = 84, L = 5, R = 5, T = 5, B = 16;
+  const mx = (raw) => L + raw / MAX_W * (W - L - R);
+  const my = (w) => H - B - w / MAX_W * (H - T - B);
+  const pts = [];
+  const start = mode === "ours" ? COLLAPSE_W : (mode === "detent" ? DETENT_MIN : 0);
+  for (let x = start; x <= MAX_W; x += 2) {
+    let y;
+    if (mode === "hard") y = Math.max(x, MIN_W);
+    else if (mode === "detent") y = Math.max(x, DETENT_MIN);
+    else y = magnetTarget(x);
+    pts.push(`${mx(x).toFixed(1)},${my(y).toFixed(1)}`);
+  }
+  let path = "M" + pts.join(" L");
+  if (mode === "ours") {
+    path = `M${mx(0)},${my(0)} L${mx(COLLAPSE_W)},${my(0)} M${pts.join(" L")}`;
+  }
+  let bands = "";
+  if (mode === "detent") {
+    bands = `<rect x="${mx(IDEAL - DETENT_ZONE)}" y="${T}" width="${mx(IDEAL + DETENT_ZONE) - mx(IDEAL - DETENT_ZONE)}" height="${H - T - B}" fill="rgba(214,179,106,.10)"/>`;
+  }
+  if (mode === "ours") {
+    bands =
+      `<rect x="${mx(IDEAL - FIELD)}" y="${T}" width="${mx(IDEAL + FIELD) - mx(IDEAL - FIELD)}" height="${H - T - B}" fill="rgba(122,162,247,.075)"/>` +
+      `<rect x="${mx(IDEAL - MAGNET_CAPTURE)}" y="${T}" width="${mx(IDEAL + MAGNET_CAPTURE) - mx(IDEAL - MAGNET_CAPTURE)}" height="${H - T - B}" fill="rgba(122,162,247,.10)"/>`;
+  }
+  return `
+    <svg class="chart" viewBox="0 0 ${W} ${H}" aria-hidden="true">
+      <path class="axis" d="M${L},${T} V${H - B} H${W - R}"/>
+      <path class="ref" d="M${mx(0)},${my(0)} L${mx(MAX_W)},${my(MAX_W)}"/>
+      ${bands}
+      <path class="curve ${mode}" d="${path}"/>
+      <circle class="marker" cx="${mx(IDEAL)}" cy="${my(IDEAL)}" r="2.4"/>
+      <text x="${L}" y="${H - 5}">0</text>
+      <text x="${mx(IDEAL) - 10}" y="${H - 5}">260 磁心</text>
+      <text x="${W - R - 18}" y="${H - 5}">420</text>
+      <text x="${W - 34}" y="${T + 9}">1:1</text>
+    </svg>`;
+}
+
+const cards = [];
+
+function buildCard(mode) {
+  const m = MODES[mode];
+  const el = document.createElement("section");
+  el.className = "card";
+  el.innerHTML = `
+    <div class="card-head">
+      <span class="tag ${m.tagClass}">${m.tag}</span>
+      <h2>${m.title}</h2>
+      <p>${m.sub}</p>
+    </div>
+    <div class="app show-guides ${mode === "ours" ? "auto" : ""}">
+      <div class="side">${sideHTML()}</div>
+      <div class="editor">${editorHTML()}</div>
+      <div class="guide" style="left:${IDEAL * S}px"></div>
+      ${mode === "ours"
+        ? `<div class="zone ours" style="left:${(IDEAL - FIELD) * S}px;width:${FIELD * 2 * S}px"></div>
+           <div class="zone ours core" style="left:${(IDEAL - MAGNET_CAPTURE) * S}px;width:${MAGNET_CAPTURE * 2 * S}px"></div>
+           <div class="zone ours" style="left:${(IDEAL - MAGNET_RELEASE) * S}px;width:${MAGNET_RELEASE * 2 * S}px;border-style:dashed;opacity:.45"></div>`
+        : mode === "detent"
+          ? `<div class="zone" style="left:${(IDEAL - DETENT_ZONE) * S}px;width:${DETENT_ZONE * 2 * S}px"></div>`
+          : ""}
+      <div class="handle"></div>
+      <div class="ghost"><span class="link"></span><span class="dot"></span></div>
+    </div>
+    <div class="stats">
+      <span>指针 <span class="num raw">260</span></span>
+      <span>绘制 <span class="num painted">260</span></span>
+      <span class="state">自由</span>
+    </div>
+    <div class="meter"><i></i></div>
+    <div class="chart-wrap">${chartSVG(mode)}</div>
+    <div class="cap">横轴：指针位置 &nbsp;·&nbsp; 纵轴：实际宽度 &nbsp;·&nbsp; 虚线=磁心 &nbsp;·&nbsp; 内圈 ±18px 吸住 / 外圈 ±30px 挣脱</div>`;
+  return {
+    mode, el,
+    side: el.querySelector(".side"),
+    app: el.querySelector(".app"),
+    handle: el.querySelector(".handle"),
+    ghost: el.querySelector(".ghost"),
+    link: el.querySelector(".ghost .link"),
+    rawEl: el.querySelector(".raw"),
+    paintedEl: el.querySelector(".painted"),
+    stateEl: el.querySelector(".state"),
+    meter: el.querySelector(".meter i"),
+    marker: el.querySelector(".marker"),
+    raw: IDEAL, painted: IDEAL, pointerVel: 0, captured: true,
+    dragging: false, collapsed: false, spring: null,
+    lastRaw: IDEAL, lastAt: 0, lastFrame: performance.now(),
+  };
+}
+
+function render(c) {
+  const w = clamp(c.painted, 0, MAX_W);
+  c.side.style.width = `${(w * S).toFixed(2)}px`;
+  c.handle.style.left = `${(w * S).toFixed(2)}px`;
+  c.side.classList.toggle("icons-only", w < ICON_W);
+  c.app.classList.toggle("collapsed", w < 2);
+  c.app.classList.toggle("dragging", c.dragging && !auto);
+  c.rawEl.textContent = Math.round(c.raw);
+  c.paintedEl.textContent = Math.round(w);
+
+  let state = "自由";
+  let cls = "";
+  if (c.mode === "hard") {
+    if (c.raw < MIN_W) { state = "夹到最小宽"; cls = "warm"; }
+  } else if (c.mode === "detent") {
+    if (c.collapsed) { state = "已折叠"; cls = "shut"; }
+    else if (c.raw < DETENT_COLLAPSE) { state = "折叠区 · 松手折叠"; cls = "shut"; }
+    else if (Math.abs(c.raw - IDEAL) <= DETENT_ZONE) { state = "吸附区"; cls = "warm"; }
+  } else {
+    if (c.collapsed) { state = "已折叠 · 拖动中"; cls = "shut"; }
+    else if (c.captured) {
+      state = c.dragging ? "吸住 · 拖动中" : "已吸附";
+      cls = "hot";
+    }
+    else if (Math.abs(c.painted - IDEAL) < 0.6) {
+      state = c.dragging ? "吸住 · 拖动中" : "已吸附";
+      cls = "hot";
+    }
+    else {
+      const mag = magnetPullAt(c.raw);
+      if (mag > 0) { state = `磁力 ${Math.round(mag * 100)}%`; cls = "hot"; }
+      else { state = "自由"; }
+    }
+  }
+  c.stateEl.textContent = state;
+  c.stateEl.className = `state ${cls}`;
+
+  let mag = 0;
+  if (c.mode === "ours") mag = c.collapsed ? 0 : (c.captured ? 1 : magnetPullAt(c.raw));
+  if (c.mode === "detent" && !c.collapsed && Math.abs(c.raw - IDEAL) <= DETENT_ZONE) mag = 1;
+  c.meter.style.width = `${Math.round(mag * 100)}%`;
+  c.meter.style.background = c.mode === "detent" ? "var(--amber)" : "var(--accent)";
+
+  c.marker.setAttribute("cx", (5 + c.raw / MAX_W * 286).toFixed(1));
+  c.marker.setAttribute("cy", (68 - w / MAX_W * 63).toFixed(1));
+
+  const rawX = c.raw * S, paintX = w * S;
+  c.ghost.style.left = `${rawX.toFixed(2)}px`;
+  const gap = Math.abs(rawX - paintX);
+  c.link.style.display = gap > 1.5 ? "block" : "none";
+  c.link.style.left = `${Math.min(rawX, paintX).toFixed(2)}px`;
+  c.link.style.width = `${gap.toFixed(2)}px`;
+}
+
+function setRaw(c, raw, dt) {
+  c.raw = clamp(raw, 0, MAX_W);
+  if (c.mode === "ours" && !c.collapsed && c.raw < COLLAPSE_W) {
+    collapseOurs(c);
+    return;
+  }
+  if (c.collapsed) return;
+
+  if (c.mode === "hard") {
+    c.painted = clamp(c.raw, MIN_W, MAX_W);
+  } else if (c.mode === "detent") {
+    c.painted = clamp(c.raw, DETENT_MIN, MAX_W);
+  } else {
+    // 磁场内的跟随由 frame() 逐帧推进，和 Rust 的 sidebar_width_tick 一致。
+  }
+}
+
+function springTo(c, target, omega, zeta, v0 = 0) {
+  c.spring = {
+    from: c.painted,
+    target: clamp(target, 0, MAX_W),
+    v0,
+    omega, zeta,
+    start: performance.now(),
+  };
+}
+
+function collapseOurs(c) {
+  c.collapsed = true;
+  c.dragging = false;
+  springTo(c, 0, 22, 1);
+}
+
+function releaseCard(c) {
+  if (!c.dragging) return;
+  c.dragging = false;
+  if (c.mode === "hard") {
+    c.painted = clamp(c.raw, MIN_W, MAX_W);
+  } else if (c.mode === "detent") {
+    if (c.collapsed) return;
+    if (c.raw < DETENT_COLLAPSE) {
+      c.collapsed = true;
+      springTo(c, 0, 20, 0.9);
+    } else if (Math.abs(c.raw - IDEAL) <= DETENT_ZONE) {
+      springTo(c, IDEAL, 20, 0.8);
+    }
+  } else {
+    if (c.collapsed) return;
+    if (c.captured || Math.abs(c.raw - IDEAL) <= SNAP_RADIUS) {
+      const v = clamp(c.pointerVel * 0.45, -1320, 1320);
+      springTo(c, IDEAL, Math.sqrt(520), 38 / (2 * Math.sqrt(520)), v);
+    } else {
+      springTo(c, c.raw, 18, 1);
+    }
+  }
+}
+
+function resetCard(c) {
+  c.raw = IDEAL;
+  c.painted = IDEAL;
+  c.pointerVel = 0;
+  c.captured = true;
+  c.dragging = false;
+  c.collapsed = false;
+  c.spring = null;
+  c.lastRaw = IDEAL;
+  c.lastAt = 0;
+  c.lastFrame = performance.now();
+}
+
+/* ---------- 自动演示 ---------- */
+let auto = null;
+
+function startAuto(kind) {
+  auto = { kind, start: performance.now(), released: false };
+  for (const c of cards) {
+    resetCard(c);
+    c.dragging = true;
+    c.app.classList.add("auto");
+  }
+}
+
+function autoRaw(t) {
+  if (auto.kind === "nudge") {
+    if (t < 760) return lerp(320, 282, easeInOut(t / 760));
+    return 282;
+  }
+  if (t < 1560) return lerp(300, 24, t / 1560);
+  return 24;
+}
+
+function stepAuto(now, dt) {
+  if (!auto) return;
+  const t = now - auto.start;
+  const raw = autoRaw(t);
+  const releaseAt = auto.kind === "nudge" ? 980 : 1840;
+  if (t >= releaseAt && !auto.released) {
+    auto.released = true;
+    for (const c of cards) releaseCard(c);
+  }
+  for (const c of cards) setRaw(c, raw, dt);
+  if (t > (auto.kind === "nudge" ? 2100 : 3100)) {
+    auto = null;
+    for (const c of cards) c.app.classList.remove("auto");
+  }
+}
+
+/* ---------- 主循环 ---------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+  last = now;
+
+  if (auto) stepAuto(now, dt);
+
+  for (const c of cards) {
+    const cdt = Math.min(0.033, Math.max(0.001, (now - c.lastFrame) / 1000));
+    c.lastFrame = now;
+    if (c.mode === "ours" && c.dragging && !c.collapsed && !c.spring) {
+      const ad = Math.abs(c.raw - IDEAL);
+      if (c.captured && ad > MAGNET_RELEASE) c.captured = false;
+      if (!c.captured && ad <= MAGNET_CAPTURE) c.captured = true;
+      const target = c.captured ? IDEAL : magnetTarget(c.raw);
+      const k = 1 - Math.exp(-30 * cdt);
+      c.painted += (target - c.painted) * k;
+      if (Math.abs(target - c.painted) < 0.15) c.painted = target;
+    }
+    if (c.spring) {
+      const t = (now - c.spring.start) / 1000;
+      c.painted = springValue(t, c.spring.from, c.spring.target, c.spring.v0, c.spring.omega, c.spring.zeta);
+      if (t > 1.1) { c.painted = c.spring.target; c.spring = null; }
+    }
+    render(c);
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ---------- 手动拖动 ---------- */
+function bindDrag(c) {
+  c.handle.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    if (auto) {
+      auto = null;
+      for (const x of cards) x.app.classList.remove("auto");
+    }
+    if (c.collapsed) return;
+    const rect = c.app.getBoundingClientRect();
+    c.dragging = true;
+    c.spring = null;
+    c.pointerVel = 0;
+    c.captured = Math.abs(c.painted - IDEAL) < 0.6;
+    c.grab = e.clientX - rect.left - c.painted * S;
+    c.lastRaw = c.raw;
+    c.lastAt = performance.now();
+    c.app.classList.add("dragging");
+    c.handle.setPointerCapture(e.pointerId);
+  });
+  c.handle.addEventListener("pointermove", (e) => {
+    if (!c.dragging) return;
+    const rect = c.app.getBoundingClientRect();
+    const raw = (e.clientX - rect.left - c.grab) / S;
+    const now = performance.now();
+    const dt = Math.max(0.001, (now - c.lastAt) / 1000);
+    c.pointerVel = (raw - c.lastRaw) / dt;
+    c.lastRaw = raw;
+    c.lastAt = now;
+    setRaw(c, raw, dt);
+  });
+  const up = (e) => {
+    if (!c.dragging) return;
+    releaseCard(c);
+    c.app.classList.remove("dragging");
+    try { c.handle.releasePointerCapture(e.pointerId); } catch (_) {}
+  };
+  c.handle.addEventListener("pointerup", up);
+  c.handle.addEventListener("pointercancel", up);
+}
+
+/* ---------- 构建 ---------- */
+const grid = document.getElementById("grid");
+for (const mode of ["hard", "detent", "ours"]) {
+  const c = buildCard(mode);
+  cards.push(c);
+  grid.appendChild(c.el);
+  bindDrag(c);
+  render(c);
+}
+
+document.getElementById("btn-nudge").addEventListener("click", () => startAuto("nudge"));
+document.getElementById("btn-collapse").addEventListener("click", () => startAuto("collapse"));
+document.getElementById("btn-reset").addEventListener("click", () => {
+  auto = null;
+  for (const c of cards) {
+    c.app.classList.remove("auto");
+    resetCard(c);
+    render(c);
+  }
+});
+let guides = true;
+document.getElementById("btn-guides").addEventListener("click", (e) => {
+  guides = !guides;
+  e.currentTarget.textContent = `辅助线：${guides ? "开" : "关"}`;
+  for (const c of cards) c.app.classList.toggle("show-guides", guides);
+});
+
+requestAnimationFrame(frame);
+
+// 截图 / 调试用：?auto=nudge 或 ?auto=collapse 直接播放。
+const autoParam = new URLSearchParams(location.search).get("auto");
+if (autoParam === "nudge" || autoParam === "collapse") {
+  setTimeout(() => startAuto(autoParam), 120);
+}
+</script>
+</body>
+</html>

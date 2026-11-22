@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Recent 状态圆点位置 · 改动确认</title>
+<style>
+  :root {
+    --dark-bg: #191b20;
+    --dark-row-hover: #23262d;
+    --dark-title: #e7e9ee;
+    --dark-dim: #8b92a1;
+    --dark-border: #343942;
+    --dark-muted: #242830;
+    --light-bg: #ffffff;
+    --light-row-hover: #f3f4f6;
+    --light-title: #12161c;
+    --light-dim: #6b7280;
+    --light-border: #d9dde3;
+    --light-muted: #f1f2f4;
+    --claude: #d97757;
+    --pi-dark: #f4f4f2;
+    --pi-light: #222222;
+    --working-dark: #7799cf;
+    --working-light: #7799cf;
+    --waiting-dark: #ffd23f;
+    --waiting-light: #e0a900;
+    --done-dark: #43e6a0;
+    --done-light: #16a36b;
+    --idle-dark: #8b92a1;
+    --idle-light: #6b7280;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px;
+    background: #0e1014;
+    color: #d8dbe2;
+    font: 13px/1.5 "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; color: #fff; }
+  .lede { color: #9aa1ae; margin: 0 0 18px; }
+  .lede code { background: #1d2027; padding: 1px 5px; border-radius: 4px; color: #cfd5e0; }
+  .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 18px; flex-wrap: wrap; }
+  button {
+    background: #20242c; color: #d8dbe2; border: 1px solid #3a404b;
+    padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit;
+  }
+  button.on { background: #2e6bd6; border-color: #4d88ee; color: #fff; }
+  .legend { color: #8b92a1; font-size: 12px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .panel { border: 1px solid #2a2e36; border-radius: 10px; overflow: hidden; }
+  .panel > header {
+    padding: 9px 12px; background: #171a20; border-bottom: 1px solid #2a2e36;
+    font-size: 12px; color: #aeb5c2; display: flex; justify-content: space-between;
+  }
+  .panel > header b { color: #fff; font-weight: 600; }
+  .rail { width: 100%; padding: 12px 0 16px; }
+  .rail-title {
+    display: flex; align-items: center; padding: 0 14px 10px;
+    font-size: 11px; letter-spacing: .06em; text-transform: uppercase; opacity: .55;
+  }
+  .row {
+    position: relative; display: flex; align-items: center; gap: 10px;
+    min-height: 56px; padding: 8px 10px; margin: 0 6px 4px;
+    border-radius: 8px;
+  }
+  .row::before {
+    content: ""; position: absolute; inset: 0; border-radius: 8px;
+    background: var(--hover); opacity: 0; pointer-events: none;
+  }
+  .row:hover::before { opacity: .55; }
+  .row.selected::after {
+    content: ""; position: absolute; left: 0; top: 12px; bottom: 12px;
+    width: 2px; border-radius: 1px; background: #3b82f6;
+  }
+  /* 14px slot, 7px lamp — same numbers as ROW_STATUS_SLOT / ROW_STATUS_DOT */
+  .slot { flex: 0 0 14px; width: 14px; display: flex; align-items: center; justify-content: center; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .dot.hollow { background: transparent !important; border: 1px solid; }
+  .main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
+  .line { display: flex; align-items: center; gap: 7px; height: 16px; min-width: 0; overflow: hidden; }
+  .line2 { display: flex; align-items: center; gap: 8px; height: 16px; min-width: 0; overflow: hidden; }
+  .brand { width: 14px; height: 14px; flex: none; }
+  .colmark { flex: none; display: flex; align-items: center; }
+  .title {
+    font-size: 12.5px; font-weight: 500; line-height: 16px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--title);
+  }
+  .selected .title { font-weight: 600; }
+  .preview {
+    font-size: 11px; color: var(--dim); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto;
+  }
+  .meta { display: flex; align-items: center; gap: 7px; flex: none; font-size: 10.5px; color: var(--dim); }
+  .kind { display: flex; align-items: center; gap: 5px; color: #d97757; }
+  .kind i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; display: block; }
+  .continue {
+    flex: none; height: 26px; padding: 0 12px; display: flex; align-items: center;
+    border: 1px solid var(--border); border-radius: 6px; background: var(--muted);
+    font-size: 11px; color: var(--dim);
+    opacity: 0; transition: opacity .12s;
+  }
+  .row.live .continue { opacity: 1; }
+  .row:hover .continue { opacity: 1; }
+  .row.live .continue { border-color: var(--working); color: var(--working); }
+  .trail { flex: none; display: flex; align-items: center; gap: 6px; }
+  .time { width: 40px; display: flex; justify-content: flex-end; font-size: 10px; color: var(--dim); }
+  .dark  .rail { --bg: var(--dark-bg); --hover: var(--dark-row-hover); --title: var(--dark-title); --dim: var(--dark-dim); --border: var(--dark-border); --muted: var(--dark-muted); background: var(--dark-bg); }
+  .light .rail { --bg: var(--light-bg); --hover: var(--light-row-hover); --title: var(--light-title); --dim: var(--light-dim); --border: var(--light-border); --muted: var(--light-muted); background: var(--light-bg); }
+  .dark  .claude { color: var(--claude); }
+  .dark  .pi { color: var(--pi-dark); }
+  .light .claude { color: var(--claude); }
+  .light .pi { color: var(--pi-light); }
+  .dark  .w { background: var(--working-dark); }
+  .light .w { background: var(--working-light); }
+  .dark  .wait { background: var(--waiting-dark); }
+  .light .wait { background: var(--waiting-light); }
+  .dark  .done { background: var(--done-dark); }
+  .light .done { background: var(--done-light); }
+  .dark  .idle { background: var(--idle-dark); }
+  .light .idle { background: var(--idle-light); }
+  /* demo-only guides: make the alignment claim checkable by eye */
+  .guide { position: absolute; left: 0; right: 0; height: 1px; background: #e11d48; opacity: .55; pointer-events: none; }
+  .guide::after {
+    content: "center line"; position: absolute; right: 4px; top: -14px;
+    font-size: 9px; color: #fb7185; letter-spacing: .02em;
+  }
+  .show-guide .guide { display: block; }
+  .guide { display: none; }
+  .note { margin-top: 18px; border: 1px solid #2a2e36; border-radius: 10px; padding: 14px 16px; background: #14171d; }
+  .note h2 { margin: 0 0 8px; font-size: 13px; color: #fff; }
+  .note ul { margin: 0; padding-left: 18px; color: #9aa1ae; }
+  .note li { margin: 3px 0; }
+  .note b { color: #d8dbe2; font-weight: 600; }
+  .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: -1px; margin-right: 4px; }
+</style>
+</head>
+<body>
+<h1>Recent 列表 · Agent 图标独立成列</h1>
+<p class="lede">按 <code>src/ui/sidebar_recent.rs</code> 当前工作树还原：agent 品牌图标从标题行内移出，改为行首独立列，由行的 <code>items_center</code> 垂直居中，对齐下方两行文本块——位置关系同左侧 sidebar 的 session 标签页（图标 + 两行标签）。</p>
+
+<div class="toolbar">
+  <button id="toggle" class="on">改动后：图标独立在最左侧</button>
+  <button id="guides">显示中心线</button>
+  <span class="legend">切换可对比改动前（图标与标题同行）。两侧主题使用真实色值。</span>
+</div>
+
+<div class="grid">
+  <section class="panel">
+    <header><b>深色主题</b><span>bg #191b20 · pi #F4F4F2 · claude #D97757</span></header>
+    <div class="rail dark" id="rail-dark"></div>
+  </section>
+  <section class="panel">
+    <header><b>浅色主题</b><span>bg #ffffff · pi 用主题前景 #222222，避免白底白字</span></header>
+    <div class="rail light" id="rail-light"></div>
+  </section>
+</div>
+
+<div class="note">
+  <h2>对应代码与验证</h2>
+  <ul>
+    <li><b>图标</b>从标题行的 <code>h_flex</code> 子节点移出，作为 <code>row</code> 的直接子节点（行首），<code>.flex_shrink_0().size(px(14.))</code>；行的 <code>items_center()</code> 让它与下方两行文本块垂直居中，与 sidebar session 标签页的「图标 + 两行标签」同一种位置关系。</li>
+    <li><b>标题行</b>现在只剩标题 div，宽度继承主列，长标题仍截断。</li>
+    <li><b>圆点</b>仍在时间左侧（上一改动）：右侧 <code>h_flex().items_center().gap(px(6.))</code> 承载「圆点 + 40px 时间」。</li>
+    <li><b>测试</b>：<code>cargo test --bin tty7-app sidebar_recent</code> → 7 passed；<code>cargo check --bin tty7-app</code> → 0 errors。</li>
+    <li><b>灯色</b>（真实取值）：<span class="swatch" style="background:#7799cf"></span>Working #7799CF、<span class="swatch" style="background:#ffd23f"></span>Waiting #FFD23F（浅色 #E0A900）、<span class="swatch" style="background:#43e6a0"></span>Done #43E6A0（浅色 #16A36B）、Idle 为主题 muted foreground。</li>
+  </ul>
+</div>
+
+<script>
+const CLAUDE = '<path d="M4.70529 15.9555L9.42272 13.3084L9.50165 13.0777L9.42272 12.9502H9.19201L8.40273 12.9016L5.70706 12.8287L3.36959 12.7316L1.10498 12.6102L0.534278 12.4887L0 11.7845L0.0546421 11.4323L0.534278 11.1106L1.22034 11.1713L2.73817 11.2745L5.01493 11.4323L6.66633 11.5295L9.11308 11.7845H9.50165L9.55629 11.6266L9.42272 11.5295L9.3195 11.4323L6.96383 9.83557L4.41386 8.14774L3.07817 7.17632L2.35568 6.68454L1.9914 6.22312L1.83354 5.21528L2.48925 4.49279L3.36959 4.5535L3.59423 4.61422L4.48672 5.30028L6.39312 6.77561L8.88237 8.60916L9.24665 8.91273L9.39236 8.80951L9.41057 8.73666L9.24665 8.46345L7.89274 6.0167L6.44776 3.52745L5.8042 2.49532L5.6342 1.87604C5.57349 1.62105 5.53099 1.40855 5.53099 1.14748L6.27776 0.133569L6.69062 0L7.68631 0.133569L8.10524 0.49785L8.72451 1.91247L9.72628 4.14065L11.2805 7.17025L11.7359 8.06881L11.9788 8.90058L12.0698 9.15558H12.2277V9.00987L12.3552 7.30382L12.592 5.20921L12.8227 2.51353L12.9016 1.75462L13.278 0.843916L14.0248 0.352138L14.6076 0.631419L15.0873 1.31748L15.0205 1.76069L14.7351 3.61245L14.1766 6.51455L13.8123 8.45737H14.0248L14.2676 8.21452L15.2512 6.90918L16.9026 4.84493L17.6312 4.0253L18.4812 3.12067L19.0276 2.6896H20.0597L20.8186 3.81887L20.4786 4.98457L19.4161 6.33241L18.5358 7.47382L17.273 9.17379L16.4837 10.5338L16.5565 10.6431L16.7448 10.6248L19.5983 10.0177L21.1404 9.73843L22.98 9.42272L23.8118 9.81128L23.9029 10.2059L23.575 11.0134L21.6079 11.4991L19.3008 11.9605L15.8644 12.7741L15.8219 12.8045L15.8705 12.8652L17.4187 13.0109L18.0804 13.0473H19.7015L22.7189 13.2719L23.5082 13.7941L23.9818 14.4316L23.9029 14.9173L22.6886 15.5366L21.0493 15.148L17.2244 14.2373L15.913 13.9094H15.7308V14.0187L16.8237 15.0873L18.8272 16.8965L21.3347 19.2279L21.4622 19.8047L21.1404 20.2601L20.8004 20.2115L18.5965 18.554L17.7465 17.8072L15.8219 16.1862H15.6944V16.3562L16.1376 17.0058L18.4812 20.5272L18.6026 21.6079L18.4326 21.96L17.8255 22.1725L17.1576 22.0511L15.7855 20.1265L14.3709 17.959L13.2294 16.0162L13.0898 16.0951L12.4159 23.3504L12.1002 23.7207L11.3716 24L10.7645 23.5386L10.4427 22.7918L10.7645 21.3165L11.153 19.3919L11.4688 17.8619L11.7541 15.9615L11.9241 15.3301L11.912 15.2876L11.7723 15.3058L10.3395 17.273L8.15988 20.2176L6.43562 22.0632L6.02277 22.2272L5.30635 21.8568L5.37314 21.195L5.77384 20.6061L8.15988 17.5705L9.59879 15.6883L10.5277 14.6016L10.5216 14.4437H10.467L4.12851 18.5601L2.99924 18.7058L2.51353 18.2504L2.57425 17.5037L2.80496 17.2608L4.71136 15.9494L4.70529 15.9555Z" fill="currentColor"/>';
+const PI = '<path fill-rule="evenodd" clip-rule="evenodd" d="M0 0H18V12H12V18H6V24H0V0ZM6 6V12H12V6H6Z" fill="currentColor"/><path d="M18 12H24V24H18V12Z" fill="currentColor"/>';
+const icon = (which) => `<svg class="brand ${which}" viewBox="0 0 24 24" width="14" height="14">${which === 'claude' ? CLAUDE : PI}</svg>`;
+
+const rows = [
+  { agent: 'claude', cls: 'claude', title: '重构 sidebar 布局', preview: '把状态灯挪到时间左侧', project: 'essrj', kind: 'Bug', status: 'w', dot: 'w', time: '2m', selected: true },
+  { agent: 'pi',     cls: 'pi',     title: 'Review configuration.mdx', preview: '检查文档里的配置项', project: 'essrj', kind: 'Docs', status: 'wait', dot: 'wait', time: '18m' },
+  { agent: 'claude', cls: 'claude', title: '修复 SVG 墨色', preview: 'alpha mask 必须有 text_color', project: 'essrj', kind: 'Fix', status: 'done', dot: 'done', time: '1h' },
+  { agent: 'pi',     cls: 'pi',     title: '整理过往会话', preview: '按项目筛选最近列表', project: 'tty7', kind: 'Chore', status: 'idle', dot: 'idle', time: '3d' },
+];
+
+let after = true;
+function render() {
+  for (const theme of ['dark', 'light']) {
+    const rail = document.getElementById('rail-' + theme);
+    rail.innerHTML = '<div class="rail-title">最近 &nbsp;·&nbsp; ' + (after ? '改动后' : '改动前') + '</div>' +
+      rows.map((r) => {
+        const live = r.status === 'w' || r.status === 'wait' ? ' live' : '';
+        const mark = icon(r.cls);
+        const leadMark = after ? `<div class="colmark">${mark}</div>` : '';
+        const titleLine = after
+          ? `<div class="line"><div class="title">${r.title}</div></div>`
+          : `<div class="line">${mark}<div class="title">${r.title}</div></div>`;
+        return `<div class="row${r.selected ? ' selected' : ''}${live}" style="--working:var(--working-${theme})">
+          <div class="guide" style="top:calc(50% - 0.5px)"></div>
+          ${leadMark}
+          <div class="main">
+            ${titleLine}
+            <div class="line2"><div class="preview">${r.preview}</div><div class="meta"><span>📁 ${r.project}</span><span class="kind" style="${theme === 'dark' ? '' : 'color:#b45309'}"><i></i>${r.kind}</span></div></div>
+          </div>
+          <div class="continue">继续</div>
+          <div class="trail"><div class="slot"><div class="dot ${r.dot}"></div></div><div class="time">${r.time}</div></div>
+        </div>`;
+      }).join('');
+  }
+}
+document.getElementById('toggle').onclick = (e) => {
+  after = !after;
+  e.currentTarget.classList.toggle('on', after);
+  e.currentTarget.textContent = after ? '改动后：图标独立在最左侧' : '改动前：图标与标题同行';
+  render();
+};
+document.getElementById('guides').onclick = (e) => {
+  document.body.classList.toggle('show-guide');
+  e.currentTarget.classList.toggle('on');
+};
+render();
+</script>
+</body>
+</html>

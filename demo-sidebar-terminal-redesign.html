@@ -1,0 +1,1518 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>essrj · Sidebar 与终端 · 七项改造 · 新旧对比</title>
+<style>
+/* ─────────────────────────────────────────────────────────────────────────
+   essrj / tty7 · 七项交互改造确认稿
+   所有颜色、尺寸与 design/current-ui 同一套语义 token；浅/深两套主题。
+   ───────────────────────────────────────────────────────────────────────── */
+:root[data-theme="dark"]{
+  --bg:#0b0c0e; --panel:#141519; --surface:#18191d; --rail:#1c1d21;
+  --doc:#202023; --hover:#26272c; --selected:#2e3036; --press:#36383f;
+  --line:#282a2f; --border:#383a41;
+  --ink:#e4e4e7; --ink-strong:#ffffff; --muted:#90929a; --faint:#6f7179;
+  --accent:#8fb6ff; --success:#63b38a; --working:#d6b55a; --danger:#f07878;
+  --dot:rgba(255,255,255,.055);
+  --float-shadow:0 24px 70px rgba(0,0,0,.62),0 6px 20px rgba(0,0,0,.42),0 0 0 1px rgba(0,0,0,.25);
+  --drag-shadow:0 18px 42px rgba(0,0,0,.55),0 3px 10px rgba(0,0,0,.35);
+  --rail-shadow:0 14px 40px rgba(0,0,0,.28);
+  --page-shadow:0 22px 60px rgba(0,0,0,.38);
+  --group-title:#ffffff;
+  --codex-bg:#f4f4f2; --codex-fg:#111214;
+}
+:root[data-theme="light"]{
+  --bg:#e7e8ea; --panel:#f6f6f7; --surface:#fbfbfc; --rail:#f4f4f5;
+  --doc:#ffffff; --hover:#ececed; --selected:#e1e2e4; --press:#d6d7d9;
+  --line:#e3e3e5; --border:#d1d2d5;
+  --ink:#2c3134; --ink-strong:#0f1419; --muted:#71757b; --faint:#8a8d93;
+  --accent:#1f6bf0; --success:#16a36b; --working:#c08f00; --danger:#e0344b;
+  --dot:rgba(30,36,44,.09);
+  --float-shadow:0 22px 56px rgba(44,48,56,.22),0 5px 16px rgba(44,48,56,.12);
+  --drag-shadow:0 16px 36px rgba(44,48,56,.22),0 3px 9px rgba(44,48,56,.12);
+  --rail-shadow:0 12px 30px rgba(44,48,56,.07);
+  --page-shadow:0 20px 48px rgba(44,48,56,.12);
+  --group-title:#0f1419;
+  --codex-bg:#202124; --codex-fg:#f4f4f2;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg);color:var(--ink);
+  font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+  padding:34px 26px 64px;
+}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg{display:block}
+.mono{font-family:ui-monospace,"Cascadia Code","SF Mono",Consolas,monospace;font-variant-numeric:tabular-nums}
+
+.page{max-width:1400px;margin:0 auto}
+
+/* ── masthead ─────────────────────────────────────────────────────────── */
+.masthead{display:flex;align-items:flex-end;justify-content:space-between;gap:26px;margin-bottom:18px}
+.eyebrow{font:11px/1 ui-monospace,monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+.masthead h1{font-size:24px;line-height:1.2;letter-spacing:-.02em;margin:0 0 8px;font-weight:600}
+.masthead p{margin:0;max-width:760px;font-size:12.5px;line-height:1.65;color:var(--muted)}
+.tools{display:flex;align-items:center;gap:8px;flex:none}
+.seg{display:inline-flex;padding:2px;border-radius:8px;background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.seg button{padding:5px 11px;border-radius:6px;font-size:12px;color:var(--muted)}
+.seg button[aria-pressed="true"]{background:color-mix(in srgb,var(--ink) 15%,transparent);color:var(--ink)}
+.btn{padding:7px 12px;border-radius:7px;border:1px solid color-mix(in srgb,var(--ink) 16%,transparent);
+  font-size:12px;color:var(--ink);background:color-mix(in srgb,var(--ink) 4%,transparent)}
+.btn:hover{background:color-mix(in srgb,var(--ink) 9%,transparent)}
+
+.toc{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0 8px;padding:10px 0 16px;border-bottom:1px solid var(--line)}
+.toc a{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:6px;font-size:11.5px;
+  color:var(--muted);text-decoration:none;border:1px solid transparent}
+.toc a:hover{background:var(--hover);color:var(--ink);border-color:var(--line)}
+.toc a b{font:600 10px/1 ui-monospace,monospace;color:var(--accent)}
+
+/* ── feature shell ────────────────────────────────────────────────────── */
+.feature{padding:30px 0 34px;border-bottom:1px solid var(--line)}
+.feat-head{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:14px;align-items:start;margin-bottom:16px}
+.fnum{font:600 11px/22px ui-monospace,monospace;color:var(--accent);width:30px;height:22px;display:grid;place-items:center;
+  border:1px solid color-mix(in srgb,var(--accent) 32%,transparent);border-radius:6px;
+  background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.feat-head h2{font-size:16px;line-height:1.35;margin:0 0 6px;font-weight:600;letter-spacing:-.01em}
+.feat-head p{margin:0;font-size:12.5px;line-height:1.7;color:var(--muted);max-width:88ch}
+.feat-head p b{color:var(--ink);font-weight:500}
+.ftag{font:10.5px/1 ui-monospace,monospace;letter-spacing:.08em;color:var(--muted);
+  padding:4px 8px;border-radius:5px;border:1px solid var(--line);background:var(--panel);white-space:nowrap}
+
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+.card{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px;margin:0}
+.cap{display:flex;align-items:center;gap:8px;margin:0 0 11px;font-size:12px;min-height:22px;flex-wrap:wrap}
+.cap b{font:500 12px/1 ui-monospace,monospace;color:var(--ink)}
+.cap .desc{color:var(--muted)}
+.cap .hint{margin-left:auto;font:10.5px/1.4 ui-monospace,monospace;color:var(--faint)}
+.chip{padding:3px 7px;border-radius:4px;font-size:10.5px;font-weight:600;letter-spacing:.04em;flex:none}
+.chip.before{background:color-mix(in srgb,var(--danger) 15%,transparent);color:var(--danger)}
+.chip.after{background:color-mix(in srgb,var(--success) 15%,transparent);color:var(--success)}
+
+.note{display:flex;gap:9px;margin-top:12px;font-size:12px;line-height:1.6;color:var(--muted)}
+.note .mark{flex:none;width:3px;border-radius:2px;background:color-mix(in srgb,var(--accent) 55%,transparent);margin-top:2px}
+.note b{color:var(--ink);font-weight:500}
+.note code{font:11px/1 ui-monospace,monospace;color:var(--ink);background:color-mix(in srgb,var(--ink) 7%,transparent);
+  padding:2px 5px;border-radius:4px}
+.ladder{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-width:520px}
+.rung{display:grid;grid-template-columns:60px 1fr;gap:10px;align-items:center;font:11px/1.4 ui-monospace,monospace;color:var(--muted)}
+.rung span{height:4px;border-radius:2px;background:color-mix(in srgb,var(--accent) 75%,transparent)}
+.rung .mono{height:auto;background:none;border-radius:0;color:var(--muted)}
+.rung.old .mono{color:color-mix(in srgb,var(--danger) 70%,var(--muted))}
+.rung.old span{background:color-mix(in srgb,var(--danger) 55%,transparent)}
+
+/* ── generic rail (sidebar replica) ───────────────────────────────────── */
+.rail{position:relative;height:392px;display:flex;flex-direction:column;background:var(--rail);
+  border:1px solid var(--border);border-radius:9px;overflow:hidden;
+  box-shadow:var(--rail-shadow);font-size:12.5px;user-select:none}
+.rail-top{height:38px;flex:none;display:flex;align-items:center;gap:2px;padding:0 6px;border-bottom:1px solid var(--line)}
+.brand{width:22px;height:22px;border-radius:5px;display:grid;place-items:center;margin-right:auto;
+  background:var(--hover);color:var(--ink);font:600 9px/1 ui-monospace,monospace}
+.iconbtn{width:24px;height:24px;border-radius:5px;display:grid;place-items:center;color:var(--muted);
+  transition:background 120ms,color 120ms;flex:none}
+.iconbtn:hover{background:var(--hover);color:var(--ink)}
+.iconbtn .ic{width:13px;height:13px}
+.iconbtn.sm{width:20px;height:20px}
+.iconbtn.sm .ic{width:11px;height:11px}
+.ic{fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.ic.fill{fill:currentColor;stroke:none}
+
+.rail-body{position:relative;flex:1;min-height:0;padding:6px 0;overflow:hidden;display:flex;flex-direction:column;gap:2px}
+.ghead{position:relative;height:28px;flex:none;margin:0 8px;display:flex;align-items:center;gap:6px;
+  color:var(--muted);border-radius:5px}
+.ghead .chev{width:11px;height:11px;flex:none;opacity:.65}
+.ghead .gname{font-size:12px;font-weight:500;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ghead .gbranch{font:10.5px/1 ui-monospace,monospace;color:var(--faint);white-space:nowrap}
+.ghead .gactions{margin-left:auto;display:flex;align-items:center;gap:0;opacity:0;
+  transition:opacity 120ms;background:var(--rail);border-radius:5px;padding-left:8px}
+.ghead:hover .gactions,.ghead .gactions.always{opacity:1}
+.ghead .gactions .iconbtn{color:var(--faint)}
+.ghead .gactions .iconbtn:hover{color:var(--ink);background:var(--hover)}
+
+/* the default group, post-change */
+.ghead.default-group{margin-left:8px;padding-left:0;height:30px;gap:6px}
+.ghead.default-group .gname{font-size:12.5px;font-weight:600;color:var(--group-title)}
+.ghead.default-group .gbranch{color:color-mix(in srgb,var(--group-title) 42%,transparent);font-size:10px}
+.ghead.default-group .gactions{background:linear-gradient(90deg,transparent,var(--rail) 12px);padding-left:14px}
+.ghead.default-group .gactions .iconbtn{color:var(--muted)}
+
+.grows{position:relative;flex:none;display:flex;flex-direction:column;gap:2px;padding:1px 0}
+
+/* session row */
+.srow{position:relative;z-index:1;flex:none;height:34px;margin:0 8px;padding:0 6px 0 0;
+  display:flex;align-items:center;gap:8px;border-radius:6px;color:var(--ink);
+  transition:background 120ms,transform 160ms cubic-bezier(.22,1,.36,1);cursor:pointer}
+.srow:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.srow.active{background:color-mix(in srgb,var(--ink) 9%,transparent)}
+.srow.active .slabel b{font-weight:600}
+.srow.pressing{background:var(--press);transform:scale(.982)}
+.srow.landed{animation:landed 420ms cubic-bezier(.22,1,.36,1)}
+@keyframes landed{0%{background:color-mix(in srgb,var(--accent) 22%,transparent)}100%{background:transparent}}
+.srow.dragging{opacity:.42}
+.avatar{width:24px;height:24px;flex:none;border-radius:6px;display:grid;place-items:center;
+  font:600 9.5px/1 ui-monospace,monospace;overflow:hidden}
+.avatar .av-ic{width:12px;height:12px;fill:none;stroke:currentColor}
+.avatar.claude{background:#d97757;color:#fff4ec}
+.avatar.codex{background:var(--codex-bg);color:var(--codex-fg)}
+.avatar.pi{background:#6e56cf;color:#fff}
+.avatar.shell{background:var(--hover);color:var(--muted)}
+.slabel{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;line-height:1.1}
+.slabel b{font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slabel i{font:10.5px/1.15 ui-monospace,monospace;font-style:normal;color:var(--faint);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slot-status{width:14px;flex:none;display:grid;place-items:center}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--faint)}
+.dot.working{background:var(--working)}
+.dot.done{background:var(--success)}
+.dot.error{background:var(--danger)}
+.dot.ring{background:transparent;box-shadow:0 0 0 1.5px var(--working)}
+.spin{width:13px;height:13px;border-radius:50%;border:1.5px solid color-mix(in srgb,var(--working) 30%,transparent);
+  border-top-color:var(--working);animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.rail-foot{height:44px;flex:none;display:flex;align-items:center;gap:6px;padding:0 8px;
+  border-top:1px solid var(--line);font-size:11.5px;color:var(--ink)}
+.foot-model{min-width:0;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.foot-model .pm{width:16px;height:16px;border-radius:4px;background:var(--hover);color:var(--muted);
+  display:grid;place-items:center;font:600 8.5px/1 ui-monospace,monospace;flex:none}
+.think{margin-left:auto;height:22px;padding:0 7px;border-radius:11px;background:var(--hover);
+  display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--muted);flex:none}
+.think i{width:4px;height:4px;border-radius:50%;background:var(--working)}
+
+/* selection pill */
+.list{position:relative;flex:none;display:flex;flex-direction:column;gap:2px;padding:1px 0}
+.sel-pill{position:absolute;left:8px;right:8px;top:0;border-radius:6px;
+  background:color-mix(in srgb,var(--ink) 8.5%,transparent);pointer-events:none;z-index:0}
+
+/* ── 02 drag ──────────────────────────────────────────────────────────── */
+.drag-stage{position:relative;min-height:452px;border:1px dashed color-mix(in srgb,var(--ink) 13%,transparent);
+  border-radius:10px;padding:12px;overflow:visible;
+  background-image:radial-gradient(var(--dot) 1px,transparent 1px);background-size:14px 14px}
+.drag-stage .rail{width:302px;height:426px}
+.stage-note{position:absolute;left:330px;right:12px;top:14px;font-size:11.5px;line-height:1.7;color:var(--muted)}
+.stage-note b{color:var(--ink);font-weight:500}
+.stage-note .k{display:inline-flex;align-items:center;gap:5px;margin:0 0 7px;padding:4px 7px;border-radius:5px;
+  background:color-mix(in srgb,var(--ink) 6%,transparent);font:10.5px/1 ui-monospace,monospace;color:var(--muted)}
+.stage-note ul{margin:8px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px}
+.stage-note li{display:flex;gap:6px}
+.stage-note li::before{content:"";width:4px;height:4px;border-radius:50%;background:var(--accent);margin-top:6px;flex:none}
+.drag-float{position:fixed;z-index:9999;pointer-events:none;margin:0!important;border-radius:7px;
+  background:var(--rail);border:1px solid var(--border);box-shadow:var(--drag-shadow);
+  transform:scale(1.035) rotate(-.7deg);display:flex;align-items:center;gap:8px;padding:0 6px 0 0;
+  will-change:left,top,transform}
+.drop-slot{flex:none;height:34px;margin:0 8px;border-radius:6px;
+  border:1px dashed color-mix(in srgb,var(--accent) 62%,transparent);
+  background:color-mix(in srgb,var(--accent) 9%,transparent)}
+body.lifting{cursor:grabbing!important}
+body.lifting *{cursor:grabbing!important}
+
+/* ── 03 terminal title bar ───────────────────────────────────────────── */
+.win-stage{position:relative;height:424px;border-radius:10px;overflow:hidden;
+  border:1px solid var(--line);background:
+    radial-gradient(circle at 22% 18%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 42%),
+    radial-gradient(var(--dot) 1px,transparent 1px),
+    var(--surface);
+  background-size:auto,14px 14px,auto}
+.mini-window{position:absolute;left:12px;top:14px;width:calc(100% - 214px);min-width:330px;
+  border-radius:9px;background:var(--doc);border:1px solid var(--border);overflow:hidden;
+  box-shadow:var(--page-shadow);touch-action:none}
+.mini-window.moving{box-shadow:var(--drag-shadow);z-index:5}
+.mw-bar{height:42px;flex:none;display:flex;align-items:center;gap:6px;padding:0 7px;
+  border-bottom:1px solid var(--line);user-select:none;touch-action:none}
+.mw-bar.grabbable{cursor:grab}
+.mw-bar.grabbing{cursor:grabbing}
+.tab-title{height:26px;display:inline-flex;align-items:center;gap:6px;padding:0 8px;border-radius:6px;
+  font-size:12.5px;font-weight:500;color:var(--ink);white-space:nowrap;
+  transition:background 120ms,transform 120ms;flex:none;touch-action:none}
+.cap-hover .tab-title:hover{background:var(--hover)}
+.tab-title.pressing{background:var(--press);transform:scale(.98)}
+.mw-tools{margin-left:auto;display:flex;align-items:center;gap:1px}
+.mw-tools .iconbtn{width:22px;height:22px}
+.mw-tools .winbtn{width:20px;height:20px;border-radius:4px;display:grid;place-items:center;color:var(--muted)}
+.mw-tools .winbtn:hover{background:var(--hover);color:var(--ink)}
+.mw-tools .winbtn .ic{width:10px;height:10px}
+.pane-head{height:32px;display:flex;align-items:center;gap:6px;padding:0 9px;
+  border-bottom:1px solid var(--line);font-size:11px;color:var(--muted)}
+.pane-head .pt{font-size:11.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pane-head .pp{font:10px/1 ui-monospace,monospace;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pane-head .pa{margin-left:auto;display:flex;align-items:center;gap:1px;flex:none}
+.pane-head .iconbtn{width:19px;height:19px}
+.pane-head .iconbtn .ic{width:10px;height:10px}
+.pane-body{height:248px;padding:12px 14px;font:11.5px/1.75 ui-monospace,monospace;color:var(--muted);
+  background:var(--doc);overflow:hidden;white-space:pre-wrap}
+.pane-body .p{color:var(--accent)}
+.pane-body .c{color:var(--faint)}
+.pane-body .ok{color:var(--success)}
+
+.target-window{position:absolute;right:12px;bottom:14px;width:186px;height:172px;border-radius:8px;
+  border:1px dashed var(--border);background:color-mix(in srgb,var(--panel) 78%,transparent);
+  display:flex;flex-direction:column;overflow:hidden;transition:border-color 160ms,background 160ms,transform 160ms}
+.target-window.hot{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--panel));transform:scale(1.015)}
+.tw-bar{height:30px;flex:none;display:flex;align-items:center;gap:5px;padding:0 7px;
+  border-bottom:1px solid var(--line);font-size:10.5px;color:var(--muted)}
+.tw-well{flex:1;padding:7px;display:flex;flex-direction:column;gap:4px;overflow:hidden}
+.tab-chip{height:24px;flex:none;display:flex;align-items:center;gap:6px;padding:0 7px;border-radius:5px;
+  background:var(--rail);border:1px solid var(--line);font-size:10.5px;color:var(--ink);white-space:nowrap;overflow:hidden}
+.tab-chip .avatar{width:16px;height:16px;border-radius:4px}
+.tab-chip .avatar .av-ic{width:8px;height:8px}
+.tab-chip.enter{animation:chipIn 260ms cubic-bezier(.22,1,.36,1) both}
+@keyframes chipIn{from{opacity:0;transform:scale(.86) translateY(-4px)}to{opacity:1;transform:none}}
+.stage-label{position:absolute;left:14px;bottom:14px;font:10.5px/1.5 ui-monospace,monospace;color:var(--faint);
+  max-width:170px}
+.tab-float{position:fixed;z-index:9999;pointer-events:none;width:236px;display:flex;align-items:center;gap:8px;
+  padding:7px 9px;border-radius:8px;background:var(--rail);border:1px solid var(--border);
+  box-shadow:var(--drag-shadow);transform:scale(1.03) rotate(-.6deg);will-change:left,top}
+
+/* ── 04 EMMA / default group ──────────────────────────────────────────── */
+.emma-caption{height:24px;flex:none;margin:0 8px;padding:0 8px;display:flex;align-items:center;gap:6px;
+  font:600 9.5px/1 ui-monospace,monospace;letter-spacing:.12em;color:var(--faint)}
+.emma-caption .gactions{margin-left:auto;display:flex;align-items:center;gap:0;opacity:1}
+.emma-caption .gactions .iconbtn{width:20px;height:20px;color:var(--faint)}
+.emma-caption .gactions .iconbtn:hover{background:var(--hover);color:var(--ink)}
+.selectrail,.s4rail{width:302px;margin:0 auto}
+.s4rail{height:326px}
+.s4rail .rail-body{padding-top:8px}
+.axis-guide{position:absolute;left:8px;top:22px;bottom:8px;border-left:1px dashed color-mix(in srgb,var(--accent) 52%,transparent);
+  pointer-events:none;z-index:2}
+.axis-guide::before{content:"8px";position:absolute;left:3px;top:-15px;font:9.5px/1 ui-monospace,monospace;color:var(--accent)}
+.s4rail .ghead.ghost{color:var(--muted);margin-top:6px}
+.s4rail .ghead.ghost .gname{color:var(--ink);font-weight:500}
+.name-pool{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:11.5px;color:var(--muted)}
+.name-pool .pool{display:flex;gap:4px;flex-wrap:wrap}
+.name-pool .pool span{padding:3px 7px;border-radius:4px;border:1px solid var(--line);font-size:10.5px;color:var(--faint)}
+.name-pool .pool span.on{border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--ink);
+  background:color-mix(in srgb,var(--accent) 9%,transparent)}
+
+/* ── 05 shadow ────────────────────────────────────────────────────────── */
+.float-stage{position:relative;height:368px;border-radius:10px;overflow:hidden;
+  border:1px solid var(--line);background:var(--surface)}
+.fake-app{position:absolute;inset:0;display:flex}
+.fake-rail{width:168px;flex:none;background:var(--rail);border-right:1px solid var(--line);padding:10px 8px;
+  display:flex;flex-direction:column;gap:6px}
+.fake-rail .fr{height:24px;border-radius:5px;background:var(--hover);opacity:.65}
+.fake-rail .fr.top{height:30px;background:transparent;border-bottom:1px solid var(--line);border-radius:0;margin-bottom:4px}
+.fake-main{flex:1;background:var(--doc)}
+.fake-main .fl{height:9px;border-radius:4px;background:var(--hover);margin:16px 18px;opacity:.5}
+.terminal-panel{position:absolute;left:186px;top:20px;right:20px;bottom:20px;border-radius:9px;
+  background:var(--doc);border:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden;
+  transition:box-shadow 220ms cubic-bezier(.22,1,.36,1),transform 220ms}
+.float-stage.shadow .fake-main{background:color-mix(in srgb,var(--doc) 88%,#000)}
+.float-stage.shadow .terminal-panel{box-shadow:var(--float-shadow);background:var(--raised);
+  transform:translateY(-1px);border-color:color-mix(in srgb,var(--border) 70%,transparent)}
+.tp-titlebar{height:34px;flex:none;display:flex;align-items:center;gap:6px;padding:0 9px;border-bottom:1px solid var(--line)}
+.tp-titlebar .t{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tp-titlebar .tr{margin-left:auto;display:flex;gap:3px}
+.tp-titlebar .tr i{width:8px;height:8px;border-radius:50%;background:var(--hover);display:block}
+.tp-content{flex:1;padding:14px;font:10.5px/1.8 ui-monospace,monospace;color:var(--muted);overflow:hidden}
+.shadow-note{position:absolute;left:200px;bottom:10px;right:22px;font:10.5px/1.5 ui-monospace,monospace;color:var(--faint)}
+.shadow-note b{color:var(--ink);font-weight:500}
+.toggle-row{display:flex;align-items:center;gap:6px;margin-top:10px}
+.toggle-row .k{font-size:11px;color:var(--muted);margin-right:2px}
+.toggle-row button{padding:4px 9px;border-radius:5px;font-size:11px;color:var(--muted);border:1px solid var(--line)}
+.toggle-row button[aria-pressed="true"]{color:var(--ink);background:color-mix(in srgb,var(--ink) 8%,transparent);border-color:var(--border)}
+
+/* ── 06 button moves ──────────────────────────────────────────────────── */
+.migrate{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.app-mini{position:relative;height:318px;display:flex;border-radius:10px;overflow:hidden;
+  border:1px solid var(--border);background:var(--doc);box-shadow:var(--rail-shadow)}
+.app-mini .side{width:196px;flex:none;background:var(--rail);display:flex;flex-direction:column;
+  border-right:1px solid var(--line);position:relative}
+.side-top{height:38px;flex:none;display:flex;align-items:center;gap:1px;padding:0 6px;border-bottom:1px solid var(--line)}
+.side-top .brand{margin-right:auto}
+.side-body{flex:1;padding:8px 0;display:flex;flex-direction:column;gap:6px;overflow:hidden}
+.side-body .sb{height:26px;margin:0 8px;border-radius:5px;background:var(--hover);opacity:.55}
+.side-body .sb.gh{height:18px;background:transparent;opacity:1;margin-top:2px}
+.side-foot{height:46px;flex:none;display:flex;align-items:center;gap:5px;padding:0 6px;
+  border-top:1px solid var(--line);font-size:11.5px;color:var(--ink)}
+.side-foot .fm{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.side-foot .fm .pm{width:16px;height:16px;border-radius:4px;background:var(--hover);color:var(--muted);
+  font:600 8.5px/1 ui-monospace,monospace;display:grid;place-items:center;flex:none}
+.side-foot .think{margin-left:auto}
+.main-mini{flex:1;min-width:0;display:flex;flex-direction:column}
+.mm-bar{height:38px;flex:none;display:flex;align-items:center;gap:4px;padding:0 8px;border-bottom:1px solid var(--line)}
+.mm-bar .mt{font-size:11.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mm-bar .mm-tools{margin-left:auto;display:flex;align-items:center;gap:1px;flex:none}
+.mm-bar .mm-tools .iconbtn{width:22px;height:22px}
+.mm-bar .mm-tools .winbtn{width:18px;height:18px;border-radius:4px;display:grid;place-items:center;color:var(--muted)}
+.mm-bar .mm-tools .winbtn .ic{width:9px;height:9px}
+.mm-body{flex:1;padding:13px;font:10.5px/1.8 ui-monospace,monospace;color:var(--faint);background:var(--doc);overflow:hidden}
+.callout{position:absolute;width:18px;height:18px;border-radius:50%;background:var(--accent);color:#fff;
+  font:700 9.5px/18px ui-monospace,monospace;text-align:center;box-shadow:0 0 0 3px var(--panel);z-index:4}
+.callout.b{background:var(--success)}
+.callout.c{background:var(--working);color:#1a1400}
+.legend{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.legend .li{display:flex;gap:8px;font-size:11.5px;line-height:1.5;color:var(--muted)}
+.legend .li b{color:var(--ink);font-weight:500}
+.legend .num{width:16px;height:16px;border-radius:50%;background:var(--accent);color:#fff;
+  font:700 9px/16px ui-monospace,monospace;text-align:center;flex:none;margin-top:1px}
+.legend .num.b{background:var(--success)}
+.legend .num.c{background:var(--working);color:#1a1400}
+.ghost-accent{position:absolute;border:1px dashed color-mix(in srgb,var(--accent) 60%,transparent);
+  border-radius:7px;pointer-events:none}
+
+/* ── 07 split ─────────────────────────────────────────────────────────── */
+.split-stage{height:356px;display:flex;flex-direction:column;border-radius:9px;overflow:hidden;
+  border:1px solid var(--border);background:var(--surface);box-shadow:var(--rail-shadow)}
+.split-bar{height:36px;flex:none;display:flex;align-items:center;gap:7px;padding:0 8px;
+  border-bottom:1px solid var(--line);font-size:11.5px;color:var(--muted)}
+.split-bar .grow{flex:1}
+.split-bar .pill{height:22px;padding:0 8px;border-radius:11px;display:flex;align-items:center;gap:5px;
+  background:var(--hover);color:var(--ink);font-size:10.5px}
+.split-bar .iconbtn{color:var(--muted)}
+.split-grid{flex:1;min-height:0;display:grid;gap:5px;padding:5px;
+  transition:grid-template-columns 280ms cubic-bezier(.22,1,.36,1)}
+.split-grid.instant{transition:none!important}
+.term-pane{min-width:0;min-height:0;overflow:hidden;border-radius:6px;background:var(--doc);
+  border:1px solid var(--line);display:flex;flex-direction:column}
+.tp-inner{flex:1;min-height:0;display:flex;flex-direction:column;transform-origin:center;
+  transition:transform 260ms cubic-bezier(.22,1,.36,1),opacity 200ms}
+.term-pane.pre .tp-inner{transform:scale(.88);opacity:0}
+.term-pane.closing .tp-inner{transform:scale(.86);opacity:0}
+.tp-head{height:28px;flex:none;display:flex;align-items:center;gap:5px;padding:0 8px;
+  border-bottom:1px solid var(--line);font-size:10.5px;color:var(--muted)}
+.tp-head .tt{color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tp-head .iconbtn{width:18px;height:18px;margin-left:auto;color:var(--muted)}
+.tp-head .iconbtn .ic{width:9px;height:9px}
+.tp-body{flex:1;padding:9px 10px;font:10px/1.7 ui-monospace,monospace;color:var(--muted);overflow:hidden;white-space:pre-wrap}
+.tp-body .p{color:var(--accent)}
+.split-hint{display:flex;align-items:center;gap:6px;margin-top:9px;font:10.5px/1.5 ui-monospace,monospace;color:var(--faint)}
+.split-hint .dotm{width:4px;height:4px;border-radius:50%;background:var(--accent)}
+
+/* ── summary ──────────────────────────────────────────────────────────── */
+.summary{margin-top:34px;border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:20px 20px 14px}
+.summary h2{font-size:15px;margin:0 0 4px;font-weight:600}
+.summary p{margin:0 0 14px;font-size:12px;line-height:1.6;color:var(--muted)}
+.summary table{width:100%;border-collapse:collapse;font-size:11.5px}
+.summary th{text-align:left;font-weight:500;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--muted);padding:0 8px 8px;border-bottom:1px solid var(--border)}
+.summary td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top;line-height:1.5}
+.summary td:first-child{width:26px;font:600 10.5px/1.5 ui-monospace,monospace;color:var(--accent)}
+.summary td:nth-child(2){color:var(--ink);font-weight:500;white-space:nowrap}
+.summary td:last-child{font-family:ui-monospace,monospace;font-size:10.5px;color:var(--muted)}
+.summary tr:last-child td{border-bottom:0}
+
+/* ── toast ────────────────────────────────────────────────────────────── */
+#toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,14px);z-index:10000;
+  padding:8px 13px;border-radius:8px;background:var(--surface);border:1px solid var(--border);
+  box-shadow:var(--drag-shadow);font-size:12px;color:var(--ink);opacity:0;pointer-events:none;
+  transition:opacity 160ms,transform 200ms cubic-bezier(.22,1,.36,1)}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+
+@media (max-width:1080px){
+  .cmp{grid-template-columns:1fr}
+  .migrate{grid-template-columns:1fr}
+  .masthead{display:block}
+  .tools{margin-top:14px;justify-content:flex-start}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:1ms!important;animation-duration:1ms!important;animation-delay:0ms!important}
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-plus" viewBox="0 0 12 12"><path d="M6 2.3v7.4M2.3 6h7.4"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.2" cy="8" r="1.05" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.05" fill="currentColor" stroke="none"/><circle cx="12.8" cy="8" r="1.05" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M6.2 2.8v10.4"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1.4v1.6M8 13v1.6M1.4 8H3M13 8h1.6M3.3 3.3l1.2 1.2M11.5 11.5l1.2 1.2M12.7 3.3l-1.2 1.2M4.5 11.5l-1.2 1.2"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.7 5.7 0 1 0 6.8 6.8z"/></symbol>
+  <symbol id="i-burger" viewBox="0 0 16 16"><path d="M2.4 4.1h11.2M2.4 8h11.2M2.4 11.9h11.2"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 12 12"><path d="M4.2 2.4 8.4 6l-4.2 3.6"/></symbol>
+  <symbol id="i-split" viewBox="0 0 12 12"><rect x="1.2" y="2" width="9.6" height="8" rx="1.6"/><path d="M6 2.4v7.2"/></symbol>
+  <symbol id="i-link" viewBox="0 0 14 14"><path d="M5.6 8.4 8.4 5.6M6.2 4.4l.8-.8a2.2 2.2 0 0 1 3.1 3.1l-.8.8M7.8 9.6l-.8.8a2.2 2.2 0 0 1-3.1-3.1l.8-.8"/></symbol>
+  <symbol id="i-close" viewBox="0 0 10 10"><path d="m1.6 1.6 6.8 6.8M8.4 1.6 1.6 8.4"/></symbol>
+  <symbol id="i-min" viewBox="0 0 10 10"><path d="M1.5 5h7"/></symbol>
+  <symbol id="i-max" viewBox="0 0 10 10"><rect x="1.6" y="1.6" width="6.8" height="6.8" rx=".4"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 14 14"><circle cx="3.6" cy="3.4" r="1.5"/><circle cx="3.6" cy="10.6" r="1.5"/><circle cx="10.4" cy="5.2" r="1.5"/><path d="M3.6 4.9v4.2M10.4 6.7c0 2.2-2.2 2.6-6.8 2.6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 14 14"><circle cx="6.2" cy="6.2" r="3.9"/><path d="m9.2 9.2 3.2 3.2"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 16 16"><path d="M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8"/></symbol>
+  <symbol id="i-a" viewBox="0 0 32 32"><path d="M16 4v24M4 16h24M7.5 7.5l17 17M7.5 24.5l17-17"/></symbol>
+  <symbol id="i-hex" viewBox="0 0 24 24"><path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/><path d="M9 10l2.5 2L9 14m4 0h3"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><path d="m5 8 4 4-4 4m7 0h7"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 10 14"><circle cx="3" cy="3" r=".9" fill="currentColor" stroke="none"/><circle cx="7" cy="3" r=".9" fill="currentColor" stroke="none"/><circle cx="3" cy="7" r=".9" fill="currentColor" stroke="none"/><circle cx="7" cy="7" r=".9" fill="currentColor" stroke="none"/><circle cx="3" cy="11" r=".9" fill="currentColor" stroke="none"/><circle cx="7" cy="11" r=".9" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<main class="page">
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">essrj · design confirmation · 2026-11-20</p>
+      <h1>Sidebar 与终端 · 七项交互改造</h1>
+      <p>每节左侧是现状，右侧是建议，可直接点击、长按、拖动。长按类交互按 300ms 计算；所有动效沿用 sidebar 现有 sticky 弹簧（critically damped，ω=7），只调整时钟长度。</p>
+    </div>
+    <div class="tools">
+      <div class="seg" role="group" aria-label="主题">
+        <button data-theme-set="dark" aria-pressed="true">深色</button>
+        <button data-theme-set="light" aria-pressed="false">浅色</button>
+      </div>
+      <button class="btn" id="reset">重置演示</button>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="目录">
+    <a href="#f1"><b>01</b> 选中切换 380 → 240ms</a>
+    <a href="#f2"><b>02</b> 长按抬起拖动</a>
+    <a href="#f3"><b>03</b> 终端标题 hover / 拖动</a>
+    <a href="#f4"><b>04</b> 默认分组 EMMA</a>
+    <a href="#f5"><b>05</b> 浮动阴影</a>
+    <a href="#f6"><b>06</b> 按钮迁移</a>
+    <a href="#f7"><b>07</b> 分屏开合动效</a>
+  </nav>
+
+  <!-- ═══ 01 ═══════════════════════════════════════════════════════════ -->
+  <section class="feature" id="f1">
+    <div class="feat-head">
+      <div class="fnum">01</div>
+      <div>
+        <h2>会话选中切换：同一根弹簧，把时钟缩短</h2>
+        <p>现在选中块用 <b>TRAVEL = 380ms</b>，弹簧的尾段在前半程之后还留下接近 1/3 的位移，点完会有一瞬间「还在走」。建议把同一个 <code>sticky(t)</code> 曲线压到 <b>240ms</b>：形状不变，手感立刻跟手，同时保留落位时的弹性。左右点任意一行即可对比。</p>
+      </div>
+      <span class="ftag">motion · 380 → 240</span>
+    </div>
+    <div class="cmp">
+      <figure class="card">
+        <figcaption class="cap"><span class="chip before">现状</span><b>380ms</b><span class="desc">尾段拖沓</span><span class="hint">点击会话切换</span></figcaption>
+        <div class="rail selectrail" data-ms="380" data-key="s1a">
+          <div class="rail-top">
+            <span class="brand">tty7</span>
+            <button class="iconbtn" aria-label="新建"><svg class="ic"><use href="#i-plus"/></svg></button>
+            <button class="iconbtn" aria-label="收起侧栏"><svg class="ic"><use href="#i-panel"/></svg></button>
+          </div>
+          <div class="rail-body">
+            <div class="ghead"><svg class="ic chev"><use href="#i-chev"/></svg><span class="gname">tty7</span><span class="gbranch">main</span></div>
+            <div class="list"><div class="sel-pill"></div></div>
+          </div>
+          <div class="rail-foot">
+            <span class="foot-model"><span class="pm">C</span>Claude Opus 4.6</span>
+            <span class="think"><i></i>Med</span>
+          </div>
+        </div>
+        <div class="ladder">
+          <div class="rung old"><span class="mono">380ms</span><span></span></div>
+          <div class="rung"><span class="mono">240ms</span><span style="opacity:.35"></span></div>
+        </div>
+      </figure>
+      <figure class="card">
+        <figcaption class="cap"><span class="chip after">建议</span><b>240ms</b><span class="desc">同样的弹簧，更短的时钟</span><span class="hint">点击会话切换</span></figcaption>
+        <div class="rail selectrail" data-ms="240" data-key="s1b">
+          <div class="rail-top">
+            <span class="brand">tty7</span>
+            <button class="iconbtn" aria-label="新建"><svg class="ic"><use href="#i-plus"/></svg></button>
+            <button class="iconbtn" aria-label="收起侧栏"><svg class="ic"><use href="#i-panel"/></svg></button>
+          </div>
+          <div class="rail-body">
+            <div class="ghead"><svg class="ic chev"><use href="#i-chev"/></svg><span class="gname">tty7</span><span class="gbranch">main</span></div>
+            <div class="list"><div class="sel-pill"></div></div>
+          </div>
+          <div class="rail-foot">
+            <span class="foot-model"><span class="pm">C</span>Claude Opus 4.6</span>
+            <span class="think"><i></i>Med</span>
+          </div>
+        </div>
+        <div class="ladder">
+          <div class="rung" style="opacity:.4"><span class="mono">380ms</span><span></span></div>
+          <div class="rung"><span class="mono">240ms</span><span></span></div>
+        </div>
+      </figure>
+    </div>
+    <div class="note"><span class="mark"></span><div><b>落地方式：</b>只改 <code>selection travel</code> 的长度，不动 <code>STICKY_OMEGA</code>，也不换曲线，因此整条 sidebar 的「同一只手」不会被破坏；列表折叠、行滑入等结构动效仍保持 300ms，避免所有东西一起变快。</div></div>
+  </section>
+
+  <!-- ═══ 02 ═══════════════════════════════════════════════════════════ -->
+  <section class="feature" id="f2">
+    <div class="feat-head">
+      <div class="fnum">02</div>
+      <div>
+        <h2>会话标签：长按抬起，拟物拖动，可拖出 sidebar 并跨分组</h2>
+        <p>现状是浏览器式的半透明拖影：一拖就虚、落点瞬间跳。建议改成<b>长按 300ms 才抬起</b>：标签保持完全不透明，放大 3.5%、轻微回正，带真实投影跟着指针走；原位置变成空槽，其他行用 FLIP 让位。指针可以离开 sidebar 任意范围，松手后标签飞回落点，落点高亮一下。</p>
+      </div>
+      <span class="ftag">drag · hold 300ms</span>
+    </div>
+    <div class="cmp">
+      <figure class="card">
+        <figcaption class="cap"><span class="chip before">现状</span><b>按住即拖</b><span class="desc">半透明幽灵 · 瞬移落位</span></figcaption>
+        <div class="drag-stage">
+          <div class="rail dragrail native-drag">
+            <div class="rail-top">
+              <span class="brand">tty7</span>
+              <button class="iconbtn" aria-label="新建"><svg class="ic"><use href="#i-plus"/></svg></button>
+              <button class="iconbtn" aria-label="收起侧栏"><svg class="ic"><use href="#i-panel"/></svg></button>
+            </div>
+            <div class="rail-body"></div>
+            <div class="rail-foot"><span class="foot-model"><span class="pm">C</span>Claude Opus 4.6</span><span class="think"><i></i>Med</span></div>
+          </div>
+          <div class="stage-note">
+            <span class="k">native drag</span>
+            <ul>
+              <li>按住就开始拖，没有准备时间</li>
+              <li>拖影被浏览器压到 ~42% 不透明度</li>
+              <li>跨组松手后整列瞬间重排</li>
+              <li>拖出 sidebar 之后没有落点提示</li>
+            </ul>
+          </div>
+        </div>
+      </figure>
+      <figure class="card">
+        <figcaption class="cap"><span class="chip after">建议</span><b>长按 300ms</b><span class="desc">实心抬起 · 跨组带动画</span><span class="hint">长按任意会话</span></figcaption>
+        <div class="drag-stage">
+          <div class="rail dragrail lift-drag">
+            <div class="rail-top">
+              <span class="brand">tty7</span>
+              <button class="iconbtn" aria-label="新建"><svg class="ic"><use href="#i-plus"/></svg></button>
+              <button class="iconbtn" aria-label="收起侧栏"><svg class="ic"><use href="#i-panel"/></svg></button>
+            </div>
+            <div class="rail-body"></div>
+            <div class="rail-foot"><span class="foot-model"><span class="pm">C</span>Claude Opus 4.6</span><span class="think"><i></i>Med</span></div>
+          </div>
+          <div class="stage-note">
+            <span class="k">long press → lift</span>
+            <ul>
+              <li>300ms 内松手仍是普通点击</li>
+              <li>抬起后不虚化，带投影与 1.035 倍放大</li>
+              <li>可以拖出 sidebar 范围，不裁切</li>
+              <li>跨分组：其他行 FLIP 让位，落点有虚线槽</li>
+              <li>松手 160ms 飞入落点，背景闪一下确认</li>
+            </ul>
+          </div>
+        </div>
+      </figure>
+    </div>
+    <div class="note"><span class="mark"></span><div><b>为什么要长按：</b>侧栏这一行同时承载点击切换和拖动排序，直接拖会让普通点击变得容易误触。300ms 长按把「点击」和「搬动」分开；按住期间只做 <code>scale(.982)</code> 的压感，不提前生成浮层。</div></div>
+  </section>
+
+  <!-- ═══ 03 ═══════════════════════════════════════════════════════════ -->
+  <section class="feature" id="f3">
+    <div class="feat-head">
+      <div class="fnum">03</div>
+      <div>
+        <h2>终端顶部标题：hover 圆角背景；整条标题栏都能拖窗；标题文字长按拖标签</h2>
+        <p>标题文字平时是隐形按钮：鼠标划过给一块圆角底色。拖动窗口的规则从「左半区不可拖」改成「除了标题文字，其余全可拖」。标题文字本身长按 300ms 会像 sidebar 标签一样被抬起来，可以拖到<b>另一个窗口</b>的标签区，落下去成为对方的标签。</p>
+      </div>
+      <span class="ftag">window · tab lift</span>
+    </div>
+    <div class="cmp">
+      <figure class="card">
+        <figcaption class="cap"><span class="chip before">现状</span><b>无 hover</b><span class="desc">左半区拖不动窗口</span><span class="hint">试着拖标题栏</span></figcaption>
+        <div class="win-stage" data-mode="before">
+          <div class="mini-window">
+            <div class="mw-bar">
+              <span class="tab-title"><span class="avatar claude" style="width:18px;height:18px;border-radius:5px"><svg class="av-ic" style="width:9px;height:9px"><use href="#i-a"/></svg></span>sidebar · tty7</span>
+              <span class="mw-tools">
+                <span class="iconbtn"><svg class="ic"><use href="#i-sun"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-more"/></svg></span>
+                <span class="winbtn"><svg class="ic"><use href="#i-min"/></svg></span>
+                <span class="winbtn"><svg class="ic"><use href="#i-max"/></svg></span>
+                <span class="winbtn"><svg class="ic"><use href="#i-close"/></svg></span>
+              </span>
+            </div>
+            <div class="pane-head">
+              <span class="avatar claude" style="width:16px;height:16px;border-radius:4px"><svg class="av-ic" style="width:8px;height:8px"><use href="#i-a"/></svg></span>
+              <span class="pt">实现 sidebar 状态角标</span>
+              <span class="pp">~/vibe-coding/tty7</span>
+              <span class="pa">
+                <span class="iconbtn"><svg class="ic"><use href="#i-branch"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-split"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-link"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-more"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-close"/></svg></span>
+              </span>
+            </div>
+            <div class="pane-body"><span class="c">~/vibe-coding/tty7 (main)</span>
+<span class="p">❯</span> pnpm dev
+<span class="ok">✓</span> vite v6.0.3  ready in 412 ms
+<span class="c">Local:   http://localhost:5173/</span>
+<span class="c">press h + enter to show help</span>
+<span class="p">❯</span> <span class="blink">▍</span></div>
+          </div>
+          <div class="target-window">
+            <div class="tw-bar"><svg class="ic" style="width:10px;height:10px"><use href="#i-panel"/></svg>另一个窗口</div>
+            <div class="tw-well"><span class="tab-chip">misc · zsh</span></div>
+          </div>
+          <div class="stage-label">标题文字没有 hover；<br>标题文字所在左半区不能拖动窗口。</div>
+        </div>
+      </figure>
+      <figure class="card">
+        <figcaption class="cap"><span class="chip after">建议</span><b>hover + 长按拖标签</b><span class="desc">标题外都可拖窗</span><span class="hint">长按标题文字</span></figcaption>
+        <div class="win-stage cap-hover" data-mode="after">
+          <div class="mini-window">
+            <div class="mw-bar grabbable">
+              <span class="tab-title"><span class="avatar claude" style="width:18px;height:18px;border-radius:5px"><svg class="av-ic" style="width:9px;height:9px"><use href="#i-a"/></svg></span>sidebar · tty7</span>
+              <span class="mw-tools">
+                <span class="iconbtn"><svg class="ic"><use href="#i-sun"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-more"/></svg></span>
+                <span class="winbtn"><svg class="ic"><use href="#i-min"/></svg></span>
+                <span class="winbtn"><svg class="ic"><use href="#i-max"/></svg></span>
+                <span class="winbtn"><svg class="ic"><use href="#i-close"/></svg></span>
+              </span>
+            </div>
+            <div class="pane-head">
+              <span class="avatar claude" style="width:16px;height:16px;border-radius:4px"><svg class="av-ic" style="width:8px;height:8px"><use href="#i-a"/></svg></span>
+              <span class="pt">实现 sidebar 状态角标</span>
+              <span class="pp">~/vibe-coding/tty7</span>
+              <span class="pa">
+                <span class="iconbtn"><svg class="ic"><use href="#i-branch"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-split"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-link"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-more"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-close"/></svg></span>
+              </span>
+            </div>
+            <div class="pane-body"><span class="c">~/vibe-coding/tty7 (main)</span>
+<span class="p">❯</span> pnpm dev
+<span class="ok">✓</span> vite v6.0.3  ready in 412 ms
+<span class="c">Local:   http://localhost:5173/</span>
+<span class="c">press h + enter to show help</span>
+<span class="p">❯</span> <span class="blink">▍</span></div>
+          </div>
+          <div class="target-window">
+            <div class="tw-bar"><svg class="ic" style="width:10px;height:10px"><use href="#i-panel"/></svg>另一个窗口</div>
+            <div class="tw-well"><span class="tab-chip">misc · zsh</span></div>
+          </div>
+          <div class="stage-label">悬停标题 → 圆角底色；<br>长按标题文字 → 抓起标签，拖到右边窗口。</div>
+        </div>
+      </figure>
+    </div>
+    <div class="note"><span class="mark"></span><div><b>命中区拆分：</b>标题栏只剩标题文字这一个 <code>tab-title</code> 元素拦截长按；它左右的 padding、品牌图标、路径、右侧按钮全部回到窗口拖动区。这样「想拖窗」和「想搬标签」不会互相抢。抬起后的标签卡片与 sidebar 使用同一套 <code>drag-float</code> 样式。</div></div>
+  </section>
+
+  <!-- ═══ 04 ═══════════════════════════════════════════════════════════ -->
+  <section class="feature" id="f4">
+    <div class="feat-head">
+      <div class="fnum">04</div>
+      <div>
+        <h2>EMMA 变成默认分组：随机组名、纯白、与头像共享左轴</h2>
+        <p>「EMMA」不再是一条灰色 caption，而是真正承载会话的默认分组。名字从池子里随机取；深色下用纯白、600 字重，浅色下换成近黑以保证对比。操作按钮默认隐藏，鼠标划过才出现。最关键是左对齐：组名左边缘与每一行最左侧的 24px 头像完全同一条线（8px），不再像现在缩进 8px。</p>
+      </div>
+      <span class="ftag">default group · align 8px</span>
+    </div>
+    <div class="cmp">
+      <figure class="card">
+        <figcaption class="cap"><span class="chip before">现状</span><b>EMMA caption</b><span class="desc">灰色小字 · 缩进 16px · 按钮常显</span></figcaption>
+        <div class="rail s4rail">
+          <div class="rail-top">
+            <span class="brand">tty7</span>
+            <button class="iconbtn" aria-label="新建"><svg class="ic"><use href="#i-plus"/></svg></button>
+            <button class="iconbtn" aria-label="收起侧栏"><svg class="ic"><use href="#i-panel"/></svg></button>
+          </div>
+          <div class="rail-body">
+            <div class="emma-caption"><span>EMMA</span>
+              <span class="gactions"><button class="iconbtn"><svg class="ic"><use href="#i-plus"/></svg></button><button class="iconbtn"><svg class="ic"><use href="#i-more"/></svg></button></span>
+            </div>
+            <div class="list" data-fill="s4a"></div>
+            <div class="ghead ghost"><svg class="ic chev"><use href="#i-chev"/></svg><span class="gname">server</span><span class="gbranch">main</span></div>
+            <div class="list" data-fill="s4b"></div>
+          </div>
+          <div class="rail-foot"><span class="foot-model"><span class="pm">C</span>Claude Opus 4.6</span><span class="think"><i></i>Med</span></div>
+        </div>
+      </figure>
+      <figure class="card">
+        <figcaption class="cap"><span class="chip after">建议</span><b class="js-gname">Nova</b><span class="desc">白色组名 · 与头像同轴 · hover 出按钮</span></figcaption>
+        <div class="rail s4rail">
+          <div class="rail-top">
+            <span class="brand">tty7</span>
+            <button class="iconbtn" aria-label="新建"><svg class="ic"><use href="#i-plus"/></svg></button>
+            <button class="iconbtn" aria-label="收起侧栏"><svg class="ic"><use href="#i-panel"/></svg></button>
+          </div>
+          <div class="rail-body">
+            <div class="axis-guide"></div>
+            <div class="ghead default-group">
+              <span class="gname js-gname">Nova</span><span class="gbranch">default</span>
+              <span class="gactions"><button class="iconbtn sm"><svg class="ic"><use href="#i-plus"/></svg></button><button class="iconbtn sm"><svg class="ic"><use href="#i-more"/></svg></button></span>
+            </div>
+            <div class="list" data-fill="s4a"></div>
+            <div class="ghead ghost"><svg class="ic chev"><use href="#i-chev"/></svg><span class="gname">server</span><span class="gbranch">main</span></div>
+            <div class="list" data-fill="s4b"></div>
+          </div>
+          <div class="rail-foot"><span class="foot-model"><span class="pm">C</span>Claude Opus 4.6</span><span class="think"><i></i>Med</span></div>
+        </div>
+      </figure>
+    </div>
+    <div class="name-pool">
+      <span>名字池（随机取一个，每次启动可换）：</span>
+      <span class="pool js-pool"></span>
+      <button class="btn" id="cycle-name" style="padding:4px 9px;font-size:11px">换一个</button>
+    </div>
+    <div class="note"><span class="mark"></span><div><b>对齐做法：</b>rail body 取消水平 padding，行与组名都从 <code>8px</code> 起排；组名不加 chevron 前缀，避免把文字推到 25px。折叠箭头改为 hover 时出现在右侧操作区，默认分组保持可折叠但不占左轴。<b>浅色主题</b>下「纯白」会自动映射为近黑（<code>#0f1419</code>），否则白字在浅灰侧栏上不可读——深色下严格用 <code>#ffffff</code>。</div></div>
+  </section>
+
+  <!-- ═══ 05 ═══════════════════════════════════════════════════════════ -->
+  <section class="feature" id="f5">
+    <div class="feat-head">
+      <div class="fnum">05</div>
+      <div>
+        <h2>浮动终端面板：一层可读的阴影，外加 Win10 回退</h2>
+        <p>现在面板只有 1px 描边，和底下的 app 贴在同一张纸上。建议给浮层加两层投影（近距离 6px + 远距离 24px），并向上抬 1px，让「浮动」成立。GPUI 在 Win10 上的大半径模糊可能发灰，所以同时给一个无阴影回退：保留描边、把面板背景提亮一档，由对比度承担层次。</p>
+      </div>
+      <span class="ftag">elevation · fallback</span>
+    </div>
+    <div class="cmp">
+      <figure class="card">
+        <figcaption class="cap"><span class="chip before">现状</span><b>无阴影</b><span class="desc">只有描边，层次平</span></figcaption>
+        <div class="float-stage">
+          <div class="fake-app">
+            <div class="fake-rail"><div class="fr top"></div><div class="fr"></div><div class="fr"></div><div class="fr"></div><div class="fr"></div><div class="fr"></div></div>
+            <div class="fake-main"><div class="fl" style="width:42%"></div><div class="fl" style="width:60%"></div><div class="fl" style="width:35%"></div></div>
+          </div>
+          <div class="terminal-panel">
+            <div class="tp-titlebar"><span class="t">sidebar · tty7</span><span class="tr"><i></i><i></i><i></i></span></div>
+            <div class="tp-content">~/vibe-coding/tty7 (main)
+<span class="p" style="color:var(--accent)">❯</span> pnpm dev
+  ready in 412 ms
+<span style="color:var(--success)">✓</span> 2 panes · layout stable</div>
+          </div>
+          <div class="shadow-note">面板与背景之间没有 elevation，看起来是内嵌而不是浮动。</div>
+        </div>
+      </figure>
+      <figure class="card">
+        <figcaption class="cap"><span class="chip after">建议</span><b>两层阴影</b><span class="desc">可切回退方案</span></figcaption>
+        <div class="float-stage shadow" id="shadow-stage">
+          <div class="fake-app">
+            <div class="fake-rail"><div class="fr top"></div><div class="fr"></div><div class="fr"></div><div class="fr"></div><div class="fr"></div><div class="fr"></div></div>
+            <div class="fake-main"><div class="fl" style="width:42%"></div><div class="fl" style="width:60%"></div><div class="fl" style="width:35%"></div></div>
+          </div>
+          <div class="terminal-panel">
+            <div class="tp-titlebar"><span class="t">sidebar · tty7</span><span class="tr"><i></i><i></i><i></i></span></div>
+            <div class="tp-content">~/vibe-coding/tty7 (main)
+<span class="p" style="color:var(--accent)">❯</span> pnpm dev
+  ready in 412 ms
+<span style="color:var(--success)">✓</span> 2 panes · layout stable</div>
+          </div>
+          <div class="shadow-note" id="shadow-note">24px / 6px 双层阴影，向上抬 1px。</div>
+        </div>
+        <div class="toggle-row">
+          <span class="k">预览</span>
+          <button id="shadow-on" aria-pressed="true">柔和阴影</button>
+          <button id="shadow-off" aria-pressed="false">无阴影回退</button>
+        </div>
+      </figure>
+    </div>
+    <div class="note"><span class="mark"></span><div><b>Win10 说明：</b>回退方案不依赖模糊半径：<code>box-shadow:none</code>，改为 <code>1px</code> 描边 + 面板背景比 app 背景高一档（暗色 <code>#202023 → #1c1d21</code> 的对比关系反转）。如果 GPUI 实测大半径投影出现色带，直接锁回退，不为了阴影牺牲可读性。</div></div>
+  </section>
+
+  <!-- ═══ 06 ═══════════════════════════════════════════════════════════ -->
+  <section class="feature" id="f6">
+    <div class="feat-head">
+      <div class="fnum">06</div>
+      <div>
+        <h2>把两个全局按钮从终端右上角搬到 sidebar 两侧</h2>
+        <p>主题切换（日/月）移到 sidebar 顶部、<b>「+」的左侧</b>；应用菜单（…）移到 sidebar 底部、<b>模型切换的左侧</b>，并换成「三」的汉堡图形。终端标题栏右侧只保留最小化 / 最大化 / 关闭，恢复成纯窗口控制。</p>
+      </div>
+      <span class="ftag">chrome re-org</span>
+    </div>
+    <figure class="card" style="padding:14px">
+      <div class="migrate">
+        <div>
+          <div class="cap"><span class="chip before">现状</span><b>终端右上角</b><span class="desc">主题 + 菜单挤在窗口控制前</span></div>
+          <div class="app-mini">
+            <div class="side">
+              <div class="side-top">
+                <span class="brand">tty7</span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-plus"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-panel"/></svg></span>
+              </div>
+              <div class="side-body"><div class="sb gh"></div><div class="sb"></div><div class="sb"></div><div class="sb"></div><div class="sb gh"></div><div class="sb"></div><div class="sb"></div></div>
+              <div class="side-foot"><span class="fm"><span class="pm">C</span>Claude Opus 4.6</span><span class="think"><i></i>Med</span></div>
+            </div>
+            <div class="main-mini">
+              <div class="mm-bar">
+                <span class="mt">sidebar · tty7</span>
+                <span class="mm-tools">
+                  <span class="iconbtn"><svg class="ic"><use href="#i-sun"/></svg></span>
+                  <span class="iconbtn"><svg class="ic"><use href="#i-more"/></svg></span>
+                  <span class="winbtn"><svg class="ic"><use href="#i-min"/></svg></span>
+                  <span class="winbtn"><svg class="ic"><use href="#i-max"/></svg></span>
+                  <span class="winbtn"><svg class="ic"><use href="#i-close"/></svg></span>
+                </span>
+              </div>
+              <div class="mm-body">❯ pnpm dev
+  ready in 412 ms
+  sidebar · 3 groups · 2 panes</div>
+            </div>
+            <span class="callout" style="left:calc(196px - 14px + 4px);top:9px">1</span>
+            <span class="callout b" style="right:9px;top:9px">2</span>
+            <span class="ghost-accent" style="left:196px;right:0;top:0;height:38px;border-radius:0"></span>
+          </div>
+        </div>
+        <div>
+          <div class="cap"><span class="chip after">建议</span><b>分居 sidebar 顶部 / 底部</b><span class="desc">终端只剩窗口控制</span></div>
+          <div class="app-mini">
+            <div class="side">
+              <div class="side-top">
+                <span class="brand">tty7</span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-sun"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-plus"/></svg></span>
+                <span class="iconbtn"><svg class="ic"><use href="#i-panel"/></svg></span>
+              </div>
+              <div class="side-body"><div class="sb gh"></div><div class="sb"></div><div class="sb"></div><div class="sb"></div><div class="sb gh"></div><div class="sb"></div><div class="sb"></div></div>
+              <div class="side-foot">
+                <span class="iconbtn"><svg class="ic"><use href="#i-burger"/></svg></span>
+                <span class="fm"><span class="pm">C</span>Claude Opus 4.6</span><span class="think"><i></i>Med</span>
+              </div>
+            </div>
+            <div class="main-mini">
+              <div class="mm-bar">
+                <span class="mt">sidebar · tty7</span>
+                <span class="mm-tools">
+                  <span class="winbtn"><svg class="ic"><use href="#i-min"/></svg></span>
+                  <span class="winbtn"><svg class="ic"><use href="#i-max"/></svg></span>
+                  <span class="winbtn"><svg class="ic"><use href="#i-close"/></svg></span>
+                </span>
+              </div>
+              <div class="mm-body">❯ pnpm dev
+  ready in 412 ms
+  sidebar · 3 groups · 2 panes</div>
+            </div>
+            <span class="callout" style="left:calc(196px - 82px + 4px);top:9px">1</span>
+            <span class="callout b" style="left:6px;bottom:12px">2</span>
+          </div>
+        </div>
+      </div>
+      <div class="legend">
+        <div class="li"><span class="num">1</span><span><b>主题切换</b>进入 sidebar 顶部集群，在「+」的左侧；顺序为 品牌 · 主题 · + · 收起面板。</span></div>
+        <div class="li"><span class="num b">2</span><span><b>应用菜单</b>进入 sidebar 底栏，用「三」的汉堡图标，位于模型切换左侧、思考档位之前。</span></div>
+      </div>
+    </figure>
+    <div class="note"><span class="mark"></span><div><b>为什么值得搬：</b>主题是「整个 app」的属性，菜单也是「整个 app」的属性，它们和窗口控制放在一起时，用户会以为它们只作用于当前终端。搬到 sidebar 后，两个按钮各自落在「顶层导航」和「全局设置」的语义位置；终端标题栏恢复成纯窗口控制，也减少了误点关闭的概率。</div></div>
+  </section>
+
+  <!-- ═══ 07 ═══════════════════════════════════════════════════════════ -->
+  <section class="feature" id="f7">
+    <div class="feat-head">
+      <div class="fnum">07</div>
+      <div>
+        <h2>分屏：出现时放大进入，关闭时缩小退出，其余分屏同步伸展</h2>
+        <p>分屏出现用 <code>scale(.88) → 1</code> 的放大动效，关闭用 <code>1 → scale(.86)</code> 缩小淡出；被关闭的一列在 280ms 内收成 0 宽度，其他分屏的列宽由同一段 <code>grid-template-columns</code> 过渡同步放大，不会出现「先消失、再跳格」的两段式。左右点「分屏」和分屏标题栏的 × 对比。</p>
+      </div>
+      <span class="ftag">split · 280ms</span>
+    </div>
+    <div class="cmp">
+      <figure class="card">
+        <figcaption class="cap"><span class="chip before">现状</span><b>瞬时</b><span class="desc">出现/消失无过渡</span></figcaption>
+        <div class="split-stage" data-split="instant">
+          <div class="split-bar"><span class="pill"><svg class="ic" style="width:11px;height:11px"><use href="#i-split"/></svg><span class="split-count">2</span> 分屏</span><span class="grow"></span><button class="iconbtn add-pane" aria-label="增加分屏"><svg class="ic"><use href="#i-plus"/></svg></button></div>
+          <div class="split-grid instant"></div>
+        </div>
+        <div class="split-hint"><span class="dotm"></span>新增/关闭都是立即重排</div>
+      </figure>
+      <figure class="card">
+        <figcaption class="cap"><span class="chip after">建议</span><b>280ms 放大 / 缩小</b><span class="desc">其余分屏同步伸展</span></figcaption>
+        <div class="split-stage" data-split="animated">
+          <div class="split-bar"><span class="pill"><svg class="ic" style="width:11px;height:11px"><use href="#i-split"/></svg><span class="split-count">2</span> 分屏</span><span class="grow"></span><button class="iconbtn add-pane" aria-label="增加分屏"><svg class="ic"><use href="#i-plus"/></svg></button></div>
+          <div class="split-grid"></div>
+        </div>
+        <div class="split-hint"><span class="dotm"></span>新分屏 scale(.88)→1；关闭 scale(.86) 并让位</div>
+      </figure>
+    </div>
+    <div class="note"><span class="mark"></span><div><b>同步的关键：</b>不是给每个分屏单独做宽度动画，而是只动容器的 <code>grid-template-columns</code>；关闭列从 <code>1fr → 0fr</code> 时，其他列在同一帧里一起变大。分屏内部的 <code>scale</code> 只负责「这块面板自己出现/消失」的语义，两者叠加就是完整动效。</div></div>
+  </section>
+
+  <!-- ═══ summary ═══════════════════════════════════════════════════════ -->
+  <section class="summary">
+    <h2>改动清单</h2>
+    <p>全部改动只动交互与动效层，不改变信息架构与配色语义。</p>
+    <table>
+      <thead><tr><th></th><th>位置</th><th>旧</th><th>新</th></tr></thead>
+      <tbody>
+        <tr><td>01</td><td>Sidebar 选中块</td><td>380ms sticky 弹簧</td><td>240ms，同一曲线；仅压缩 duration</td></tr>
+        <tr><td>02</td><td>Sidebar 会话拖拽</td><td>按住即拖，半透明幽灵，瞬移</td><td>长按 300ms 抬起，实心 1.035× 投影，跨组 FLIP，可拖出侧栏</td></tr>
+        <tr><td>03</td><td>终端标题栏</td><td>无 hover；标题左半区不可拖窗</td><td>标题圆角 hover；除标题文字外全可拖窗；标题长按抬起标签并可投放到其他窗口</td></tr>
+        <tr><td>04</td><td>默认分组</td><td>EMMA 灰色 caption，缩进 16px，按钮常显</td><td>名字池随机，纯白 600，与头像共享 8px 左轴，hover 出 + / …</td></tr>
+        <tr><td>05</td><td>浮动终端面板</td><td>无阴影</td><td>24px + 6px 双层阴影；Win10 回退为描边 + 提亮背景</td></tr>
+        <tr><td>06</td><td>全局按钮</td><td>主题、菜单在终端右上角</td><td>主题 → sidebar 顶部「+」左侧；菜单 → sidebar 底栏模型左侧（三）</td></tr>
+        <tr><td>07</td><td>分屏开合</td><td>瞬时出现 / 消失</td><td>出现 scale(.88)→1，关闭 scale(.86) 淡出，列宽 280ms 同步过渡</td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function(){
+  'use strict';
+  const $  = (s, r=document) => r.querySelector(s);
+  const $$ = (s, r=document) => Array.from(r.querySelectorAll(s));
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  /* ── shared data ───────────────────────────────────────────────────── */
+  const NAME_POOL = ['Nova','Lumen','Iris','Atlas','Juno','Echo','Milo','Sable','Orbit','Pico'];
+  let nameIndex = Math.floor(Math.random() * NAME_POOL.length);
+
+  const AVATARS = {
+    claude: '<span class="avatar claude"><svg class="av-ic"><use href="#i-a"/></svg></span>',
+    codex:  '<span class="avatar codex"><svg class="av-ic"><use href="#i-hex"/></svg></span>',
+    pi:     '<span class="avatar pi">π</span>',
+    shell:  '<span class="avatar shell"><svg class="av-ic"><use href="#i-term"/></svg></span>'
+  };
+
+  const S1_ROWS = [
+    {id:'a', title:'实现 sidebar 状态角标', meta:'~/vibe-coding/tty7', agent:'codex', status:'working'},
+    {id:'b', title:'检查窗口布局与主题', meta:'~/vibe-coding/tty7', agent:'claude', status:'done'},
+    {id:'c', title:'修复会话恢复', meta:'~/vibe-coding/tty7', agent:'claude', status:'idle'},
+    {id:'d', title:'PowerShell', meta:'~/vibe-coding/tty7', agent:'shell', status:null},
+    {id:'e', title:'整理任务状态提示', meta:'~/agent-workspace', agent:'pi', status:'waiting'}
+  ];
+
+  const S4A = [
+    {id:'g1', title:'规划下一步任务', meta:'~/vibe-coding/essrj', agent:'claude', status:'idle'},
+    {id:'g2', title:'读取 design tokens', meta:'~/vibe-coding/essrj', agent:'claude', status:'done'}
+  ];
+  const S4B = [
+    {id:'h1', title:'npx serve dist', meta:'prod-01 · ssh', agent:'shell', status:null}
+  ];
+
+  const DRAG_GROUPS = () => [
+    {id:'def', rows:[
+      {id:'d1', title:'规划下一步任务', meta:'~/vibe-coding/essrj', agent:'claude', status:'idle'},
+      {id:'d2', title:'读取 design tokens', meta:'~/vibe-coding/essrj', agent:'claude', status:'done'}
+    ]},
+    {id:'tty7', name:'tty7', branch:'main', rows:[
+      {id:'t1', title:'实现 sidebar 状态角标', meta:'~/vibe-coding/tty7', agent:'codex', status:'working'},
+      {id:'t2', title:'检查窗口布局与主题', meta:'~/vibe-coding/tty7', agent:'claude', status:'done'},
+      {id:'t3', title:'PowerShell', meta:'~/vibe-coding/tty7', agent:'shell', status:null}
+    ]},
+    {id:'srv', name:'server', branch:'main', rows:[
+      {id:'s1', title:'npx serve dist', meta:'prod-01 · ssh', agent:'shell', status:null},
+      {id:'s2', title:'运行数据库迁移脚本', meta:'prod-01 · ssh', agent:'claude', status:'error'}
+    ]}
+  ];
+
+  function statusHtml(s){
+    if(s === 'working') return '<span class="slot-status"><span class="spin"></span></span>';
+    if(s === 'done')    return '<span class="slot-status"><span class="dot done"></span></span>';
+    if(s === 'error')   return '<span class="slot-status"><span class="dot error"></span></span>';
+    if(s === 'waiting') return '<span class="slot-status"><span class="dot ring"></span></span>';
+    if(s === 'idle')    return '<span class="slot-status"><span class="dot"></span></span>';
+    return '<span class="slot-status"></span>';
+  }
+
+  function rowHtml(r, extra=''){
+    return '<div class="srow '+extra+'" data-id="'+r.id+'">'+
+      (AVATARS[r.agent] || AVATARS.claude)+
+      '<span class="slabel"><b>'+r.title+'</b><i>'+r.meta+'</i></span>'+
+      statusHtml(r.status)+
+    '</div>';
+  }
+
+  function groupHtml(g, i, opts={}){
+    const isDef = g.id === 'def';
+    const name = isDef ? NAME_POOL[nameIndex] : g.name;
+    const chev = isDef ? '' : '<svg class="ic chev"><use href="#i-chev"/></svg>';
+    const cls = isDef ? 'ghead default-group' : 'ghead';
+    const actions = '<span class="gactions">'+
+      '<button class="iconbtn sm" aria-label="新建"><svg class="ic"><use href="#i-plus"/></svg></button>'+
+      '<button class="iconbtn sm" aria-label="更多"><svg class="ic"><use href="#i-more"/></svg></button>'+
+      '</span>';
+    const head = '<div class="'+cls+'" data-gid="'+g.id+'">'+chev+
+      '<span class="gname '+(isDef?'js-gname':'')+'">'+name+'</span>'+
+      '<span class="gbranch">'+(isDef?'default':g.branch)+'</span>'+actions+'</div>';
+    const rows = g.rows.map(r => rowHtml(r) ).join('');
+    return '<div class="group" data-gid="'+g.id+'">'+head+'<div class="grows" data-gid="'+g.id+'">'+rows+'</div></div>';
+  }
+
+  /* ── theme ─────────────────────────────────────────────────────────── */
+  $$('[data-theme-set]').forEach(btn => btn.addEventListener('click', () => {
+    document.documentElement.dataset.theme = btn.dataset.themeSet;
+    $$('[data-theme-set]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+  }));
+
+  function toast(text){
+    const t = $('#toast');
+    t.textContent = text;
+    t.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => t.classList.remove('show'), 1800);
+  }
+
+  /* ── name pool ─────────────────────────────────────────────────────── */
+  function paintNames(){
+    $$('.js-gname').forEach(el => el.textContent = NAME_POOL[nameIndex]);
+    $$('.js-pool span').forEach((el,i) => el.classList.toggle('on', i === nameIndex));
+  }
+  function buildPool(){
+    const pool = $('.js-pool');
+    if(!pool) return;
+    pool.innerHTML = NAME_POOL.map(n => '<span>'+n+'</span>').join('');
+    paintNames();
+  }
+  $('#cycle-name')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    nameIndex = (nameIndex + 1) % NAME_POOL.length;
+    paintNames();
+  });
+
+  /* ── sticky spring (same as src/ui/sidebar_motion.rs) ──────────────── */
+  function sticky(t){
+    if(t <= 0) return 0;
+    if(t >= 1) return 1;
+    const w = 7;
+    const raw = x => 1 - Math.exp(-w*x) * (1 + w*x);
+    return raw(t) / raw(1);
+  }
+
+  /* ═══ 01 · selection pill ═══════════════════════════════════════════ */
+  function fillSelection(){
+    $$('.selectrail').forEach(rail => {
+      const list = $('.list', rail);
+      list.insertAdjacentHTML('beforeend', S1_ROWS.map(r => rowHtml(r)).join(''));
+      const first = $('.srow', list);
+      if(first) first.classList.add('active');
+      const pill = $('.sel-pill', list);
+      const top = first ? first.offsetTop : 0;
+      pill.style.height = '34px';
+      pill.style.transform = 'translateY(' + top + 'px)';
+      pill.dataset.pos = String(top);
+      pill.dataset.h = '34';
+    });
+  }
+
+  function movePill(rail, animate=true){
+    const list = $('.list', rail);
+    const pill = $('.sel-pill', list);
+    const active = $('.srow.active', list);
+    if(!active || !pill) return;
+    const to = active.offsetTop;
+    const toH = active.offsetHeight;
+    const dur = Number(rail.dataset.ms) || 240;
+    const from = Number(pill.dataset.pos || to);
+    const fromH = Number(pill.dataset.h || toH);
+    cancelAnimationFrame(rail._raf);
+    if(!animate){ pill.style.transform = 'translateY(' + to + 'px)'; pill.style.height = toH + 'px'; pill.dataset.pos = to; pill.dataset.h = toH; return; }
+    const t0 = performance.now();
+    const step = now => {
+      const t = clamp((now - t0) / dur, 0, 1);
+      const e = sticky(t);
+      pill.style.transform = 'translateY(' + (from + (to - from) * e).toFixed(2) + 'px)';
+      pill.style.height = (fromH + (toH - fromH) * e).toFixed(2) + 'px';
+      if(t < 1) rail._raf = requestAnimationFrame(step);
+      else { pill.dataset.pos = to; pill.dataset.h = toH; }
+    };
+    rail._raf = requestAnimationFrame(step);
+  }
+
+  function initSelection(){
+    fillSelection();
+    $$('.selectrail').forEach(rail => {
+      rail.addEventListener('click', e => {
+        const row = e.target.closest('.srow');
+        if(!row) return;
+        $$('.srow', rail).forEach(r => r.classList.toggle('active', r === row));
+        movePill(rail);
+      });
+    });
+  }
+
+  /* ═══ 02 · drag ═════════════════════════════════════════════════════ */
+  function renderDragRail(rail){
+    const body = $('.rail-body', rail);
+    body.innerHTML = DRAG_GROUPS().map((g,i) => groupHtml(g,i)).join('');
+    if(rail.classList.contains('native-drag')){
+      $$('.srow', rail).forEach(r => r.setAttribute('draggable','true'));
+    }
+  }
+
+  function initNativeDrag(rail){
+    let dragged = null;
+    rail.addEventListener('dragstart', e => {
+      const row = e.target.closest('.srow');
+      if(!row) return;
+      dragged = row;
+      row.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', row.dataset.id || 'row'); } catch(_) {}
+    });
+    rail.addEventListener('dragover', e => {
+      if(!dragged) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const target = e.target.closest('.srow');
+      const grows = e.target.closest('.grows');
+      if(target && target !== dragged){
+        const rect = target.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        target.parentNode.insertBefore(dragged, after ? target.nextSibling : target);
+      } else if(grows && !target){
+        grows.appendChild(dragged);
+      }
+    });
+    rail.addEventListener('drop', e => e.preventDefault());
+    rail.addEventListener('dragend', () => {
+      if(dragged) dragged.classList.remove('dragging');
+      dragged = null;
+    });
+  }
+
+  function initLiftDrag(rail){
+    let press = null;
+
+    rail.addEventListener('pointerdown', e => {
+      if(e.button !== 0) return;
+      const row = e.target.closest('.srow');
+      if(!row) return;
+      const start = {x:e.clientX, y:e.clientY, row};
+      row.classList.add('pressing');
+      press = start;
+      press.timer = setTimeout(() => { press = null; row.classList.remove('pressing'); lift(row, start); }, 300);
+
+      const move = ev => {
+        if(!press) return;
+        if(Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 6){
+          clearTimeout(press.timer);
+          row.classList.remove('pressing');
+          press = null;
+          document.removeEventListener('pointermove', move);
+        }
+      };
+      const up = () => {
+        if(press){
+          clearTimeout(press.timer);
+          row.classList.remove('pressing');
+          press = null;
+        }
+        document.removeEventListener('pointermove', move);
+      };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up, {once:true});
+    });
+  }
+
+  function lift(row, start){
+    const rect = row.getBoundingClientRect();
+    const float = row.cloneNode(true);
+    float.classList.remove('pressing','active','landed');
+    float.classList.add('drag-float');
+    float.style.width = rect.width + 'px';
+    float.style.height = rect.height + 'px';
+    float.style.left = rect.left + 'px';
+    float.style.top = rect.top + 'px';
+    document.body.appendChild(float);
+
+    const slot = document.createElement('div');
+    slot.className = 'drop-slot';
+    slot.style.height = rect.height + 'px';
+    row.style.display = 'none';
+    row.parentNode.insertBefore(slot, row);
+
+    const rail = row.closest('.dragrail');
+    document.body.classList.add('lifting');
+
+    const rowsSelector = '.lift-drag .srow, .drop-slot';
+
+    const updateSlot = (x, y) => {
+      const growsList = $$('.grows', rail);
+      let target = null;
+      let best = Infinity;
+      for(const g of growsList){
+        const r = g.getBoundingClientRect();
+        const inside = y >= r.top - 14 && y <= r.bottom + 14 && x >= r.left - 80 && x <= r.right + 120;
+        const dist = Math.abs(y - (r.top + r.height/2));
+        if(inside){ target = g; break; }
+        if(dist < best){ best = dist; target = g; }
+      }
+      if(!target) return;
+
+      const kids = $$('.srow', target).filter(el => el !== row);
+      let before = null;
+      for(const k of kids){
+        const r = k.getBoundingClientRect();
+        if(y < r.top + r.height / 2){ before = k; break; }
+      }
+
+      // FLIP: remember where everything sat, then move the slot.
+      const els = $$(rowsSelector).filter(el => el !== slot);
+      const first = new Map(els.map(el => [el, el.getBoundingClientRect()]));
+      const slotFirst = slot.getBoundingClientRect();
+      target.insertBefore(slot, before);
+      const slotLast = slot.getBoundingClientRect();
+      if(Math.abs(slotLast.top - slotFirst.top) < .5 && Math.abs(slotLast.left - slotFirst.left) < .5) return;
+
+      els.forEach(el => {
+        const a = first.get(el);
+        const b = el.getBoundingClientRect();
+        const dy = a.top - b.top, dx = a.left - b.left;
+        if(Math.abs(dy) > .5 || Math.abs(dx) > .5){
+          el.animate(
+            [{transform:'translate('+dx+'px,'+dy+'px)'},{transform:'translate(0,0)'}],
+            {duration:180, easing:'cubic-bezier(.22,1,.36,1)'}
+          );
+        }
+      });
+    };
+
+    const move = ev => {
+      float.style.left = (rect.left + ev.clientX - start.x) + 'px';
+      float.style.top  = (rect.top  + ev.clientY - start.y) + 'px';
+      updateSlot(ev.clientX, ev.clientY);
+    };
+
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.body.classList.remove('lifting');
+      const targetRect = slot.getBoundingClientRect();
+      const group = slot.closest('.group');
+      const groupName = group ? ($('.gname', group)?.textContent || '分组') : '';
+      float.style.transition = 'left 160ms cubic-bezier(.22,1,.36,1),top 160ms cubic-bezier(.22,1,.36,1),transform 160ms cubic-bezier(.22,1,.36,1)';
+      float.style.left = targetRect.left + 'px';
+      float.style.top = targetRect.top + 'px';
+      float.style.transform = 'scale(1) rotate(0deg)';
+      setTimeout(() => {
+        slot.replaceWith(row);
+        row.style.display = '';
+        float.remove();
+        row.classList.add('landed');
+        setTimeout(() => row.classList.remove('landed'), 460);
+        toast('已放入「' + groupName + '」' + (row.dataset.gid !== group?.dataset.gid ? ' · 跨分组' : ''));
+      }, 165);
+    };
+
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up, {once:true});
+  }
+
+  function initDrag(){
+    $$('.dragrail').forEach(rail => {
+      renderDragRail(rail);
+      if(rail.classList.contains('native-drag')) initNativeDrag(rail);
+      else initLiftDrag(rail);
+    });
+  }
+
+  /* ═══ 03 · terminal title drag ══════════════════════════════════════ */
+  function initWindowStage(stage){
+    const mode = stage.dataset.mode;
+    const win = $('.mini-window', stage);
+    const bar = $('.mw-bar', win);
+    const target = $('.target-window', stage);
+    let winDrag = null;
+
+    bar.addEventListener('pointerdown', e => {
+      if(e.button !== 0) return;
+      if(e.target.closest('.mw-tools')) return;
+      const title = e.target.closest('.tab-title');
+
+      if(title){
+        if(mode === 'after') startTitlePress(e, title, win, stage, target);
+        return; // before: title (and left half) does not drag the window
+      }
+      if(mode === 'before'){
+        const r = bar.getBoundingClientRect();
+        if(e.clientX - r.left < r.width * .46) return;
+      }
+      startWindowDrag(e, win, stage, bar);
+    });
+  }
+
+  function startWindowDrag(e, win, stage, bar){
+    const stageRect = stage.getBoundingClientRect();
+    const winRect = win.getBoundingClientRect();
+    const offX = e.clientX - winRect.left;
+    const offY = e.clientY - winRect.top;
+    win.classList.add('moving');
+    bar.classList.add('grabbing');
+    const move = ev => {
+      const x = clamp(ev.clientX - stageRect.left - offX, 4, stage.clientWidth - win.offsetWidth - 4);
+      const y = clamp(ev.clientY - stageRect.top - offY, 4, stage.clientHeight - win.offsetHeight - 4);
+      win.style.left = x + 'px';
+      win.style.top = y + 'px';
+    };
+    const up = () => {
+      win.classList.remove('moving');
+      bar.classList.remove('grabbing');
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+  }
+
+  function startTitlePress(e, title, win, stage, target){
+    const start = {x:e.clientX, y:e.clientY};
+    title.classList.add('pressing');
+    let alive = true;
+    let timer = setTimeout(() => {
+      alive = false;
+      title.classList.remove('pressing');
+      liftTitle(title, win, stage, target, start);
+    }, 300);
+
+    const move = ev => {
+      if(!alive) return;
+      if(Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 6){
+        clearTimeout(timer); alive = false; title.classList.remove('pressing');
+        document.removeEventListener('pointermove', move);
+      }
+    };
+    const up = () => {
+      if(!alive) return;
+      alive = false; clearTimeout(timer); title.classList.remove('pressing');
+      document.removeEventListener('pointermove', move);
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up, {once:true});
+  }
+
+  function liftTitle(title, win, stage, target, start){
+    const rect = title.getBoundingClientRect();
+    const float = document.createElement('div');
+    float.className = 'tab-float';
+    float.innerHTML = AVATARS.claude +
+      '<span class="slabel"><b>sidebar · tty7</b><i>~/vibe-coding/tty7</i></span>' +
+      '<span class="slot-status"><span class="dot done"></span></span>';
+    float.style.left = rect.left + 'px';
+    float.style.top = rect.top - 6 + 'px';
+    document.body.appendChild(float);
+    document.body.classList.add('lifting');
+
+    const move = ev => {
+      float.style.left = (ev.clientX - 24) + 'px';
+      float.style.top = (ev.clientY - 18) + 'px';
+      const tr = target.getBoundingClientRect();
+      const hot = ev.clientX >= tr.left && ev.clientX <= tr.right && ev.clientY >= tr.top && ev.clientY <= tr.bottom;
+      target.classList.toggle('hot', hot);
+    };
+    const up = ev => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.body.classList.remove('lifting');
+      const tr = target.getBoundingClientRect();
+      const hot = ev.clientX >= tr.left && ev.clientX <= tr.right && ev.clientY >= tr.top && ev.clientY <= tr.bottom;
+      target.classList.remove('hot');
+      if(hot){
+        float.remove();
+        const well = $('.tw-well', target);
+        const chip = document.createElement('span');
+        chip.className = 'tab-chip enter';
+        chip.innerHTML = AVATARS.claude + 'sidebar · tty7';
+        well.appendChild(chip);
+        toast('标签已投放到「另一个窗口」');
+      } else {
+        float.style.transition = 'left 180ms cubic-bezier(.22,1,.36,1),top 180ms cubic-bezier(.22,1,.36,1),transform 180ms';
+        float.style.left = rect.left + 'px';
+        float.style.top = rect.top + 'px';
+        float.style.transform = 'scale(.95)';
+        setTimeout(() => float.remove(), 190);
+      }
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up, {once:true});
+  }
+
+  /* ═══ 04 · rows ═════════════════════════════════════════════════════ */
+  function initS4(){
+    $$('[data-fill="s4a"]').forEach(el => el.innerHTML = S4A.map(r => rowHtml(r)).join(''));
+    $$('[data-fill="s4b"]').forEach(el => el.innerHTML = S4B.map(r => rowHtml(r)).join(''));
+  }
+
+  /* ═══ 05 · shadow toggle ════════════════════════════════════════════ */
+  function initShadow(){
+    const stage = $('#shadow-stage');
+    const note = $('#shadow-note');
+    const on = $('#shadow-on'), off = $('#shadow-off');
+    if(!stage) return;
+    const apply = (shadow) => {
+      stage.classList.toggle('shadow', shadow);
+      on.setAttribute('aria-pressed', String(shadow));
+      off.setAttribute('aria-pressed', String(!shadow));
+      note.textContent = shadow ? '24px / 6px 双层阴影，向上抬 1px。' : '回退：无阴影，1px 描边 + 背景提亮承担层次。';
+    };
+    on.addEventListener('click', () => apply(true));
+    off.addEventListener('click', () => apply(false));
+  }
+
+  /* ═══ 07 · split ════════════════════════════════════════════════════ */
+  const PANE_TITLES = ['zsh','pnpm dev','cargo tauri dev','npm run docs'];
+  class SplitDemo {
+    constructor(stage){
+      this.stage = stage;
+      this.grid = $('.split-grid', stage);
+      this.animated = stage.dataset.split === 'animated';
+      this.countEl = $('.split-count', stage);
+      this.panes = [];
+      this.seq = 0;
+      this.grid.classList.toggle('instant', !this.animated);
+      this.addPane(false);
+      this.addPane(false);
+      $('.add-pane', stage).addEventListener('click', () => this.addPane(true));
+    }
+    makePane(){
+      const id = ++this.seq;
+      const title = PANE_TITLES[(id - 1) % PANE_TITLES.length];
+      const el = document.createElement('div');
+      el.className = 'term-pane';
+      el.dataset.id = id;
+      el.innerHTML = '<div class="tp-inner">'+
+        '<div class="tp-head"><span class="tt">'+title+'</span>'+
+          '<button class="iconbtn pane-close" aria-label="关闭分屏"><svg class="ic"><use href="#i-close"/></svg></button>'+
+        '</div>'+
+        '<div class="tp-body"><span class="p">❯</span> '+title+'\n  ready in 412 ms\n\n<span class="p">❯</span> <span class="caret">▍</span></div>'+
+      '</div>';
+      el.querySelector('.pane-close').addEventListener('click', () => this.closePane(id));
+      return el;
+    }
+    syncCols(){
+      this.grid.style.gridTemplateColumns = 'repeat(' + this.panes.length + ',1fr)';
+      this.countEl.textContent = this.panes.length;
+    }
+    addPane(animate){
+      if(this.panes.length >= 4) return;
+      const el = this.makePane();
+      this.grid.appendChild(el);
+      this.panes.push(el);
+      if(animate && this.animated){
+        this.grid.classList.add('instant');
+        this.grid.style.gridTemplateColumns = 'repeat(' + (this.panes.length - 1) + ',1fr) 0fr';
+        void this.grid.offsetWidth;
+        el.classList.add('pre');
+        this.grid.classList.remove('instant');
+        requestAnimationFrame(() => {
+          this.grid.style.gridTemplateColumns = 'repeat(' + this.panes.length + ',1fr)';
+          el.classList.remove('pre');
+        });
+      } else {
+        this.syncCols();
+      }
+      this.countEl.textContent = this.panes.length;
+    }
+    closePane(id){
+      const el = this.panes.find(p => Number(p.dataset.id) === id);
+      if(!el) return;
+      const idx = this.panes.indexOf(el);
+      const remaining = this.panes.length - 1;
+      if(remaining < 1) return;
+
+      if(this.animated){
+        el.classList.add('closing');
+        this.grid.style.gridTemplateColumns = this.panes.map((p,i) => i === idx ? '0fr' : '1fr').join(' ');
+        setTimeout(() => {
+          el.remove();
+          this.panes.splice(idx, 1);
+          this.syncCols();
+        }, 280);
+      } else {
+        el.remove();
+        this.panes.splice(idx, 1);
+        this.syncCols();
+      }
+    }
+  }
+
+  /* ── boot ──────────────────────────────────────────────────────────── */
+  buildPool();
+  initSelection();
+  initDrag();
+  $$('.win-stage').forEach(initWindowStage);
+  initS4();
+  initShadow();
+  $$('.split-stage').forEach(stage => new SplitDemo(stage));
+
+  $('#reset').addEventListener('click', () => location.reload());
+})();
+</script>
+</body>
+</html>
