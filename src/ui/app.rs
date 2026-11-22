@@ -574,6 +574,11 @@ pub struct Tab {
     /// (`subagent_view.rs`). Transient like `code`/`diff_overlay`: it is not
     /// persisted and does not follow tab switches.
     pub(crate) subagent_view: Option<crate::ui::subagent_view::SubagentViewState>,
+    /// Fixed when the tab is built and never written again: the chip's entry
+    /// animation is keyed by it. `tree_id` cannot serve — sync adopts the
+    /// tree's id under a tab that is already on screen, and the chip would
+    /// slide in again as if it had just been opened.
+    pub(crate) born: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -583,10 +588,18 @@ pub(crate) enum OverlayTop {
     Diff,
 }
 
+/// The one thing about a tab that never changes, which the chip's entry
+/// animation can key on — see [`Tab::born`].
+fn next_tab_born() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Tab {
     pub(crate) fn new(pane: Pane) -> Self {
         Self {
             pane,
+            born: next_tab_born(),
             name: None,
             last_focused: None,
             zoomed: None,
@@ -606,6 +619,7 @@ impl Tab {
     pub(crate) fn from_tree(tree: &tty7_core::core::machine::Tab, pane: Pane) -> Self {
         Self {
             pane,
+            born: next_tab_born(),
             name: tree.name.clone(),
             last_focused: None,
             zoomed: None,
@@ -1244,6 +1258,12 @@ pub struct Tty7App {
     /// rectangle was not drawn — scrolled out of a full strip, filtered out of
     /// the sidebar — and takes no part in the reading.
     pub(crate) strip_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// The chip that just closed, still drawn for one beat while the row
+    /// closes up behind it. One at a time; a second close replaces the first.
+    pub(crate) chip_exit: Option<crate::ui::tab_strip::ChipExit>,
+    pub(crate) chip_exit_generation: u64,
+    #[cfg(test)]
+    pub(crate) chip_motion_for_test: Cell<Option<bool>>,
     pub(crate) sidebar_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     /// Where each tab's sidebar row sits in the list's own content
     /// coordinates, written from paint by the row canvases. The selection
@@ -1993,6 +2013,10 @@ impl Tty7App {
             tab_merge: Cell::new(None),
             pane_detach: Cell::new(None),
             strip_slots: Rc::new(RefCell::new(Vec::new())),
+            chip_exit: None,
+            chip_exit_generation: 0,
+            #[cfg(test)]
+            chip_motion_for_test: Cell::new(None),
             sidebar_slots: Rc::new(RefCell::new(Vec::new())),
             sidebar_stable_tops: Rc::new(RefCell::new(std::collections::HashMap::new())),
             sidebar_group_slots: Rc::new(RefCell::new(Vec::new())),
@@ -2584,6 +2608,7 @@ impl Tty7App {
             insert_at,
             Tab {
                 pane,
+                born: next_tab_born(),
                 name: st.name,
                 last_focused: None,
                 zoomed: None,
@@ -6664,6 +6689,9 @@ impl Tty7App {
         }
         let leaving = self.tabs[index].pane.terminals();
         self.forget_pane_titles(cx, &leaving);
+        // Read the chip off the frame it was last drawn on: once the tab is
+        // gone from the model, nothing knows how wide it was.
+        self.start_chip_exit(index, window, cx);
         self.tabs.remove(index);
         if self
             .sidebar_close_confirm
@@ -12065,6 +12093,7 @@ fn tabs_from_session(
         };
         tabs.push(Tab {
             pane,
+            born: next_tab_born(),
             name: st.name.clone(),
             last_focused: None,
             zoomed: None,
@@ -14438,6 +14467,216 @@ mod ssh_rebuild_gpui_tests {
             (closed, queued_closes(app, cx))
         });
         assert_eq!(closes, vec![closed]);
+    }
+
+    /// A closed chip is drawn once more, shrinking out of the row, so the strip
+    /// closes the gap instead of snapping it shut. It leaves with the width it
+    /// had on its last painted frame — the model forgets the tab immediately.
+    #[gpui::test]
+    fn a_closed_chip_leaves_on_the_spring_and_is_dropped_after_the_beat(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = primed_two_tab_window(cx);
+        // Chips are only drawn with the bar along the top; with the rail up the
+        // strip is the sidebar's and has nothing of its own to measure.
+        vcx.update(|_, cx| {
+            cx.global_mut::<crate::core::config::Config>()
+                .tab_bar_position = crate::core::config::TabBarPosition::Top;
+        });
+        vcx.run_until_parked();
+
+        let drawn = app.update_in(&mut vcx, |app, _, _| {
+            app.strip_slots
+                .borrow()
+                .get(1)
+                .map(|bounds| f32::from(bounds.size.width))
+                .unwrap_or(0.)
+        });
+        assert!(drawn > 0., "the strip drew no chip to measure: {drawn}");
+
+        let exit = app.update_in(&mut vcx, |app, window, cx| {
+            app.chip_motion_for_test.set(Some(true));
+            app.close_tab_inner(1, true, window, cx);
+            assert_eq!(app.tabs.len(), 1, "the tab itself is gone at once");
+            app.chip_exit.as_ref().map(|exit| (exit.index, exit.width))
+        });
+        assert_eq!(
+            exit,
+            Some((1, drawn)),
+            "the chip should still be drawn, at the width it left with"
+        );
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("chip-exit").is_some(),
+            "the last chip of the row has nowhere to be pushed from, but it is still drawn"
+        );
+
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(
+                crate::ui::tab_strip::CHIP_OUT_MS + 16,
+            ));
+        cx.run_until_parked();
+        let left_over = app.update_in(&mut vcx, |app, _, _| app.chip_exit.is_some());
+        assert!(
+            !left_over,
+            "the chip should be dropped once the beat is over"
+        );
+        assert!(
+            vcx.debug_bounds("chip-exit").is_none(),
+            "and it should stop being drawn, not just stop being remembered"
+        );
+    }
+
+    /// A chip closed from the middle of the row is still drawn, in the place
+    /// it held, so the chips after it close the gap by laying out again rather
+    /// than by each of them running a slide of its own.
+    #[gpui::test]
+    fn a_chip_closed_from_the_middle_is_still_drawn_in_its_place(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = super::test_window::harness_with_tabs(cx, 3);
+        vcx.update(|_, cx| {
+            cx.global_mut::<crate::core::config::Config>()
+                .tab_bar_position = crate::core::config::TabBarPosition::Top;
+        });
+        vcx.run_until_parked();
+
+        let (before, exit) = app.update_in(&mut vcx, |app, window, cx| {
+            let before = app
+                .strip_slots
+                .borrow()
+                .get(1)
+                .map(|bounds| (f32::from(bounds.origin.x), f32::from(bounds.size.width)));
+            app.chip_motion_for_test.set(Some(true));
+            app.close_tab_inner(1, true, window, cx);
+            assert_eq!(app.tabs.len(), 2);
+            let exit = app.chip_exit.as_ref().map(|exit| (exit.index, exit.width));
+            (before, exit)
+        });
+        let Some((was_at, was_wide)) = before else {
+            panic!("the strip drew no chip to measure");
+        };
+        assert_eq!(
+            exit,
+            Some((1, was_wide)),
+            "the chip that left is the one the row just closed, at its own width"
+        );
+        vcx.run_until_parked();
+
+        let ghost = vcx
+            .debug_bounds("chip-exit")
+            .expect("a chip closed from the middle is drawn in the gap it left");
+        assert!(
+            (ghost.origin.x.as_f32() - was_at).abs() < 0.5,
+            "the ghost stands where the chip stood: {} vs {was_at}",
+            ghost.origin.x
+        );
+    }
+
+    /// Two closes in one update — two shells exiting together, both reached
+    /// through `on_child_exited` — are each drawn with their own width. The
+    /// second close indexes the row the first one just shortened, so it reads
+    /// a slot the first chip is still standing in unless the slot goes with it.
+    #[gpui::test]
+    fn two_chips_closed_in_one_update_each_leave_with_their_own_width(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = super::test_window::harness_with_tabs(cx, 4);
+        vcx.update(|_, cx| {
+            cx.global_mut::<crate::core::config::Config>()
+                .tab_bar_position = crate::core::config::TabBarPosition::Top;
+        });
+        // The two chips can only be told apart by their width, so one of them
+        // is given a label the others cannot wear.
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.tabs[2].name = Some("a name long enough to widen the chip it names".into());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        let (first, second) = app.update_in(&mut vcx, |app, _, _| {
+            let slots = app.strip_slots.borrow();
+            let width = |index: usize| {
+                slots
+                    .get(index)
+                    .map(|bounds| f32::from(bounds.size.width))
+                    .unwrap_or(0.)
+            };
+            (width(1), width(2))
+        });
+        assert!(
+            first > 0. && second > 0.,
+            "the strip drew no chips: {first}, {second}"
+        );
+        assert_ne!(
+            first, second,
+            "the two chips have to differ in width for this to prove anything"
+        );
+
+        let exit = app.update_in(&mut vcx, |app, window, cx| {
+            app.chip_motion_for_test.set(Some(true));
+            // The tab at 2 moves to 1 when the one before it goes, which is
+            // the index `on_child_exited` closes by on its way round.
+            app.close_tab_inner(1, true, window, cx);
+            app.close_tab_inner(1, true, window, cx);
+            assert_eq!(app.tabs.len(), 2);
+            app.chip_exit.as_ref().map(|exit| (exit.index, exit.width))
+        });
+        assert_eq!(
+            exit,
+            Some((1, second)),
+            "the second chip leaves at its own width, not at the width of the one that went before it"
+        );
+    }
+
+    /// Closing a chip from under the pointer keeps the surface the pointer was
+    /// asking for. An inactive chip is clear until it is hovered, and the × that
+    /// closes it sits inside the chip: a ghost that went clear on the frame the
+    /// pointer is still standing on it would read as two motions, not one.
+    #[gpui::test]
+    fn a_chip_closed_under_the_pointer_keeps_its_hover_surface(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = super::test_window::harness_with_tabs(cx, 3);
+        vcx.update(|_, cx| {
+            cx.global_mut::<crate::core::config::Config>()
+                .tab_bar_position = crate::core::config::TabBarPosition::Top;
+        });
+        vcx.run_until_parked();
+
+        let on_chip = app
+            .update_in(&mut vcx, |app, _, _| {
+                app.strip_slots
+                    .borrow()
+                    .get(1)
+                    .map(|bounds| bounds.center())
+            })
+            .expect("the strip drew no chip to hover");
+        vcx.simulate_mouse_move(on_chip, None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        let exit = app.update_in(&mut vcx, |app, window, cx| {
+            app.chip_motion_for_test.set(Some(true));
+            app.close_tab_inner(1, true, window, cx);
+            app.chip_exit
+                .as_ref()
+                .map(|exit| (exit.active, exit.hovered))
+        });
+        assert_eq!(
+            exit,
+            Some((false, true)),
+            "an inactive chip closed under the pointer keeps its hover surface"
+        );
+
+        // The pointer away from the row: the same chip leaves clear.
+        vcx.simulate_mouse_move(
+            gpui::point(gpui::px(1.), gpui::px(1.)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        vcx.run_until_parked();
+        let exit = app.update_in(&mut vcx, |app, window, cx| {
+            app.close_tab_inner(1, true, window, cx);
+            app.chip_exit
+                .as_ref()
+                .map(|exit| (exit.active, exit.hovered))
+        });
+        assert_eq!(
+            exit,
+            Some((false, false)),
+            "a chip closed with the pointer elsewhere has no surface to keep"
+        );
     }
 
     #[gpui::test]

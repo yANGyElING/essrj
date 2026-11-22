@@ -34,8 +34,50 @@ pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
 /// One-shot confirmation duration, and the port badge's arrival — both live
 /// on the rail's timing scale. Session rows arrive on the move beat instead.
 pub(crate) use crate::ui::sidebar_motion::POP_MS;
-use crate::ui::sidebar_motion::StickyValue;
+use crate::ui::sidebar_motion::{StickyValue, sticky_animation};
 const CHIP_GAP: f32 = 6.;
+/// The chip's own shape, shared with the copy of it that is still drawn for a
+/// beat after it closes, so the two cannot drift apart.
+const CHIP_H: f32 = 34.;
+const CHIP_RADIUS: f32 = CHIP_H / 2.;
+/// A chip arrives and leaves on the rail's sticky spring instead of in one
+/// frame. The tab is usable the moment it exists, so the motion only has to
+/// say *where it went*: in a little slower than it goes out.
+const CHIP_IN_MS: u64 = 260;
+pub(crate) const CHIP_OUT_MS: u64 = 170;
+/// How far a new chip travels while it fades in — enough to read as arriving
+/// from the strip, not so far that it looks like it came from its neighbour.
+const CHIP_IN_SLIDE: f32 = 10.;
+
+/// A chip that has just left, still drawn for one beat: its own width
+/// collapsing to nothing while the row closes up behind it. The tab is gone
+/// from the model the moment it is closed — this is only what the eye is owed.
+pub(crate) struct ChipExit {
+    /// The index it held, which is now the index of the chip that took its
+    /// place; `tabs.len()` means it was the last one.
+    pub(crate) index: usize,
+    /// The width it had on the last frame it was drawn.
+    pub(crate) width: f32,
+    pub(crate) label: SharedString,
+    pub(crate) active: bool,
+    /// Fresh per close, so the animation element is new and starts over.
+    pub(crate) generation: u64,
+    /// The marks the real chip was wearing on its last frame, held as data
+    /// rather than as built elements: the tab is gone by the time this is
+    /// drawn, and the marks have to leave with it instead of vanishing a frame
+    /// early while the pill is still there to be read.
+    pub(crate) ssh_dot: Option<u32>,
+    pub(crate) agent: Option<crate::core::cli_agent::CLIAgent>,
+    pub(crate) agent_status: Option<crate::core::cli_agent::AgentStatus>,
+    pub(crate) agent_unread: usize,
+    pub(crate) zoomed: bool,
+    /// Whether the real chip was showing its ⌘-digit in the trailing slot.
+    pub(crate) badge: bool,
+    /// Whether the pointer was standing on it when it closed. An inactive chip
+    /// only wears a surface while it is hovered, and closing one from its own
+    /// × leaves the pointer exactly there.
+    pub(crate) hovered: bool,
+}
 
 /// A sidebar row's trailing status dot, and the slot it centres in.
 pub(crate) const ROW_STATUS_DOT: f32 = 7.;
@@ -2083,6 +2125,213 @@ impl Tty7App {
         label_of(&view, index, home.as_deref())
     }
 
+    /// Whether chips may animate at all. Same system setting as the rest of
+    /// the chrome, and the same test switch, so a test that did not ask for
+    /// motion sees the strip settle in a single frame.
+    fn chip_motion_enabled(&self) -> bool {
+        #[cfg(test)]
+        if let Some(on) = self.chip_motion_for_test.get() {
+            return on;
+        }
+        badge_motion_enabled()
+    }
+
+    /// Mark the chip at `index` as leaving, so the strip draws it shrinking
+    /// away while the row closes up behind it. Call this before the tab is
+    /// removed: the width it leaves with is read off the frame it was last
+    /// drawn on, since the model no longer knows it.
+    ///
+    /// Read by index off `strip_slots`, and the slot is taken out of the row
+    /// with the chip: a second close before the next frame — two shells
+    /// exiting together, both reached through `on_child_exited` — indexes the
+    /// row the first close just shortened, and the slots are the only thing
+    /// that still knows where that row was drawn.
+    pub(crate) fn start_chip_exit(
+        &mut self,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.chip_motion_enabled() {
+            return;
+        }
+        // Nothing to leave with means nothing to draw — and the ghost already
+        // running is left alone rather than cleared on the way to finding out.
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let pointer = window.mouse_position();
+        let (width, hovered) = {
+            let mut slots = self.strip_slots.borrow_mut();
+            let Some(bounds) = slots.get(index).copied().filter(|b| b.size.width > px(0.)) else {
+                return;
+            };
+            slots.remove(index);
+            (f32::from(bounds.size.width), bounds.contains(&pointer))
+        };
+        let label = self.tab_label(tab, index, Some(window), cx);
+        let active = index == self.active;
+        let ssh_dot = self.tab_ssh_dot(tab, cx);
+        let agent = tab.agent(cx);
+        let agent_status = session_badge_status(
+            tab.agent_session_started(cx),
+            tab.agent_status(cx),
+            tab.agent_attention_unread_status(cx),
+        );
+        let agent_unread = tab.agent_unread_count(cx);
+        let zoomed = self.tab_is_zoomed(index);
+        let badge = self.mod_hint_badges && index < 9;
+        self.chip_exit_generation += 1;
+        let generation = self.chip_exit_generation;
+        self.chip_exit = Some(ChipExit {
+            index,
+            width,
+            label: label.into(),
+            active,
+            generation,
+            ssh_dot,
+            agent,
+            agent_status,
+            agent_unread,
+            zoomed,
+            badge,
+            hovered,
+        });
+        // The tab itself is gone; this is only what takes it off screen. A
+        // second close inside the window just replaces the first.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(CHIP_OUT_MS + 16))
+                .await;
+            this.update(cx, |this, cx| {
+                if this
+                    .chip_exit
+                    .as_ref()
+                    .is_some_and(|exit| exit.generation == generation)
+                {
+                    this.chip_exit = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The chip that left, drawn at the width it had and shrinking to nothing.
+    /// It sits in the row rather than floating over it, so the gap closes by
+    /// the row laying itself out again — one motion, not one per chip.
+    ///
+    /// It wears what the real chip was wearing on its last frame — the ssh
+    /// dot, the agent's avatar, the zoom mark, the ⌘-digit, the label's weight
+    /// — because a chip whose badge blinked out a frame before the pill shrank
+    /// would read as two motions where the eye is owed one. What it does not
+    /// have is anything to click: it is a picture of a chip, not a chip.
+    fn chip_exit_chip(&self, exit: &ChipExit, cx: &App) -> AnyElement {
+        let width = exit.width;
+        let ink = if exit.active {
+            cx.theme().foreground
+        } else {
+            cx.theme().muted_foreground
+        };
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .overflow_hidden()
+            .gap_1p5()
+            .h(px(CHIP_H))
+            .pl_3()
+            .pr_1p5()
+            .rounded(px(CHIP_RADIUS))
+            .text_color(ink)
+            // It holds the mouse where it stands rather than letting it fall
+            // through to the title bar under the strip: closing a chip leaves
+            // the pointer on it, and a press that reached the bar would drag
+            // the window it is a picture of.
+            .occlude()
+            // The surface the chip had: its own while it was the active one,
+            // and the hover grey while the pointer that closed it still stands
+            // on it. A pill that went clear under the cursor would read as two
+            // motions where the eye is owed one.
+            .when(exit.active, |chip| chip.bg(cx.theme().secondary))
+            .when(!exit.active && exit.hovered, |chip| {
+                chip.bg(cx.theme().muted)
+            })
+            .when(cfg!(test), |d| d.debug_selector(|| "chip-exit".into()))
+            .when_some(exit.ssh_dot, |chip, rgb| {
+                chip.child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(gpui::rgb(rgb)),
+                )
+            })
+            .when_some(exit.agent, |chip, agent| {
+                chip.child(self.tab_avatar(
+                    ("chip-exit-avatar", exit.generation),
+                    Some(agent),
+                    exit.agent_status,
+                    exit.agent_unread,
+                    0,
+                    None,
+                    18.,
+                    cx,
+                ))
+            })
+            .when(exit.zoomed, |chip| {
+                chip.child(self.zoom_mark(("chip-exit-zoom", exit.generation), cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .when(exit.active, |d| d.font_weight(FontWeight::MEDIUM))
+                    .child(exit.label.clone()),
+            )
+            .when(exit.badge, |chip| {
+                chip.child(self.chip_badge(exit.index, exit.active, cx))
+            })
+            .with_animation(
+                ("chip-exit", exit.generation),
+                sticky_animation(std::time::Duration::from_millis(CHIP_OUT_MS)),
+                // The gap the row keeps after it goes is given up on the same
+                // beat as the width: a ghost removed still holding its gap
+                // would shut the last six pixels on the frame it is dropped.
+                move |el, delta| {
+                    el.w(px(width * (1. - delta)))
+                        .mr(px(-CHIP_GAP * delta))
+                        .opacity(1. - delta)
+                },
+            )
+            .into_any_element()
+    }
+
+    /// The ⌘-digit a chip shows in its trailing slot. Shared by the chip and
+    /// the ghost it leaves, which is why it is a builder rather than four
+    /// lines in the middle of the row.
+    fn chip_badge(&self, index: usize, active: bool, cx: &App) -> AnyElement {
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(20.))
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if active {
+                cx.theme().foreground
+            } else {
+                cx.theme().muted_foreground
+            })
+            .child(tab_badge_label(index))
+            .into_any_element()
+    }
+
     /// The New Tab control: one `+` that drops the list of everything it could
     /// open — the installed shells, and the saved SSH hosts.
     ///
@@ -2481,6 +2730,13 @@ impl Tty7App {
             None => (0..self.tabs.len()).collect(),
         };
         let display = visible_chips(&display, active, f32::from(chips_avail));
+        // Whether the row is drawn as it is. A strip too full to show every
+        // chip slides its run to hold the active chip, and a drag preview hands
+        // the row over as a permutation of the same length, so the closed
+        // chip's index names a different place either way: the ghost would
+        // stand in a slot the chip never held, and push the chips beside it
+        // past the clipped edge. There the chip just goes.
+        let whole_row = preview.is_none() && display.len() == self.tabs.len();
 
         for i in display {
             if !show_chips {
@@ -2565,12 +2821,12 @@ impl Tty7App {
                 .items_center()
                 .justify_between()
                 .gap_1p5()
-                .h(px(34.))
+                .h(px(CHIP_H))
                 .min_w(px(CHIP_MIN_W))
                 .flex_shrink(1.)
                 .pl_3()
                 .pr_1p5()
-                .rounded(px(17.))
+                .rounded(px(CHIP_RADIUS))
                 .when(is_active, |s| {
                     s.bg(cx.theme().secondary).text_color(cx.theme().foreground)
                 })
@@ -2639,22 +2895,7 @@ impl Tty7App {
                 })
                 .child(label_region)
                 .when(show_badges && i < 9, |chip| {
-                    chip.child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(20.))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if is_active {
-                                cx.theme().foreground
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(tab_badge_label(i)),
-                    )
+                    chip.child(self.chip_badge(i, is_active, cx))
                 })
                 .when(!(show_badges && i < 9) || confirming_close, |chip| {
                     let backing = if is_active {
@@ -2748,6 +2989,15 @@ impl Tty7App {
             let chip = chip.context_menu(move |menu, window, cx| {
                 Self::tab_context_menu(menu, i, false, &menu_app, window, cx)
             });
+            // The chip that just closed is still in the row, at the index it
+            // held, so the chip taking its place is pushed along by layout
+            // rather than by an animation of its own.
+            if let Some(exit) = self.chip_exit.as_ref()
+                && whole_row
+                && exit.index == i
+            {
+                chips = chips.child(self.chip_exit_chip(exit, cx));
+            }
             chips = chips.child(match &preview {
                 Some(p) if p.from == i => deferred(chip.relative().left(p.held)).into_any_element(),
                 Some(p) => {
@@ -2763,8 +3013,30 @@ impl Tty7App {
                     )
                     .into_any_element()
                 }
+                None if self.chip_motion_enabled() => chip
+                    .relative()
+                    .with_animation(
+                        // Keyed by the tab's birth, not its index and not its
+                        // tree id: a close or a reorder must not replay every
+                        // chip that moved, and a tree id adopted under a tab
+                        // already on screen must not replay this one.
+                        ("chip-in", tab.born),
+                        sticky_animation(std::time::Duration::from_millis(CHIP_IN_MS)),
+                        |el, delta| el.left(px(CHIP_IN_SLIDE * (1. - delta))).opacity(delta),
+                    )
+                    .into_any_element(),
                 None => chip.into_any_element(),
             });
+        }
+
+        // A chip that was the last of its row has nowhere to be pushed from:
+        // it goes after the row, still shrinking away.
+        if let Some(exit) = self.chip_exit.as_ref()
+            && show_chips
+            && whole_row
+            && exit.index >= self.tabs.len()
+        {
+            chips = chips.child(self.chip_exit_chip(exit, cx));
         }
 
         let add_button = h_flex()
