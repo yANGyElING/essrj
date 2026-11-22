@@ -19,6 +19,10 @@ claude --dangerously-skip-permissions --resume 8f3c…
 The original launch flags are replayed, so the pane comes back the way you
 started it, not the way the defaults would.
 
+Pi resumes as plain `pi --session <id>`, not through the managed launcher: with
+the tty7 Pi extension installed, an ordinary `pi` already connects the pane's
+model and provider controls, so the system `pi` command is enough.
+
 Supported for every recognised agent except Aider. Turn it off with
 `restore_agent_sessions: false`.
 

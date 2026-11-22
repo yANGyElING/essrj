@@ -4786,8 +4786,6 @@ impl Tty7App {
                 &spawn.agent,
                 spawn.agent_session_id.as_deref(),
                 spawn.agent_launch_argv.as_deref(),
-                &view,
-                window,
                 cx,
             ) {
                 view.read(cx).run_command_line(&command);
@@ -11618,12 +11616,14 @@ fn managed_pi_default_shell(cx: &App) -> ShellSpec {
     }
 }
 
+/// Resume a captured agent conversation. Pi resumes as plain `pi --session
+/// <id>`: the installed tty7 Pi extension is what keeps the pane's model and
+/// provider controls live, so restore does not route it through the managed
+/// launcher.
 fn agent_resume_command(
     agent: &Option<crate::core::cli_agent::CLIAgent>,
     session_id: Option<&str>,
     launch_argv: Option<&[String]>,
-    view: &Entity<TerminalView>,
-    window: &mut Window,
     cx: &mut App,
 ) -> Option<String> {
     if !cx.global::<Config>().restore_agent_sessions {
@@ -11637,76 +11637,12 @@ fn agent_resume_command(
         );
         return None;
     };
-    if *agent == crate::core::cli_agent::CLIAgent::Pi {
-        let args = managed_pi_session_arguments(session_id, launch_argv)?;
-        // Remote and WSL panes must never receive a host-local executable.
-        if !view.read(cx).host_id().is_local()
-            || view.read(cx).workspace().is_some()
-            || view.read(cx).remote_context().is_some()
-            || view.read(cx).ssh_spec().is_some()
-        {
-            window.push_notification(t(L10nKey::ModelRouteUnmanaged), cx);
-            return None;
-        }
-        let launch = ManagedPiLaunch::bundled(args, window, cx)?;
-        let command = launch.for_pane(view.read(cx));
-        return match command {
-            Ok(command) => Some(command),
-            Err(key) => {
-                window.push_notification(t(key), cx);
-                None
-            }
-        };
-    }
     agent.resume_command(session_id, launch_argv)
 }
 
-/// Replay captured Pi options as separate shell arguments, replacing only old
-/// session selectors. The managed launcher explicitly rejects unsupported flags
-/// rather than silently resuming with a different configuration.
-fn managed_pi_session_arguments(session_id: &str, argv: Option<&[String]>) -> Option<Vec<String>> {
-    if !crate::ui::recent_sessions::valid_session_id(session_id) {
-        return None;
-    }
-    let mut args = Vec::new();
-    if let Some(argv) = argv {
-        let named = argv.iter().position(|token| {
-            let name = token.rsplit(['/', '\\']).next().unwrap_or(token);
-            matches!(name, "pi" | "pi.cmd" | "pi.exe" | "pi.mjs")
-                || (token.contains("pi-coding-agent") && name == "cli.js")
-        });
-        // Unknown capture shape is an explicit managed launch error, not loss
-        // of every original option under a bare resume.
-        let Some(named) = named else {
-            return Some(vec!["--tty7-unsupported-captured-argv".into()]);
-        };
-        let mut tail = argv[named + 1..].iter();
-        while let Some(arg) = tail.next() {
-            let flag = arg.split('=').next().unwrap_or(arg);
-            if flag == "--no-session" {
-                return None;
-            }
-            if matches!(flag, "--continue" | "-c" | "--resume" | "-r") {
-                continue;
-            }
-            if matches!(flag, "--session" | "--session-id" | "--fork") {
-                if !arg.contains('=') {
-                    tail.next();
-                }
-                continue;
-            }
-            args.push(arg.clone());
-        }
-    }
-    args.extend(["--session".into(), session_id.into()]);
-    Some(args)
-}
-
 #[cfg(test)]
-mod managed_pi_restore_tests {
-    use gpui::BorrowAppContext as _;
-
-    use super::{ManagedPiLaunch, managed_pi_session_arguments};
+mod managed_pi_launch_tests {
+    use super::ManagedPiLaunch;
 
     #[gpui::test]
     fn recent_spawn_context_keeps_the_conversation_cwd_and_inherits_the_active_group(
@@ -11864,11 +11800,7 @@ mod managed_pi_restore_tests {
             cwd: Some(std::path::PathBuf::from("/workspace")),
             updated_at: 0,
         };
-        for args in [
-            Vec::new(),
-            resume_arguments(&row).unwrap(),
-            managed_pi_session_arguments("restored-id", None).unwrap(),
-        ] {
+        for args in [Vec::new(), resume_arguments(&row).unwrap()] {
             let launch = ManagedPiLaunch {
                 cli: "C:/App O'Brien/tty7.exe".into(),
                 args,
@@ -11886,41 +11818,6 @@ mod managed_pi_restore_tests {
             assert!(launch.command(None, true).is_err());
             assert!(launch.command(Some("wsl.exe"), true).is_err());
         }
-    }
-
-    #[test]
-    fn restore_keeps_quoted_arguments_and_replaces_session_only() {
-        let argv = [
-            "node",
-            "/fixture/pi-coding-agent/dist/cli.js",
-            "--session",
-            "old",
-            "--extension",
-            "C:/fixture with space/extension.ts",
-            "--thinking",
-            "high",
-            "--no-mcp",
-        ]
-        .map(str::to_owned);
-        let args = managed_pi_session_arguments("new-id", Some(&argv)).unwrap();
-        let launch = ManagedPiLaunch {
-            cli: "C:/App O'Brien/tty7.exe".into(),
-            args,
-        };
-        assert_eq!(
-            launch.command(Some("pwsh"), true).unwrap(),
-            "& 'C:/App O''Brien/tty7.exe' 'pi' '--extension' 'C:/fixture with space/extension.ts' '--thinking' 'high' '--no-mcp' '--session' 'new-id'"
-        );
-        let unsupported = ["unknown-launcher".into(), "--option".into()];
-        assert_eq!(
-            managed_pi_session_arguments("new-id", Some(&unsupported)),
-            Some(vec!["--tty7-unsupported-captured-argv".into()])
-        );
-        assert!(managed_pi_session_arguments("unsafe;id", None).is_none());
-        assert!(
-            managed_pi_session_arguments("id", Some(&["pi".into(), "--no-session".into()]))
-                .is_none()
-        );
     }
 }
 
@@ -12248,8 +12145,6 @@ fn session_to_pane(
                         agent,
                         agent_session_id.as_deref(),
                         agent_launch_argv.as_deref(),
-                        terminal,
-                        window,
                         cx,
                     ) {
                         terminal.read(cx).run_command_line(&cmd);

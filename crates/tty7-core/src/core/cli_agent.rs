@@ -319,9 +319,17 @@ impl CLIAgent {
 
     fn replay_flags(self, argv: &[String]) -> Option<Vec<String>> {
         let names_self = |token: &str| {
-            token.split(['/', '\\']).any(|seg| {
-                CLIAgent::match_token(&base_stem(seg).to_ascii_lowercase()) == Some(self)
-            })
+            // Pi is usually captured as the npm launcher it is:
+            // `node …/pi-coding-agent/dist/cli.js`, whose basename names no agent.
+            (self == CLIAgent::Pi
+                && token.contains("pi-coding-agent")
+                && token
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .is_some_and(|name| name == "cli.js"))
+                || token.split(['/', '\\']).any(|seg| {
+                    CLIAgent::match_token(&base_stem(seg).to_ascii_lowercase()) == Some(self)
+                })
         };
         let argv = &argv[argv.iter().take_while(|t| is_env_assignment(t)).count()..];
         let named = argv.iter().position(|t| names_self(t))?;
@@ -2083,6 +2091,24 @@ mod tests {
                 )
                 .as_deref(),
             Some("pi --session-dir /w/.sessions --session id-c")
+        );
+        // The npm launcher captures Pi as `node …/pi-coding-agent/dist/cli.js`;
+        // that basename names no agent, but its flags still replay.
+        assert_eq!(
+            CLIAgent::Pi
+                .resume_command(
+                    "id-node",
+                    Some(&argv(&[
+                        "node",
+                        "/w/pi-coding-agent/dist/cli.js",
+                        "--session",
+                        "old",
+                        "--model",
+                        "opus",
+                    ]))
+                )
+                .as_deref(),
+            Some("pi --model opus --session id-node")
         );
         assert_eq!(
             CLIAgent::Claude

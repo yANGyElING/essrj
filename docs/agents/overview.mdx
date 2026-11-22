@@ -75,7 +75,10 @@ new-tab menu or run `tty7 pi` inside a local tty7 pane. This entry uses the
 standard Pi terminal interface with tty7's session-local routing policy. The
 system `pi` command and its installation remain unchanged. An ordinary Pi
 process that was already running must be closed and reopened through this
-entry to use the full policy.
+entry to use the full policy. A restored pane resumes as an ordinary
+`pi --session <id>`: the installed tty7 Pi extension keeps its model and
+provider controls live, but the managed request policy applies only to panes
+opened through this entry.
 
 The managed runtime uses the currently installed `@earendil-works/pi-coding-agent`,
 with Node.js **22.19 or newer**. You can upgrade Pi whenever you like; tty7
