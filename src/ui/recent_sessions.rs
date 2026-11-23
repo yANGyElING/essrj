@@ -36,10 +36,13 @@ pub(crate) const RECENT_CACHE_TTL: Duration = Duration::from_secs(60);
 /// the rest is transcript.
 const MAX_HEAD_BYTES: u64 = 256 << 10;
 
-/// How much of the end of a log the scanner reads for the last thing said. The
-/// last exchange is at the bottom, and one screenful of records is plenty to
-/// find it in.
-const MAX_TAIL_BYTES: u64 = 64 << 10;
+/// The window the scanner starts with when it reads a log backwards for the
+/// last thing said, and the ceiling it doubles up to. The last prompt is not
+/// always near the end: a session that ran one long tool call can carry
+/// hundreds of kilobytes of results after it, and a window that never grew
+/// would leave that row's second line empty.
+const TAIL_WINDOW_BYTES: u64 = 64 << 10;
+const MAX_TAIL_BYTES: u64 = 2 << 20;
 
 const MAX_TITLE_CHARS: usize = 120;
 
@@ -56,7 +59,7 @@ pub(crate) struct RecentConversation {
     pub agent: CLIAgent,
     pub session_id: String,
     pub title: String,
-    /// The last thing either side said in the conversation, one line. The row's
+    /// The last thing the user asked in the conversation, one line. The row's
     /// second line: it says what the session is about now, where the title says
     /// what it was opened for.
     pub preview: Option<String>,
@@ -256,31 +259,27 @@ fn conversation_from(candidate: Candidate, titles_dir: Option<&Path>) -> RecentC
 /// agent replied.
 ///
 /// `complete` is the whole log when the head read already had all of it;
-/// otherwise the end of the file is read, and a record cut in half by that read
-/// is dropped rather than parsed into nonsense.
+/// otherwise the end of the file is read in growing windows, and a record cut
+/// in half by that read fails to parse and is skipped.
 fn last_text_at(path: &Path, agent: CLIAgent, complete: Option<&Vec<u8>>) -> Option<String> {
-    let (bytes, truncated) = match complete {
-        Some(bytes) => (bytes.clone(), false),
-        None => read_suffix(path, MAX_TAIL_BYTES).ok()?,
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let text = match truncated {
-        true => text.split_once('\n').map(|(_, rest)| rest).unwrap_or(""),
-        false => text.as_ref(),
-    };
-    for line in text.lines().rev() {
-        let line = line.trim();
-        if !line.starts_with('{') {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if let Some(prompt) = prompt_from(agent, &record) {
+    if let Some(bytes) = complete {
+        return last_prompt_in(agent, &String::from_utf8_lossy(bytes));
+    }
+    // Grow the window until the last prompt falls inside it. One long tool run
+    // can push the prompt far from the end, and the rows that read nothing are
+    // exactly the ones whose second line would otherwise sit empty.
+    let mut window = TAIL_WINDOW_BYTES;
+    loop {
+        let (bytes, truncated) = read_suffix(path, window).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some(prompt) = last_prompt_in(agent, &text) {
             return Some(prompt);
         }
+        if !truncated || window >= MAX_TAIL_BYTES {
+            return None;
+        }
+        window = (window * 2).min(MAX_TAIL_BYTES);
     }
-    None
 }
 
 /// The two things the head of a log can tell: where the conversation was held,
@@ -363,6 +362,25 @@ fn text_of(content: &Value) -> Option<String> {
         return None;
     }
     Some(collapsed)
+}
+
+/// The last user prompt inside one window of a log, read from its end. A window
+/// cut out of the middle of a file can start inside a record: that fragment does
+/// not parse on its own, so it is skipped like any line the scan cannot read.
+fn last_prompt_in(agent: CLIAgent, text: &str) -> Option<String> {
+    for line in text.lines().rev() {
+        let line = line.trim();
+        if !line.starts_with('{') {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(prompt) = prompt_from(agent, &record) {
+            return Some(prompt);
+        }
+    }
+    None
 }
 
 /// One line, whitespace collapsed, capped. Titles are laid out, not wrapped.
@@ -774,9 +792,97 @@ mod tests {
             "\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"最后一句在这里\"}]}}",
         );
         let path = pi_log(&pi, "--w--", "2026-01-01T00-00-00-000Z", "long-1", &body);
-        assert!(fs::metadata(&path).unwrap().len() > MAX_TAIL_BYTES);
+        // Longer than the head read, so the whole log is never in hand here.
+        assert!(fs::metadata(&path).unwrap().len() > MAX_HEAD_BYTES);
         let found = scan_roots(&pi, &store.path().join("none"), None);
         assert_eq!(found[0].preview.as_deref(), Some("最后一句在这里"));
+    }
+
+    #[test]
+    fn a_prompt_buried_under_a_long_tool_run_still_reaches_the_second_line() {
+        let store = root();
+        let pi = store.path().join("pi");
+        let mut body = String::from(r#"{"type":"session","cwd":"/w","id":"buried-1"}"#);
+        body.push('\n');
+        body.push_str(
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"先看侧栏"}]}}"#,
+        );
+        // A second prompt, and the one the second line has to show: the title
+        // above comes from the first, so the two can never be confused.
+        body.push('\n');
+        body.push_str(
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"最后一句埋在工具结果后面"}]}}"#,
+        );
+        // One tool run's worth of results: hundreds of kilobytes of records
+        // that are not the user talking, all of them after the prompt.
+        for n in 0..4_000 {
+            body.push_str(&format!(
+                "\n{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"n\":{n},\"content\":\"{}\"}}}}",
+                "x".repeat(120)
+            ));
+        }
+        body.push_str(
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"读完了。"}]}}"#,
+        );
+        let path = pi_log(&pi, "--w--", "2026-01-01T00-00-00-000Z", "buried-1", &body);
+        assert!(fs::metadata(&path).unwrap().len() > MAX_HEAD_BYTES);
+        let found = scan_roots(&pi, &store.path().join("none"), None);
+        assert_eq!(found[0].title, "先看侧栏");
+        assert_eq!(
+            found[0].preview.as_deref(),
+            Some("最后一句埋在工具结果后面")
+        );
+    }
+
+    #[test]
+    fn a_prompt_beyond_the_ceiling_shows_no_preview_instead_of_reading_the_log() {
+        let store = root();
+        let pi = store.path().join("pi");
+        let mut body = String::from(r#"{"type":"session","cwd":"/w","id":"far-1"}"#);
+        body.push('\n');
+        body.push_str(
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"很早的一句"}]}}"#,
+        );
+        // Filler past the ceiling, so the prompt stays out of reach by design.
+        for n in 0..(MAX_TAIL_BYTES / 64) {
+            body.push_str(&format!(
+                "\n{{\"type\":\"note\",\"n\":{n},\"pad\":\"{}\"}}",
+                "x".repeat(48)
+            ));
+        }
+        let path = pi_log(&pi, "--w--", "2026-01-01T00-00-00-000Z", "far-1", &body);
+        assert!(fs::metadata(&path).unwrap().len() > MAX_TAIL_BYTES);
+        let found = scan_roots(&pi, &store.path().join("none"), None);
+        assert_eq!(found[0].preview, None);
+        assert_eq!(found[0].title, "很早的一句");
+    }
+
+    #[test]
+    fn a_prompt_that_starts_exactly_at_the_ceiling_is_still_found() {
+        let store = root();
+        let pi = store.path().join("pi");
+        let header = r#"{"type":"session","cwd":"/w","id":"edge-1"}"#;
+        let prompt = r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"恰在边界上的提问"}]}}"#;
+        // The log ends exactly `MAX_TAIL_BYTES` past the prompt, so the widest
+        // window begins on the prompt's own first byte and cuts nothing off it.
+        let opener = r#"{"type":"message","message":{"role":"assistant","content":""#;
+        let closer = r#""}}"#;
+        let fill = MAX_TAIL_BYTES as usize - 1 - prompt.len() - opener.len() - closer.len();
+        let mut body = String::from(header);
+        body.push('\n');
+        body.push_str(prompt);
+        body.push('\n');
+        body.push_str(opener);
+        body.push_str(&"x".repeat(fill));
+        body.push_str(closer);
+        assert_eq!(
+            body.len() - header.len() - 1,
+            MAX_TAIL_BYTES as usize,
+            "the window has to land on the prompt's first byte"
+        );
+        pi_log(&pi, "--w--", "2026-01-01T00-00-00-000Z", "edge-1", &body);
+        let found = scan_roots(&pi, &store.path().join("none"), None);
+        assert_eq!(found[0].preview.as_deref(), Some("恰在边界上的提问"));
     }
 
     #[test]
