@@ -956,6 +956,18 @@ fn rename_outcome(value: &str, prefill: &str) -> Rename {
     }
 }
 
+/// The place a rename box was opened from. A tab prints its name in several
+/// places at once; the box and its focus belong to the one that was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RenameSurface {
+    /// Top strip chip, tab menu and the RenameTab action.
+    TabStrip,
+    /// The session row in the sidebar.
+    Sidebar,
+    /// A pane's own header, identified by the pane's entity.
+    PaneHeader(gpui::EntityId),
+}
+
 pub(crate) struct Renaming {
     /// The tab being renamed, by tree id rather than index: an index drifts
     /// the moment any other tab closes or the strip reorders, which used to
@@ -963,10 +975,13 @@ pub(crate) struct Renaming {
     /// and left a window where the commit landed on the wrong tab (#598).
     pub(crate) tab: tty7_core::core::machine::TabId,
     /// The pane being renamed, when the box was opened from a split's header.
-    /// `None` names the whole tab — the tab strip, the sidebar row and the tab
-    /// menu all rename what the tab is called, while a double-click on a pane's
-    /// own title names only that pane.
+    /// `None` names the whole tab; a double-click on a split pane's own title
+    /// names only that pane.
     pub(crate) pane: Option<gpui::EntityId>,
+    /// Which surface owns the editor. Without this, one tab rename drew the
+    /// same focused `InputState` in every surface at once: double-clicking the
+    /// right-hand title showed the box in the sidebar.
+    pub(crate) surface: RenameSurface,
     pub(crate) input: Entity<InputState>,
     /// What the box was prefilled with, so a commit can tell an untouched box
     /// from a typed one. The box is seeded with the label already on screen,
@@ -974,6 +989,33 @@ pub(crate) struct Renaming {
     /// name — including the ones the user never typed.
     prefill: String,
     _subs: Vec<Subscription>,
+}
+
+impl Renaming {
+    pub(crate) fn on_tab_strip(&self) -> bool {
+        self.pane.is_none() && self.surface == RenameSurface::TabStrip
+    }
+
+    pub(crate) fn on_sidebar(&self) -> bool {
+        self.pane.is_none() && self.surface == RenameSurface::Sidebar
+    }
+
+    pub(crate) fn on_pane_header(
+        &self,
+        tab: tty7_core::core::machine::TabId,
+        pane: gpui::EntityId,
+        current: bool,
+        several: bool,
+    ) -> bool {
+        self.tab == tab
+            && self.surface == RenameSurface::PaneHeader(pane)
+            && match self.pane {
+                Some(renaming_pane) => renaming_pane == pane,
+                // A single pane's header is the tab's own title, so the tab
+                // rename opened there belongs here too.
+                None => current && !several,
+            }
+    }
 }
 
 pub(crate) struct GroupRename {
@@ -7213,29 +7255,52 @@ impl Tty7App {
         input
     }
 
+    /// Opens a tab rename on the strip chip. Menu and keyboard renames have
+    /// no pointer position, so the chip is where their box lands.
     pub(crate) fn start_rename(
         &mut self,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(current) = self.tabs.get(index).map(|_| {
+            self.tab_label(&self.tabs[index], index, Some(&*window), cx)
+        }) {
+            self.start_rename_on(index, RenameSurface::TabStrip, current.to_string(), window, cx);
+        }
+    }
+
+    /// Opens a tab rename from a specific surface, prefilled with the name as
+    /// that surface shows it. Only that surface draws the box and takes focus;
+    /// the others preview the live draft through [`Self::rename_draft`].
+    pub(crate) fn start_rename_on(
+        &mut self,
+        index: usize,
+        surface: RenameSurface,
+        current: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tabs.get(index).is_none() {
             return;
         }
-        let current = self.tab_label(&self.tabs[index], index, Some(&*window), cx);
-        let prefill = current.to_string();
+        let prefill = current.clone();
         let input = Self::rename_box(current, window, cx);
         let subs = vec![cx.subscribe_in(
             &input,
             window,
             |this, _input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(window, cx),
+                // The other surfaces print this draft while it is typed, so
+                // they have to repaint on every change.
+                InputEvent::Change => cx.notify(),
                 _ => {}
             },
         )];
         self.renaming = Some(Renaming {
             tab: self.tabs[index].tree_id.get(),
             pane: None,
+            surface,
             input,
             prefill,
             _subs: subs,
@@ -7265,12 +7330,14 @@ impl Tty7App {
             window,
             |this, _input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(window, cx),
+                InputEvent::Change => cx.notify(),
                 _ => {}
             },
         )];
         self.renaming = Some(Renaming {
             tab: tab.tree_id.get(),
             pane: Some(pane),
+            surface: RenameSurface::PaneHeader(pane),
             input,
             prefill,
             _subs: subs,
@@ -15222,6 +15289,74 @@ mod rename_gpui_tests {
                 None,
                 "and the remembered copy goes with it"
             );
+        });
+    }
+
+    /// One tab prints its name in the strip, the rail and the single pane's
+    /// header. The rename box belongs only to the surface that opened it.
+    #[gpui::test]
+    fn only_the_opening_surface_owns_the_rename_box(cx: &mut TestAppContext) {
+        use super::RenameSurface;
+
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        let pane = app.read_with(&vcx, |app, _| {
+            app.tabs[0].pane.first_leaf().expect("pane").entity_id()
+        });
+        app.update_in(&mut vcx, |app, window, cx| {
+            let tab = app.tabs[0].tree_id.get();
+
+            app.start_rename(0, window, cx);
+            let r = app.renaming.as_ref().expect("strip rename");
+            assert!(r.on_tab_strip());
+            assert!(!r.on_sidebar());
+            assert!(!r.on_pane_header(tab, pane, true, false));
+
+            app.start_rename_on(0, RenameSurface::Sidebar, "rail".into(), window, cx);
+            let r = app.renaming.as_ref().expect("sidebar rename");
+            assert!(r.on_sidebar());
+            assert!(!r.on_tab_strip());
+            assert!(!r.on_pane_header(tab, pane, true, false));
+
+            app.start_rename_on(
+                0,
+                RenameSurface::PaneHeader(pane),
+                "header".into(),
+                window,
+                cx,
+            );
+            let r = app.renaming.as_ref().expect("header rename");
+            assert!(r.on_pane_header(tab, pane, true, false));
+            assert!(!r.on_pane_header(tab, pane, true, true));
+            assert!(!r.on_sidebar());
+
+            app.start_pane_rename(0, pane, "pane".into(), window, cx);
+            let r = app.renaming.as_ref().expect("split pane rename");
+            assert!(r.on_pane_header(tab, pane, true, true));
+            assert!(!r.on_tab_strip());
+            assert!(!r.on_sidebar());
+        });
+    }
+
+    /// The rail row and the single pane's header must not disagree by one
+    /// keystroke: both print the draft while it is still being typed.
+    #[gpui::test]
+    fn a_draft_name_prints_on_both_surfaces(cx: &mut TestAppContext) {
+        use super::RenameSurface;
+
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.start_rename_on(0, RenameSurface::Sidebar, "seed".into(), window, cx);
+            let input = app.renaming.as_ref().expect("the box is up").input.clone();
+            input.update(cx, |state, cx| state.set_value("api", window, cx));
+
+            let slot = app.tabs[0].pane.first_leaf().expect("pane");
+            assert_eq!(app.sidebar_titles(window, cx)[0].0, "api");
+            assert_eq!(app.pane_header_title(&slot, 0, false, cx), "api");
+
+            app.commit_rename(window, cx);
+            assert_eq!(app.tabs[0].name.as_deref(), Some("api"));
+            assert_eq!(app.sidebar_titles(window, cx)[0].0, "api");
+            assert_eq!(app.pane_header_title(&slot, 0, false, cx), "api");
         });
     }
 }

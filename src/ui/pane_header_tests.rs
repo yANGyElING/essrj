@@ -532,3 +532,57 @@ fn split_header_title_focuses_and_drag_still_picks_up_that_pane(cx: &mut TestApp
         );
     });
 }
+
+/// A single pane's header is the tab's name. Double-clicking it opens the
+/// box in that header, and the rail prints the same draft as it is typed.
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn double_clicking_a_single_pane_title_renames_from_the_header(cx: &mut TestAppContext) {
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    vcx.run_until_parked();
+    let first = app.read_with(&vcx, |app, _| {
+        app.tabs[0]
+            .pane
+            .first_leaf()
+            .expect("pane")
+            .entity_id()
+    });
+    let title = vcx
+        .debug_bounds(format!("pane-title-{}", first.as_u64()).leak())
+        .expect("the single pane's title is drawn");
+    let at = title.center();
+    vcx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    vcx.simulate_event(gpui::MouseUpEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+    });
+    vcx.run_until_parked();
+
+    app.update(&mut vcx, |app, _| {
+        let r = app
+            .renaming
+            .as_ref()
+            .expect("double-clicking the title opens rename");
+        assert!(
+            r.on_pane_header(app.tabs[0].tree_id.get(), first, true, false),
+            "the box belongs to this header"
+        );
+        assert!(!r.on_sidebar(), "the rail row keeps its plain label");
+    });
+    app.update_in(&mut vcx, |app, window, cx| {
+        let input = app.renaming.as_ref().expect("the box is up").input.clone();
+        input.update(cx, |state, cx| state.set_value("from header", window, cx));
+        assert_eq!(app.sidebar_titles(window, cx)[0].0, "from header");
+        app.commit_rename(window, cx);
+        assert_eq!(app.tabs[0].name.as_deref(), Some("from header"));
+        assert_eq!(app.sidebar_titles(window, cx)[0].0, "from header");
+    });
+}

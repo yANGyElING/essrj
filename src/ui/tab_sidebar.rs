@@ -20,7 +20,7 @@ use crate::core::group_key::{
     place,
 };
 use crate::terminal::git_status::GitStatusCache;
-use crate::ui::app::{TITLE_BAR_BORDER, Tab, TitleStripRow as _, Tty7App};
+use crate::ui::app::{RenameSurface, TITLE_BAR_BORDER, Tab, TitleStripRow as _, Tty7App};
 use crate::ui::hints::tab_badge_label;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::reorder::{self, Reorder, Surface};
@@ -550,7 +550,7 @@ impl Tty7App {
 
     /// Each row's `(title, directory, tooltip)`. Keep the directory visible
     /// independently of the title, including when the title falls back to it.
-    fn sidebar_titles(
+    pub(crate) fn sidebar_titles(
         &self,
         window: &Window,
         cx: &gpui::App,
@@ -578,12 +578,23 @@ impl Tty7App {
                 // it is doing, then what the program in it calls itself. The
                 // directory is the floor: it is where the session runs, which
                 // is true of every session and names none of them.
-                let title = name
+                let mut title = name
                     .or(task)
                     .or_else(|| stated_title(&view, remote))
                     .or_else(|| dir.clone())
                     .or_else(|| self.full_tab_label(tab, Some(window), cx))
                     .unwrap_or_else(|| fallback.clone());
+                // While a tab-level box is open, print its draft here too.
+                // The pane header reads the same value, so both names move
+                // together on every keystroke and land together on commit.
+                if let Some(draft) = self
+                    .renaming
+                    .as_ref()
+                    .filter(|r| r.pane.is_none() && r.tab == tab.tree_id.get())
+                    .map(|r| r.input.read(cx).value().to_string())
+                {
+                    title = draft;
+                }
                 // The second line names the project, not the whole path: the
                 // full cwd stays on the tooltip and in search.
                 let second = dir.clone();
@@ -1496,7 +1507,7 @@ impl Tty7App {
                 let rename_input = self
                     .renaming
                     .as_ref()
-                    .filter(|r| r.pane.is_none() && r.tab == tab.tree_id.get())
+                    .filter(|r| r.on_sidebar() && r.tab == tab.tree_id.get())
                     .map(|r| r.input.clone());
 
                 let shown = SidebarRowShown {
@@ -1558,6 +1569,29 @@ impl Tty7App {
                         .flex_1()
                         .min_w_0()
                         .justify_center()
+                        // The row itself switches tabs on release; only a
+                        // second click on its name opens the name here, so a
+                        // plain click keeps selecting the session.
+                        .when(cfg!(test), |d| {
+                            d.debug_selector(move || format!("sidebar-label-{i}").into())
+                        })
+                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                            if matches!(ev, gpui::ClickEvent::Mouse(e) if e.down.click_count >= 2)
+                            {
+                                // Let this click keep bubbling to the row: the
+                                // row's own handler is what releases the press
+                                // it armed on mouse-down. Stopping here left
+                                // the row squished after a rename started.
+                                this.activate(i, window, cx);
+                                this.start_rename_on(
+                                    i,
+                                    RenameSurface::Sidebar,
+                                    rename_prefill.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }))
                         .when_some(info, |col, info| {
                             col.tooltip(move |window, cx| {
                                 // `Tooltip::element` rebuilds its content on
@@ -7173,5 +7207,59 @@ mod pill_travel_tests {
         pill = pill.advance(Some(b), Some(200.), false);
         assert!(!pill.moving());
         assert_eq!(pill.y(), 200.);
+    }
+}
+
+#[cfg(test)]
+mod rename_surface_tests {
+    use super::*;
+    use crate::ui::app::test_window::harness_with_tabs;
+    use gpui::TestAppContext;
+
+    /// A double-click on the rail's name starts a rename there, and nowhere
+    /// else; the first half of the gesture is what makes the row active.
+    #[gpui::test]
+    fn double_clicking_a_session_name_opens_the_box_in_the_rail(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.run_until_parked();
+        let tab_id = app.read_with(&vcx, |app, _| app.tabs[1].tree_id.get());
+        let label = vcx
+            .debug_bounds("sidebar-label-1")
+            .expect("the second session's name is drawn");
+        let at = label.center();
+        vcx.simulate_event(MouseDownEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_event(MouseUpEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        vcx.run_until_parked();
+
+        app.update(&mut vcx, |app, _| {
+            let r = app
+                .renaming
+                .as_ref()
+                .expect("double-clicking a name opens rename");
+            assert!(r.on_sidebar(), "the box belongs to the rail row");
+            assert!(!r.on_tab_strip());
+            assert_eq!(r.tab, app.tabs[1].tree_id.get());
+            assert_eq!(app.active, 1, "the row being renamed is the active tab");
+        });
+        // The click has to reach the row so the press it armed on mouse-down
+        // is released; otherwise the row stays squished under the open box.
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        app.read_with(&vcx, |app, _| {
+            assert!(
+                app.sidebar_row_motion.press(tab_id).is_none(),
+                "the row is not left pressed"
+            );
+        });
     }
 }

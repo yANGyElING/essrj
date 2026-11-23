@@ -2760,7 +2760,7 @@ impl Tty7App {
             let rename_input = self
                 .renaming
                 .as_ref()
-                .filter(|r| r.pane.is_none() && r.tab == tab.tree_id.get())
+                .filter(|r| r.on_tab_strip() && r.tab == tab.tree_id.get())
                 .map(|r| r.input.clone());
             let label_region = match rename_input {
                 Some(input) => div()

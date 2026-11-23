@@ -6,7 +6,7 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, IconName};
 
-use crate::ui::app::Tty7App;
+use crate::ui::app::{RenameSurface, Tty7App};
 use crate::ui::pane::PaneSlot;
 use crate::ui::pane_drag::{self, DragPane};
 
@@ -157,19 +157,28 @@ impl Tty7App {
         }
     }
 
-    pub(crate) fn render_pane_header(
+    /// The title text drawn on a pane's header. A tab-level rename in
+    /// progress replaces it with the live draft so the header and the sidebar
+    /// row print the same name before Enter as well as after it.
+    pub(crate) fn pane_header_title(
         &self,
         slot: &PaneSlot,
         index: usize,
-        maximized: bool,
-        draggable: bool,
-        current: bool,
         several: bool,
-        reservation: Reservation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let id = slot.entity_id();
+        cx: &App,
+    ) -> String {
+        if !several {
+            if let Some(draft) = self
+                .renaming
+                .as_ref()
+                .filter(|r| {
+                    r.pane.is_none() && r.tab == self.tabs[self.active].tree_id.get()
+                })
+                .map(|r| r.input.read(cx).value().to_string())
+            {
+                return draft;
+            }
+        }
         // One pane's header is the tab's own title, so the tab's name belongs
         // there. A split is several independent names: every pane keeps its
         // own, and the tab's name must not be read into all of them at once.
@@ -179,7 +188,7 @@ impl Tty7App {
             .filter(|name| !name.trim().is_empty());
         // Below that: the user's name for this pane, then the agent's task
         // summary, then the last segment of the working directory.
-        let title = tab_name
+        tab_name
             .or_else(|| {
                 slot.terminal()
                     .and_then(|terminal| terminal.read(cx).custom_title().map(str::to_string))
@@ -199,21 +208,30 @@ impl Tty7App {
                         })
                 })
             })
-            .unwrap_or_else(|| self.pane_label(self.active, slot, index, cx));
-        // The rename box lands in the pane it names: the one it was opened
-        // from in a split. A tab rename belongs to the tab's own surfaces —
-        // the strip chip and the sidebar row — except when this header *is*
-        // the tab's title, which is the only-pane case.
+            .unwrap_or_else(|| self.pane_label(self.active, slot, index, cx))
+    }
+
+    pub(crate) fn render_pane_header(
+        &self,
+        slot: &PaneSlot,
+        index: usize,
+        maximized: bool,
+        draggable: bool,
+        current: bool,
+        several: bool,
+        reservation: Reservation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let id = slot.entity_id();
+        let title = self.pane_header_title(slot, index, several, cx);
+        // The box belongs only to the header it was opened from. A tab rename
+        // started in the sidebar or the strip never steals this header's
+        // focus; this header prints their draft instead.
         let rename_input = self
             .renaming
             .as_ref()
-            .filter(|r| {
-                r.tab == self.tabs[self.active].tree_id.get()
-                    && match r.pane {
-                        Some(pane) => pane == id,
-                        None => current && !several,
-                    }
-            })
+            .filter(|r| r.on_pane_header(self.tabs[self.active].tree_id.get(), id, current, several))
             .map(|r| r.input.clone());
         let state =
             window.use_keyed_state(("pane-header-state", id.as_u64() as usize), cx, |_, cx| {
@@ -348,7 +366,16 @@ impl Tty7App {
                                     );
                                 }
                             } else {
-                                this.start_rename(this.active, window, cx);
+                                // The single pane's header is the tab name,
+                                // but the box stays in this header — not in
+                                // the sidebar row that shares the name.
+                                this.start_rename_on(
+                                    this.active,
+                                    RenameSurface::PaneHeader(id),
+                                    rename_prefill.clone(),
+                                    window,
+                                    cx,
+                                );
                             }
                         }
                     }))
