@@ -71,6 +71,8 @@ pub struct Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EventKind {
+    /// The task the subagent received (a user message in its session).
+    Prompt,
     Text,
     Thinking,
     Tool,
@@ -89,11 +91,11 @@ impl Snapshot {
                     && r.name.len() <= 512
                     && r.title.len() <= 2048
                     && !self.runs[..i].iter().any(|prev| prev.id == r.id)
-                    && r.events.len() <= 128
+                    && r.events.len() <= 256
                     && r.completed_at.is_none_or(|end| end >= r.started_at)
                     && r.events.iter().enumerate().all(|(j, e)| {
                         key(&e.id)
-                            && e.text.len() <= 8192
+                            && e.text.len() <= 32768
                             && e.name.as_ref().is_none_or(|n| n.len() <= 512)
                             && !r.events[..j].iter().any(|prev| prev.id == e.id)
                     })

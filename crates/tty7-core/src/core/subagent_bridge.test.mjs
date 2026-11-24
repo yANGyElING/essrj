@@ -6,10 +6,28 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installSubagentBridge } from './subagent_bridge.mjs';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Mirror of subagents.rs Snapshot::valid(): a frame the receiver would drop
+// must fail the test here instead of silently disappearing in the bridge.
+function assertWireValid(s) {
+  assert(Buffer.byteLength(JSON.stringify(s)) <= 256 * 1024, 'frame exceeds 256KB');
+  assert(s.seq > 0 && s.v === 1, 'invalid envelope');
+  const ids = new Set();
+  for (const r of s.runs ?? []) {
+    assert(!ids.has(r.id), `duplicate run ${r.id}`);
+    ids.add(r.id);
+    assert(r.events.length <= 256, `run ${r.id} has ${r.events.length} events (>256)`);
+    const seen = new Set();
+    for (const e of r.events) {
+      assert(!seen.has(e.id), `duplicate event ${e.id} in ${r.id}`);
+      seen.add(e.id);
+      assert(Buffer.byteLength(String(e.text)) <= 32 * 1024, `event ${e.id} exceeds 32KB`);
+    }
+  }
+}
 function harness(opts = {}) {
   const bus = new EventEmitter(), records = new Map(), snapshots = [];
   globalThis[Symbol.for('pi-subagents:manager')] = { getRecord: id => records.get(id) };
-  const controller = installSubagentBridge({events:{on:(name,fn)=>{bus.on(name,fn);return()=>bus.off(name,fn);}}}, s=>snapshots.push(JSON.parse(JSON.stringify(s))), opts);
+  const controller = installSubagentBridge({events:{on:(name,fn)=>{bus.on(name,fn);return()=>bus.off(name,fn);}}}, s=>{assertWireValid(s);snapshots.push(JSON.parse(JSON.stringify(s)));}, opts);
   controller.start('root');
   return {bus, records, snapshots, controller, latest:()=>snapshots.at(-1)};
 }
@@ -166,11 +184,134 @@ test('incompatible session getters and subscribe errors cannot escape interval',
 
 test('bounded snapshots disclose dropped output',async()=>{
   const h=harness();
-  const child=session(Array.from({length:150},()=>assistant('大'.repeat(4000))));
+  const child=session(Array.from({length:300},()=>assistant('大'.repeat(4000))));
   h.records.set('r',{type:'Explore',status:'running',session:child});h.bus.emit('subagents:started',{id:'r'});
   const snapshot=h.latest();assert(Buffer.byteLength(JSON.stringify(snapshot))<=256*1024);
-  assert(snapshot.runs[0].truncated);assert(snapshot.runs[0].events.length<=128);
+  assert(snapshot.runs[0].truncated);assert(snapshot.runs[0].events.length<=256);
   h.controller.dispose();
+});
+
+test('a subagent task prompt is the first event, and tool calls keep their arguments',()=>{
+  const h=harness();
+  const messages=[
+    {role:'user',content:[{type:'text',text:'梳理子代理事件流并给出方案'}]},
+    {role:'assistant',content:[{type:'toolCall',id:'c1',name:'read',arguments:{path:'src/main.rs',limit:40}}]},
+    {role:'toolResult',toolCallId:'c1',toolName:'read',content:[{type:'text',text:'fn main() {}'}]},
+  ];
+  h.records.set('r',{type:'Explore',status:'completed',session:session(messages),startedAt:1,completedAt:2});
+  h.bus.emit('subagents:completed',{id:'r',status:'completed'});
+  const events=h.latest().runs[0].events;
+  assert.equal(events[0].kind,'prompt');
+  assert.equal(events[0].text,'梳理子代理事件流并给出方案');
+  const tool=events.find(e=>e.kind==='tool');
+  assert.equal(tool.name,'read');
+  assert.match(tool.text,/src\/main\.rs/);
+  assert.match(tool.text,/limit/);
+  assert.equal(events.find(e=>e.kind==='result').text,'fn main() {}');
+  h.controller.dispose();
+});
+
+test('one long event is capped at 32KB and flagged as truncated',()=>{
+  const h=harness();
+  const child=session([assistant('太'.repeat(40000))]);
+  h.records.set('r',{type:'Explore',status:'running',session:child});h.bus.emit('subagents:started',{id:'r'});
+  const run=h.latest().runs[0];
+  assert(run.truncated);
+  assert(Buffer.byteLength(run.events[0].text)<=32*1024);
+  h.controller.dispose();
+});
+
+test('the first task prompt survives event, wire and cache eviction',()=>{
+  const h=harness();
+  const messages=[{role:'user',content:[{type:'text',text:'定位缺失的 task prompt'}]},
+    ...Array.from({length:300},(_, i)=>assistant(`输出 ${i} `+'大'.repeat(2000)))];
+  h.records.set('r',{type:'Explore',status:'running',rootSessionId:'root',session:session(messages),startedAt:1000});
+  h.bus.emit('subagents:started',{id:'r'});
+  const run=h.latest().runs[0];
+  assert.equal(run.events[0].kind,'prompt');
+  assert.equal(run.events[0].text,'定位缺失的 task prompt');
+  assert(run.events.length<=256);
+  assert(Buffer.byteLength(JSON.stringify(h.latest()))<=256*1024);
+  h.controller.dispose();
+});
+
+test('a cached run keeps its task prompt when its transcript is dropped',async()=>{
+  const h=harness();
+  try {
+    for(let i=0;i<40;i++){
+      const id=`p${i}`;
+      const messages=[{role:'user',content:[{type:'text',text:`任务 ${id}`}]},assistant(`回答 ${id}`)];
+      h.records.set(id,{type:'Explore',status:'completed',session:session(messages),startedAt:1,completedAt:2});
+      h.bus.emit('subagents:completed',{id,status:'completed'});
+    }
+    await wait(180);
+    const retained=new Map();
+    for(const snapshot of h.snapshots){if(!snapshot.partial)retained.clear();for(const run of snapshot.runs)retained.set(run.id,run);}
+    // Inside the 32-run cache window the task prompt outlives the transcript.
+    const cached=retained.get('p39');
+    assert.equal(cached.events[0].kind,'prompt');
+    assert.equal(cached.events[0].text,'任务 p39');
+    // Outside it the pin is dropped with the transcript, so a long session
+    // cannot accumulate task prompts without limit.
+    const evicted=retained.get('p0');
+    assert(evicted.truncated);
+    assert.equal(evicted.events.length,0);
+  }finally{h.controller.dispose();}
+});
+
+test('frames stay inside the snapshot cap when every run carries a large task prompt',async()=>{
+  const h=harness();
+  try {
+    const big='x'.repeat(30*1024);
+    for(let i=0;i<9;i++){
+      const id=`b${i}`;
+      h.records.set(id,{type:'Explore',status:'completed',startedAt:1,completedAt:2,
+        session:session([{role:'user',content:[{type:'text',text:`${id} ${big}`}]},assistant(`${id} done`)])});
+    }
+    for(let i=0;i<9;i++) h.bus.emit('subagents:completed',{id:`b${i}`,status:'completed'});
+    await wait(400);
+    assert(h.snapshots.length>1,'nine 30KB prompts cannot fit one frame');
+    for(const snapshot of h.snapshots) assert(Buffer.byteLength(JSON.stringify(snapshot))<=256*1024);
+    const seen=new Set();
+    for(const snapshot of h.snapshots) for(const run of snapshot.runs) seen.add(run.id);
+    for(let i=0;i<9;i++) assert(seen.has(`b${i}`),`b${i} was delivered`);
+  }finally{h.controller.dispose();}
+});
+
+test('more than a frame of runs all reach the pane instead of starving the tail',async()=>{
+  const h=harness();
+  try {
+    for(let i=0;i<70;i++){
+      const id=`p${i}`;
+      h.records.set(id,{type:'Explore',status:'completed',startedAt:1,completedAt:2,
+        session:session([{role:'user',content:[{type:'text',text:`任务 ${id}`}]},assistant(`回答 ${id}`)])});
+      h.bus.emit('subagents:completed',{id,status:'completed'});
+      if(i%10===9) await wait(60);
+    }
+    await wait(400);
+    const seen=new Set();
+    for(const snapshot of h.snapshots) for(const run of snapshot.runs) seen.add(run.id);
+    for(let i=0;i<70;i++) assert(seen.has(`p${i}`),`p${i} was delivered`);
+  }finally{h.controller.dispose();}
+});
+
+test('a pinned task is per run, so identical message ids cannot protect a steer',async()=>{
+  const h=harness();
+  try {
+    // Both runs project the same message identity: only each run's own first
+    // prompt is pinned, the second run's later steer stays ordinary transcript.
+    const first=[{role:'user',content:[{type:'text',text:'任务 A'}]},assistant('a')];
+    const second=[{role:'user',content:[{type:'text',text:'任务 B'}]},{role:'user',content:[{type:'text',text:'追加 B'}]},assistant('b')];
+    h.records.set('A',{type:'Explore',status:'completed',startedAt:1,completedAt:2,session:session(first)});
+    h.records.set('B',{type:'Explore',status:'completed',startedAt:1,completedAt:2,session:session(second)});
+    h.bus.emit('subagents:completed',{id:'A',status:'completed'});
+    h.bus.emit('subagents:completed',{id:'B',status:'completed'});
+    await wait(200);
+    const retained=new Map();
+    for(const snapshot of h.snapshots){if(!snapshot.partial)retained.clear();for(const run of snapshot.runs)retained.set(run.id,run);}
+    const prompts=retained.get('B').events.filter(e=>e.kind==='prompt').map(e=>e.text);
+    assert.deepEqual(prompts,['任务 B','追加 B']);
+  }finally{h.controller.dispose();}
 });
 
 test('quiet running runs heartbeat so the pane can tell quiet from lost',async()=>{
@@ -201,5 +342,57 @@ test('sealed runs re-send their final record a bounded number of times',async()=
   await wait(700);
   const settled=h.snapshots.filter(s=>s.runs.some(r=>r.status==='completed')).length;
   assert.equal(settled,sends,'re-sends stop at the bounded count');
+  h.controller.dispose();
+});
+
+test('256 short events plus the task stay inside the receiver 256-event cap',()=>{
+  const h=harness();
+  const messages=[{role:'user',content:[{type:'text',text:'task'}]},
+    ...Array.from({length:256},(_,i)=>assistant(`line ${i}`))];
+  h.records.set('r',{type:'Explore',status:'running',session:session(messages),startedAt:1});
+  h.bus.emit('subagents:started',{id:'r'});
+  // assertWireValid in the harness rejects >256 events on every frame, so
+  // reaching here means the 257th event never went out.
+  const events=h.latest().runs[0].events;
+  assert.equal(events[0].kind,'prompt');
+  assert(events.length<=256);
+  h.controller.dispose();
+});
+
+test('a still-running run keeps its task when the 32-run window overflows',async()=>{
+  const h=harness();
+  const live=session([{role:'user',content:[{type:'text',text:'the live task'}]},assistant('working')]);
+  h.records.set('live',{type:'Explore',status:'running',session:live,startedAt:1});
+  h.bus.emit('subagents:started',{id:'live'});
+  for(let i=0;i<32;i++){
+    const id=`done${i}`;
+    h.records.set(id,{type:'Explore',status:'completed',session:session([{role:'user',content:[{type:'text',text:`task ${id}`}]},assistant('done')])});
+    h.bus.emit('subagents:completed',{id,status:'completed'});
+  }
+  // Nudge the live run so it is included in a frame again; the 32 finished
+  // runs should have absorbed the eviction instead.
+  const msg=assistant('still working');live.emit({type:'message_update',message:msg});
+  await wait(90);
+  // Flush frames only carry dirty runs, so find the latest frame that has it.
+  const run=h.snapshots.map(s=>s.runs.find(r=>r.id==='live')).filter(Boolean).at(-1);
+  assert(run,'the live run is still reported');
+  assert.equal(run.events[0].text,'the live task','its task is not evicted by finished runs');
+  h.controller.dispose();
+});
+
+test('a rebuilt generation clears the previous truncation marker',()=>{
+  const h=harness();
+  const first=session([{role:'user',content:[{type:'text',text:'task'}]},
+    ...Array.from({length:300},(_,i)=>assistant(`line ${i}`))]);
+  h.records.set('r',{type:'Explore',status:'running',session:first,startedAt:1});
+  h.bus.emit('subagents:started',{id:'r'});
+  assert(h.latest().runs[0].truncated);
+  // Reattaching a different session object rebuilds the generation.
+  const second=session([{role:'user',content:[{type:'text',text:'fresh task'}]}]);
+  h.records.get('r').session=second;
+  h.bus.emit('subagents:started',{id:'r'});
+  const run=h.latest().runs.find(r=>r.id==='r');
+  assert.equal(run.events[0].text,'fresh task');
+  assert.equal(run.truncated,false,'the new generation starts untruncated');
   h.controller.dispose();
 });

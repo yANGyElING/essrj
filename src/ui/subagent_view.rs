@@ -45,14 +45,19 @@ const EDGE_W: f32 = 340.;
 /// owns the subagent event stream fills these in.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SubagentEvent {
-    /// A tool call: name plus a one-line summary of its arguments.
+    /// The task the subagent received: `❯` + yellow, always the first line.
+    Prompt { content: SharedString },
+    /// A tool call: name plus its arguments, drawn as `└ name args`.
     Tool {
         name: SharedString,
         summary: SharedString,
+        status: Option<crate::core::subagents::Status>,
     },
-    /// Ordinary assistant text (a conclusion, not a tool call).
+    /// A tool's result: `└` one level deeper, in the result colour.
+    Result { content: SharedString },
+    /// Ordinary assistant text: `●` + the main foreground colour.
     Text { content: SharedString },
-    /// Thinking content — only when the stream exposes it (L1).
+    /// Thinking content — `·` + italic, foldable in the wide viewer.
     Thinking { content: SharedString },
     /// Thinking is happening but its content isn't exposed (L2).
     ThinkingPlaceholder,
@@ -627,11 +632,20 @@ impl Tty7App {
         rem: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // One line grammar is shared with the floating panel: ❯ the task,
+        // · thinking, └ a tool call, └ one level deeper its result, ● output.
+        // The glyph carries the role, so Chinese and English read the same.
         let size = px(0.6875 * rem);
-        let line = |st: &str, st_color: gpui::Hsla, body: AnyElement| {
+        let fg = cx.theme().sidebar_foreground;
+        let yellow = cx.theme().yellow;
+        let teal = cx.theme().cyan;
+        let mauve: gpui::Hsla = gpui::rgb(0xbd93f7).into();
+        let green = cx.theme().green;
+        let line = |st: &str, st_color: gpui::Hsla, indent: f32, body: AnyElement| {
             h_flex()
                 .items_baseline()
                 .gap(px(8.))
+                .pl(px(indent))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -645,24 +659,65 @@ impl Tty7App {
                 .into_any_element()
         };
         match ev {
-            SubagentEvent::Tool { name, summary } => line(
-                "●",
-                accent,
+            SubagentEvent::Prompt { content } => line(
+                "❯",
+                yellow,
+                0.,
                 div()
                     .min_w_0()
-                    .truncate()
                     .text_size(size)
-                    .font_family(mono.to_string())
-                    .child(SharedString::from(format!("{name} {summary}")))
+                    .text_color(fg)
+                    .child(content.clone())
+                    .into_any_element(),
+            ),
+            SubagentEvent::Tool {
+                name,
+                summary,
+                status,
+            } => {
+                let ink = match status {
+                    Some(crate::core::subagents::Status::Error) => cx.theme().danger,
+                    Some(crate::core::subagents::Status::Running) | None => accent,
+                    _ => dim,
+                };
+                let call = if summary.is_empty() || summary.as_ref() == "{}" {
+                    name.clone()
+                } else {
+                    SharedString::from(format!("{name} {summary}"))
+                };
+                line(
+                    "└",
+                    ink,
+                    8.,
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(size)
+                        .font_family(mono.to_string())
+                        .text_color(muted)
+                        .child(call)
+                        .into_any_element(),
+                )
+            }
+            SubagentEvent::Result { content } => line(
+                "└",
+                teal,
+                16.,
+                div()
+                    .min_w_0()
+                    .text_size(size)
+                    .text_color(teal.opacity(0.9))
+                    .child(content.clone())
                     .into_any_element(),
             ),
             SubagentEvent::Text { content } => line(
-                "·",
-                dim,
+                "●",
+                green,
+                0.,
                 div()
                     .min_w_0()
                     .text_size(size)
-                    .text_color(muted)
+                    .text_color(fg)
                     .child(content.clone())
                     .into_any_element(),
             ),
@@ -672,7 +727,7 @@ impl Tty7App {
                         .min_w_0()
                         .text_size(size)
                         .italic()
-                        .text_color(muted.opacity(0.8))
+                        .text_color(mauve.opacity(0.85))
                         .child(content.clone())
                         .into_any_element()
                 } else {
@@ -681,7 +736,7 @@ impl Tty7App {
                         .truncate()
                         .text_size(size)
                         .italic()
-                        .text_color(muted.opacity(0.8))
+                        .text_color(mauve.opacity(0.85))
                         .child(content.clone())
                         .into_any_element()
                 };
@@ -702,18 +757,19 @@ impl Tty7App {
                         div()
                             .flex_shrink_0()
                             .w(px(13.))
-                            .text_color(dim)
+                            .text_color(mauve)
                             .text_size(size)
                             .font_family(mono.to_string())
-                            .child("ψ"),
+                            .child("·"),
                     )
                     .child(body)
                     .child(fold)
                     .into_any_element()
             }
             SubagentEvent::ThinkingPlaceholder => line(
-                "ψ",
-                accent,
+                "·",
+                mauve,
+                0.,
                 div()
                     .min_w_0()
                     .text_size(size)

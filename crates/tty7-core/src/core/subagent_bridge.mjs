@@ -2,6 +2,14 @@ import * as subagentFs from 'node:fs';
 import { randomUUID as subagentUuid } from 'node:crypto';
 
 const SUBAGENT_MAX_BYTES = 256 * 1024;
+// One event's display text is deliberately generous: the run viewer shows
+// the prompt, thinking, tool arguments and output verbatim, in both Chinese
+// and English. The 256KB snapshot cap below is the real hard bound.
+const SUBAGENT_EVENT_BYTES = 32 * 1024;
+const SUBAGENT_EVENT_COUNT = 256;
+// Pinned task prompts live beside the transcript. They are still cache: a run
+// that falls out of the cache window loses its pin too, so this can never
+// become a second unbounded store.
 function subagentClip(value, bytes) {
   const text = String(value ?? '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
   if (Buffer.byteLength(text) <= bytes) return text;
@@ -43,14 +51,26 @@ export function installSubagentBridge(pi, send, opts = {}) {
     state.run.title = subagentClip(record.description ?? state.run.title, 2048);
     if (state.run.status !== 'running') state.run.completed_at ??= Date.now();
   };
+  // The task a subagent received is the first prompt of its generation. It
+  // lives beside the transcript instead of inside it, so the bounded event
+  // list can evict freely and the request still reads first. The cache window
+  // below drops the pin with the transcript, so it cannot become a second
+  // unbounded store.
   const put = (state, key, kind, text, name, status) => {
-    const clipped = subagentClip(text, 8192);
-    if (Buffer.byteLength(String(text ?? '')) > 8192) state.run.truncated = true;
+    const clipped = subagentClip(text, SUBAGENT_EVENT_BYTES);
+    if (Buffer.byteLength(String(text ?? '')) > SUBAGENT_EVENT_BYTES) state.run.truncated = true;
+    if (kind === 'prompt' && (!state.pin || state.pin.id === key)) {
+      state.pin = { id: key, kind, text: clipped };
+      if (name != null) state.pin.name = subagentClip(name, 512);
+      if (status != null) state.pin.status = status;
+      touch(state);
+      return;
+    }
     let event = state.events.get(key);
     if (!event) {
       event = { id: key, kind, text: clipped };
       state.events.set(key, event);
-      if (state.events.size > 128) {
+      if (state.events.size > SUBAGENT_EVENT_COUNT) {
         state.events.delete(state.events.keys().next().value);
         state.run.truncated = true;
       }
@@ -67,15 +87,24 @@ export function installSubagentBridge(pi, send, opts = {}) {
   const projectMessage = (state, message, preferred) => {
     if (!message || typeof message !== 'object') return;
     const key = messageKey(state, message, preferred);
-    if (message.role === 'assistant') {
+    if (message.role === 'user') {
+      // The task a subagent received (and any later steer): the first thing
+      // the viewer should show, so the output reads like the main agent's
+      // terminal — prompt first, then thinking, tools and answers.
+      const text = (Array.isArray(message.content) ? message.content : [])
+        .filter(b => b?.type === 'text' && typeof b.text === 'string')
+        .map(b => b.text).join('\n');
+      if (text) put(state, `${state.generation}:prompt:${key}`, 'prompt', text);
+    } else if (message.role === 'assistant') {
       for (const [index, block] of (Array.isArray(message.content) ? message.content : []).entries()) {
         const blockKey = `${state.generation}:${key}:${index}`;
         if (block.type === 'text') put(state, blockKey, 'text', block.text);
         else if (block.type === 'thinking' && !block.redacted && typeof block.thinking === 'string') put(state, blockKey, 'thinking', block.thinking);
         else if (block.type === 'toolCall' && typeof block.id === 'string') {
           let summary = '';
-          // Only a small display summary; never serialize arbitrary details,
-          // images, signatures, prompts or provider metadata.
+          // Tool arguments are the call the user asked to see. Keep them
+          // verbatim (bounded by SUBAGENT_EVENT_BYTES); images and provider
+          // metadata are never part of this projection.
           try { summary = JSON.stringify(block.arguments ?? {}); } catch {}
           const toolKey = `${state.generation}:tool:${subagentClip(block.id, 160)}`;
           put(state, toolKey, 'tool', summary, block.name, state.toolStatus.get(block.id) ?? 'running');
@@ -85,7 +114,7 @@ export function installSubagentBridge(pi, send, opts = {}) {
       const toolId = subagentClip(message.toolCallId, 160);
       const status = message.isError ? 'error' : 'completed';
       state.toolStatus.set(message.toolCallId, status);
-      if (state.toolStatus.size > 128) state.toolStatus.delete(state.toolStatus.keys().next().value);
+      if (state.toolStatus.size > SUBAGENT_EVENT_COUNT) state.toolStatus.delete(state.toolStatus.keys().next().value);
       const tool = state.events.get(`${state.generation}:tool:${toolId}`);
       if (tool) tool.status = status;
       const text = (Array.isArray(message.content) ? message.content : []).filter(b => b.type === 'text').map(b => b.text).join('\n');
@@ -125,7 +154,7 @@ export function installSubagentBridge(pi, send, opts = {}) {
       const id = event.toolCallId;
       if (typeof id === 'string') {
         state.toolStatus.set(id, 'running');
-        if (state.toolStatus.size > 128) state.toolStatus.delete(state.toolStatus.keys().next().value);
+        if (state.toolStatus.size > SUBAGENT_EVENT_COUNT) state.toolStatus.delete(state.toolStatus.keys().next().value);
         let summary = ''; try { summary = JSON.stringify(event.args ?? {}); } catch {}
         put(state, `${state.generation}:tool:${subagentClip(id, 160)}`, 'tool', summary, event.toolName, 'running');
       }
@@ -134,7 +163,7 @@ export function installSubagentBridge(pi, send, opts = {}) {
       if (typeof id === 'string') {
         const status = event.isError ? 'error' : 'completed';
         state.toolStatus.set(id, status);
-        if (state.toolStatus.size > 128) state.toolStatus.delete(state.toolStatus.keys().next().value);
+        if (state.toolStatus.size > SUBAGENT_EVENT_COUNT) state.toolStatus.delete(state.toolStatus.keys().next().value);
         const tool = state.events.get(`${state.generation}:tool:${subagentClip(id, 160)}`);
         if (tool) tool.status = status;
         const content = event.result?.content;
@@ -167,9 +196,11 @@ export function installSubagentBridge(pi, send, opts = {}) {
         if ((state.sessionIdentity && state.sessionIdentity.deref() !== session) || state.run.mode === 'file') {
           state.generation++;
           state.events.clear();
+          state.pin = undefined;
           state.messageKeys = new WeakMap();
           state.toolStatus.clear();
           state.active = undefined;
+          state.run.truncated = false;
         }
         state.session = session;
         state.sessionIdentity = new WeakRef(session);
@@ -208,7 +239,7 @@ export function installSubagentBridge(pi, send, opts = {}) {
       const identity = `${stat.dev}:${stat.ino}:${file}`;
       if (state.fileIdentity !== identity || stat.size < state.offset) {
         state.fileIdentity = identity; state.offset = 0; state.partialBytes = Buffer.alloc(0); state.fileLine = 0; state.skipLine = false;
-        state.generation++; state.events.clear(); state.messageKeys = new WeakMap(); state.toolStatus.clear();
+        state.generation++; state.events.clear(); state.pin = undefined; state.messageKeys = new WeakMap(); state.toolStatus.clear(); state.run.truncated = false;
       }
       // Bounded read; return on next tick for large files, never block Pi on an
       // unbounded transcript. Oversized lines are skipped and marked truncated.
@@ -235,26 +266,55 @@ export function installSubagentBridge(pi, send, opts = {}) {
     } catch { state.run.mode = 'unavailable'; }
     finally { if (fd !== undefined) try { subagentFs.closeSync(fd); } catch {} }
   };
+  // One run's wire record: the pinned task first, then its transcript. A run
+  // that alone would exceed the frame drops its oldest events, so the bound
+  // holds even when every run carries a pinned prompt.
+  const frameFor = (state, budget) => {
+    const events = () => (state.pin ? [state.pin, ...state.events.values()] : [...state.events.values()]);
+    const run = { ...state.run, events: events() };
+    let size = Buffer.byteLength(JSON.stringify(run));
+    // The receiver caps a run at 256 events including the pinned task. Short
+    // events never hit the byte budget, so the count needs its own bound.
+    while ((size > budget || run.events.length > SUBAGENT_EVENT_COUNT) && state.events.size) {
+      state.events.delete(state.events.keys().next().value);
+      state.run.truncated = true; run.truncated = true; run.events = events();
+      size = Buffer.byteLength(JSON.stringify(run));
+    }
+    return { run, size };
+  };
   const flush = () => {
     if (!root || !dirty) return;
     dirty = false;
-    const changed = [...runs.values()].filter(state => state.dirty);
-    // Each bounded wire batch upserts identities. Never delete older task
-    // records merely because their transcript fell out of the output cache.
-    const snapshot = { v: 1, session_id: root, epoch, seq: ++seq, partial: runs.size > 0, runs: changed.slice(0, 32).map(state => ({ ...state.run, events: [...state.events.values()] })) };
-    let bytes = Buffer.byteLength(JSON.stringify(snapshot));
-    while (bytes > SUBAGENT_MAX_BYTES - 1024) {
-      const largest = snapshot.runs.filter(r => r.events.length).sort((a, b) => JSON.stringify(b.events).length - JSON.stringify(a.events).length)[0];
-      if (!largest) break;
-      largest.events.shift(); largest.truncated = true;
-      bytes = Buffer.byteLength(JSON.stringify(snapshot));
-    }
-    try {
-      send(snapshot);
+    const pending = [...runs.values()].filter(state => state.dirty);
+    // A snapshot is a hard 256KB frame, so dirty runs are packed into as many
+    // frames as they need. Every run is delivered; only frames that were
+    // actually sent clear their runs' dirty state.
+    const budget = SUBAGENT_MAX_BYTES - 1024;
+    // An empty frame still has to go out: it is what tells the pane that the
+    // run set was dropped (a new root session owns the pane now).
+    if (!pending.length) {
+      try { send({ v: 1, session_id: root, epoch, seq: ++seq, partial: runs.size > 0, runs: [] }); }
+      catch { dirty = true; return; }
       lastFlushAt = Date.now();
-      for (const state of changed.slice(0, 32)) state.dirty = false;
-      if (changed.length > 32) dirty = true;
-    } catch { dirty = true; }
+      return;
+    }
+    let sent = 0;
+    while (sent < pending.length) {
+      const batch = [];
+      let bytes = 0;
+      while (sent + batch.length < pending.length) {
+        const { run, size } = frameFor(pending[sent + batch.length], budget);
+        if (batch.length && bytes + size > budget) break;
+        batch.push(run); bytes += size + 1;
+      }
+      if (!batch.length) break;
+      try {
+        send({ v: 1, session_id: root, epoch, seq: ++seq, partial: runs.size > 0, runs: batch });
+      } catch { dirty = true; return; }
+      lastFlushAt = Date.now();
+      for (const run of batch) { const state = runs.get(run.id); if (state) state.dirty = false; }
+      sent += batch.length;
+    }
   };
   const heartbeat = () => {
     if (!root || Date.now() - lastFlushAt < HEARTBEAT_MS) return;
@@ -297,11 +357,28 @@ export function installSubagentBridge(pi, send, opts = {}) {
     flush();
   };
   const trimCache = () => {
-    const cached = [...runs.values()].filter(s => s.events.size > 0);
+    // Pins are cache, not history: a run that leaves the 32-run window loses
+    // its transcript and its pinned task together, so a long session cannot
+    // accumulate prompts without limit. Runs already reduced to a pin drop out
+    // of this list, so nothing is touched twice.
+    const cached = [...runs.values()].filter(s => s.events.size > 0 || s.pin);
     while (cached.length > 32) {
-      const old = cached.shift();
-      old.events.clear(); old.run.truncated = true; touch(old);
+      // Prefer a finished run. A live one has no later message to re-project
+      // its task, so evicting it would erase what the user is watching. If
+      // everything left is live the window still has to be bounded: keep the
+      // task but drop the transcript.
+      let at = cached.findIndex(s => s.run.status !== 'running');
+      if (at < 0) at = 0;
+      const old = cached.splice(at, 1)[0];
+      if (old.events.size) {
+        old.events.clear();
+        old.run.truncated = true;
+        if (old.run.status !== 'running') old.pin = undefined;
+        touch(old);
+      }
     }
+    // The 4MB transcript budget stays a hard bound; pins are bounded by the
+    // window above (at most 32 × 32KB), so they are not counted here.
     let bytes = [...runs.values()].reduce((sum, state) => sum + JSON.stringify([...state.events.values()]).length * 3, 0);
     for (const state of runs.values()) {
       while (bytes > 4 * 1024 * 1024 && state.events.size) {
@@ -318,7 +395,7 @@ export function installSubagentBridge(pi, send, opts = {}) {
     let state = runs.get(data.id);
     if (!state) {
       state = { root, run: { id: data.id, name: subagentClip(data.type, 512), title: subagentClip(data.description, 2048), status: 'running', started_at: Date.now(), mode: 'waiting', truncated: false },
-        events: new Map(), messageKeys: new WeakMap(), toolStatus: new Map(), nextMessage: 0, generation: 0, discovered: Date.now(), offset: 0 };
+        events: new Map(), pin: undefined, messageKeys: new WeakMap(), toolStatus: new Map(), nextMessage: 0, generation: 0, discovered: Date.now(), offset: 0 };
       runs.set(data.id, state);
     } else if (type === 'started' && state.run.status !== 'running') {
       unsubscribe(state); state.session = undefined; state.sealed = false; state.finishAt = undefined; state.active = undefined; state.finalRead = false;

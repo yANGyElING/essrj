@@ -1441,7 +1441,8 @@ impl Tty7App {
                 // A single press walks the three modes instead of opening a
                 // menu to choose among them: light → dark → follow system →
                 // light. The icon always names the mode now live.
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    this.reveal_origin = Some(event.position());
                     this.set_appearance_mode(next, window, cx);
                 })),
             )

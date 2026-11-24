@@ -1,62 +1,62 @@
-//! The subagent live panel docked to the right of one terminal pane.
+//! The subagent live panel floating over one terminal pane.
 //!
-//! Every split pane has its own strip: it lists the runs that pane's main
-//! agent spawned, streams the focused run, and takes its width from that
-//! pane alone. Two panes never share a strip, so a split layout shows each
-//! agent's work beside that agent's terminal.
+//! Every split pane has its own panel: it lists the runs that pane's main
+//! agent spawned, streams the focused run, and floats over that pane's
+//! terminal without taking a column from it. Two panes never share a panel,
+//! so a split layout shows each agent's work over that agent's terminal.
 //!
 //! The behaviour follows `demo-subagent-live-sidebar.html`: auto-follow picks
 //! the run that most recently did something (a run actively working first),
-//! clicking a row pins it, panel titles fold, finished runs collapse into a
-//! count once the list gets dense, and the strip folds away on the next turn
-//! after every run has ended.
+//! clicking a row pins it, each box folds on its own, and the panel folds away
+//! on the next turn after every run has ended.
 //!
-//! The strip itself draws nothing: no background, no divider, no full-height
-//! surface beside the terminal. Its width is reserved while there are runs,
-//! but all the reader sees are the panels, each as tall as its content, on
-//! the terminal's own background.
+//! The panel is an overlay, not a column: it hangs off the pane's top-right
+//! corner over the terminal, so the terminal keeps its full width and its
+//! grid never reflows when the panel opens. Its two boxes carry their own
+//! opaque surfaces — a preset fill with a bordered edge — and the LIVE stream
+//! scrolls inside a height cap instead of running to the bottom of the pane.
 //!
-//! Width is a share of the pane — [`WIDTH_RATIO`] — clamped between a
-//! readable minimum and a maximum that keeps a huge pane from handing the
-//! strip more room than its text can use. The terminal keeps its own floor;
-//! below it the strip does not appear at all.
+//! Width is fixed at the demo's 316px; below [`PANEL_MIN_PANE`] the panel is
+//! not drawn at all, because it would cover the terminal it annotates.
 
 use std::collections::{BTreeSet, HashMap};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, EntityId, FontWeight, Hsla, SharedString,
-    Styled, Window, div, ease_out_quint, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, Context, EntityId, FontWeight, Hsla, Pixels,
+    SharedString, Styled, Window, div, ease_out_quint, linear_color_stop, linear_gradient,
+    prelude::*, px,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::core::cli_agent::AgentStatus;
-use crate::core::subagents::{EventKind, Run, Snapshot, Status};
+use crate::core::subagents::{Event, EventKind, Run, Snapshot, Status};
 use crate::ui::app::Tty7App;
 
-/// The strip takes this share of the pane, so a wide pane gets a wider
-/// panel and a narrow one does not lose half its terminal to it.
-const WIDTH_RATIO: f32 = 0.30;
-/// Never narrower than this many interface-font columns: rows stop reading
-/// below it.
-const MIN_COLS: f32 = 26.;
-/// Never wider than this many interface-font columns, however huge the pane:
-/// event lines beyond it are already long enough.
-const MAX_COLS: f32 = 44.;
+/// The panel's width: the demo's 316px, fixed, so the stream's wrap column
+/// does not change as the pane grows.
+const PANEL_W: f32 = 316.;
+/// Below this many pixels of pane width the panel is not drawn: it would
+/// cover the terminal it annotates.
+const PANEL_MIN_PANE: f32 = 360.;
+/// The panel never grows past this share of the pane body before the stream
+/// starts scrolling.
+const PANEL_MAX_RATIO: f32 = 0.62;
+/// …and never shrinks below this, so a short pane still shows a few lines.
+const PANEL_MIN_H: f32 = 160.;
+/// Inset from the pane's top-right corner, the way the demo hangs it.
+const PANEL_INSET: f32 = 10.;
+/// Corner radius of a box.
+const PANEL_CORNER: f32 = 10.;
 /// Panel font size, in rem.
 const FONT_EM: f32 = 0.6875;
 /// Advance width of the interface font as a fraction of its size.
 const CHAR_RATIO: f32 = 0.6;
 /// Line height as a multiple of the font size.
 const LINE_MUL: f32 = 1.45;
-/// Horizontal padding inside the strip.
-const PAD_X: f32 = 12.;
+/// Horizontal padding inside a box.
+const PAD_X: f32 = 8.;
 /// How many of a run's newest events may reach the layout at all.
 const MAX_EVENTS: usize = 64;
-/// At this many runs the list switches to one line each.
-const DENSE_RUNS: usize = 5;
-/// Terminal columns the pane keeps beside the strip. Under this the strip
-/// is not drawn at all: the terminal is what the pane is for.
-const MAIN_COLS_FLOOR: f32 = 44.;
 
 /// What one pane's strip remembers between frames. Keyed by pane, so a split
 /// layout keeps one focus, one fold set and one review state per terminal.
@@ -67,7 +67,12 @@ pub(crate) struct SubagentSideUi {
     /// Keep following the busiest run until a row is clicked.
     follow: bool,
     folded: BTreeSet<&'static str>,
-    done_open: bool,
+    /// The LIVE stream's scroll position, kept across frames so the tail
+    /// stays where the reader left it.
+    scroll: gpui::ScrollHandle,
+    /// The focused run and its event count at the last pin: a change re-pins
+    /// the stream to its newest line, a manual scroll is left alone.
+    scroll_key: (Option<String>, usize),
     /// `(run count, newest run start)` at the moment the strip was folded
     /// away. A run that starts afterwards brings the strip back.
     dismissed: Option<(usize, u64)>,
@@ -97,13 +102,25 @@ pub(crate) struct SubagentSideUi {
     appear_gen: u64,
 }
 
+impl SubagentSideUi {
+    /// Every box is out of sight: put away with the chip, folded away one by
+    /// one, or a finished review folded itself away. All three read the same
+    /// to the user — the chip is the way back from any of them.
+    fn away(&self) -> bool {
+        self.hidden
+            || self.dismissed.is_some()
+            || (self.folded.contains("subagents") && self.folded.contains("live"))
+    }
+}
+
 impl Default for SubagentSideUi {
     fn default() -> Self {
         Self {
             focus: None,
             follow: true,
             folded: BTreeSet::new(),
-            done_open: false,
+            scroll: gpui::ScrollHandle::new(),
+            scroll_key: (None, 0),
             dismissed: None,
             last_agent: None,
             session: String::new(),
@@ -139,32 +156,24 @@ fn warn() -> Hsla {
     gpui::rgb(0xE0B65F).into()
 }
 
-/// The strip's width for one pane: a share of the pane, clamped between a
-/// readable minimum and a maximum that stops it eating a very wide pane.
-/// `None` when the terminal beside it would drop under its own floor.
-fn side_width(rem: f32, pane_w: f32, cell: f32) -> Option<f32> {
-    if !rem.is_finite()
-        || rem <= 0.
-        || !pane_w.is_finite()
+/// Panel geometry for one pane: the overlay's width and the height it may
+/// grow to before its stream scrolls. `None` when the pane is too narrow or
+/// too short to carry a panel over its own terminal.
+fn panel_geometry(pane_w: f32, body_h: f32) -> Option<(f32, f32)> {
+    if !pane_w.is_finite()
+        || !body_h.is_finite()
         || pane_w <= 0.
-        || !cell.is_finite()
-        || cell <= 0.
+        || body_h <= 0.
+        || pane_w < PANEL_MIN_PANE
+        || body_h < PANEL_MIN_H
     {
         return None;
     }
-    // The floor is about how many terminal columns the reader keeps, so the
-    // measure is the terminal's own cell — not `pane_w / cols`, which would
-    // count the strip itself as terminal and demote the wide strip to the
-    // narrow one a frame after it opened.
-    let width = |n: f32| n * FONT_EM * CHAR_RATIO * rem + PAD_X * 2.;
-    let min = width(MIN_COLS);
-    let max = width(MAX_COLS).max(min + 1.);
-    // The widest strip that still leaves the terminal its floor.
-    let room = pane_w - 2. * crate::ui::pane_header::CONTENT_INSET - 1. - MAIN_COLS_FLOOR * cell;
-    if room < min {
-        return None;
-    }
-    Some((pane_w * WIDTH_RATIO).clamp(min, max).min(room))
+    let width = PANEL_W.min(pane_w - 2. * PANEL_INSET);
+    let cap = (body_h * PANEL_MAX_RATIO)
+        .min(body_h - 2. * PANEL_INSET)
+        .max(PANEL_MIN_H);
+    Some((width, cap))
 }
 
 /// The one-line summary of a tool's arguments: the raw text is JSON and may be
@@ -230,32 +239,20 @@ fn wrap(text: &str, cols: usize) -> Vec<String> {
     lines
 }
 
-/// What a run is doing right now, for the row under its title.
-fn current_action(run: &Run) -> String {
-    match run.status {
-        Status::Running => {}
-        Status::Completed => return "已完成".into(),
-        Status::Error => return "失败".into(),
-        Status::Cancelled => return "已取消".into(),
-        Status::Steered => return "已转向".into(),
-        Status::Interrupted => return "已中断".into(),
+/// The tail of a run as the side panel shows it: its newest events, with the
+/// first prompt of the run pinned in front as its task. The pin is matched by
+/// identity — a later user message (a steer) is not the task, and the tail may
+/// well begin with a prompt of its own. Returns the lines and how many the cap
+/// hid.
+fn side_events(run: &Run) -> (Vec<&Event>, usize) {
+    let mut events: Vec<&Event> = run.events.iter().rev().take(MAX_EVENTS).rev().collect();
+    if let Some(first) = run.events.iter().find(|ev| ev.kind == EventKind::Prompt)
+        && !events.iter().any(|ev| ev.id == first.id)
+    {
+        events.insert(0, first);
     }
-    match run.events.last() {
-        Some(ev) => match ev.kind {
-            EventKind::Tool => {
-                let name = ev.name.as_deref().unwrap_or("Tool");
-                let args = clip(&ev.text, 30);
-                if args.is_empty() || args == "{}" {
-                    name.to_string()
-                } else {
-                    format!("{name} {args}")
-                }
-            }
-            EventKind::Thinking => "思考中…".into(),
-            EventKind::Text | EventKind::Result => clip(&ev.text, 34),
-        },
-        None => "思考中…".into(),
-    }
+    let hidden = run.events.len().saturating_sub(events.len());
+    (events, hidden)
 }
 
 /// The glyph that says a run's state, and its colour.
@@ -317,7 +314,7 @@ fn resolve_focus(state: &mut SubagentSideUi, runs: &[Run], stale: bool) -> Optio
 }
 
 impl Tty7App {
-    /// Build the strip for every pane on screen that has subagents. One entry
+    /// Build the panel for every pane on screen that has subagents. One entry
     /// per leaf; the pane's own leaf consumes it in `Pane::render`.
     pub(crate) fn build_subagent_sides(
         &self,
@@ -326,12 +323,11 @@ impl Tty7App {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> HashMap<EntityId, AnyElement> {
-        let rem = window.rem_size().as_f32();
-        // What sits above the strip inside this pane's rect: the pane header,
-        // the strip's own top padding and the gap below it, and — when the
-        // title bar is a sibling above the workspace — the title bar itself.
+        // What sits above the body inside this pane's rect: the pane header —
+        // and, when the title bar is a sibling above the workspace, the title
+        // bar itself. The panel hangs inside the body, so its own inset is not
+        // counted here.
         let chrome_h = crate::ui::pane_header::HEIGHT
-            + 16.
             + if self.local_window_chrome(cx) {
                 0.
             } else {
@@ -360,23 +356,24 @@ impl Tty7App {
             let Some(rect) = rects.get(&id) else {
                 continue;
             };
-            let cell = view.cell_width.as_f32();
-            let cell = if cell > 0. { cell } else { 8. };
-            let fit = side_width(rem, rect.w, cell);
+            let fit = panel_geometry(rect.w, (rect.h - chrome_h).max(0.));
             let mut state = states.remove(&id).unwrap_or_default();
             state.can_fit = fit.is_some();
-            let Some(width) = fit else {
+            let Some((width, cap)) = fit else {
                 state.was_visible = false;
+                state.hovered = false;
                 states.insert(id, state);
                 continue;
             };
             if !view.has_subagents() {
                 state.was_visible = false;
+                state.hovered = false;
                 states.insert(id, state);
                 continue;
             }
             let Some(snapshot) = view.subagents() else {
                 state.was_visible = false;
+                state.hovered = false;
                 states.insert(id, state);
                 continue;
             };
@@ -404,7 +401,6 @@ impl Tty7App {
                 state.follow = true;
                 state.focus = None;
                 state.dismissed = None;
-                state.done_open = false;
                 state.last_agent = None;
             }
             state.session = snapshot.session_id.clone();
@@ -440,32 +436,38 @@ impl Tty7App {
                 state.dismissed = Some((snapshot.runs.len(), newest));
             }
             state.last_agent = status;
-            // Hidden by the user, or a review already folded away: no width,
-            // no element — but the state keeps running so the header chip can
-            // say how much work is happening behind it.
-            let visible = !state.hidden && state.dismissed.is_none();
+            // Away: put away by the user, both boxes folded on their own, or
+            // a review already folded away — but the state keeps running so
+            // the header chip can say how much work is happening behind it.
+            let visible = !state.away();
             if visible && !state.was_visible {
                 state.appear_gen = state.appear_gen.wrapping_add(1);
             }
             state.was_visible = visible;
             if !visible {
+                state.hovered = false;
                 states.insert(id, state);
                 continue;
             }
             let Some(focus) = resolve_focus(&mut state, &snapshot.runs, stale) else {
+                state.hovered = false;
                 states.insert(id, state);
                 continue;
             };
+            // A new run in focus or a longer stream re-pins the tail, but only
+            // while the reader was already at the tail. Scrolling up to read an
+            // older event must not be yanked back by fresh traffic.
+            let pin = (state.focus.clone(), snapshot.runs[focus].events.len());
+            if state.scroll_key != pin {
+                let at_tail =
+                    -state.scroll.offset().y.as_f32() >= state.scroll.max_offset().y.as_f32() - 1.;
+                if at_tail {
+                    state.scroll.scroll_to_bottom();
+                }
+                state.scroll_key = pin;
+            }
             let element = self.render_subagent_side(
-                id,
-                &snapshot,
-                focus,
-                stale_cut,
-                width,
-                (rect.h - chrome_h).max(0.),
-                &state,
-                window,
-                cx,
+                id, &snapshot, focus, stale_cut, width, cap, &state, window, cx,
             );
             sides.insert(id, element);
             states.insert(id, state);
@@ -488,49 +490,22 @@ impl Tty7App {
         cx.notify();
     }
 
-    /// A panel title was clicked: fold it down to its title line.
+    /// A box's fold button was clicked: that box goes away, the other stays.
     pub(crate) fn subagent_side_fold(
         &mut self,
         pane: EntityId,
         key: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if let Some(state) = self.subagent_sides.borrow_mut().get_mut(&pane) {
-            if !state.folded.remove(key) {
-                state.folded.insert(key);
-            }
+        if let Some(state) = self.subagent_sides.borrow_mut().get_mut(&pane)
+            && !state.folded.remove(key)
+        {
+            state.folded.insert(key);
         }
         cx.notify();
     }
 
-    /// 展开 / 收起已完成 was clicked.
-    pub(crate) fn subagent_side_done_open(
-        &mut self,
-        pane: EntityId,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(state) = self.subagent_sides.borrow_mut().get_mut(&pane) {
-            state.done_open = open;
-        }
-        cx.notify();
-    }
-
-    /// The review row was clicked: fold the strip away until a new run starts.
-    pub(crate) fn subagent_side_dismiss(
-        &mut self,
-        pane: EntityId,
-        runs: usize,
-        newest: u64,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(state) = self.subagent_sides.borrow_mut().get_mut(&pane) {
-            state.dismissed = Some((runs, newest));
-        }
-        cx.notify();
-    }
-
-    /// Ctrl/Cmd+Shift+A: show or hide the strip of the pane in hand.
+    /// Ctrl/Cmd+Shift+A: show or hide the panel of the pane in hand.
     pub(crate) fn toggle_focused_subagent_side(
         &mut self,
         window: &mut Window,
@@ -546,22 +521,27 @@ impl Tty7App {
         self.toggle_subagent_side(leaf.entity_id(), cx);
     }
 
-    /// Show or hide one pane's strip. Showing also clears a folded-away
-    /// review, so the button is always a way back to the content.
+    /// Show or hide one pane's panel — the header chip is this button both
+    /// ways. Showing brings every box back, so a panel folded box by box has
+    /// one obvious way out.
     pub(crate) fn toggle_subagent_side(&mut self, pane: EntityId, cx: &mut Context<Self>) {
         if let Some(state) = self.subagent_sides.borrow_mut().get_mut(&pane) {
-            state.hidden = !state.hidden;
-            if !state.hidden {
+            let away = state.away();
+            if away {
+                state.hidden = false;
+                state.folded.clear();
                 state.dismissed = None;
                 state.hovered = false;
-                state.appear_gen = state.appear_gen.wrapping_add(1);
+            } else {
+                state.hidden = true;
+                state.hovered = false;
             }
         }
         cx.notify();
     }
 
-    /// The pointer entered or left the strip. Drives the hide handle and the
-    /// Esc shortcut; nothing is repainted unless the answer changed.
+    /// The pointer entered or left the panel: shows the hide handle and arms
+    /// Esc. Nothing is repainted unless the answer changed.
     pub(crate) fn subagent_side_hover(
         &mut self,
         pane: EntityId,
@@ -582,14 +562,14 @@ impl Tty7App {
         }
     }
 
-    /// Esc while the pointer is over a strip puts it away. Returns whether a
-    /// strip consumed the key, so the interceptor only swallows it then.
+    /// Esc while the pointer is over a panel puts it away. Returns whether a
+    /// panel consumed the key, so the interceptor only swallows it then.
     pub(crate) fn hide_hovered_subagent_side(&mut self, cx: &mut Context<Self>) -> bool {
         let hovered = self
             .subagent_sides
             .borrow()
             .iter()
-            .find(|(_, state)| state.hovered && !state.hidden)
+            .find(|(_, state)| state.hovered && state.can_fit && !state.away())
             .map(|(pane, _)| *pane);
         let Some(pane) = hovered else {
             return false;
@@ -602,21 +582,22 @@ impl Tty7App {
         true
     }
 
-    /// The pane header's way back in: a small count of the runs behind a
-    /// strip the user put away. Only drawn when the pane is wide enough for
-    /// the strip, so the click always has somewhere to go.
+    /// The pane header's count of the runs this pane's main agent spawned.
+    /// It stays there while there are runs, and it is the one way back in
+    /// once every box has been folded away — click it to bring the panel
+    /// back, click it again to put it away.
     pub(crate) fn subagent_side_chip(
         &self,
         slot: &crate::ui::pane::PaneSlot,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let pane = slot.entity_id();
-        let (hidden, can_fit) = {
+        let (away, can_fit) = {
             let states = self.subagent_sides.borrow();
             let state = states.get(&pane)?;
-            (state.hidden, state.can_fit)
+            (state.away(), state.can_fit)
         };
-        if !hidden || !can_fit {
+        if !can_fit {
             return None;
         }
         let view = slot.terminal()?.read(cx);
@@ -630,12 +611,21 @@ impl Tty7App {
             .filter(|run| run.status.running())
             .count();
         let total = snapshot.runs.len();
-        let (label, ink) = if running > 0 {
+        let (label, ink) = if away {
+            (
+                format!("◐ {total}"),
+                cx.theme().muted_foreground.opacity(0.72),
+            )
+        } else if running > 0 {
             (format!("◐ {running}"), working())
         } else {
             (format!("✓ {total}"), done_color())
         };
-        let tip = crate::ui::i18n::t(crate::ui::i18n::L10nKey::SubagentShowPanel);
+        let tip = crate::ui::i18n::t(if away {
+            crate::ui::i18n::L10nKey::SubagentShowPanel
+        } else {
+            crate::ui::i18n::L10nKey::SubagentHidePanel
+        });
         Some(
             h_flex()
                 .id(SharedString::from(format!(
@@ -686,7 +676,7 @@ impl Tty7App {
                 return;
             }
             if let Some(app) = weak.upgrade() {
-                let _ = app.update(cx, |this, cx| {
+                app.update(cx, |this, cx| {
                     if this.hide_hovered_subagent_side(cx) {
                         cx.stop_propagation();
                     }
@@ -695,8 +685,8 @@ impl Tty7App {
         }));
     }
 
-    /// One pane's strip: the SUBAGENTS list, the focused run's LIVE stream and
-    /// the footer, laid out the way the demo lays them out.
+    /// One pane's panel: the SUBAGENTS list, the focused run's LIVE stream,
+    /// laid over the pane's terminal the way the demo lays them out.
     #[allow(clippy::too_many_arguments)]
     fn render_subagent_side(
         &self,
@@ -705,7 +695,7 @@ impl Tty7App {
         focus: usize,
         stale_cut: Option<u64>,
         width: f32,
-        height: f32,
+        cap: f32,
         state: &SubagentSideUi,
         window: &Window,
         cx: &mut Context<Self>,
@@ -716,21 +706,26 @@ impl Tty7App {
         let small = px(FONT_EM * rem * 0.92);
         let tiny = px(FONT_EM * rem * 0.84);
         let line_h = FONT_EM * rem * LINE_MUL;
+        let head_h = line_h + 12.;
         let mono = self.font_family.clone();
         let fg = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.62);
-        // The strip has no surface of its own: it sits on the terminal's
-        // background so only the panels are visible, never a sidebar.
-        let surface = cx.theme().background;
+        // An overlay card must be opaque: a translucent theme fill would
+        // stack over the terminal's own grid background and look like a
+        // wrong terminal colour after a dark/light switch.
+        let panel_fill = crate::ui::theme::workspace_background(cx);
+        let panel_bg = panel_fill
+            .as_solid()
+            .unwrap_or_else(|| cx.theme().background.alpha(1.0));
         let mauve: Hsla = gpui::rgb(0xbd93f7).into();
+        let teal = cx.theme().cyan;
         let danger = cx.theme().danger;
         let spin = SPIN[(now_ms() / 160) as usize % SPIN.len()];
         let key = pane.as_u64();
 
         let runs = &snapshot.runs;
         let solo = runs.len() == 1;
-        let all_ended = runs.iter().all(|run| ended(run, stale));
         let running = runs
             .iter()
             .filter(|run| run.status.running() && !stale)
@@ -743,29 +738,13 @@ impl Tty7App {
             .iter()
             .filter(|run| run.status == Status::Completed)
             .count();
-        let newest = runs.iter().map(|run| run.started_at).max().unwrap_or(0);
-        let tools: usize = runs
-            .iter()
-            .map(|run| {
-                run.events
-                    .iter()
-                    .filter(|ev| ev.kind == EventKind::Tool)
-                    .count()
-            })
-            .sum();
         let inner_cols =
             (((width - PAD_X * 2. - 24.) / (FONT_EM * rem * CHAR_RATIO)) as usize).max(8);
 
         let mut column: Vec<AnyElement> = Vec::new();
-        let mut frame_lines = 0usize;
 
         // ── SUBAGENTS: one row per run; a single run skips the list ────────
-        if !solo {
-            let title = if all_ended {
-                "SUBAGENTS · 回顾".to_string()
-            } else {
-                format!("SUBAGENTS · {}", runs.len())
-            };
+        if !solo && !state.folded.contains("subagents") {
             let mut parts = Vec::new();
             if running > 0 {
                 parts.push(format!("{running} 运行"));
@@ -776,205 +755,138 @@ impl Tty7App {
             if failed > 0 {
                 parts.push(format!("{failed} 失败"));
             }
-            let folded = state.folded.contains("subagents");
-            let header_text = if folded {
-                format!("▸ {title}")
-            } else {
-                title
-            };
-            let header = h_flex()
-                .id(SharedString::from(format!("side-{key}-subagents")))
-                .cursor_pointer()
-                .items_center()
-                .gap(px(8.))
-                .h(px(line_h))
-                .px(px(8.))
-                .rounded(px(6.))
-                .hover(|row| row.bg(muted.opacity(0.06)))
-                .child(
-                    div()
-                        .text_size(small)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if folded { dim } else { mauve })
-                        .child(SharedString::from(header_text)),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .text_size(tiny)
-                        .text_color(dim)
-                        .child(SharedString::from(parts.join(" · "))),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.subagent_side_fold(pane, "subagents", cx)
-                }));
-            let mut card = v_flex()
-                .w_full()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(mauve.opacity(0.24))
-                .child(header);
-            if folded {
-                frame_lines += 1;
-            } else {
-                // The demo's density rule: at five runs rows drop to one line,
-                // and once two are done they fold into a count.
-                let dense = runs.len() >= DENSE_RUNS;
-                let collapse = dense && done_count >= 2 && !state.done_open;
-                let mut rows = 0usize;
-                let mut folded_done = 0usize;
-                for (ix, run) in runs.iter().enumerate() {
-                    let selected = ix == focus;
-                    if collapse && run.status == Status::Completed && !selected {
-                        folded_done += 1;
-                        continue;
-                    }
-                    let (gl, color) = glyph(run, stale && run.status.running(), spin);
-                    let elapsed = crate::ui::subagent_runtime::elapsed_at(run, stale_cut);
-                    let run_id = run.id.clone();
-                    card = card.child(
-                        h_flex()
-                            .id(SharedString::from(format!("side-{key}-run-{ix}")))
-                            .cursor_pointer()
-                            .items_center()
-                            .gap(px(5.))
-                            .h(px(line_h))
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .hover(|row| row.bg(muted.opacity(0.07)))
-                            .when(selected, |row| row.bg(mauve.opacity(0.12)))
-                            .child(div().w(px(10.)).text_size(size).text_color(color).child(gl))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(tiny)
-                                    .text_color(dim)
-                                    .child(SharedString::from(clip(&run.name, 10))),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(small)
-                                    .text_color(if selected { fg } else { muted })
-                                    .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
-                                    .child(SharedString::from(run.title.clone())),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(tiny)
-                                    .font_family(mono.clone())
-                                    .text_color(dim)
-                                    .child(elapsed),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.subagent_side_focus(pane, run_id.clone(), cx)
-                            })),
-                    );
-                    rows += 1;
-                    let detail = !dense
-                        || selected
-                        || matches!(run.status, Status::Error | Status::Interrupted);
-                    if detail {
-                        card = card.child(
+            let head = Self::panel_head(
+                pane,
+                "subagents",
+                "◆ SUBAGENTS".to_string(),
+                parts.join(" · "),
+                mauve,
+                dim,
+                muted,
+                head_h,
+                small,
+                tiny,
+                cx,
+            );
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for (ix, run) in runs.iter().enumerate() {
+                let selected = ix == focus;
+                let (gl, color) = glyph(run, stale && run.status.running(), spin);
+                let elapsed = crate::ui::subagent_runtime::elapsed_at(run, stale_cut);
+                let run_id = run.id.clone();
+                rows.push(
+                    h_flex()
+                        .id(SharedString::from(format!("side-{key}-run-{ix}")))
+                        .cursor_pointer()
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(line_h))
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .hover(|row| row.bg(muted.opacity(0.07)))
+                        .when(selected, |row| row.bg(mauve.opacity(0.12)))
+                        .child(div().w(px(10.)).text_size(size).text_color(color).child(gl))
+                        .child(
                             div()
-                                .pl(px(18.))
-                                .h(px(line_h))
-                                .truncate()
+                                .flex_shrink_0()
                                 .text_size(tiny)
                                 .text_color(dim)
-                                .child(SharedString::from(current_action(run))),
-                        );
-                        rows += 1;
-                    }
-                }
-                if folded_done > 0 {
-                    card =
-                        card.child(
-                            h_flex()
-                                .id(SharedString::from(format!("side-{key}-expand")))
-                                .cursor_pointer()
-                                .items_center()
-                                .h(px(line_h))
-                                .px(px(8.))
-                                .child(div().text_size(tiny).text_color(dim).child(
-                                    SharedString::from(format!("✓ 已完成 {folded_done} 个")),
-                                ))
-                                .child(div().flex_1())
-                                .child(div().text_size(tiny).text_color(dim).child("▸ 展开"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.subagent_side_done_open(pane, true, cx)
-                                })),
-                        );
-                    rows += 1;
-                } else if dense && state.done_open && done_count >= 2 {
-                    card = card.child(
-                        h_flex()
-                            .id(SharedString::from(format!("side-{key}-collapse")))
-                            .cursor_pointer()
-                            .items_center()
-                            .h(px(line_h))
-                            .px(px(8.))
-                            .child(div().text_size(tiny).text_color(dim).child("▴ 收起已完成"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.subagent_side_done_open(pane, false, cx)
-                            })),
-                    );
-                    rows += 1;
-                }
-                frame_lines += 1 + rows;
+                                .child(SharedString::from(clip(&run.name, 10))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(small)
+                                .text_color(if selected { fg } else { muted })
+                                .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
+                                .child(SharedString::from(run.title.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(tiny)
+                                .font_family(mono.clone())
+                                .text_color(dim)
+                                .child(elapsed),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.subagent_side_focus(pane, run_id.clone(), cx)
+                        }))
+                        .into_any_element(),
+                );
             }
-            column.push(card.into_any_element());
+            column.push(
+                v_flex()
+                    .id(SharedString::from(format!("side-{key}-list")))
+                    .when(cfg!(test), |d| {
+                        d.debug_selector(|| "subagent-side-list".into())
+                    })
+                    .w_full()
+                    .flex_none()
+                    .rounded(px(PANEL_CORNER))
+                    .border_1()
+                    .border_color(mauve.opacity(0.26))
+                    .bg(panel_fill)
+                    .overflow_hidden()
+                    .child(head)
+                    .child(
+                        v_flex()
+                            .id(SharedString::from(format!("side-{key}-runs")))
+                            .w_full()
+                            .max_h(px((cap * 0.55).max(line_h * 3.)))
+                            .overflow_y_scroll()
+                            .pb(px(4.))
+                            .children(rows),
+                    )
+                    .into_any_element(),
+            );
         }
-        // ── LIVE: the focused run, its header and its event tail ───────────
+        // ── LIVE: the focused run, its header and its scrolling tail ───────
         let run = &runs[focus];
         let (run_glyph, run_color) = glyph(run, stale && run.status.running(), spin);
         let elapsed = crate::ui::subagent_runtime::elapsed_at(run, stale_cut);
-        let folded = state.folded.contains("live");
-        let title = if solo {
-            "SUBAGENT · LIVE".to_string()
-        } else {
-            format!("LIVE · {}", run.name)
-        };
-        let header_text = if folded {
-            format!("▸ {title}")
-        } else {
-            title
-        };
-        let header = h_flex()
-            .id(SharedString::from(format!("side-{key}-live")))
-            .cursor_pointer()
-            .items_center()
-            .gap(px(8.))
-            .h(px(line_h))
-            .px(px(8.))
-            .rounded(px(6.))
-            .hover(|row| row.bg(muted.opacity(0.06)))
-            .child(
-                div()
-                    .text_size(small)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if folded { dim } else { working() })
-                    .child(SharedString::from(header_text)),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_size(tiny)
-                    .text_color(dim)
-                    .child(SharedString::from(clip(&current_action(run), 26))),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.subagent_side_fold(pane, "live", cx)));
-        let mut card = v_flex()
-            .w_full()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(working().opacity(0.26))
-            .child(header);
-        frame_lines += 1;
-        if !folded {
+        if !state.folded.contains("live") {
+            let (events, hidden) = side_events(run);
+            let run_tools = run
+                .events
+                .iter()
+                .filter(|ev| ev.kind == EventKind::Tool)
+                .count();
+            // Nothing is running any more: the box stops shouting and settles
+            // on the run's own end state.
+            let head_color = if stale || ended(run, stale) {
+                run_color
+            } else {
+                working()
+            };
+            let title = format!("{run_glyph} LIVE · {}", clip(&run.name, 12));
+            let mut right = if run_tools > 0 {
+                format!("{run_tools} 次工具 · {elapsed}")
+            } else {
+                elapsed.to_string()
+            };
+            if run.truncated || hidden > 0 {
+                right.push_str(" · 裁剪");
+            }
+            let head = Self::panel_head(
+                pane, "live", title, right, head_color, dim, muted, head_h, small, tiny, cx,
+            );
+            let mut card = v_flex()
+                .id(SharedString::from(format!("side-{key}-live")))
+                .when(cfg!(test), |d| {
+                    d.debug_selector(|| "subagent-side-live".into())
+                })
+                .w_full()
+                .flex_initial()
+                .min_h_0()
+                .rounded(px(PANEL_CORNER))
+                .border_1()
+                .border_color(head_color.opacity(0.26))
+                .bg(panel_fill)
+                .overflow_hidden()
+                .child(head);
             if solo {
                 card = card.child(
                     h_flex()
@@ -1015,95 +927,76 @@ impl Tty7App {
                                 .child(elapsed.clone()),
                         ),
                 );
-                frame_lines += 1;
             }
-            let run_tools = run
-                .events
-                .iter()
-                .filter(|ev| ev.kind == EventKind::Tool)
-                .count();
-            card = card.child(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(line_h))
-                    .px(px(8.))
-                    .child(
-                        div()
-                            .text_size(tiny)
-                            .text_color(dim)
-                            .child(SharedString::from(format!("{run_tools} 次工具"))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_size(tiny)
-                            .font_family(mono.clone())
-                            .text_color(dim)
-                            .child(SharedString::from(if solo {
-                                String::new()
-                            } else {
-                                format!("#{focus}")
-                            })),
-                    ),
-            );
-            frame_lines += 1;
-            card = card.child(div().h(px(1.)).w_full().my(px(2.)).bg(muted.opacity(0.14)));
-
-            let events: Vec<_> = run
-                .events
-                .iter()
-                .rev()
-                .take(MAX_EVENTS)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
+            // The same one-line grammar as the run viewer: ❯ the task in
+            // yellow, · thinking in mauve italic, └ a tool call, └ one level
+            // deeper its result in teal, ● text in the main colour. Keeping
+            // the roles in the glyph — not in a colour alone — means a
+            // screenshot reads the same in Chinese and English.
             let mut lines: Vec<(String, Hsla)> = Vec::new();
             for ev in events {
                 match ev.kind {
+                    EventKind::Prompt => {
+                        let text = tail_chars(&ev.text, 600);
+                        for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
+                            let lead = if ix == 0 { "❯ " } else { "  " };
+                            lines.push((format!("{lead}{line}"), cx.theme().yellow));
+                        }
+                    }
                     EventKind::Thinking => {
                         let text = tail_chars(&ev.text, 600);
                         for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
                             let lead = if ix == 0 { "· " } else { "  " };
-                            lines.push((format!("{lead}{line}"), muted.opacity(0.85)));
+                            lines.push((format!("{lead}{line}"), mauve.opacity(0.85)));
                         }
                     }
                     EventKind::Tool => {
-                        let (gl, color) = match ev.status {
-                            Some(Status::Running) | None => (spin, working()),
-                            Some(Status::Error) => ("✗", danger),
-                            Some(Status::Completed) => ("✓", done_color()),
-                            Some(_) => ("○", warn()),
+                        let ink = match ev.status {
+                            Some(Status::Error) => danger,
+                            Some(Status::Running) | None => working(),
+                            Some(Status::Completed) => done_color(),
+                            Some(_) => warn(),
                         };
                         let name = ev.name.as_deref().unwrap_or("Tool");
                         let args = clip(&ev.text, 40);
-                        let line = if args.is_empty() || args == "{}" {
+                        let call = if args.is_empty() || args == "{}" {
                             name.to_string()
                         } else {
                             format!("{name} {args}")
                         };
-                        let ink = if ev.status == Some(Status::Error) {
-                            color
+                        let body = if ev.status == Some(Status::Error) {
+                            ink
                         } else {
                             muted
                         };
-                        lines.push((format!("{gl} {line}"), ink));
-                    }
-                    EventKind::Text => {
-                        let text = tail_chars(&ev.text, 600);
-                        for line in wrap(&text, inner_cols) {
-                            lines.push((line, fg));
-                        }
+                        lines.push((format!("  └ {call}"), body));
                     }
                     EventKind::Result => {
                         let text = tail_chars(&ev.text, 600);
+                        for (ix, line) in wrap(&text, inner_cols.saturating_sub(2))
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let lead = if ix == 0 { "    └ " } else { "      " };
+                            lines.push((format!("{lead}{line}"), teal));
+                        }
+                    }
+                    EventKind::Text => {
+                        let text = tail_chars(&ev.text, 600);
                         for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
-                            let lead = if ix == 0 { "└ " } else { "  " };
-                            lines.push((format!("{lead}{line}"), muted));
+                            let lead = if ix == 0 { "● " } else { "  " };
+                            lines.push((format!("{lead}{line}"), fg));
                         }
                     }
                 }
+            }
+            if run.truncated || hidden > 0 {
+                let note = if hidden > 0 {
+                    format!("↑ 较早事件已裁剪 · {hidden} 条")
+                } else {
+                    "↑ 内容已裁剪".to_string()
+                };
+                lines.insert(0, (note, dim));
             }
             if lines.is_empty() {
                 let text = if run.truncated {
@@ -1113,140 +1006,156 @@ impl Tty7App {
                 };
                 lines.push((text.to_string(), dim));
             }
-            // Keep the newest lines, and say how many fell off the top.
-            let budget = ((height / line_h).floor() as usize).max(4);
-            // Leave room for the footer and the gaps between panels.
-            let room = budget.saturating_sub(frame_lines + 2).max(1);
-            if lines.len() > room {
-                let keep = room.saturating_sub(1);
-                let hidden = lines.len() - keep;
-                let tail = lines.split_off(lines.len() - keep);
-                lines = vec![(format!("↑ 更早的 {hidden} 行"), dim)];
-                lines.extend(tail);
-            }
+            // The stream scrolls inside its cap instead of running to the
+            // bottom of the pane: every line the run has (up to MAX_EVENTS)
+            // stays reachable, and the box pins itself to the newest.
+            let mut rows: Vec<AnyElement> = Vec::new();
             for (line, color) in lines {
-                card = card.child(
+                rows.push(
                     div()
                         .h(px(line_h))
                         .px(px(8.))
                         .truncate()
                         .text_size(tiny)
                         .text_color(color)
-                        .child(SharedString::from(line)),
+                        .child(SharedString::from(line))
+                        .into_any_element(),
                 );
             }
+            // A wash over the last row so a cut-off line reads as "more
+            // below" rather than as the end of the run; it goes away once the
+            // tail is actually in view.
+            let at_tail =
+                -state.scroll.offset().y.as_f32() >= state.scroll.max_offset().y.as_f32() - 1.;
+            let fade = div()
+                .absolute()
+                .bottom(px(0.))
+                .left(px(0.))
+                .w_full()
+                .h(px(24.))
+                .when(at_tail, |wash| wash.opacity(0.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(panel_bg.alpha(0.), 0.),
+                    linear_color_stop(panel_bg, 1.),
+                ));
+            card = card.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        v_flex()
+                            .id(SharedString::from(format!("side-{key}-events")))
+                            .size_full()
+                            .track_scroll(&state.scroll)
+                            .overflow_y_scroll()
+                            .pb(px(6.))
+                            .children(rows),
+                    )
+                    .child(fade),
+            );
+            column.push(card.into_any_element());
         }
-        column.push(card.into_any_element());
 
-        // ── footer: running totals, or the review's fold-away hint ─────────
-        let runs_len = runs.len();
-        let footer: AnyElement = if all_ended {
-            h_flex()
-                .id(SharedString::from(format!("side-{key}-dismiss")))
-                .cursor_pointer()
-                .items_center()
-                .gap(px(4.))
-                .h(px(line_h))
-                .px(px(8.))
-                .rounded(px(6.))
-                .hover(|row| row.bg(muted.opacity(0.06)))
-                .child(
-                    div()
-                        .text_size(tiny)
-                        .text_color(done_color())
-                        .child("✓ 全部结束"),
-                )
-                .child(
-                    div()
-                        .text_size(tiny)
-                        .text_color(dim)
-                        .child("· 下一条消息后收起"),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.subagent_side_dismiss(pane, runs_len, newest, cx)
-                }))
-                .into_any_element()
-        } else {
-            h_flex()
-                .h(px(line_h))
-                .px(px(8.))
-                .child(
-                    div()
-                        .text_size(tiny)
-                        .text_color(dim)
-                        .child(SharedString::from(format!("{tools} 次工具"))),
-                )
-                .into_any_element()
-        };
-
-        let inner = v_flex()
+        // The panel itself draws nothing: the two boxes are the only surfaces,
+        // and they hang off the pane's top-right corner over the terminal.
+        let panel = v_flex()
             .id(SharedString::from(format!("subagent-side-{key}")))
-            .relative()
-            .h_full()
+            .when(cfg!(test), |d| d.debug_selector(|| "subagent-side".into()))
+            .absolute()
+            .top(px(PANEL_INSET))
+            .right(px(PANEL_INSET))
             .w(px(width))
-            .overflow_hidden()
+            .max_h(px(cap))
             .gap(px(8.))
-            .px(px(PAD_X))
-            .pt(px(8.))
-            .children(column)
-            .child(footer);
-        let mut strip = div()
-            .id(SharedString::from(format!("subagent-side-surface-{key}")))
             .occlude()
-            .relative()
-            .flex_shrink_0()
-            .w(px(width))
-            .h_full()
-            .overflow_hidden()
-            .bg(surface)
             .text_color(fg)
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 this.subagent_side_hover(pane, *over, cx)
             }))
-            .child(inner);
-        if state.hovered {
-            let tip = crate::ui::i18n::t(crate::ui::i18n::L10nKey::SubagentHidePanel);
-            strip = strip.child(
-                div()
-                    .id(SharedString::from(format!("subagent-side-hide-{key}")))
-                    .absolute()
-                    .top(px(2.))
-                    .right(px(2.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .text_color(dim)
-                    .hover(|handle| handle.bg(cx.theme().muted.opacity(0.16)).text_color(fg))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.toggle_subagent_side(pane, cx)),
-                    )
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
-                    })
-                    .child("›"),
-            );
-        }
+            .children(column);
         if !self.aside_motion_enabled() {
-            return strip.into_any_element();
+            return panel.into_any_element();
         }
-        strip
+        panel
             .with_animation(
                 SharedString::from(format!("subagent-side-in-{key}-{}", state.appear_gen)),
                 Animation::new(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
-                |strip, delta| strip.opacity(delta).left(px(4. * (1. - delta))),
+                |panel, delta| panel.opacity(delta),
             )
             .into_any_element()
     }
+
+    /// A box's title line: glyph and label on the left, the counts on the
+    /// right, and the fold button at the very edge.
+    #[allow(clippy::too_many_arguments)]
+    fn panel_head(
+        pane: EntityId,
+        slot: &'static str,
+        title: String,
+        right: String,
+        title_color: Hsla,
+        dim: Hsla,
+        muted: Hsla,
+        head_h: f32,
+        size: Pixels,
+        tiny: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = pane.as_u64();
+        h_flex()
+            .h(px(head_h))
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(10.))
+            .pr(px(5.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(size)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(title_color)
+                    .child(SharedString::from(title)),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(tiny)
+                    .text_color(dim)
+                    .child(SharedString::from(right)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("side-{key}-{slot}-fold")))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .text_size(tiny)
+                    .text_color(dim)
+                    .hover(|button| button.bg(muted.opacity(0.16)).text_color(muted))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.subagent_side_fold(pane, slot, cx)),
+                    )
+                    .child("▾"),
+            )
+            .into_any_element()
+    }
+
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::subagents::{Event, EventKind, Mode};
+    use crate::core::subagents::Mode;
 
     fn run(id: &str, status: Status, events: Vec<Event>, started_at: u64) -> Run {
         Run {
@@ -1272,28 +1181,273 @@ mod tests {
         }
     }
 
-    /// A share of the pane, clamped on both ends; the terminal keeps a floor.
-    #[test]
-    fn width_is_a_share_of_the_pane_with_a_cap() {
-        let rem = 16.;
-        let unit = FONT_EM * CHAR_RATIO * rem;
-        let min = MIN_COLS * unit + PAD_X * 2.;
-        let max = MAX_COLS * unit + PAD_X * 2.;
+    /// The panel hangs over the terminal: the pane keeps its width, the panel
+    /// sits one inset inside the body's top-right corner, and its height stops
+    /// at the cap instead of running the pane's full height.
+    #[gpui::test]
+    fn the_panel_floats_over_the_terminal_without_taking_a_column(cx: &mut gpui::TestAppContext) {
+        use crate::daemon::protocol::DaemonMsg;
 
-        // A roomy pane: 30% would exceed the cap, so the cap decides.
-        assert_eq!(side_width(rem, 1600., 8.), Some(max));
-        // A mid pane: the share decides.
-        let mid = side_width(rem, 1000., 8.).unwrap();
-        assert!((mid - 300.).abs() < 1., "30% of the pane, was {mid}");
-        // A small pane still gets the readable minimum: 30% would be less.
-        let small = side_width(rem, 620., 8.).unwrap();
-        assert_eq!(small, min);
-        // Too small to leave the terminal its floor: no strip.
-        assert_eq!(side_width(rem, 500., 8.), None);
-        // Garbage in, no strip out.
-        assert_eq!(side_width(f32::NAN, 1000., 8.), None);
-        assert_eq!(side_width(rem, 0., 8.), None);
-        assert_eq!(side_width(rem, 1000., 0.), None);
+        let (app, mut vcx, mut stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        let term_before = vcx.debug_bounds("terminal-body").expect("the terminal");
+        assert!(
+            vcx.debug_bounds("subagent-side").is_none(),
+            "a pane with no subagents draws no panel"
+        );
+
+        let events = (0..60)
+            .map(|i| Event {
+                id: format!("e{i}"),
+                kind: EventKind::Tool,
+                text: "{\"path\":\"src/ui/pane.rs\"}".into(),
+                name: Some("Read".into()),
+                status: Some(Status::Completed),
+            })
+            .collect();
+        DaemonMsg::Subagents(Some(Snapshot {
+            v: 1,
+            session_id: "root".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![
+                run("a", Status::Running, events, 10),
+                run("b", Status::Completed, vec![], 20),
+            ],
+            partial: false,
+        }))
+        .encode(&mut stream)
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if app.update_in(&mut vcx, |app, _, cx| {
+                app.tabs[0].pane.terminals()[0].read(cx).has_subagents()
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the pane never took the snapshot"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        vcx.run_until_parked();
+
+        let term_after = vcx.debug_bounds("terminal-body").expect("the terminal");
+        assert_eq!(
+            term_after.size, term_before.size,
+            "the panel took a column from the terminal"
+        );
+        let body = vcx.debug_bounds("pane-body").expect("the body");
+        let panel = vcx.debug_bounds("subagent-side").expect("the panel");
+        assert_eq!(panel.size.width, px(PANEL_W));
+        assert_eq!(panel.right(), body.right() - px(PANEL_INSET));
+        assert_eq!(panel.top(), body.top() + px(PANEL_INSET));
+        assert!(
+            panel.size.height <= body.size.height * PANEL_MAX_RATIO + px(0.5),
+            "the panel ran past its cap: {:?} of {:?}",
+            panel.size.height,
+            body.size.height
+        );
+        assert!(
+            panel.size.height < body.size.height,
+            "the panel filled the pane instead of floating in it"
+        );
+        let list = vcx
+            .debug_bounds("subagent-side-list")
+            .expect("the list box");
+        let live = vcx
+            .debug_bounds("subagent-side-live")
+            .expect("the live box");
+        assert!(list.bottom() < live.top(), "the boxes stack in order");
+    }
+
+    /// Folding both boxes takes the panel away, and the header's chip is what
+    /// brings it back — the fold buttons are on the boxes themselves, so
+    /// without that the panel could never be reopened.
+    #[gpui::test]
+    fn folding_both_boxes_hides_the_panel_and_the_chip_restores_it(cx: &mut gpui::TestAppContext) {
+        use crate::daemon::protocol::DaemonMsg;
+
+        let (app, mut vcx, mut stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        DaemonMsg::Subagents(Some(Snapshot {
+            v: 1,
+            session_id: "root".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![
+                run(
+                    "a",
+                    Status::Running,
+                    vec![tool("Bash", Status::Running)],
+                    10,
+                ),
+                run("b", Status::Completed, vec![], 20),
+            ],
+            partial: false,
+        }))
+        .encode(&mut stream)
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if app.update_in(&mut vcx, |app, _, cx| {
+                app.tabs[0].pane.terminals()[0].read(cx).has_subagents()
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the pane never took the snapshot"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let pane = app.update_in(&mut vcx, |app, _, _| {
+            app.tabs[0].pane.terminals()[0].entity_id()
+        });
+
+        // One box folded still leaves the other on screen.
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.subagent_side_fold(pane, "live", cx)
+        });
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("subagent-side").is_some(),
+            "folding one box took the whole panel away"
+        );
+        assert!(vcx.debug_bounds("subagent-side-live").is_none());
+        assert!(vcx.debug_bounds("subagent-side-list").is_some());
+
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.subagent_side_fold(pane, "subagents", cx)
+        });
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("subagent-side").is_none(),
+            "both boxes folded but the panel is still there"
+        );
+
+        // The chip is the way back: it has to survive the panel being gone.
+        let chip = app.update_in(&mut vcx, |app, _, cx| {
+            app.subagent_sides
+                .borrow()
+                .get(&pane)
+                .map(|state| (state.can_fit, state.hidden))
+        });
+        assert_eq!(chip, Some((true, false)), "the chip needs the pane to fit");
+
+        app.update_in(&mut vcx, |app, _, cx| app.toggle_subagent_side(pane, cx));
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("subagent-side").is_some(),
+            "the chip could not bring the panel back"
+        );
+        assert!(vcx.debug_bounds("subagent-side-live").is_some());
+        assert!(vcx.debug_bounds("subagent-side-list").is_some());
+
+        // A review the batch itself folded away is away too: the first click
+        // on the chip has to bring it back, not spend itself setting a flag.
+        app.update_in(&mut vcx, |app, _, cx| {
+            if let Some(state) = app.subagent_sides.borrow_mut().get_mut(&pane) {
+                state.dismissed = Some((2, 20));
+            }
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("subagent-side").is_none());
+        app.update_in(&mut vcx, |app, _, cx| app.toggle_subagent_side(pane, cx));
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("subagent-side").is_some(),
+            "a dismissed review needs one click, not two"
+        );
+    }
+
+    /// Esc is armed only while a panel is actually on screen. Folding both
+    /// boxes clears the hover flag on the next rebuild, so a panel that is
+    /// gone can no longer swallow the terminal's Esc.
+    #[gpui::test]
+    fn a_gone_panel_does_not_swallow_escape(cx: &mut gpui::TestAppContext) {
+        use crate::daemon::protocol::DaemonMsg;
+
+        let (app, mut vcx, mut stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        DaemonMsg::Subagents(Some(Snapshot {
+            v: 1,
+            session_id: "root".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![run(
+                "a",
+                Status::Running,
+                vec![tool("Bash", Status::Running)],
+                10,
+            )],
+            partial: false,
+        }))
+        .encode(&mut stream)
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if app.update_in(&mut vcx, |app, _, cx| {
+                app.tabs[0].pane.terminals()[0].read(cx).has_subagents()
+            }) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let pane = app.update_in(&mut vcx, |app, _, _| {
+            app.tabs[0].pane.terminals()[0].entity_id()
+        });
+
+        // Hovering a visible panel arms Esc.
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.subagent_side_hover(pane, true, cx);
+        });
+        vcx.run_until_parked();
+        assert!(
+            app.update_in(&mut vcx, |app, _, cx| app.hide_hovered_subagent_side(cx)),
+            "a hovered, visible panel must consume Esc"
+        );
+
+        // Bring it back, hover again, then fold both boxes. The rebuild clears
+        // the hover flag because the panel is no longer visible — Esc must be
+        // given back to the terminal.
+        app.update_in(&mut vcx, |app, _, cx| app.toggle_subagent_side(pane, cx));
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.subagent_side_hover(pane, true, cx);
+            app.subagent_side_fold(pane, "live", cx);
+            app.subagent_side_fold(pane, "subagents", cx);
+        });
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("subagent-side").is_none());
+        assert!(
+            !app.update_in(&mut vcx, |app, _, cx| app.hide_hovered_subagent_side(cx)),
+            "a folded-away panel must not keep swallowing Esc"
+        );
+    }
+
+    /// A fixed width and a cap that follows the pane: the panel takes no
+    /// column from the terminal, so only the pane's own size decides.
+    #[test]
+    fn panel_geometry_is_a_fixed_width_with_a_body_cap() {
+        // A roomy pane: the demo's width, and 62% of the body as the cap.
+        assert_eq!(panel_geometry(900., 600.), Some((PANEL_W, 372.)));
+        // A narrow pane still gets the panel: it covers, it does not squeeze.
+        assert_eq!(panel_geometry(400., 600.), Some((PANEL_W, 372.)));
+        // A short pane bottoms out at the floor instead of vanishing.
+        assert_eq!(panel_geometry(900., 200.), Some((PANEL_W, PANEL_MIN_H)));
+        // Too narrow or too short to annotate anything: no panel.
+        assert_eq!(panel_geometry(300., 600.), None);
+        assert_eq!(panel_geometry(900., 100.), None);
+        // Garbage in, no panel out.
+        assert_eq!(panel_geometry(f32::NAN, 600.), None);
+        assert_eq!(panel_geometry(900., 0.), None);
     }
 
     /// Auto-follow lands on the run that is actually working: a tool left in
@@ -1400,6 +1554,68 @@ mod tests {
         assert!(tail.starts_with('…'));
         assert_eq!(tail.chars().count(), 601);
         assert_eq!(tail_chars("short", 600), "short");
+    }
+
+    fn prompt(id: &str, text: &str) -> Event {
+        Event {
+            id: id.into(),
+            kind: EventKind::Prompt,
+            text: text.into(),
+            name: None,
+            status: None,
+        }
+    }
+
+    fn tool_event(id: &str) -> Event {
+        Event {
+            id: id.into(),
+            kind: EventKind::Tool,
+            text: "{}".into(),
+            name: Some("Read".into()),
+            status: Some(Status::Completed),
+        }
+    }
+
+    /// The task line survives the 64-event cap, and it is the first prompt of
+    /// the run — not whatever prompt happens to sit at the top of the tail.
+    #[test]
+    fn the_side_tail_pins_the_first_prompt_of_the_run() {
+        let mut events = vec![prompt("p0", "the task")];
+        events.extend((0..MAX_EVENTS).map(|i| tool_event(&format!("t{i}"))));
+        let capped = run("a", Status::Running, events, 10);
+        let (shown, hidden) = side_events(&capped);
+        assert_eq!(shown.first().map(|ev| ev.id.as_str()), Some("p0"));
+        assert_eq!(shown.len(), MAX_EVENTS + 1);
+        // Nothing is hidden: the cap dropped the task, the pin put it back.
+        assert_eq!(hidden, 0);
+
+        // A run whose tail already begins with a steer prompt still leads with
+        // the task: identity decides, not position.
+        // 63 tools put the steer exactly at the head of the 64-line tail, so
+        // the task is outside it and only identity can bring it back.
+        let mut events = vec![prompt("p0", "the task"), prompt("p1", "a steer")];
+        events.extend((0..MAX_EVENTS - 1).map(|i| tool_event(&format!("t{i}"))));
+        let steered = run("a", Status::Running, events, 10);
+        let (shown, _) = side_events(&steered);
+        assert_eq!(shown.first().map(|ev| ev.id.as_str()), Some("p0"));
+        assert_eq!(
+            shown.iter().filter(|ev| ev.kind == EventKind::Prompt).count(),
+            2
+        );
+    }
+
+    /// A short run shows everything it has and hides nothing.
+    #[test]
+    fn a_short_run_hides_nothing() {
+        let short = run(
+            "a",
+            Status::Running,
+            vec![prompt("p0", "task"), tool_event("t0")],
+            10,
+        );
+        let (shown, hidden) = side_events(&short);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(hidden, 0);
     }
 
     #[test]

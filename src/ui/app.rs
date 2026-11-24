@@ -1,6 +1,7 @@
 use gpui::{
-    Animation, AnimationExt as _, App, Axis, Bounds, Context, Edges, Entity, Focusable, Pixels,
-    PromptLevel, Size, Subscription, Window, div, ease_out_quint, img, point, prelude::*, px, size,
+    Animation, AnimationExt as _, App, Axis, Bounds, Context, Edges, Entity, FillRule, Focusable,
+    Hsla, PathBuilder, Pixels, PromptLevel, Size, Subscription, Window, canvas, div, ease_out_quint,
+    img, point, prelude::*, px, size,
 };
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
@@ -1067,6 +1068,21 @@ struct ZoomMotion {
 const PANE_ZOOM_MOTION_MS: u64 = 220;
 const PANE_ZOOM_CLEANUP_MS: u64 = PANE_ZOOM_MOTION_MS + 40;
 
+/// A confirmed appearance change grows out of the control that caused it.
+/// The old theme is kept as a translucent veil outside an expanding circle:
+/// the new theme is already live inside it, and every frame is one canvas
+/// path rather than a per-element colour animation.
+const THEME_REVEAL_MS: u64 = 300;
+const THEME_REVEAL_CLEANUP_MS: u64 = THEME_REVEAL_MS + 60;
+
+#[derive(Clone)]
+struct ThemeRevealMotion {
+    generation: u64,
+    origin: gpui::Point<Pixels>,
+    veil: Hsla,
+    progress: Rc<Cell<f32>>,
+}
+
 /// A split handing its width from one pane to another — the pane arriving, or
 /// the one on its way out — while the layout settles instead of snapping.
 ///
@@ -1143,6 +1159,9 @@ pub struct Tty7App {
     pub(crate) maximized: Option<Entity<TerminalView>>,
     /// The pane/tab that owns the short zoom settle animation.
     pub(crate) zoom_motion: Option<ZoomMotion>,
+    theme_reveal: Option<ThemeRevealMotion>,
+    theme_reveal_gen: u64,
+    pub(crate) reveal_origin: Option<gpui::Point<Pixels>>,
     /// The split whose width is still travelling: a pane arriving, or one
     /// whose close is waiting for its collapse to be seen.
     pane_layout_motion: Option<PaneLayoutMotion>,
@@ -1960,6 +1979,9 @@ impl Tty7App {
             worktree_prompt: None,
             maximized: None,
             zoom_motion: None,
+            theme_reveal: None,
+            theme_reveal_gen: 0,
+            reveal_origin: None,
             pane_layout_motion: None,
             pane_layout_gen: 0,
             mod_hint_badges: false,
@@ -3255,9 +3277,22 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let reveal_origin = self.reveal_origin.take().unwrap_or_else(|| window.mouse_position());
+        self.set_appearance_mode_with_reveal(mode, reveal_origin, window, cx);
+    }
+
+    fn set_appearance_mode_with_reveal(
+        &mut self,
+        mode: AppearanceMode,
+        reveal_origin: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The veil must be captured before the theme globals are replaced.
+        let old_veil = theme_reveal_veil(cx);
         if self.theme_draft_dirty() {
             self.with_settings_edits_resolved(window, cx, move |this, window, cx| {
-                this.set_appearance_mode(mode, window, cx)
+                this.set_appearance_mode_with_reveal(mode, reveal_origin, window, cx)
             });
             return;
         }
@@ -3275,6 +3310,43 @@ impl Tty7App {
             }
             AppearanceMode::System => self.set_theme_follow_system(true, window, cx),
         }
+        self.start_theme_reveal(Some(reveal_origin), old_veil, cx);
+    }
+
+    fn start_theme_reveal(
+        &mut self,
+        origin: Option<gpui::Point<Pixels>>,
+        veil: Hsla,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::ui::tab_strip::badge_motion_enabled() {
+            self.theme_reveal = None;
+            return;
+        }
+        let generation = self.theme_reveal_gen.wrapping_add(1);
+        self.theme_reveal_gen = generation;
+        self.theme_reveal = Some(ThemeRevealMotion {
+            generation,
+            origin: origin.unwrap_or(point(px(0.), px(0.))),
+            veil,
+            progress: Rc::new(Cell::new(0.)),
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(THEME_REVEAL_CLEANUP_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .theme_reveal
+                    .as_ref()
+                    .is_some_and(|motion| motion.generation == generation)
+                {
+                    this.theme_reveal = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn set_theme_legible_palette(
@@ -11545,13 +11617,97 @@ impl Render for Tty7App {
                 .children(self.render_model_menu(window, cx))
                 .children(self.render_think_menu(window, cx))
                 .when_some(self.palette.clone(), |this, palette| this.child(palette))
-                .children(gpui_component::Root::render_notification_layer(window, cx));
+                .children(gpui_component::Root::render_notification_layer(window, cx))
+                .children(self.render_theme_reveal());
 
         if let Some(start) = prof {
             crate::ui::perf::record("window", start.elapsed());
         }
         root
     }
+}
+
+/// The old workspace colour, strong enough to tint what is still outside the
+/// reveal circle but light enough to leave the new UI legible during it.
+fn theme_reveal_veil(cx: &App) -> Hsla {
+    let color = match crate::ui::theme::workspace_background(cx).as_solid() {
+        Some(color) => color,
+        None => cx.theme().background,
+    };
+    color.opacity(0.58)
+}
+
+impl Tty7App {
+    fn render_theme_reveal(&self) -> Option<impl IntoElement> {
+        let motion = self.theme_reveal.clone()?;
+        let animate_progress = motion.progress.clone();
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let full = motion_radius(motion.origin, bounds);
+                            let radius =
+                                px(full.as_f32() * (0.08 + 0.92 * motion.progress.get()));
+                            let mut path = PathBuilder::fill();
+                            path.move_to(bounds.origin);
+                            path.line_to(point(bounds.right(), bounds.top()));
+                            path.line_to(bounds.bottom_right());
+                            path.line_to(point(bounds.left(), bounds.bottom()));
+                            path.close();
+                            path.move_to(point(motion.origin.x + radius, motion.origin.y));
+                            path.arc_to(
+                                point(radius, radius),
+                                px(0.),
+                                true,
+                                true,
+                                point(motion.origin.x - radius, motion.origin.y),
+                            );
+                            path.arc_to(
+                                point(radius, radius),
+                                px(0.),
+                                true,
+                                true,
+                                point(motion.origin.x + radius, motion.origin.y),
+                            );
+                            path.close();
+                            if let Ok(path) = path
+                                .with_style(gpui::PathStyle::Fill(
+                                    gpui::FillOptions::default()
+                                        .with_fill_rule(FillRule::EvenOdd),
+                                ))
+                                .build()
+                            {
+                                window.paint_path(path, motion.veil);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+                .with_animation(
+                    ("theme-reveal", motion.generation),
+                    Animation::new(std::time::Duration::from_millis(THEME_REVEAL_MS))
+                        .with_easing(ease_out_quint()),
+                    move |element, delta| {
+                        animate_progress.set(delta);
+                        element
+                    },
+                ),
+        )
+    }
+}
+
+/// One curve for the whole window: the faint inner edge of the circle is
+/// allowed to overshoot the viewport, as in the browser demo.
+fn motion_radius(origin: gpui::Point<Pixels>, bounds: Bounds<Pixels>) -> Pixels {
+    let dx = (origin.x - bounds.origin.x).as_f32().max(0.);
+    let dy = (origin.y - bounds.origin.y).as_f32().max(0.);
+    let right = (bounds.right() - origin.x).as_f32().max(0.);
+    let bottom = (bounds.bottom() - origin.y).as_f32().max(0.);
+    px(dx.max(right).hypot(dy.max(bottom)) + 8.)
 }
 
 /// Whether 继续 on a Recent row goes to a tab that already holds the

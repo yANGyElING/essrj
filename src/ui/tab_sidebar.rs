@@ -1531,6 +1531,9 @@ impl Tty7App {
                 let muted = cx.theme().muted_foreground;
                 let success = added_ink;
                 let danger = removed_ink;
+                // The double-click handler is a `move` closure; give it its own
+                // prefill instead of moving the row title the drag card needs.
+                let rename_prefill = title_text.to_string();
 
                 // One row height, named or not. A row that gains its name
                 // draws the directory under the title and fades it in, without

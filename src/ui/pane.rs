@@ -1341,8 +1341,8 @@ impl Pane<PaneSlot> {
                 let has_header = header.is_some();
                 let dim = if lifted { LIFTED_DIM } else { 1.0 };
                 let reservation = chrome.reservations.remove(&id).unwrap_or_default();
-                // The pane's own strip, on its right edge — every split pane
-                // carries the surface for its own terminal.
+                // The pane's own panel: an overlay on the terminal, so it
+                // never takes a column from the grid underneath.
                 let side = chrome.sides.remove(&id);
                 let pane = div()
                     .id(("terminal-pane", id.as_u64() as usize))
@@ -1361,14 +1361,19 @@ impl Pane<PaneSlot> {
                     .when_some(header, |d, header| d.child(header))
                     .child(
                         div()
+                            .when(cfg!(test), |d| d.debug_selector(|| "pane-body".into()))
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
                             .overflow_hidden()
+                            .relative()
                             .flex()
                             .flex_row()
                             .child(
                                 div()
+                                    .when(cfg!(test), |d| {
+                                        d.debug_selector(|| "terminal-body".into())
+                                    })
                                     .flex_1()
                                     .min_h_0()
                                     .min_w_0()

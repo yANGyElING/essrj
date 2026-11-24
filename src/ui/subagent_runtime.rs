@@ -68,24 +68,22 @@ fn feed(run: &Run, stale_cut: Option<u64>) -> SubagentFeed {
             .events
             .iter()
             .map(|e| match e.kind {
-                EventKind::Text | EventKind::Result => SubagentEvent::Text {
+                EventKind::Prompt => SubagentEvent::Prompt {
+                    content: e.text.clone().into(),
+                },
+                EventKind::Text => SubagentEvent::Text {
+                    content: e.text.clone().into(),
+                },
+                EventKind::Result => SubagentEvent::Result {
                     content: e.text.clone().into(),
                 },
                 EventKind::Thinking => SubagentEvent::Thinking {
                     content: e.text.clone().into(),
                 },
                 EventKind::Tool => SubagentEvent::Tool {
-                    name: format!(
-                        "{} {}",
-                        match e.status {
-                            Some(Status::Running) => "⠿",
-                            Some(Status::Error) => "✕",
-                            _ => "✓",
-                        },
-                        e.name.as_deref().unwrap_or("Tool")
-                    )
-                    .into(),
+                    name: e.name.as_deref().unwrap_or("Tool").into(),
                     summary: e.text.clone().into(),
+                    status: e.status,
                 },
             })
             .collect(),

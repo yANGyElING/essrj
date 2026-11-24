@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN" data-noblur="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sidebar 会话行 · 关闭按钮前的黑块 · 现状 vs 我的理解</title>
+<style>
+  :root{
+    --font: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  html[data-theme="dark"]{
+    --page:#101114; --panel:#171a1e; --line:#26292e;
+    --base:#191b20; --hover:#26292e; --selected:#2d3035;
+    --text:#e2e5eb; --muted:#8b9099; --border:#2a2d33;
+    --avatar:#202329; --avatar-ink:#9aa1ab; --amber:#d9a441;
+  }
+  html[data-theme="light"]{
+    --page:#f1f2f4; --panel:#ffffff; --line:#dcdee2;
+    --base:#ffffff; --hover:#ececed; --selected:#e1e1e2;
+    --text:#0f1419; --muted:#6b7078; --border:#dcdee0;
+    --avatar:#f1f2f4; --avatar-ink:#5f666f; --amber:#9a6700;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:28px 32px 56px;background:var(--page);color:var(--text);font:14px/1.6 var(--font)}
+  h1{font-size:19px;margin:0 0 6px;font-weight:600}
+  h2{font-size:13px;margin:0 0 2px;font-weight:600;letter-spacing:.02em}
+  .lead{margin:0 0 18px;color:var(--muted);max-width:960px}
+  .controls{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:center;
+    padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);margin-bottom:22px}
+  .controls label{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-size:13px;cursor:pointer}
+  .controls input[type=range]{width:110px;accent-color:#4c8dff}
+  .controls b{color:var(--text);font-variant-numeric:tabular-nums}
+  .controls button{font:inherit;font-size:13px;padding:5px 12px;border-radius:7px;cursor:pointer;
+    border:1px solid var(--line);background:var(--hover);color:var(--text)}
+  .stage{display:flex;gap:34px;align-items:flex-start;flex-wrap:wrap}
+  .col{display:flex;flex-direction:column;gap:8px}
+  .sub{margin:0;color:var(--muted);font-size:12px;max-width:265px}
+
+  /* ---------- 侧栏与行：尺寸全部取自 src/ui/tab_sidebar.rs ---------- */
+  .rail{width:265px;background:var(--base);border:1px solid var(--border);border-radius:10px;
+    padding:6px;display:flex;flex-direction:column;gap:2px}
+  .rail.zoom{zoom:2}
+
+  .row{position:relative;height:46px;border-radius:7px;display:flex;align-items:center;
+    padding:0 6px;overflow:visible}
+  .pill{position:absolute;inset:0;border-radius:7px;background:var(--selected);opacity:0;pointer-events:none}
+  .row[data-state="active"] .pill{opacity:.92}
+  .pill.wash{background:var(--hover)}
+  .row:hover .pill.wash{opacity:1}
+  .avatar{width:24px;height:24px;border-radius:6px;background:var(--avatar);color:var(--avatar-ink);
+    flex:none;display:grid;place-items:center;font-size:10px;font-family:var(--mono)}
+  .body{flex:1;min-width:0;padding-left:6px;display:flex;flex-direction:column;justify-content:center;gap:2px}
+  .title{font-size:12.5px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    max-width:var(--label-avail)}
+  .row[data-state="active"] .title{font-weight:500}
+  .meta{font-size:11px;line-height:1.15;color:var(--muted);white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;max-width:var(--label-avail)}
+  .statuscol{width:20px;flex:none;margin-left:6px;display:grid;place-items:center}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 0 3px color-mix(in srgb,var(--amber) 18%,transparent)}
+
+  /* ---------- 关闭按钮：现状 ---------- */
+  .closewrap{position:absolute;top:0;bottom:0;right:5px;display:flex;align-items:center;
+    transition:opacity .14s ease}
+  html[data-hoveronly="1"] .closewrap{opacity:0}
+  html[data-hoveronly="1"] .row:hover .closewrap{opacity:1}
+  .fade{flex:none;align-self:stretch}
+  .block{position:relative;flex:none;width:22px;align-self:stretch;display:grid;place-items:center}
+  .x{width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--muted);
+    display:grid;place-items:center;cursor:pointer;padding:0;font-size:11px}
+  .x:hover{color:var(--text);background:var(--hover)}
+  html[data-debug="1"] .block{outline:1px dashed #ff4fd8;outline-offset:-1px}
+  html[data-debug="1"] .fade{outline:1px dashed #4fd8ff;outline-offset:-1px}
+
+  /* 现状：方块用固定的 selected / hover，且没有圆角 */
+  .v-current .block{background:var(--hover)}
+  .v-current .row[data-state="active"] .block{background:var(--selected)}
+  .v-current .fade{background:linear-gradient(90deg,
+      color-mix(in srgb,var(--hover) 0%,transparent),var(--hover))}
+  .v-current .row[data-state="active"] .fade{background:linear-gradient(90deg,
+      color-mix(in srgb,var(--selected) 0%,transparent),var(--selected))}
+
+  /* 建议：方块用这一帧行真实表面色，右角跟随行圆角 */
+  .v-next .block{background:var(--surface);border-radius:0 7px 7px 0}
+  .v-next .fade{background:linear-gradient(90deg,
+      color-mix(in srgb,var(--surface) 0%,transparent),var(--surface))}
+
+  /* 建议：标题不再用 ... 硬截断；进入过渡区后先模糊，再溶解到行表面 */
+  .v-next{--label-avail-next:188px}
+  .v-next .title-box{position:relative;width:var(--label-avail-next);height:15px;overflow:hidden}
+  .v-next .title{max-width:none;width:100%;text-overflow:clip}
+  .v-next .title.sharp{
+    -webkit-mask-image:linear-gradient(90deg,#000 0%,#000 calc(100% - var(--fade-w)),transparent 100%);
+    mask-image:linear-gradient(90deg,#000 0%,#000 calc(100% - var(--fade-w)),transparent 100%)}
+  .v-next .title.blur{position:absolute;inset:0;filter:blur(2.2px);
+    -webkit-mask-image:linear-gradient(90deg,transparent calc(100% - var(--fade-w)),#000 calc(100% - 9px),transparent 100%);
+    mask-image:linear-gradient(90deg,transparent calc(100% - var(--fade-w)),#000 calc(100% - 9px),transparent 100%)}
+  html[data-noblur="1"] .v-next .title.blur{display:none}
+
+  /* 行表面：正常 / 悬停 / 选中，与 stack_fill 的算法一致 */
+  .row{--surface:var(--base)}
+  .row:hover{--surface:var(--hover)}
+  .row[data-state="active"]{--surface:color-mix(in srgb,var(--selected) 92%,var(--base))}
+  .row[data-state="active"]:hover{--surface:color-mix(in srgb,var(--selected) 92%,var(--base))}
+
+  .notes{max-width:560px;display:flex;flex-direction:column;gap:12px}
+  .note{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px 14px}
+  .note b{display:block;font-size:13px;margin-bottom:4px}
+  .note p{margin:0;color:var(--muted);font-size:12.5px}
+  .note code{font-family:var(--mono);font-size:11.5px;color:var(--text);
+    background:var(--hover);padding:1px 5px;border-radius:4px}
+  .num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+  footer{margin-top:26px;color:var(--muted);font-size:12px;max-width:960px}
+</style>
+</head>
+<body>
+<h1>会话行关闭按钮前的“黑块” · 现状 vs 我的理解</h1>
+<p class="lead">左右两边是同一个侧栏（宽 265px），行高 46、行间距 2、行圆角 7、关闭按钮 22×22 距右 5px，数字全部取自 <code>src/ui/tab_sidebar.rs</code>。左边照现在的代码画，右边按我的理解画。默认关闭按钮常显，方便对照；勾上“只在悬停时出现”就是应用里的真实行为。</p>
+
+<div class="controls">
+  <button type="button" id="theme">切换 亮色 / 暗色</button>
+  <label><input type="checkbox" id="hoverOnly"> 关闭按钮只在悬停时出现</label>
+  <label><input type="checkbox" id="debug"> 显示关闭块底色</label>
+  <label>建议侧过渡宽度 <input type="range" id="fade" min="12" max="44" value="35"><b id="fadeVal">35</b>px</label>
+  <label><input type="checkbox" id="noblur" checked> 只看淡出，不要模糊</label>
+  <label><input type="checkbox" id="zoom"> 放大 2×</label>
+</div>
+
+<div class="stage">
+  <section class="col">
+    <h2>现状</h2>
+    <p class="sub">方块底色取 <code>selected</code>／<code>hover</code>，无圆角；标题不预留关闭列。</p>
+    <div class="rail v-current" id="rail-current"></div>
+  </section>
+  <section class="col">
+    <h2>我的理解</h2>
+    <p class="sub">方块底色取这一帧行的真实表面色，右角跟行圆角；标题延伸进过渡区，先模糊再溶解。</p>
+    <div class="rail v-next" id="rail-next"></div>
+  </section>
+
+  <section class="notes">
+    <div class="note"><b>① 黑块是“猜出来的底色”</b>
+      <p>关闭块背后那 22px 宽的方块，底色写死成 <code>selected</code>（选中行）或 <code>hover</code>（其它行）。可这一帧行实际被画出来的是 <code>stack_fill</code>：选中行是 <code>selected</code> 的 92%，等待行还带 7% 琥珀，悬停是渐入的 wash，按下还有一层 press。猜错就露出来一块跟周围不一样的色。改用 <code>stack_fill</code>，它就变成一块只擦文字、本身看不见的橡皮。</p></div>
+    <div class="note"><b>② 方块没有圆角</b>
+      <p>行和选中块是 7px 圆角，关闭块是个方角矩形。它的右上、右下两个角会戳到选中块圆角外面，压在侧栏底色上——这就是“和整体标签页背景不一致”最显眼的那一处。勾上“显示关闭块底色”能看到它的边界。</p></div>
+    <div class="note"><b>③ 没有状态点的行，标题直接跑到按钮底下</b>
+      <p>标题的可用宽度 <code>label_avail</code> 只在有状态点时才减掉尾列 26px。shell 会话没有 agent 状态点，于是标题一路排到行右内边距，末尾（含省略号）正好被 22px 的关闭块压住。右边把尾列无条件预留：有状态点放状态点，没有就放关闭按钮。</p></div>
+    <div class="note"><b>④ 标题被硬截断成 ...，看不出过渡</b>
+      <p>现在标题按 <code>label_avail</code> 用 <code>elide_label</code> 把字串截成带省略号的一截，末尾是一个硬边，而 10px 的渐变又太窄。最终方案：不改省略号，把渐变加宽到 35px，终点色换成这一帧的行表面色，让最后 35px 的文字溶解进去；省略号落在不透明块下面，本来就看不见。滑块可以对比不同宽度。</p></div>
+    <div class="note"><b>⑤ 模糊层不做</b>
+      <p>当前仓库没有元素级文字模糊：<code>vendor/gpui/src/style.rs:373</code> 的 <code>blur_radius</code> 只给 box-shadow 用，<code>BackdropBlur</code> 是别人未提交的渲染器改动。确认后只做淡出：精确底色 + 圆角 + 35px 渐变，模糊层已从默认视图隐藏，勾掉“只看淡出”可以回看效果。</p></div>
+    <p class="sub">保持不变：行高、圆角、字号层级、关闭按钮尺寸与位置、点击行为、状态点配色。</p>
+  </section>
+</div>
+
+<footer>这是 HTML 预览，文字排版和原生 GPUI 有差异。悬停任意一行可以看到关闭按钮淡入；勾上“显示关闭块底色”能看见关闭块的真实边界。</footer>
+
+<script>
+const ROWS = [
+  { title: "修复 sidebar 关闭按钮", dot: true,  meta: "essrj · main",        state: "normal" },
+  { title: "排查 GPUI 文字截断与渐变过渡", dot: true,  meta: "essrj · feat/tabs", state: "normal" },
+  { title: "把状态点、分屏数和关闭按钮统一到行尾同一列并对齐", dot: false, meta: "PowerShell", state: "normal" },
+  { title: "重构会话行布局：让长标题在关闭按钮前自然淡出", dot: false, meta: "essrj · main", state: "active" },
+];
+
+// 265 = 1 边框 + 6 列表内边距 + 行 + 6 + 1
+// text_budget = 251 - 12 - 24 - 6 = 209；有状态点时再减 26 → 183
+const BUDGET = 209, DOT_EXTRA = 26;
+
+function rowHtml(r, side) {
+  const avail = (side === "current" && !r.dot) ? BUDGET : BUDGET - DOT_EXTRA;
+  const dot = r.dot ? '<div class="statuscol"><span class="dot"></span></div>' : "";
+  const title = side === "next"
+    ? `<div class="title-box"><div class="title sharp">${r.title}</div><div class="title blur">${r.title}</div></div>`
+    : `<div class="title">${r.title}</div>`;
+  return `
+  <div class="row" data-state="${r.state}" style="--label-avail:${avail}px">
+    <div class="pill${r.state === "active" ? "" : " wash"}"></div>
+    <div class="avatar">${r.dot ? "AI" : "PS"}</div>
+    <div class="body">
+      ${title}
+      <div class="meta">${r.meta}</div>
+    </div>
+    ${dot}
+    <div class="closewrap">
+      <div class="fade"></div>
+      <div class="block"><button class="x" type="button" title="关闭">✕</button></div>
+    </div>
+  </div>`;
+}
+
+const cur = document.getElementById("rail-current");
+const nxt = document.getElementById("rail-next");
+
+function render() {
+  cur.innerHTML = ROWS.map(r => rowHtml(r, "current")).join("");
+  nxt.innerHTML = ROWS.map(r => rowHtml(r, "next")).join("");
+  applyFade();
+}
+function applyFade() {
+  const w = document.getElementById("fade").value;
+  document.getElementById("fadeVal").textContent = w;
+  document.documentElement.style.setProperty("--fade-w", w + "px");
+  nxt.querySelectorAll(".fade").forEach(el => el.style.width = w + "px");
+  cur.querySelectorAll(".fade").forEach(el => el.style.width = "10px");
+}
+
+const html = document.documentElement;
+html.dataset.theme = "light";
+document.getElementById("theme").onclick = () => {
+  html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
+};
+document.getElementById("hoverOnly").onchange = e => {
+  html.dataset.hoveronly = e.target.checked ? "1" : "0";
+};
+document.getElementById("debug").onchange = e => {
+  html.dataset.debug = e.target.checked ? "1" : "0";
+};
+document.getElementById("noblur").onchange = e => {
+  html.dataset.noblur = e.target.checked ? "1" : "0";
+};
+document.getElementById("zoom").onchange = e => {
+  cur.classList.toggle("zoom", e.target.checked);
+  nxt.classList.toggle("zoom", e.target.checked);
+};
+document.getElementById("fade").oninput = applyFade;
+
+render();
+</script>
+</body>
+</html>
