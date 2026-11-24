@@ -238,8 +238,12 @@ export function installSubagentBridge(pi, send, opts = {}) {
       if (!stat.isFile()) return;
       const identity = `${stat.dev}:${stat.ino}:${file}`;
       if (state.fileIdentity !== identity || stat.size < state.offset) {
+        // Replacing or shrinking the file discards what was already shown:
+        // that is a real truncation, not a fresh untruncated generation.
+        const lost = state.events.size > 0 || !!state.pin || stat.size < state.offset;
         state.fileIdentity = identity; state.offset = 0; state.partialBytes = Buffer.alloc(0); state.fileLine = 0; state.skipLine = false;
-        state.generation++; state.events.clear(); state.pin = undefined; state.messageKeys = new WeakMap(); state.toolStatus.clear(); state.run.truncated = false;
+        state.generation++; state.events.clear(); state.pin = undefined; state.messageKeys = new WeakMap(); state.toolStatus.clear();
+        state.run.truncated = lost;
       }
       // Bounded read; return on next tick for large files, never block Pi on an
       // unbounded transcript. Oversized lines are skipped and marked truncated.
@@ -358,33 +362,37 @@ export function installSubagentBridge(pi, send, opts = {}) {
   };
   const trimCache = () => {
     // Pins are cache, not history: a run that leaves the 32-run window loses
-    // its transcript and its pinned task together, so a long session cannot
-    // accumulate prompts without limit. Runs already reduced to a pin drop out
-    // of this list, so nothing is touched twice.
+    // its transcript and its pinned task together, so prompts cannot pile up
+    // without limit. Runs already reduced to a pin drop out of this list, so
+    // nothing is touched twice.
     const cached = [...runs.values()].filter(s => s.events.size > 0 || s.pin);
+    // Protect the handful of most recently finished runs: those are the
+    // results a user is likely still reading. Everything else is evictable in
+    // favour of a run that is still producing output.
+    const recent = new Set(cached
+      .filter(s => s.run.status !== 'running' && s.finishAt)
+      .sort((a, b) => b.finishAt - a.finishAt).slice(0, 4));
     while (cached.length > 32) {
-      // Prefer a finished run. A live one has no later message to re-project
-      // its task, so evicting it would erase what the user is watching. If
-      // everything left is live the window still has to be bounded: keep the
-      // task but drop the transcript.
-      let at = cached.findIndex(s => s.run.status !== 'running');
+      let at = cached.findIndex(s => s.run.status !== 'running' && !recent.has(s));
+      if (at < 0) at = cached.findIndex(s => s.run.status === 'running');
       if (at < 0) at = 0;
       const old = cached.splice(at, 1)[0];
-      if (old.events.size) {
-        old.events.clear();
-        old.run.truncated = true;
-        if (old.run.status !== 'running') old.pin = undefined;
-        touch(old);
-      }
+      old.events.clear(); old.pin = undefined; old.run.truncated = true; touch(old);
     }
-    // The 4MB transcript budget stays a hard bound; pins are bounded by the
-    // window above (at most 32 × 32KB), so they are not counted here.
-    let bytes = [...runs.values()].reduce((sum, state) => sum + JSON.stringify([...state.events.values()]).length * 3, 0);
+    // Transcript and pins share one hard budget. A pin-only run can be the
+    // oldest cached entry, so counting only events would let prompts grow
+    // without bound when many runs are live at once.
+    const pinBytes = state => state.pin ? JSON.stringify(state.pin).length * 3 : 0;
+    let bytes = [...runs.values()].reduce((sum, state) =>
+      sum + JSON.stringify([...state.events.values()]).length * 3 + pinBytes(state), 0);
     for (const state of runs.values()) {
-      while (bytes > 4 * 1024 * 1024 && state.events.size) {
-        const key = state.events.keys().next().value;
-        bytes -= JSON.stringify(state.events.get(key)).length * 3;
-        state.events.delete(key); state.run.truncated = true; touch(state);
+      while (bytes > 4 * 1024 * 1024 && (state.events.size || state.pin)) {
+        if (state.events.size) {
+          const key = state.events.keys().next().value;
+          bytes -= JSON.stringify(state.events.get(key)).length * 3;
+          state.events.delete(key);
+        } else { bytes -= pinBytes(state); state.pin = undefined; }
+        state.run.truncated = true; touch(state);
       }
     }
   };

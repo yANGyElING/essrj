@@ -928,26 +928,31 @@ impl Tty7App {
                         ),
                 );
             }
-            // The same one-line grammar as the run viewer: ❯ the task in
-            // yellow, · thinking in mauve italic, └ a tool call, └ one level
-            // deeper its result in teal, ● text in the main colour. Keeping
-            // the roles in the glyph — not in a colour alone — means a
-            // screenshot reads the same in Chinese and English.
-            let mut lines: Vec<(String, Hsla)> = Vec::new();
+            // The same one-line grammar as the run viewer: the glyph carries
+            // the role, so a screenshot reads the same in Chinese and English.
+            // Only the ❯ glyph is yellow; the task text stays in the main
+            // colour, exactly as in the detail viewer. Each entry is
+            // (glyph, body, glyph colour, optional body colour override).
+            let mut lines: Vec<(String, String, Hsla, Option<Hsla>)> = Vec::new();
             for ev in events {
                 match ev.kind {
                     EventKind::Prompt => {
                         let text = tail_chars(&ev.text, 600);
                         for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
                             let lead = if ix == 0 { "❯ " } else { "  " };
-                            lines.push((format!("{lead}{line}"), cx.theme().yellow));
+                            lines.push((
+                                lead.to_string(),
+                                line,
+                                cx.theme().yellow,
+                                Some(fg),
+                            ));
                         }
                     }
                     EventKind::Thinking => {
                         let text = tail_chars(&ev.text, 600);
                         for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
                             let lead = if ix == 0 { "· " } else { "  " };
-                            lines.push((format!("{lead}{line}"), mauve.opacity(0.85)));
+                            lines.push((lead.to_string(), line, mauve.opacity(0.85), None));
                         }
                     }
                     EventKind::Tool => {
@@ -969,7 +974,7 @@ impl Tty7App {
                         } else {
                             muted
                         };
-                        lines.push((format!("  └ {call}"), body));
+                        lines.push(("  └ ".to_string(), call, body, None));
                     }
                     EventKind::Result => {
                         let text = tail_chars(&ev.text, 600);
@@ -978,14 +983,14 @@ impl Tty7App {
                             .enumerate()
                         {
                             let lead = if ix == 0 { "    └ " } else { "      " };
-                            lines.push((format!("{lead}{line}"), teal));
+                            lines.push((lead.to_string(), line, teal, None));
                         }
                     }
                     EventKind::Text => {
                         let text = tail_chars(&ev.text, 600);
                         for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
                             let lead = if ix == 0 { "● " } else { "  " };
-                            lines.push((format!("{lead}{line}"), fg));
+                            lines.push((lead.to_string(), line, fg, None));
                         }
                     }
                 }
@@ -996,7 +1001,7 @@ impl Tty7App {
                 } else {
                     "↑ 内容已裁剪".to_string()
                 };
-                lines.insert(0, (note, dim));
+                lines.insert(0, (String::new(), note, dim, None));
             }
             if lines.is_empty() {
                 let text = if run.truncated {
@@ -1004,21 +1009,34 @@ impl Tty7App {
                 } else {
                     "没有事件"
                 };
-                lines.push((text.to_string(), dim));
+                lines.push((String::new(), text.to_string(), dim, None));
             }
             // The stream scrolls inside its cap instead of running to the
             // bottom of the pane: every line the run has (up to MAX_EVENTS)
             // stays reachable, and the box pins itself to the newest.
             let mut rows: Vec<AnyElement> = Vec::new();
-            for (line, color) in lines {
+            for (glyph, body, ink, body_ink) in lines {
                 rows.push(
-                    div()
+                    h_flex()
                         .h(px(line_h))
                         .px(px(8.))
-                        .truncate()
-                        .text_size(tiny)
-                        .text_color(color)
-                        .child(SharedString::from(line))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(tiny)
+                                .text_color(ink)
+                                .child(SharedString::from(glyph)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(tiny)
+                                .text_color(body_ink.unwrap_or(ink))
+                                .child(SharedString::from(body)),
+                        )
                         .into_any_element(),
                 );
             }

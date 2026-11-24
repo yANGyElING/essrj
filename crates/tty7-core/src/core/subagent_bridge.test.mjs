@@ -8,26 +8,35 @@ import { installSubagentBridge } from './subagent_bridge.mjs';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Mirror of subagents.rs Snapshot::valid(): a frame the receiver would drop
 // must fail the test here instead of silently disappearing in the bridge.
-function assertWireValid(s) {
+const wireKey = k => k && Buffer.byteLength(k) <= 200 && !/[\x00-\x1f\x7f]/.test(k);
+function assertWireValid(s, lastSeq = 0) {
   assert(Buffer.byteLength(JSON.stringify(s)) <= 256 * 1024, 'frame exceeds 256KB');
-  assert(s.seq > 0 && s.v === 1, 'invalid envelope');
+  assert(s.seq > 0 && s.v === 1 && s.seq > lastSeq, `invalid or non-monotonic envelope seq ${s.seq} <= ${lastSeq}`);
+  assert(wireKey(s.session_id) && wireKey(s.epoch), 'invalid envelope keys');
   const ids = new Set();
   for (const r of s.runs ?? []) {
+    assert(wireKey(r.id), `invalid run key ${r.id}`);
     assert(!ids.has(r.id), `duplicate run ${r.id}`);
     ids.add(r.id);
+    assert(Buffer.byteLength(String(r.name ?? '')) <= 512, `run ${r.id} name too long`);
+    assert(Buffer.byteLength(String(r.title ?? '')) <= 2048, `run ${r.id} title too long`);
+    assert(r.completed_at == null || r.completed_at >= r.started_at, `run ${r.id} completed before start`);
     assert(r.events.length <= 256, `run ${r.id} has ${r.events.length} events (>256)`);
     const seen = new Set();
     for (const e of r.events) {
+      assert(wireKey(e.id), `invalid event key ${e.id}`);
       assert(!seen.has(e.id), `duplicate event ${e.id} in ${r.id}`);
       seen.add(e.id);
       assert(Buffer.byteLength(String(e.text)) <= 32 * 1024, `event ${e.id} exceeds 32KB`);
+      assert(e.name == null || Buffer.byteLength(String(e.name)) <= 512, `event ${e.id} name too long`);
     }
   }
 }
 function harness(opts = {}) {
   const bus = new EventEmitter(), records = new Map(), snapshots = [];
+  let lastSeq = 0, lastEpoch = '';
   globalThis[Symbol.for('pi-subagents:manager')] = { getRecord: id => records.get(id) };
-  const controller = installSubagentBridge({events:{on:(name,fn)=>{bus.on(name,fn);return()=>bus.off(name,fn);}}}, s=>{assertWireValid(s);snapshots.push(JSON.parse(JSON.stringify(s)));}, opts);
+  const controller = installSubagentBridge({events:{on:(name,fn)=>{bus.on(name,fn);return()=>bus.off(name,fn);}}}, s=>{assertWireValid(s, lastEpoch === s.epoch ? lastSeq : 0);lastEpoch=s.epoch;lastSeq=s.seq;snapshots.push(JSON.parse(JSON.stringify(s)));}, opts);
   controller.start('root');
   return {bus, records, snapshots, controller, latest:()=>snapshots.at(-1)};
 }
