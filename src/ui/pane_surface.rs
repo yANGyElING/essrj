@@ -145,9 +145,20 @@ pub(crate) fn pane_shadow(cx: &App) -> Option<Vec<gpui::BoxShadow>> {
 }
 
 /// Paint that shadow around `area` — the pane's own rectangle, already inset
-/// from the workspace edge. Called from a canvas that is not clipped by the
-/// pane, so the blur can spill into the frame the pane floats over.
+/// from the workspace edge — inside `frame`, the workspace rectangle the pane
+/// floats over. Called from a canvas that is not clipped by the pane, so the
+/// blur can spill into the frame around it.
+///
+/// The shadow must not fall *under* the pane. A gpui drop shadow fills the
+/// whole of its rectangle — only an inset shadow reads `element_bounds` — and
+/// the terminal leaves its default-background cells unpainted so the preset,
+/// wallpaper and material show through. An uncut shadow therefore becomes the
+/// terminal's own background: invisible on a dark preset, a grey wash with
+/// washed-out glyphs on a light one. A hole cannot be cut out of a drop shadow,
+/// so paint it once per exposed strip of the frame, each under a content mask
+/// that keeps it off the grid.
 pub(crate) fn paint_shadow(
+    frame: gpui::Bounds<gpui::Pixels>,
     area: gpui::Bounds<gpui::Pixels>,
     radius: f32,
     window: &mut gpui::Window,
@@ -157,7 +168,38 @@ pub(crate) fn paint_shadow(
         return;
     };
     let r = fitted_radius(radius, area.size.width.as_f32(), area.size.height.as_f32());
-    window.paint_drop_shadows(area, gpui::Corners::all(px(r)), &shadows);
+    let pane_right = area.origin.x + area.size.width;
+    let pane_bottom = area.origin.y + area.size.height;
+    let frame_right = frame.origin.x + frame.size.width;
+    let frame_bottom = frame.origin.y + frame.size.height;
+    let strips = [
+        // Above and below the pane, spanning the frame's full width.
+        gpui::Bounds {
+            origin: frame.origin,
+            size: gpui::size(frame.size.width, area.origin.y - frame.origin.y),
+        },
+        gpui::Bounds {
+            origin: point(frame.origin.x, pane_bottom),
+            size: gpui::size(frame.size.width, frame_bottom - pane_bottom),
+        },
+        // Beside the pane, only over its own height so the strips stay apart.
+        gpui::Bounds {
+            origin: point(frame.origin.x, area.origin.y),
+            size: gpui::size(area.origin.x - frame.origin.x, area.size.height),
+        },
+        gpui::Bounds {
+            origin: point(pane_right, area.origin.y),
+            size: gpui::size(frame_right - pane_right, area.size.height),
+        },
+    ];
+    for strip in strips {
+        if strip.size.width <= px(0.) || strip.size.height <= px(0.) {
+            continue;
+        }
+        window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+            window.paint_drop_shadows(area, gpui::Corners::all(px(r)), &shadows);
+        });
+    }
 }
 
 #[cfg(test)]
