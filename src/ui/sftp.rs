@@ -2307,6 +2307,8 @@ mod gpui_tests {
             gpui_component::init(cx);
             cx.set_global(Config::default());
             crate::ui::keymap::init(cx);
+            #[cfg(target_os = "windows")]
+            crate::ui::agent_ask_center::init(cx);
         });
         let window = cx.add_window(|window, cx| {
             let app =

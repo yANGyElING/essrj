@@ -2,8 +2,8 @@
 //! the single next-step action every view shares.
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, Div, FontWeight, IntoElement,
-    ParentElement, SharedString, Stateful, Styled, div, ease_out_quint, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, Context, Div, FontWeight, IntoElement, ParentElement,
+    SharedString, Stateful, Styled, div, ease_out_quint, prelude::*, px,
 };
 use gpui_component::{Icon, IconName, h_flex, v_flex};
 
@@ -15,19 +15,34 @@ use crate::ui::{
 
 /// The full subject for the detail panel and board.
 pub(crate) fn task_title(task: &Task) -> String {
-    task.idea.original.trim().lines().next().unwrap_or_default().trim().to_string()
+    task.idea
+        .original
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 fn list_title(original: &str, understanding: &str) -> String {
     let text = original.trim();
     if let Some((title, note)) = text.split_once("\n\n") {
-        if !title.contains('\n') && title.chars().count() <= 15
-            && note.trim() == understanding.trim() && !note.trim().is_empty()
+        if !title.contains('\n')
+            && title.chars().count() <= 15
+            && note.trim() == understanding.trim()
+            && !note.trim().is_empty()
         {
             return title.to_string();
         }
     }
-    text.lines().next().unwrap_or(text).trim().chars().take(10).collect()
+    text.lines()
+        .next()
+        .unwrap_or(text)
+        .trim()
+        .chars()
+        .take(10)
+        .collect()
 }
 
 #[cfg(test)]
@@ -36,13 +51,31 @@ mod tests {
 
     #[test]
     fn list_titles_keep_generated_subjects_and_limit_plain_drafts() {
-        assert_eq!(list_title("统一侧栏和顶栏之间的间距\n\n调整窄窗口布局。", "调整窄窗口布局。"), "统一侧栏和顶栏之间的间距");
-        assert_eq!(list_title("一二三四五六七八九十十一十二", "一二三四五六七八九十十一十二"), "一二三四五六七八九十");
+        assert_eq!(
+            list_title(
+                "统一侧栏和顶栏之间的间距\n\n调整窄窗口布局。",
+                "调整窄窗口布局。"
+            ),
+            "统一侧栏和顶栏之间的间距"
+        );
+        assert_eq!(
+            list_title(
+                "一二三四五六七八九十十一十二",
+                "一二三四五六七八九十十一十二"
+            ),
+            "一二三四五六七八九十"
+        );
         assert_eq!(list_title("short", "short"), "short");
-        assert_eq!(list_title("😀😀😀😀😀😀😀😀😀😀😀", ""), "😀😀😀😀😀😀😀😀😀😀");
+        assert_eq!(
+            list_title("😀😀😀😀😀😀😀😀😀😀😀", ""),
+            "😀😀😀😀😀😀😀😀😀😀"
+        );
         assert_eq!(list_title("", ""), "");
         // Paragraphs in a plain draft are not a generated subject.
-        assert_eq!(list_title("一二三四五六七八九十十一\n\n正文", "另一段理解"), "一二三四五六七八九十");
+        assert_eq!(
+            list_title("一二三四五六七八九十十一\n\n正文", "另一段理解"),
+            "一二三四五六七八九十"
+        );
     }
 }
 
@@ -223,12 +256,7 @@ impl Tty7App {
                                 )
                             })
                             .when_some(task.idea.project_name.clone(), |meta, project| {
-                                meta.child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(project),
-                                )
+                                meta.child(div().min_w_0().truncate().child(project))
                             })
                             .child(
                                 div()
@@ -291,7 +319,6 @@ impl Tty7App {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.todo_project = None;
                             this.todo_ui.filter_kind = None;
-                            this.todo_ui.filter_status = None;
                             this.todo_search
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                             cx.notify();

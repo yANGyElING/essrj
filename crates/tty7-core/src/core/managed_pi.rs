@@ -250,7 +250,10 @@ fn validate_answer_entry(request: &EmmaGateRequest, answer: &AskAnswerEntry) -> 
         );
     }
     let known = known_option_indexes(request, answer.question_index);
-    let has_text = answer.text.as_deref().is_some_and(|value| !value.is_empty());
+    let has_text = answer
+        .text
+        .as_deref()
+        .is_some_and(|value| !value.is_empty());
     if answer.option_indexes.is_empty() && !has_text {
         bail!(
             "ask answer entry for question {} is empty",

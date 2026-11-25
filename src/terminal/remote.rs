@@ -3809,7 +3809,10 @@ fn notification_backend() -> impl FnMut(super::notification::Notification) {
             return;
         }
         #[cfg(all(target_os = "windows", not(test)))]
-        if matches!(n.kind, super::notification::Kind::AgentAsk { gate: None, .. }) {
+        if matches!(
+            n.kind,
+            super::notification::Kind::AgentAsk { gate: None, .. }
+        ) {
             crate::ui::agent_ask_notification::show(n);
             return;
         }

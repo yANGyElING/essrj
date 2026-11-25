@@ -11,10 +11,10 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Context, ElementId, Entity, Global,
     Window, div, prelude::*, px, rgb,
 };
-use gpui_component::{Disableable, Sizable};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{Disableable, Sizable};
 use tty7_core::core::managed_pi::{
     AskAnswerEntry, EmmaGateRequest, write_ask_answer, write_gate_answer,
 };
@@ -59,6 +59,10 @@ struct AskCard {
 pub(crate) fn init(cx: &mut App) {
     let mut sender = SENDER.lock().unwrap();
     if sender.is_some() {
+        #[cfg(test)]
+        if !cx.has_global::<CenterGlobal>() {
+            cx.set_global(CenterGlobal::default());
+        }
         return;
     }
     let (tx, rx) = smol::channel::bounded::<Notification>(32);
@@ -138,23 +142,30 @@ fn async_global_mut<T>(cx: &AsyncApp, f: impl FnOnce(&mut CenterState) -> T) -> 
 }
 
 fn open(notification: Notification, cx: &mut AsyncApp) {
-    let crate::terminal::notification::Kind::AgentAsk { gate: Some(gate), window: owner, .. } =
-        notification.kind
+    let crate::terminal::notification::Kind::AgentAsk {
+        gate: Some(gate),
+        window: owner,
+        ..
+    } = notification.kind
     else {
         // No private request means this ask was not claimed by tty7. Emma's
         // terminal questionnaire remains responsible for it.
         return;
     };
-    let request = match tty7_core::core::managed_pi::read_gate_request(&gate.pane_key, &gate.request_id)
-    {
-        Ok(request) => request,
-        Err(error) => {
-            log::warn!("Emma ask request unavailable: {error:#}");
-            return;
-        }
-    };
+    let request =
+        match tty7_core::core::managed_pi::read_gate_request(&gate.pane_key, &gate.request_id) {
+            Ok(request) => request,
+            Err(error) => {
+                log::warn!("Emma ask request unavailable: {error:#}");
+                return;
+            }
+        };
     let input = match owner.update(cx, |_, window, cx| {
-        cx.new(|cx| InputState::new(window, cx).multi_line(true).placeholder("补充说明…"))
+        cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .placeholder("补充说明…")
+        })
     }) {
         Ok(input) => input,
         Err(error) => {
@@ -219,62 +230,59 @@ fn schedule_expiry(id: String, owner: AnyWindowHandle, seq: u64, cx: &mut AsyncA
 }
 
 fn schedule_tick(id: String, owner: AnyWindowHandle, cx: &mut AsyncApp) {
-    cx.spawn(async move |cx| loop {
-        cx.background_executor()
-            .timer(Duration::from_millis(250))
-            .await;
-        let Some(active) = async_global(cx, |state| {
-            state.asks.iter().any(|ask| {
-                ask.id == id
-                    && !ask.frozen
-                    && !ask.done
-                    && ask.expires_at.is_some()
-            })
-        })
-        else {
-            break;
-        };
-        if !active {
-            break;
-        }
-        if owner.update(cx, |_, window, _| window.refresh()).is_err() {
-            break;
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let Some(active) = async_global(cx, |state| {
+                state
+                    .asks
+                    .iter()
+                    .any(|ask| ask.id == id && !ask.frozen && !ask.done && ask.expires_at.is_some())
+            }) else {
+                break;
+            };
+            if !active {
+                break;
+            }
+            if owner.update(cx, |_, window, _| window.refresh()).is_err() {
+                break;
+            }
         }
     })
     .detach();
 }
 
 fn schedule_lease(id: String, owner: AnyWindowHandle, cx: &mut AsyncApp) {
-    cx.spawn(async move |cx| loop {
-        cx.background_executor().timer(Duration::from_secs(4)).await;
-        let Some(request) = async_global(cx, |state| {
-            state
-                .asks
-                .iter()
-                .chain(state.collapsed.iter())
-                .find(|ask| ask.id == id)
-                .map(|ask| ask.request.clone())
-        })
-        .flatten() else {
-            break;
-        };
-        if owner.update(cx, |_, _, _| ()).is_err() {
-            let _ = tty7_core::core::managed_pi::write_ask_answer(
-                &request,
-                &[],
-                true,
-                None,
-            );
-            remove(&id, cx);
-            break;
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let Some(request) = async_global(cx, |state| {
+                state
+                    .asks
+                    .iter()
+                    .chain(state.collapsed.iter())
+                    .find(|ask| ask.id == id)
+                    .map(|ask| ask.request.clone())
+            })
+            .flatten() else {
+                break;
+            };
+            if owner.update(cx, |_, _, _| ()).is_err() {
+                let _ = tty7_core::core::managed_pi::write_ask_answer(&request, &[], true, None);
+                remove(&id, cx);
+                break;
+            }
+            if tty7_core::core::managed_pi::read_gate_request(&request.pane_id, &request.request_id)
+                .is_err()
+            {
+                remove(&id, cx);
+                let _ = owner.update(cx, |_, window, _| window.refresh());
+                break;
+            }
+            let _ = tty7_core::core::managed_pi::touch_gate_request(&request);
         }
-        if tty7_core::core::managed_pi::read_gate_request(&request.pane_id, &request.request_id).is_err()
-        {
-            remove(&id, cx);
-            let _ = owner.update(cx, |_, window, _| window.refresh());
-            break;
-        }
-        let _ = tty7_core::core::managed_pi::touch_gate_request(&request);
     })
     .detach();
 }
@@ -322,7 +330,8 @@ fn all_answered(card: &AskCard, cx: &App) -> bool {
         return !card.selected.first().is_some_and(|v| v.is_empty()) || !text.is_empty();
     }
     card.request.questions.iter().enumerate().all(|(i, _q)| {
-        !card.selected.get(i).is_some_and(|v| v.is_empty()) || (!multi_question && i == card.step && !text.is_empty())
+        !card.selected.get(i).is_some_and(|v| v.is_empty())
+            || (!multi_question && i == card.step && !text.is_empty())
     })
 }
 
@@ -348,7 +357,10 @@ fn answers_for(card: &AskCard, cx: &App) -> Vec<AskAnswerEntry> {
                 // and free text. The input serves as the free-text answer only
                 // when no option was chosen.
                 option_indexes: option_indexes.clone(),
-                text: if i == card.step && !text.is_empty() && (!single || option_indexes.is_empty()) {
+                text: if i == card.step
+                    && !text.is_empty()
+                    && (!single || option_indexes.is_empty())
+                {
                     Some(text.clone())
                 } else {
                     None
@@ -419,9 +431,8 @@ fn submit(id: &str, window: &mut Window, cx: &mut App) {
         return;
     };
     let result = if is_gate(&card.request) {
-        let choice = gate_choice(&card.request, false).or_else(|| {
-            card.request.options.first().map(|option| option.index)
-        });
+        let choice = gate_choice(&card.request, false)
+            .or_else(|| card.request.options.first().map(|option| option.index));
         match choice {
             Some(choice) => write_gate_answer(&card.request, Some(choice), false),
             None => Err(anyhow::anyhow!("gate has no primary option")),
@@ -450,7 +461,9 @@ fn submit(id: &str, window: &mut Window, cx: &mut App) {
             let owner = card.owner;
             let card_id = card.id.clone();
             cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_millis(320)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(320))
+                    .await;
                 remove(&card_id, cx);
                 let _ = owner.update(cx, |_, window, _| window.refresh());
             })
@@ -505,20 +518,16 @@ fn gate_stash(id: &str, window: &mut Window, cx: &mut App) {
     let owner = card.owner;
     let card_id = card.id.clone();
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(Duration::from_millis(320)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(320))
+            .await;
         remove(&card_id, cx);
         let _ = owner.update(cx, |_, window, _| window.refresh());
     })
     .detach();
 }
 
-fn select(
-    id: &str,
-    question_index: usize,
-    option_index: usize,
-    window: &mut Window,
-    cx: &App,
-) {
+fn select(id: &str, question_index: usize, option_index: usize, window: &mut Window, cx: &App) {
     let changed = cx_global_mut(cx, |state| {
         let Some(card) = state.asks.iter_mut().find(|ask| ask.id == id) else {
             return false;
@@ -625,11 +634,7 @@ pub(crate) fn render(
             .filter(|ask| ask.owner == handle)
             .cloned()
             .collect();
-        asks.sort_by(|a, b| {
-            b.frozen
-                .cmp(&a.frozen)
-                .then_with(|| b.seq.cmp(&a.seq))
-        });
+        asks.sort_by(|a, b| b.frozen.cmp(&a.frozen).then_with(|| b.seq.cmp(&a.seq)));
         let stack_asks: Vec<AskCard> = asks.iter().take(3).cloned().collect();
         let collapsed: Vec<AskCard> = state
             .collapsed
@@ -637,7 +642,12 @@ pub(crate) fn render(
             .filter(|ask| ask.owner == handle)
             .cloned()
             .collect();
-        (asks, stack_asks, collapsed, state.bell_owner == Some(handle))
+        (
+            asks,
+            stack_asks,
+            collapsed,
+            state.bell_owner == Some(handle),
+        )
     })?;
 
     let viewport = window.viewport_size();
@@ -747,7 +757,9 @@ fn render_card(
     let countdown = if top && !ask.frozen && !ask.done {
         let remaining = ask
             .expires_at
-            .map(|at| at.saturating_duration_since(Instant::now()).as_secs_f32() / LIFETIME.as_secs_f32())
+            .map(|at| {
+                at.saturating_duration_since(Instant::now()).as_secs_f32() / LIFETIME.as_secs_f32()
+            })
             .unwrap_or(0.)
             .clamp(0., 1.);
         Some(remaining)
@@ -812,9 +824,8 @@ fn render_card(
 
     if gate {
         let stash = gate_choice(&ask.request, true);
-        let primary = gate_choice(&ask.request, false).or_else(|| {
-            ask.request.options.first().map(|option| option.index)
-        });
+        let primary = gate_choice(&ask.request, false)
+            .or_else(|| ask.request.options.first().map(|option| option.index));
         card = card.child(
             div()
                 .flex()
@@ -849,21 +860,17 @@ fn render_card(
         );
     } else if ask.request.questions.len() <= 1 {
         card = card.child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_end()
-                .child(
-                    Button::new(ElementId::Name(format!("ask-submit-{}", id).into()))
-                        .label(if ask.done { "已提交 ✓" } else { "提交" })
-                        .small()
-                        .primary()
-                        .disabled(!ready)
-                        .on_click(cx.listener({
-                            let id = id.clone();
-                            move |_, _, window, cx| submit(&id, window, cx)
-                        })),
-                ),
+            div().flex().flex_row().justify_end().child(
+                Button::new(ElementId::Name(format!("ask-submit-{}", id).into()))
+                    .label(if ask.done { "已提交 ✓" } else { "提交" })
+                    .small()
+                    .primary()
+                    .disabled(!ready)
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |_, _, window, cx| submit(&id, window, cx)
+                    })),
+            ),
         );
     }
 
@@ -935,7 +942,10 @@ fn render_ask_sheet(
             .p(px(3.))
             .gap(px(4.));
         for (index, question) in questions.iter().enumerate() {
-            let answered = ask.selected.get(index).is_some_and(|selected| !selected.is_empty());
+            let answered = ask
+                .selected
+                .get(index)
+                .is_some_and(|selected| !selected.is_empty());
             let label = if question.header.trim().is_empty() {
                 format!("Q{}", index + 1)
             } else {
@@ -945,7 +955,10 @@ fn render_ask_sheet(
             let id = id.to_owned();
             tabs = tabs.child(
                 div()
-                    .id(ElementId::NamedInteger(format!("ask-tab-{}", id).into(), index as u64))
+                    .id(ElementId::NamedInteger(
+                        format!("ask-tab-{}", id).into(),
+                        index as u64,
+                    ))
                     .cursor_pointer()
                     .rounded(px(8.))
                     .when(index == ask.step, |tab| tab.bg(rgb(0xffffff)))
@@ -955,9 +968,9 @@ fn render_ask_sheet(
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(format!("{mark} {label}"))
                     .on_click(move |_, window, cx| {
-                    activate(&id, window, cx);
-                    set_step(&id, index, window, cx)
-                }),
+                        activate(&id, window, cx);
+                        set_step(&id, index, window, cx)
+                    }),
             );
         }
         let all_done = all_answered(ask, cx);
@@ -972,7 +985,11 @@ fn render_ask_sheet(
                 .py(px(7.))
                 .text_size(px(13.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(if all_done { rgb(0x0a84ff) } else { rgb(0x9a9aa1) })
+                .text_color(if all_done {
+                    rgb(0x0a84ff)
+                } else {
+                    rgb(0x9a9aa1)
+                })
                 .child("✓ 提交")
                 .on_click(move |_, window, cx| {
                     if all_answered_card(&id, window, cx) {
@@ -1020,8 +1037,16 @@ fn render_ask_sheet(
                 .flex_none()
                 .rounded(px(4.))
                 .border_1()
-                .border_color(if selected { rgb(0x0a84ff) } else { rgb(0xc7c7cd) })
-                .bg(if selected { rgb(0x0a84ff) } else { rgb(0xffffff) })
+                .border_color(if selected {
+                    rgb(0x0a84ff)
+                } else {
+                    rgb(0xc7c7cd)
+                })
+                .bg(if selected {
+                    rgb(0x0a84ff)
+                } else {
+                    rgb(0xffffff)
+                })
                 .when(selected, |mark| {
                     mark.child(
                         div()
@@ -1037,7 +1062,11 @@ fn render_ask_sheet(
                 .flex_none()
                 .rounded_full()
                 .border_1()
-                .border_color(if selected { rgb(0x0a84ff) } else { rgb(0xc7c7cd) })
+                .border_color(if selected {
+                    rgb(0x0a84ff)
+                } else {
+                    rgb(0xc7c7cd)
+                })
                 .when(selected, |mark| {
                     mark.child(
                         div()
@@ -1063,8 +1092,16 @@ fn render_ask_sheet(
                 .gap(px(10.))
                 .rounded(px(9.))
                 .border_1()
-                .border_color(if selected { rgb(0x0a84ff) } else { rgb(0xe3e3e6) })
-                .bg(if selected { rgb(0xf3f8ff) } else { rgb(0xffffff) })
+                .border_color(if selected {
+                    rgb(0x0a84ff)
+                } else {
+                    rgb(0xe3e3e6)
+                })
+                .bg(if selected {
+                    rgb(0xf3f8ff)
+                } else {
+                    rgb(0xffffff)
+                })
                 .px(px(15.))
                 .py(px(11.))
                 .hover(|row| row.bg(rgb(0xf7f7fa)))
@@ -1143,4 +1180,3 @@ fn primary_label(request: &EmmaGateRequest, index: usize) -> String {
         .map(|option| option.label.clone())
         .unwrap_or_else(|| "Continue".to_owned())
 }
-

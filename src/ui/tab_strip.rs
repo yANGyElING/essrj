@@ -1441,10 +1441,12 @@ impl Tty7App {
                 // A single press walks the three modes instead of opening a
                 // menu to choose among them: light → dark → follow system →
                 // light. The icon always names the mode now live.
-                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    this.reveal_origin = Some(event.position());
-                    this.set_appearance_mode(next, window, cx);
-                })),
+                .on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, window, cx| {
+                        this.reveal_origin = Some(event.position());
+                        this.set_appearance_mode(next, window, cx);
+                    },
+                )),
             )
     }
 
@@ -1463,18 +1465,16 @@ impl Tty7App {
             .h_full()
             .occlude()
             .flex_shrink_0()
-            .child(
-                titlebar_tile(
-                    Button::new("titlebar-agent-ask")
-                        .child("◔")
-                        .tooltip("待处理提问")
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            crate::ui::agent_ask_center::toggle_bell(window, cx);
-                        })),
-                    TILE_GLYPH,
-                    cx,
-                ),
-            )
+            .child(titlebar_tile(
+                Button::new("titlebar-agent-ask")
+                    .child("◔")
+                    .tooltip("待处理提问")
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        crate::ui::agent_ask_center::toggle_bell(window, cx);
+                    })),
+                TILE_GLYPH,
+                cx,
+            ))
             .when(count > 0, |d| {
                 d.child(
                     div()
@@ -1662,8 +1662,7 @@ impl Tty7App {
         // layout has no rail at all, so there they keep riding this corner —
         // otherwise a top-tab window would have no way into the palette or
         // settings short of a chord.
-        let rail_hosts_tiles =
-            cx.global::<Config>().tab_bar_position == TabBarPosition::Left;
+        let rail_hosts_tiles = cx.global::<Config>().tab_bar_position == TabBarPosition::Left;
         let mut chrome = h_flex()
             .h_full()
             .flex_shrink_0()
@@ -1993,9 +1992,7 @@ impl Tty7App {
         let breathing = working_dot && status == crate::core::cli_agent::AgentStatus::Working;
         let fill = match status {
             crate::core::cli_agent::AgentStatus::Working if breathing => ink,
-            crate::core::cli_agent::AgentStatus::Working => {
-                gpui::rgb(fills.sidebar_warning).into()
-            }
+            crate::core::cli_agent::AgentStatus::Working => gpui::rgb(fills.sidebar_warning).into(),
             crate::core::cli_agent::AgentStatus::Done => gpui::rgb(fills.sidebar_success).into(),
             crate::core::cli_agent::AgentStatus::Error => gpui::rgb(fills.sidebar_danger).into(),
             crate::core::cli_agent::AgentStatus::Waiting => gpui::rgb(fills.sidebar_waiting).into(),
@@ -3192,7 +3189,9 @@ impl Tty7App {
                         "ToggleLeftPanel",
                         cx,
                     ))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_left_panel(window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_left_panel(window, cx)),
+                    ),
                 ),
             )
             .child(self.app_menu_tile(window, cx))

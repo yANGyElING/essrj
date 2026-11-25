@@ -2,8 +2,6 @@
 pub(crate) mod agent_ask_center;
 #[cfg(target_os = "windows")]
 pub(crate) mod agent_ask_notification;
-#[cfg(target_os = "windows")]
-pub(crate) mod emma_gate;
 pub mod app;
 pub mod assets;
 pub mod code_editor;
@@ -11,6 +9,8 @@ pub mod diff_list;
 pub mod diff_overlay;
 pub mod diff_rows;
 pub mod document_column;
+#[cfg(target_os = "windows")]
+pub(crate) mod emma_gate;
 pub mod file_copy;
 pub mod file_tree;
 pub mod forwards;

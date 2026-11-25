@@ -1590,8 +1590,7 @@ impl Tty7App {
                             d.debug_selector(move || format!("sidebar-label-{i}").into())
                         })
                         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
-                            if matches!(ev, gpui::ClickEvent::Mouse(e) if e.down.click_count >= 2)
-                            {
+                            if matches!(ev, gpui::ClickEvent::Mouse(e) if e.down.click_count >= 2) {
                                 // Let this click keep bubbling to the row: the
                                 // row's own handler is what releases the press
                                 // it armed on mouse-down. Stopping here left
@@ -1782,31 +1781,31 @@ impl Tty7App {
                     // entirely, because no listener existed until the timer
                     // landed.
                     .on_drag(DragTab::lifted(drag_card), {
-                            let state = drag_state.clone();
-                            let slots = drag_slots.clone();
-                            let group_key = drag_group.clone();
-                            let motion = drag_motion.clone();
-                            let id = drag_id;
-                            move |drag, grab, _window, cx| {
-                                // Picking the row up ends the press; the drag
-                                // is the gesture now.
-                                motion.set_pressed(id, false);
-                                motion.disarm();
-                                cx.stop_propagation();
-                                *state.borrow_mut() = Some(
-                                    Reorder::new(
-                                        Surface::SidebarRows(group_key.clone()),
-                                        slot,
-                                        slots.borrow().clone(),
-                                        Axis::Vertical,
-                                        px(ROW_GAP),
-                                        grab,
-                                    )
-                                    .of_tab(id),
-                                );
-                                cx.new(|_| drag.clone())
-                            }
-                        })
+                        let state = drag_state.clone();
+                        let slots = drag_slots.clone();
+                        let group_key = drag_group.clone();
+                        let motion = drag_motion.clone();
+                        let id = drag_id;
+                        move |drag, grab, _window, cx| {
+                            // Picking the row up ends the press; the drag
+                            // is the gesture now.
+                            motion.set_pressed(id, false);
+                            motion.disarm();
+                            cx.stop_propagation();
+                            *state.borrow_mut() = Some(
+                                Reorder::new(
+                                    Surface::SidebarRows(group_key.clone()),
+                                    slot,
+                                    slots.borrow().clone(),
+                                    Axis::Vertical,
+                                    px(ROW_GAP),
+                                    grab,
+                                )
+                                .of_tab(id),
+                            );
+                            cx.new(|_| drag.clone())
+                        }
+                    })
                     .w_full()
                     .h(px(row_h))
                     // A new row unfolds; rows below a closed one slide up into

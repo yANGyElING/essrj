@@ -21,12 +21,19 @@ pub(crate) struct TodoToast {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StatusFilter { Pending, Running, Paused, Closed }
+pub(crate) enum StatusFilter {
+    Pending,
+    Running,
+    Paused,
+    Closed,
+}
 
 impl StatusFilter {
     pub(crate) const ALL: [(Self, &'static str); 4] = [
-        (Self::Pending, "待办"), (Self::Running, "进行中"),
-        (Self::Paused, "已暂停"), (Self::Closed, "已关闭"),
+        (Self::Pending, "待办"),
+        (Self::Running, "进行中"),
+        (Self::Paused, "已暂停"),
+        (Self::Closed, "已关闭"),
     ];
 
     pub(crate) fn matches(self, task: &Task) -> bool {
@@ -39,10 +46,14 @@ impl StatusFilter {
         match self {
             Self::Closed => false,
             Self::Paused => task.idea.status == IdeaStatus::Paused,
-            Self::Pending => task.idea.status != IdeaStatus::Paused
-                && matches!(task.stage, Stage::Todo | Stage::Designed),
-            Self::Running => task.idea.status != IdeaStatus::Paused
-                && !matches!(task.stage, Stage::Todo | Stage::Designed),
+            Self::Pending => {
+                task.idea.status != IdeaStatus::Paused
+                    && matches!(task.stage, Stage::Todo | Stage::Designed)
+            }
+            Self::Running => {
+                task.idea.status != IdeaStatus::Paused
+                    && !matches!(task.stage, Stage::Todo | Stage::Designed)
+            }
         }
     }
 }
@@ -64,7 +75,6 @@ pub(crate) struct TodoUi {
     pub(crate) filter_kind: Option<crate::ui::ideas::IdeaKind>,
     pub(crate) kind_filter_expanded: bool,
     pub(crate) project_filter_expanded: bool,
-    pub(crate) filter_status: Option<StatusFilter>,
     /// Bumped on every 列表/看板 switch so each swap gets its own fade
     /// instead of reusing the previous one's finished clock.
     pub(crate) view_gen: u64,

@@ -3995,7 +3995,9 @@ mod tests {
                 "{slug} bridge hears the structured ask before the generic wait"
             );
             assert!(
-                bridge.contains(r#"const GATE_LABEL = /^(?:⚡|🏁|⏸) (?:Continue|Fix|Stash|Finish)$/"#),
+                bridge.contains(
+                    r#"const GATE_LABEL = /^(?:⚡|🏁|⏸) (?:Continue|Fix|Stash|Finish)$/"#
+                ),
                 "{slug} bridge still classifies stage gates by their action labels"
             );
             assert!(
@@ -4009,7 +4011,8 @@ mod tests {
                 "{slug} bridge claims the ask before opening its card"
             );
             assert!(
-                bridge.contains(r#"writeFileSync(temp, JSON.stringify(request), { mode: 0o600 });"#),
+                bridge
+                    .contains(r#"writeFileSync(temp, JSON.stringify(request), { mode: 0o600 });"#),
                 "{slug} bridge writes the full ask prompt to a private request file"
             );
             assert!(
@@ -4106,8 +4109,14 @@ mod tests {
         };
         let version = String::from_utf8_lossy(&version.stdout);
         let mut parts = version.trim().trim_start_matches('v').split('.');
-        let major = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-        let minor = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let major = parts
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        let minor = parts
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
         if major < 22 || (major == 22 && minor < 18) {
             return;
         }

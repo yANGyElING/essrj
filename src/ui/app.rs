@@ -1,7 +1,7 @@
 use gpui::{
     Animation, AnimationExt as _, App, Axis, Bounds, Context, Edges, Entity, FillRule, Focusable,
-    Hsla, PathBuilder, Pixels, PromptLevel, Size, Subscription, Window, canvas, div, ease_out_quint,
-    img, point, prelude::*, px, size,
+    Hsla, PathBuilder, Pixels, PromptLevel, Size, Subscription, Window, canvas, div,
+    ease_out_quint, img, point, prelude::*, px, size,
 };
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
@@ -1247,8 +1247,7 @@ pub struct Tty7App {
     pub(crate) sidebar_width_hover: Rc<Cell<bool>>,
     /// What the last ideal measurement was taken over, so titles and window
     /// size that did not change are not re-shaped every frame.
-    pub(crate) sidebar_width_fit:
-        Rc<RefCell<Option<(crate::ui::sidebar_width::FitKey, f32)>>>,
+    pub(crate) sidebar_width_fit: Rc<RefCell<Option<(crate::ui::sidebar_width::FitKey, f32)>>>,
     /// The floating subagent viewer's live position (`subagent_view.rs`):
     /// `Some` once it has been dragged this session (then it shadows the
     /// persisted config value); the in-flight drag offset while held.
@@ -3280,7 +3279,10 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reveal_origin = self.reveal_origin.take().unwrap_or_else(|| window.mouse_position());
+        let reveal_origin = self
+            .reveal_origin
+            .take()
+            .unwrap_or_else(|| window.mouse_position());
         self.set_appearance_mode_with_reveal(mode, reveal_origin, window, cx);
     }
 
@@ -6357,7 +6359,11 @@ impl Tty7App {
         self.drive_pane_layout_motion(
             PaneLayoutMotion {
                 generation,
-                tab: self.tabs.get(self.active).map(|tab| tab.tree_id.get()).unwrap(),
+                tab: self
+                    .tabs
+                    .get(self.active)
+                    .map(|tab| tab.tree_id.get())
+                    .unwrap(),
                 pane,
                 split,
                 from,
@@ -6405,8 +6411,16 @@ impl Tty7App {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !crate::ui::tab_strip::badge_motion_enabled() { return false; }
-        let Some(tab) = self.tabs.get(self.active).filter(|tab| tab.tree_id.get() == tab_id) else { return false; };
+        if !crate::ui::tab_strip::badge_motion_enabled() {
+            return false;
+        }
+        let Some(tab) = self
+            .tabs
+            .get(self.active)
+            .filter(|tab| tab.tree_id.get() == tab_id)
+        else {
+            return false;
+        };
         let Some(split) = tab.pane.split_above(pane) else {
             return false;
         };
@@ -6421,7 +6435,11 @@ impl Tty7App {
         self.drive_pane_layout_motion(
             PaneLayoutMotion {
                 generation,
-                tab: self.tabs.get(self.active).map(|tab| tab.tree_id.get()).unwrap(),
+                tab: self
+                    .tabs
+                    .get(self.active)
+                    .map(|tab| tab.tree_id.get())
+                    .unwrap(),
                 pane,
                 split,
                 from,
@@ -6470,7 +6488,11 @@ impl Tty7App {
                 let t = (started.elapsed().as_secs_f32() * 1000. / total).min(1.);
                 // A user on the divider owns the width from then on; the beat
                 // stops rather than fight for the number.
-                let progress = if t >= 1. { 1. } else { crate::ui::pane::layout_progress(started.elapsed().as_secs_f32()) };
+                let progress = if t >= 1. {
+                    1.
+                } else {
+                    crate::ui::pane::layout_progress(started.elapsed().as_secs_f32())
+                };
                 if !split.set(from + (to - from) * progress) {
                     break;
                 }
@@ -6478,9 +6500,11 @@ impl Tty7App {
                 landed = t >= 1.;
                 let keep = this
                     .update_in(cx, |this, _window, cx| {
-                        if !this.pane_layout_motion.as_ref().is_some_and(|running| {
-                            running.generation == generation
-                        }) {
+                        if !this
+                            .pane_layout_motion
+                            .as_ref()
+                            .is_some_and(|running| running.generation == generation)
+                        {
                             return false;
                         }
                         cx.notify();
@@ -6701,16 +6725,29 @@ impl Tty7App {
     ) {
         self.settle_running_pane_motion(window, cx);
         if crate::ui::tab_strip::badge_motion_enabled()
-            && self.tabs.get(self.active).is_some_and(|tab| tab.tree_id.get() == tab_id)
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.tree_id.get() == tab_id)
         {
             if let Some(split) = self.tabs[self.active].pane.split_above(leaf_id) {
                 let from = split.ratio();
                 let to = split.collapsed();
                 crate::ui::pane::start_layout_motion(leaf_id, true);
                 let generation = self.next_pane_layout_generation();
-                self.drive_pane_layout_motion(PaneLayoutMotion {
-                    generation, tab: tab_id, pane: leaf_id, split, from, to, closing: true,
-                }, window, cx);
+                self.drive_pane_layout_motion(
+                    PaneLayoutMotion {
+                        generation,
+                        tab: tab_id,
+                        pane: leaf_id,
+                        split,
+                        from,
+                        to,
+                        closing: true,
+                    },
+                    window,
+                    cx,
+                );
                 return;
             }
         }
@@ -7338,10 +7375,18 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(current) = self.tabs.get(index).map(|_| {
-            self.tab_label(&self.tabs[index], index, Some(&*window), cx)
-        }) {
-            self.start_rename_on(index, RenameSurface::TabStrip, current.to_string(), window, cx);
+        if let Some(current) = self
+            .tabs
+            .get(index)
+            .map(|_| self.tab_label(&self.tabs[index], index, Some(&*window), cx))
+        {
+            self.start_rename_on(
+                index,
+                RenameSurface::TabStrip,
+                current.to_string(),
+                window,
+                cx,
+            );
         }
     }
 
@@ -10660,11 +10705,7 @@ impl Render for Tty7App {
             // The rail's content keeps its settled width; the wrapper takes
             // the spring's width and clips, so opening reveals it and closing
             // returns columns to the terminal without re-eliding every row.
-            let panel = div()
-                .flex_none()
-                .h_full()
-                .w(px(full_w))
-                .child(content);
+            let panel = div().flex_none().h_full().w(px(full_w)).child(content);
             div()
                 .flex_shrink_0()
                 .h_full()
@@ -10977,10 +11018,7 @@ impl Render for Tty7App {
                             move |bounds, _, window, cx| {
                                 let inset = px(crate::ui::pane_header::INSET);
                                 let area = gpui::Bounds {
-                                    origin: gpui::point(
-                                        bounds.origin.x,
-                                        bounds.origin.y + inset,
-                                    ),
+                                    origin: gpui::point(bounds.origin.x, bounds.origin.y + inset),
                                     size: gpui::size(
                                         bounds.size.width - inset,
                                         bounds.size.height - inset * 2.,
@@ -11410,11 +11448,9 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|this, _: &ToggleTabSidebar, _window, cx| {
                     this.toggle_tab_sidebar(cx)
                 }))
-                .on_action(
-                    cx.listener(|this, _: &ToggleLeftPanel, window, cx| {
-                        this.toggle_left_panel(window, cx)
-                    }),
-                )
+                .on_action(cx.listener(|this, _: &ToggleLeftPanel, window, cx| {
+                    this.toggle_left_panel(window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &ToggleRightPanel, _window, cx| {
                     this.toggle_right_panel(cx)
                 }))
@@ -11663,8 +11699,7 @@ impl Tty7App {
                         |_, _, _| (),
                         move |bounds, _, window, _| {
                             let full = motion_radius(motion.origin, bounds);
-                            let radius =
-                                px(full.as_f32() * (0.08 + 0.92 * motion.progress.get()));
+                            let radius = px(full.as_f32() * (0.08 + 0.92 * motion.progress.get()));
                             let mut path = PathBuilder::fill();
                             path.move_to(bounds.origin);
                             path.line_to(point(bounds.right(), bounds.top()));
@@ -11689,8 +11724,7 @@ impl Tty7App {
                             path.close();
                             if let Ok(path) = path
                                 .with_style(gpui::PathStyle::Fill(
-                                    gpui::FillOptions::default()
-                                        .with_fill_rule(FillRule::EvenOdd),
+                                    gpui::FillOptions::default().with_fill_rule(FillRule::EvenOdd),
                                 ))
                                 .build()
                             {
@@ -14137,6 +14171,8 @@ pub(crate) mod test_window {
             gpui_component::init(cx);
             cx.set_global(Config::default());
             crate::ui::keymap::init(cx);
+            #[cfg(target_os = "windows")]
+            crate::ui::agent_ask_center::init(cx);
         });
         let window = cx.add_window(|window, cx| {
             let app =
@@ -15221,6 +15257,8 @@ mod shell_menu_gpui_tests {
             cx.set_global(Config::default());
             crate::ui::keymap::init(cx);
             crate::ui::windows::WindowRegistry::init(cx);
+            #[cfg(target_os = "windows")]
+            crate::ui::agent_ask_center::init(cx);
         });
         let window = cx.add_window(|window, cx| {
             let app =
@@ -16897,7 +16935,9 @@ mod sidebar_width_gpui_tests {
             cx.notify();
         });
         vcx.run_until_parked();
-        let bounds = vcx.debug_bounds("sidebar-resize-handle").expect("divider is drawn");
+        let bounds = vcx
+            .debug_bounds("sidebar-resize-handle")
+            .expect("divider is drawn");
         let grab = bounds.center();
         vcx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
@@ -16920,8 +16960,14 @@ mod sidebar_width_gpui_tests {
                 .as_ref()
                 .map(|spring| spring.target())
                 .expect("nearby drag eases toward the magnet");
-            assert!((target - ideal).abs() < 0.5, "the magnet captures inside ±18px");
-            let gesture = app.sidebar_width_drag.get().expect("gesture survives redraw");
+            assert!(
+                (target - ideal).abs() < 0.5,
+                "the magnet captures inside ±18px"
+            );
+            let gesture = app
+                .sidebar_width_drag
+                .get()
+                .expect("gesture survives redraw");
             assert!(gesture.moved && gesture.captured);
             // The listener runs once per dispatch phase; the capture pass must
             // not resample the same pointer and zero the release speed.
@@ -16948,12 +16994,19 @@ mod sidebar_width_gpui_tests {
                 .as_ref()
                 .map(|spring| spring.target())
                 .expect("the freed drag still drives the spring");
-            assert!((target - ideal).abs() > 20., "the magnet released past ±30px");
+            assert!(
+                (target - ideal).abs() > 20.,
+                "the magnet released past ±30px"
+            );
             assert!(!app.sidebar_width_drag.get().unwrap().captured);
         });
         // Coming back inside recaptures, so the release snaps to ideal.
         step(&mut vcx, ideal - 12.);
-        vcx.simulate_mouse_up(point(grab.x + px(ideal - 12. - 300.), grab.y), MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(
+            point(grab.x + px(ideal - 12. - 300.), grab.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _, cx| {
             assert!(!app.sidebar_dragging.get());
@@ -16979,7 +17032,9 @@ mod sidebar_width_gpui_tests {
             cx.notify();
         });
         vcx.run_until_parked();
-        let bounds = vcx.debug_bounds("sidebar-resize-handle").expect("divider is drawn");
+        let bounds = vcx
+            .debug_bounds("sidebar-resize-handle")
+            .expect("divider is drawn");
         let grab = bounds.center();
         vcx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
@@ -16991,7 +17046,11 @@ mod sidebar_width_gpui_tests {
             Modifiers::none(),
         );
         vcx.run_until_parked();
-        vcx.simulate_mouse_up(point(grab.x + px(delta), grab.y), MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_up(
+            point(grab.x + px(delta), grab.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _, cx| {
             assert!(!app.sidebar_dragging.get());
@@ -17024,8 +17083,13 @@ mod sidebar_width_gpui_tests {
         });
         vcx.run_until_parked();
         let drawn = app.update_in(&mut vcx, |app, window, cx| app.sidebar_px(window, cx));
-        assert!(drawn < 799., "the rail is drawn narrower than the stored width");
-        let bounds = vcx.debug_bounds("sidebar-resize-handle").expect("divider is drawn");
+        assert!(
+            drawn < 799.,
+            "the rail is drawn narrower than the stored width"
+        );
+        let bounds = vcx
+            .debug_bounds("sidebar-resize-handle")
+            .expect("divider is drawn");
         let grab = bounds.center();
         vcx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
@@ -17065,9 +17129,8 @@ mod sidebar_width_gpui_tests {
             (app.sidebar_width.get(), app.sidebar_ideal.get())
         });
         app.update_in(&mut vcx, |app, _, cx| {
-            app.tabs[0].name = Some(
-                "a much longer live session title that the agent just emitted".into(),
-            );
+            app.tabs[0].name =
+                Some("a much longer live session title that the agent just emitted".into());
             cx.notify();
         });
         vcx.run_until_parked();

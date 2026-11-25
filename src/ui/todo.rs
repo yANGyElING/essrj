@@ -17,6 +17,7 @@ use crate::ui::{
     app::Tty7App,
     ideas::{IdeaKind, IdeaPriority},
     inbox_tasks::{Phase, Stage, Task, ViewMode},
+    todo_board::BOARD_PAGE_WIDTH,
 };
 
 #[derive(Clone, Copy)]
@@ -189,9 +190,8 @@ impl Tty7App {
                         if app.todo_compose_open && current == expected {
                             // One surface: the rewrite takes the draft's place
                             // in the input, ready to be typed over.
-                            app.todo_compose.update(cx, |state, cx| {
-                                state.set_value(polished.note, window, cx)
-                            });
+                            app.todo_compose
+                                .update(cx, |state, cx| state.set_value(polished.note, window, cx));
                             app.todo_compose_title = Some(polished.title.into());
                             // The type is Pi's to name; nobody picks it.
                             if let Some(kind) = polished
@@ -291,7 +291,6 @@ impl Tty7App {
                         .todo_ui
                         .filter_kind
                         .is_none_or(|kind| idea.kind == Some(kind))
-                    && self.todo_ui.filter_status.is_none_or(|selected| selected.matches(task))
                     && (query.is_empty()
                         || idea.original.to_lowercase().contains(&query)
                         || idea.id.to_lowercase().contains(&query)
@@ -469,10 +468,18 @@ impl Tty7App {
                     .items_start()
                     .child(
                         v_flex()
+                            .id("todo-page")
+                            .when(cfg!(test), |d| d.debug_selector(|| "todo-page".into()))
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .min_h_0()
+                            .when(matches!(self.todo_ui.index.view, ViewMode::Board), |page| {
+                                // The board keeps four readable columns and
+                                // leaves the extra window width as breathing
+                                // room instead of stretching its cards.
+                                page.w(px(BOARD_PAGE_WIDTH)).max_w_full().mx_auto()
+                            })
                             .child(self.todo_composer(window, cx))
                             .child(content),
                     )
@@ -650,7 +657,10 @@ pub(crate) fn project_mark(name: &str) -> String {
     let first: String = chars.by_ref().take(2).collect();
     if first.is_empty() {
         "?".to_string()
-    } else if first.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_uppercase()) {
+    } else if first
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_uppercase())
+    {
         first.to_uppercase()
     } else {
         first
@@ -661,8 +671,16 @@ pub(crate) fn project_mark(name: &str) -> String {
 /// colour across columns and sessions without a registry.
 pub(crate) fn project_ink(name: &str, cx: &App) -> Hsla {
     let colors = Colors::new(cx);
-    let palette = [colors.blue, kind_ink(IdeaKind::Feature, cx), kind_ink(IdeaKind::Docs, cx), kind_ink(IdeaKind::Refactor, cx), colors.red];
-    let hash = name.bytes().fold(0u64, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as u64));
+    let palette = [
+        colors.blue,
+        kind_ink(IdeaKind::Feature, cx),
+        kind_ink(IdeaKind::Docs, cx),
+        kind_ink(IdeaKind::Refactor, cx),
+        colors.red,
+    ];
+    let hash = name.bytes().fold(0u64, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(byte as u64)
+    });
     palette[(hash % palette.len() as u64) as usize]
 }
 

@@ -1389,6 +1389,8 @@ mod focus_tests {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_component::init(cx);
+            #[cfg(target_os = "windows")]
+            crate::ui::agent_ask_center::init(cx);
             cx.set_global(Config::default());
         });
         let window = cx.add_window(|window, cx| {
