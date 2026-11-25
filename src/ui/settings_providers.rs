@@ -78,7 +78,6 @@ impl ProviderUpdate {
 pub(crate) struct ProviderSettingsState {
     store: Store,
     exit_snapshot: Option<model::Provider>,
-    search: Entity<InputState>,
     name: Entity<InputState>,
     url: Entity<InputState>,
     key: Entity<InputState>,
@@ -86,7 +85,6 @@ pub(crate) struct ProviderSettingsState {
     thinking_model: Option<String>,
     thinking_provider: Entity<InputState>,
     thinking_template: Entity<InputState>,
-    list_scroll: gpui::ScrollHandle,
     detail_scroll: gpui::ScrollHandle,
     candidate_scroll: gpui::ScrollHandle,
     detail_motion: Surface,
@@ -117,8 +115,6 @@ pub(crate) struct ProviderSettingsState {
 
 impl ProviderSettingsState {
     pub fn new(window: &mut Window, cx: &mut Context<Tty7App>) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t(L10nKey::ProvidersSearch)));
         let name = cx.new(|cx| InputState::new(window, cx));
         let url = cx.new(|cx| InputState::new(window, cx));
         let key = cx.new(|cx| InputState::new(window, cx).masked(true));
@@ -154,7 +150,6 @@ impl ProviderSettingsState {
             }),
         );
         for (field, input) in [
-            ("search", &search),
             ("name", &name),
             ("url", &url),
             ("key", &key),
@@ -197,7 +192,7 @@ impl ProviderSettingsState {
                         }
                     } else if field == "model" {
                         state.open_models();
-                    } else if field != "search" && !state.store.closing {
+                    } else if !state.store.closing {
                         let connection_changed =
                             state.store.draft().is_some_and(|draft| match field {
                                 "url" => draft.url != value,
@@ -229,7 +224,6 @@ impl ProviderSettingsState {
         Self {
             store: Store::new(cx.global::<crate::core::config::Config>()),
             exit_snapshot: None,
-            search,
             name,
             url,
             key,
@@ -237,7 +231,6 @@ impl ProviderSettingsState {
             thinking_model: None,
             thinking_provider,
             thinking_template,
-            list_scroll: gpui::ScrollHandle::new(),
             detail_scroll: gpui::ScrollHandle::new(),
             candidate_scroll: gpui::ScrollHandle::new(),
             detail_motion: Surface::hidden(),
@@ -282,6 +275,22 @@ impl ProviderSettingsState {
 
     pub(crate) fn has_unsaved(&self) -> bool {
         self.store.has_unsaved()
+    }
+
+    /// Whether a provider is open in the editor, which is what turns the
+    /// section into a sub-page with a back button.
+    pub(crate) fn editing(&self) -> bool {
+        // `closing` is the exit animation: the page has already turned back
+        // into the list, and what runs on is only the motion bookkeeping.
+        self.store.editor.is_some() && !self.store.closing
+    }
+
+    /// The name the sub-page is titled with: the draft's, not the saved one.
+    pub(crate) fn draft_name(&self) -> Option<String> {
+        self.store
+            .draft()
+            .map(|draft| draft.name.trim().to_string())
+            .filter(|name| !name.is_empty())
     }
 
     pub(crate) fn hide_for_navigation(&mut self) {
@@ -746,10 +755,16 @@ impl Tty7App {
             .update(cx, |input, cx| input.set_masked(true, window, cx));
         state.name.update(cx, |input, cx| input.focus(window, cx));
         self.animate_settings_providers(window, cx);
+        // The sub-page starts at the top of its own content, the way the demo
+        // swaps one page for another; the list's own position is kept for the
+        // back button.
+        if let Some(settings) = self.active_settings_mut() {
+            settings.enter_subpage();
+        }
         cx.notify();
     }
 
-    fn close_settings_provider(
+    pub(crate) fn close_settings_provider(
         &mut self,
         discard: bool,
         window: &mut Window,
@@ -784,8 +799,12 @@ impl Tty7App {
             !crate::ui::tab_strip::badge_motion_enabled(),
             Instant::now(),
         );
-        state.search.update(cx, |input, cx| input.focus(window, cx));
         self.animate_settings_providers(window, cx);
+        if let Some(settings) = self.active_settings_mut() {
+            settings
+                .content_scroll
+                .set_offset(gpui::point(px(0.), px(0.)));
+        }
         cx.notify();
     }
 

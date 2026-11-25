@@ -2,7 +2,7 @@ use self::ui_px as px;
 use super::model::Provider;
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
-use crate::ui::settings::SettingsSection;
+use crate::ui::settings_style;
 use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable as _, FontWeight, Hsla, SharedString,
     Stateful, Window, div, prelude::*, rgb,
@@ -10,6 +10,28 @@ use gpui::{
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme as _, Icon};
 use std::time::Instant;
+
+/// The three request formats a provider can speak, in the order the segment
+/// control and the list summary both show them.
+pub(super) const API_LABELS: [&str; 3] = ["Chat Completions", "Responses", "Anthropic Messages"];
+
+/// What a provider's list row says under its name: the API it speaks, how many
+/// models it has, and whether it still needs a key.
+fn provider_summary(provider: &Provider) -> String {
+    let mut desc = format!(
+        "{} · {}",
+        API_LABELS.get(provider.api).copied().unwrap_or_default(),
+        t_fmt(
+            L10nKey::ProvidersModelCount,
+            &[("count", &provider.models.len().to_string())],
+        )
+    );
+    if provider.key.trim().is_empty() {
+        desc.push_str(" · ");
+        desc.push_str(t(L10nKey::ProvidersMissingKey));
+    }
+    desc
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Colors {
@@ -42,7 +64,7 @@ pub(super) struct Colors {
     pub dark: bool,
 }
 impl Colors {
-    fn new(cx: &App) -> Self {
+    pub(super) fn new(cx: &App) -> Self {
         let theme = cx.theme();
         if !theme.is_dark() {
             return Self {
@@ -354,18 +376,10 @@ impl Tty7App {
 
     pub(crate) fn render_settings_providers(
         &self,
-        width: f32,
+        _width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let c = Colors::new(cx);
-        let scale = f32::from(window.rem_size()) / crate::core::config::UI_FONT_SIZE_DEFAULT;
-        let width = width / scale;
-        // Native settings keeps its navigation at narrow widths; compare content budgets,
-        // excluding the Demo's outer padding, window border and compact 140px navigation.
-        let small = width <= 605.;
-        let compact = width <= 880.;
-        let list_width = if compact { 198. } else { 232. };
         let Some(state) = self.active_settings().and_then(|s| s.providers.as_ref()) else {
             return div();
         };
@@ -385,246 +399,158 @@ impl Tty7App {
         {
             window.request_animation_frame();
         }
-        let query = state.search.read(cx).value().trim().to_lowercase();
-        let records: Vec<_> = state
-            .store
-            .records
-            .iter()
-            .filter(|p| {
-                format!("{} {}", p.name, p.domain().unwrap_or_default())
-                    .to_lowercase()
-                    .contains(&query)
-            })
-            .collect();
-        let list = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .min_h_0()
-            .when(!small, |el| {
-                el.w(px(list_width))
-                    .flex_shrink_0()
-                    .border_r_1()
-                    .border_color(c.line)
-            })
-            .when(small, |el| {
-                el.w_full().flex_none().border_b_1().border_color(c.line)
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.))
-                    .px(px(if small { 14. } else { 12. }))
-                    .pt(px(if small { 10. } else { 12. }))
-                    .pb(px(8.))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .w_full()
-                            .h(px(32.))
-                            .px(px(8.))
-                            .border_1()
-                            .border_color(c.line)
-                            .rounded(px(6.))
-                            .bg(c.raised)
-                            .map(|el| {
-                                focus_ring(el, state.search.focus_handle(cx).is_focused(window), c)
-                            })
-                            .child(
-                                Icon::empty()
-                                    .path("icons/search.svg")
-                                    .size(px(15.))
-                                    .text_color(c.utility_icon()),
-                            )
-                            .child(
-                                Input::new(&state.search)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .map(|input| gpui::Styled::h(input, px(30.)))
-                                    .px_0()
-                                    .py(px(6.))
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
-                                    .text_color(c.fg),
-                            ),
-                    )
-                    .child(
-                        text(
-                            t_fmt(
-                                L10nKey::ProvidersCount,
-                                &[("count", &records.len().to_string())],
-                            ),
-                            11.,
-                        )
-                        .px(px(2.))
-                        .text_color(c.muted),
-                    ),
-            )
-            .child(
-                div()
-                    .id("providers-list")
-                    .debug_selector(|| "providers-list".into())
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .min_h_0()
-                    .when(!small, |el| el.flex_1())
-                    .when(small, |el| el.flex_none().max_h(px(168.)))
-                    .overflow_y_scroll()
-                    .track_scroll(&state.list_scroll)
-                    .px(px(if small { 10. } else { 8. }))
-                    .mb(px(if small { 10. } else { 0. }))
-                    .when(records.is_empty(), |el| {
-                        el.child(
-                            text(t(L10nKey::ProvidersNoMatches), 13.)
-                                .p(px(12.))
-                                .py(px(40.))
-                                .text_color(c.muted),
-                        )
-                    })
-                    .children(
-                        records
-                            .into_iter()
-                            .map(|p| self.provider_row(p, small, c, cx)),
-                    ),
-            )
-            .when(!small, |el| {
-                el.child(
-                    text(t(L10nKey::ProvidersListNote), 11.)
-                        .line_height(px(16.))
-                        .text_color(c.muted)
-                        .flex_shrink_0()
-                        .mt_auto()
-                        .px(px(14.))
-                        .pt(px(18.))
-                        .pb(px(14.)),
-                )
-            });
-        let body = div()
-            .id("provider-body-scroll")
-            .relative()
-            .flex()
-            .when(small, |el| el.flex_col())
-            .flex_1()
-            .min_h_0()
-            .when(small, |el| el.overflow_y_scroll())
-            .when(!small, |el| el.overflow_hidden())
-            .child(list)
-            .when(state.store.editor.is_some(), |el| {
-                el.child(self.provider_detail(small, compact, list_width, width, c, window, cx))
-            });
-        div()
+        // The page header used to live here, with the section title and the add
+        // button beside it. Providers is a page that opens a sub-page now: the
+        // title, the back button and the scroll column come from `settings`,
+        // the way they do for SSH and for the theme picker.
+        let editing = state.editing();
+        let message = state.message.clone().filter(|_| !editing);
+        let mut root = div()
             .flex()
             .flex_col()
             .size_full()
             .min_w_0()
             .min_h_0()
-            .bg(c.bg)
-            .text_color(c.fg)
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.as_str();
-                let model_focused = this
-                    .active_settings()
-                    .and_then(|s| s.providers.as_ref())
-                    .is_some_and(|state| state.model.focus_handle(cx).is_focused(window));
-                if model_focused && matches!(key, "up" | "down" | "home" | "end") {
-                    this.move_settings_provider_model(key, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .when(
-                state.store.editor.is_none() && state.message.is_some(),
-                |el| {
-                    el.child(
-                        text(state.message.clone().unwrap_or_default(), 12.)
-                            .text_color(c.accent)
-                            .px(px(16.))
-                            .py(px(8.)),
-                    )
+            // Up and down walk the model list, but only while the model field
+            // holds the keyboard; otherwise arrows belong to the page scroll.
+            .capture_key_down(cx.listener(
+                |this, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if !matches!(key, "up" | "down" | "home" | "end") {
+                        return;
+                    }
+                    let model_focused = this
+                        .active_settings()
+                        .and_then(|s| s.providers.as_ref())
+                        .is_some_and(|state| state.model.focus_handle(cx).is_focused(window));
+                    if model_focused {
+                        this.move_settings_provider_model(key, window, cx);
+                        cx.stop_propagation();
+                    }
                 },
-            )
+            ))
+            .when_some(message, |el, message| {
+                el.child(
+                    div()
+                        .px(px(settings_style::PAGE_PAD_X))
+                        .py(px(8.))
+                        .text_size(px(12.))
+                        .text_color(cx.theme().accent)
+                        .child(message),
+                )
+            });
+        root = root.child(if editing {
+            self.provider_detail(window, cx)
+        } else {
+            self.provider_list_page(window, cx)
+        });
+        root
+    }
+
+    /// The provider list as the demo draws it: one card of rows that open a
+    /// sub-page, and an add row under it.
+    fn provider_list_page(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(state) = self.active_settings().and_then(|s| s.providers.as_ref()) else {
+            return div().into_any_element();
+        };
+        let records: Vec<Provider> = state.store.records.clone();
+        let muted = cx.theme().muted_foreground;
+        let mut page = settings_style::Page::new(cx)
+            .child(self.section_header(t(L10nKey::SettingsNavProviders), cx));
+        for record in records {
+            let id = record.id.clone();
+            let label = if record.name.trim().is_empty() {
+                t(L10nKey::ProvidersNew).to_string()
+            } else {
+                record.name.clone()
+            };
+            let desc = provider_summary(&record);
+            let enabled = record.enabled;
+            let switch_id = id.clone();
+            let open_id = id.clone();
+            // The list row carries the switch the old split pane had: a provider
+            // that is off stays in the list but takes no part in a request.
+            let control = div()
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .gap(px(10.))
+                .child(
+                    settings_style::switch(SharedString::from(format!("provider-enabled-{id}")))
+                        .checked(enabled)
+                        .on_click(cx.listener(move |this, _: &bool, window, cx| {
+                            this.change_settings_provider(switch_id.clone(), false, window, cx);
+                        }))
+                        .into_any_element(),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .text_color(muted)
+                        .child("›"),
+                )
+                .into_any_element();
+            page = page.child(self.settings_result_row(
+                label,
+                desc,
+                control,
+                SharedString::from(format!("provider-row-{id}")),
+                std::rc::Rc::new(move |this: &mut Tty7App, window, cx| {
+                    this.open_settings_provider(&open_id, window, cx);
+                }),
+                false,
+                cx,
+            ));
+        }
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(8.))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(14.))
-                    .px(px(if small { 14. } else { 22. }))
-                    .h(px(if small { 55. } else { 64. }))
-                    .border_b_1()
-                    .border_color(c.line)
-                    .flex_shrink_0()
-                    .child(
-                        text(t(SettingsSection::Providers.title()), 17.)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .when(
-                                state.store.editor.is_none() && self.provider_sync_blocked(),
-                                |el| {
-                                    el.child(
-                                        action(
-                                            "providers-retry-sync",
-                                            t(L10nKey::ProvidersRetrySync),
-                                            false,
-                                            c,
-                                            false,
-                                        )
-                                        .debug_selector(|| "providers-retry-sync".into())
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.retry_settings_provider_sync(cx);
-                                            }),
-                                        ),
-                                    )
-                                },
-                            )
-                            .child(
-                                action("providers-add", t(L10nKey::ProvidersAdd), false, c, false)
-                                    .flex_row_reverse()
-                                    .debug_selector(|| "providers-add".into())
-                                    .map(|el| {
-                                        self.provider_hover(
-                                            el,
-                                            "providers-add",
-                                            [c.button, c.fg, c.button_edge],
-                                            [c.raised, c.fg, c.button_edge],
-                                            cx,
-                                        )
-                                    })
-                                    .child(
-                                        Icon::empty()
-                                            .path("icons/plus.svg")
-                                            .size(px(15.))
-                                            .text_color(c.utility_icon()),
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let Some(state) = this
-                                            .active_settings_mut()
-                                            .and_then(|s| s.providers.as_mut())
-                                        else {
-                                            return;
-                                        };
-                                        let id = state.store.add(t(L10nKey::ProvidersNew));
-                                        state.search.update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
-                                        this.open_settings_provider(&id, window, cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(body)
+                action(
+                    "providers-add",
+                    t(L10nKey::ProvidersAddAction),
+                    true,
+                    Colors::new(cx),
+                    false,
+                )
+                .debug_selector(|| "providers-add".into())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let Some(state) = this
+                        .active_settings_mut()
+                        .and_then(|s| s.providers.as_mut())
+                    else {
+                        return;
+                    };
+                    let id = state.store.add(t(L10nKey::ProvidersNew));
+                    this.open_settings_provider(&id, window, cx);
+                })),
+            );
+        if self.provider_sync_blocked() {
+            actions = actions.child(
+                action(
+                    "providers-retry-sync",
+                    t(L10nKey::ProvidersRetrySync),
+                    false,
+                    Colors::new(cx),
+                    false,
+                )
+                .debug_selector(|| "providers-retry-sync".into())
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.retry_settings_provider_sync(cx);
+                })),
+            );
+        }
+        let page = page
+            .child(self.settings_row(t(L10nKey::ProvidersAdd), "", actions.into_any_element(), cx))
+            .done();
+        div()
+            .debug_selector(|| "providers-list".into())
+            .w_full()
+            .child(page)
+            .into_any_element()
     }
 
     fn provider_row(

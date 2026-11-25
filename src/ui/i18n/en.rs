@@ -11,6 +11,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsModified => "Modified",
         L10nKey::SettingsResetValue => "Reset to default",
         L10nKey::SettingsSearchResults => "Search results",
+        L10nKey::SettingsSearchSummary => "Found in {count} sections.",
         L10nKey::SettingsOpenSetting => "Open setting",
         L10nKey::SettingsNoModified => "No modified settings match this filter.",
         L10nKey::SettingsTerminalFontGroup => "Terminal text",
@@ -172,6 +173,16 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "This affects every managed session using this provider, across all windows. Requests already sent and running tools can finish; no new model requests will be sent to it. No automatic provider switch."
         }
         L10nKey::ProvidersSaveCustom => "Save as custom",
+        L10nKey::ProvidersConnection => "Connection",
+        L10nKey::ProvidersDefaultModel => "Default model",
+        L10nKey::ProvidersApiDesc => "The shape of requests and responses.",
+        L10nKey::ProvidersCredentials => "Credentials",
+        L10nKey::ProvidersModelsGroup => "Models",
+        L10nKey::ProvidersAddAction => "Add",
+        L10nKey::ProvidersAddModelRow => "Add model",
+        L10nKey::ProvidersContextSize => "Context size",
+        L10nKey::ProvidersBaseUrl => "Endpoint",
+        L10nKey::ProvidersBaseUrlDesc => "Leave empty to use the official endpoint.",
         L10nKey::ProvidersAuto => "Auto",
         L10nKey::ProvidersCurrentValue => "Current: {value}",
         L10nKey::ProvidersQueryLoading => "Fetching models…",
@@ -346,6 +357,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
              blur bands on your display: the pane keeps a stronger outline instead."
         }
         L10nKey::SettingsOpenThemesFolder => "Open themes folder",
+        L10nKey::SettingsOpenThemesFolderDesc => {
+            "Themes are .toml files in this folder; edits reload when you come back here."
+        }
         L10nKey::SettingsChangeThemeImage => "Change…",
         L10nKey::SettingsChooseThemeImage => "Choose…",
         L10nKey::SettingsRemoveThemeImage => "Remove",
@@ -373,6 +387,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "Duplicate a theme to edit its colors, or drop a tty7 YAML theme or iTerm2 .itermcolors file in the themes folder."
         }
         L10nKey::SettingsDuplicateToEdit => "Duplicate to edit",
+        L10nKey::SettingsDuplicateToEditDesc => {
+            "Copy the current theme into a custom one you can edit freely."
+        }
         L10nKey::SettingsHosts => "Hosts",
         L10nKey::SettingsDefaults => "Defaults",
         L10nKey::SettingsInheritedByEveryHost => "Inherited by every host",
@@ -440,6 +457,11 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "Ask for confirmation before closing a tab or pane with a live SSH session."
         }
         L10nKey::SettingsNewHost => "New host",
+        L10nKey::SettingsConnection => "Connection",
+        L10nKey::SettingsCreate => "New",
+        L10nKey::SettingsAllHostsDefaults => "Defaults for every host",
+        L10nKey::SettingsAllHostsDefaultsDesc =>
+            "Applied to all hosts; a host can override them in its advanced options.",
         L10nKey::SettingsDiscardChangesTitle => "Discard unsaved changes?",
         L10nKey::SettingsDiscardChangesBody => {
             "The connection you are editing has changes that were never saved."
@@ -841,6 +863,10 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsRestoreAllDefaultsBody => {
             "Every key you have rebound goes back to its default. There is no undo."
         }
+        L10nKey::SettingsResetAllDesc => {
+            "Every setting on these pages goes back to its default. There is no undo; SSH hosts and keybindings are left alone."
+        }
+        L10nKey::SettingsRestoreAction => "Restore",
         L10nKey::KeybindGoToTab => "Go to Tab {n}",
         L10nKey::KeybindGoToWorkspace => "Go to Workspace {n}",
         L10nKey::KeybindInsertNewline => "Insert Newline",

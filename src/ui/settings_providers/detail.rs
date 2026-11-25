@@ -4,6 +4,7 @@ use super::view::{
 };
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
+use crate::ui::settings_style;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, Entity, Focusable as _, FontWeight, MouseButton,
     SharedString, Window, div, prelude::*,
@@ -67,11 +68,6 @@ fn capacity_field(
 impl Tty7App {
     pub(super) fn provider_detail(
         &self,
-        small: bool,
-        compact: bool,
-        list_width: f32,
-        pane_width: f32,
-        c: Colors,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -82,9 +78,116 @@ impl Tty7App {
         let Some(draft) = state.store.draft().or(state.exit_snapshot.as_ref()) else {
             return div().into_any_element();
         };
+        let c = Colors::new(cx);
         let disabled = state.store.closing;
         let builtin = draft.source.is_builtin();
-        let (opacity, offset) = state.detail_motion.sample(Instant::now());
+        let models = draft.models.clone();
+        let api = draft.api;
+        // The demo titles the sub-page with the provider's name and puts what
+        // the list said about it just underneath.
+        let subtitle = format!(
+            "{} · {}",
+            super::view::API_LABELS
+                .get(api)
+                .copied()
+                .unwrap_or(super::view::API_LABELS[0]),
+            t_fmt(
+                L10nKey::ProvidersModelCount,
+                &[("count", &models.len().to_string())]
+            )
+        );
+        // The sub-page has no header of its own: the page title and the back
+        // button come from `settings`, the way they do for a host. What is left
+        // here is the state of the draft — unsaved changes, the message, and
+        // the two buttons that act on it.
+        let feedback = state
+            .message
+            .clone()
+            .unwrap_or_else(|| t(state.feedback_key()).to_string());
+        let dirty = state.feedback_key() == L10nKey::ProvidersDirty;
+        let mut header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .pb(px(4.))
+            .child(
+                text(feedback, 11.)
+                    .line_height(px(16.5))
+                    .text_color(if dirty { c.accent } else { c.muted })
+                    .flex_1()
+                    .min_w_0(),
+            );
+        if self.provider_sync_blocked() {
+            header = header.child(
+                action(
+                    "provider-retry-sync",
+                    t(L10nKey::ProvidersRetrySync),
+                    false,
+                    c,
+                    disabled,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !disabled {
+                        this.retry_settings_provider_sync(cx);
+                    }
+                })),
+            );
+        }
+        let header = header
+            .child(
+                action(
+                    "provider-cancel",
+                    t(L10nKey::ProvidersCancel),
+                    false,
+                    c,
+                    disabled,
+                )
+                .when(!disabled, |el| {
+                    self.provider_hover(
+                        el,
+                        "provider-cancel",
+                        [c.button, c.fg, c.button_edge],
+                        [c.raised, c.fg, c.button_edge],
+                        cx,
+                    )
+                })
+                .when(cfg!(test), |el| {
+                    el.debug_selector(|| "provider-cancel".into())
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !disabled {
+                        this.close_settings_provider(true, window, cx);
+                    }
+                })),
+            )
+            .child(
+                action(
+                    "provider-save",
+                    t(L10nKey::ProvidersSave),
+                    true,
+                    c,
+                    disabled,
+                )
+                .when(!disabled, |el| {
+                    self.provider_hover(
+                        el,
+                        "provider-save",
+                        [c.on, c.on_fg, c.on],
+                        [c.primary_hover, c.on_fg, c.primary_hover],
+                        cx,
+                    )
+                })
+                .when(cfg!(test), |el| {
+                    el.debug_selector(|| "provider-save".into())
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !disabled {
+                        this.save_settings_provider(window, cx);
+                    }
+                })),
+            );
         let title_icon = div()
             .flex()
             .flex_shrink_0()
@@ -193,6 +296,7 @@ impl Tty7App {
                 ))
             });
         let name = div()
+            .w(px(240.))
             .h(px(32.))
             .border_1()
             .border_color(c.input_edge)
@@ -207,35 +311,36 @@ impl Tty7App {
                 )
             })
             .child(input(&state.name, false, disabled || builtin, c));
-        let content_width = (pane_width - if small { 0. } else { list_width + 1. }).min(780.)
-            - if small {
-                28.
-            } else if compact {
-                32.
-            } else {
-                48.
-            };
-        let control_width = content_width
-            - if small {
-                0.
-            } else if compact {
-                86.
-            } else {
-                100.
-            };
-        let api = self.provider_segments(
-            "api",
-            &["Chat Completions", "Responses", "Anthropic Messages"],
-            draft.api,
-            small,
+        let api_segment = self.segmented(
+            "provider-api",
+            &super::view::API_LABELS,
+            api,
+            cx,
+            move |this, index, window, cx| {
+                this.select_settings_provider_segment("api", index, window, cx);
+            },
+        );
+        let url = div().w(px(240.)).child(self.provider_input_box(
+            &state.url,
+            "url",
             false,
             disabled || builtin,
-            control_width,
             c,
             window,
             cx,
-        );
-        let picker = self.provider_model_picker(small, disabled, c, window, cx);
+        ));
+        let key = div().w(px(240.)).child(self.provider_input_box(
+            &state.key,
+            "key",
+            true,
+            disabled,
+            c,
+            window,
+            cx,
+        ));
+        let picker = div()
+            .w(px(240.))
+            .child(self.provider_model_picker(false, disabled, c, window, cx));
         let secondary = action(
             "provider-secondary",
             t(if builtin {
@@ -279,320 +384,154 @@ impl Tty7App {
                 }
             }
         }));
-        let form = div()
-            .w_full()
-            .max_w(px(780.))
-            .mx_auto()
-            .px(px(if small {
-                14.
-            } else if compact {
-                16.
-            } else {
-                24.
-            }))
-            .pt(px(if small || compact { 16. } else { 18. }))
-            .pb(px(if small || compact { 16. } else { 22. }))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .mb(px(if small { 16. } else { 17. }))
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                text(draft.name.clone(), 14.)
-                                    .line_height(px(20.3))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_ellipsis(),
-                            )
-                            .child(title_icon)
-                            .child(secondary),
-                    )
-                    .child(text(t(L10nKey::ProvidersEffectiveAfterSave), 11.).text_color(c.muted)),
-            )
-            .child(field(
+
+        let connection = settings_style::Page::new(cx)
+            .child(self.section_header(t(L10nKey::ProvidersConnection), cx))
+            .child(self.settings_row(
                 t(L10nKey::ProvidersName),
+                "",
                 name.into_any_element(),
-                small,
-                compact,
-                c,
+                cx,
             ))
-            .child(field("API", api.into_any_element(), small, compact, c))
-            .child(field(
-                "Base URL",
-                div()
-                    .child(self.provider_input_box(
-                        &state.url,
-                        "url",
-                        false,
-                        disabled || builtin,
-                        c,
-                        window,
-                        cx,
-                    ))
-                    .into_any_element(),
-                small,
-                compact,
-                c,
+            .child(self.settings_row(
+                "API",
+                t(L10nKey::ProvidersApiDesc),
+                api_segment,
+                cx,
             ))
-            .child(field(
-                t(L10nKey::ProvidersKey),
-                div()
-                    .child(
-                        self.provider_input_box(&state.key, "key", true, disabled, c, window, cx),
-                    )
-                    .into_any_element(),
-                small,
-                compact,
-                c,
+            .child(self.settings_row(
+                t(L10nKey::ProvidersBaseUrl),
+                t(L10nKey::ProvidersBaseUrlDesc),
+                url.into_any_element(),
+                cx,
             ))
-            .child(
-                field(
-                    t(L10nKey::ProvidersModels),
-                    picker.into_any_element(),
-                    small,
-                    compact,
-                    c,
-                )
-                .mb(px(0.)),
-            )
-            .child(div().h(px(1.)).flex_shrink_0().bg(c.line).my(px(16.)))
-            .child(capacity_field(
-                "Context size",
-                self.provider_segments(
-                    "context",
-                    &capacity_labels(draft, "context")
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>(),
-                    draft.segment_index("context"),
-                    small,
-                    true,
-                    disabled || builtin,
-                    if small {
-                        content_width - 93.
-                    } else {
-                        control_width
-                    },
-                    c,
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-                small,
-                compact,
-                c,
-            ))
-            .child(capacity_field(
-                t(L10nKey::ProvidersCompression),
-                self.provider_segments(
-                    "compression",
-                    &capacity_labels(draft, "compression")
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>(),
-                    draft.segment_index("compression"),
-                    small,
-                    true,
-                    disabled,
-                    if small {
-                        content_width - 93.
-                    } else {
-                        control_width
-                    },
-                    c,
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-                small,
-                compact,
-                c,
-            ))
-            .child(capacity_field(
-                t(L10nKey::ProvidersOutput),
-                div()
-                    .child(
-                        self.provider_segments(
-                            "output",
-                            &capacity_labels(draft, "output")
-                                .iter()
-                                .map(String::as_str)
-                                .collect::<Vec<_>>(),
-                            draft.segment_index("output"),
-                            small,
-                            true,
-                            disabled,
-                            if small {
-                                content_width - 93.
-                            } else {
-                                control_width
-                            },
-                            c,
-                            window,
-                            cx,
-                        ),
-                    )
-                    .into_any_element(),
-                small,
-                compact,
-                c,
+            .child(self.settings_row(
+                t(L10nKey::ProvidersDefaultModel),
+                "",
+                picker.into_any_element(),
+                cx,
             ));
-        let detail_fields = div()
-            .id("provider-detail-scroll")
-            .flex_1()
-            .min_h_0()
-            .when(!disabled, |el| el.overflow_y_scroll())
-            .when(disabled, |el| el.overflow_hidden())
-            .track_scroll(&state.detail_scroll)
-            .child(form);
-        let footer = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .px(px(if small { 14. } else { 24. }))
-            .py(px(12.))
-            .min_h(px(56.))
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(c.line)
-            .child(
-                text(
-                    state
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| t(state.feedback_key()).to_string()),
-                    11.,
-                )
-                .line_height(px(16.5))
-                .text_color(if state.feedback_key() == L10nKey::ProvidersDirty {
-                    c.accent
-                } else {
-                    c.muted
-                })
-                .flex_1()
-                .min_w_0()
-                .when(small, |el| el.flex_none().w_full()),
+        let credentials = settings_style::Page::new(cx)
+            .child(self.section_header(t(L10nKey::ProvidersCredentials), cx))
+            .child(self.settings_row(
+                t(L10nKey::ProvidersKey),
+                t(L10nKey::SettingsPasswordDesc),
+                key.into_any_element(),
+                cx,
+            ));
+        let mut models_page = settings_style::Page::new(cx)
+            .child(self.section_header(t(L10nKey::ProvidersModelsGroup), cx));
+        if models.is_empty() {
+            models_page = models_page.child(self.settings_row(
+                t(L10nKey::ProvidersNoModels),
+                "",
+                div().into_any_element(),
+                cx,
+            ));
+        }
+        for (index, model) in models.iter().enumerate() {
+            let value = model.clone();
+            let remove = action(
+                SharedString::from(format!("provider-model-remove-{index}")),
+                t(L10nKey::Delete),
+                false,
+                c,
+                disabled,
             )
-            .when(self.provider_sync_blocked(), |el| {
-                el.child(
-                    action(
-                        "provider-retry-sync",
-                        t(L10nKey::ProvidersRetrySync),
-                        false,
-                        c,
-                        disabled,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !disabled {
-                            this.retry_settings_provider_sync(cx);
-                        }
-                    })),
-                )
-            })
-            .child(
-                action(
-                    "provider-cancel",
-                    t(L10nKey::ProvidersCancel),
-                    false,
-                    c,
-                    disabled,
-                )
-                .when(!disabled, |el| {
-                    self.provider_hover(
-                        el,
-                        "provider-cancel",
-                        [c.button, c.fg, c.button_edge],
-                        [c.raised, c.fg, c.button_edge],
-                        cx,
-                    )
-                })
-                .when(cfg!(test), |el| {
-                    el.debug_selector(|| "provider-cancel".into())
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !disabled {
-                        this.close_settings_provider(true, window, cx);
-                    }
-                })),
-            )
-            .child(
-                action(
-                    "provider-save",
-                    t(L10nKey::ProvidersSave),
-                    true,
-                    c,
-                    disabled,
-                )
-                .when(!disabled, |el| {
-                    self.provider_hover(
-                        el,
-                        "provider-save",
-                        [c.on, c.on_fg, c.on],
-                        [c.primary_hover, c.on_fg, c.primary_hover],
-                        cx,
-                    )
-                })
-                .when(cfg!(test), |el| {
-                    el.debug_selector(|| "provider-save".into())
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !disabled {
-                        this.save_settings_provider(window, cx);
-                    }
-                })),
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if disabled {
+                    return;
+                }
+                this.toggle_settings_provider_model(&value, window, cx);
+            }));
+            models_page = models_page.child(self.settings_row(
+                model.clone(),
+                "",
+                remove.into_any_element(),
+                cx,
+            ));
+        }
+        let add_model = action(
+            "provider-model-add",
+            t(L10nKey::ProvidersAddModelRow),
+            false,
+            c,
+            disabled,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if disabled {
+                return;
+            }
+            if let Some(state) = this
+                .active_settings_mut()
+                .and_then(|s| s.providers.as_mut())
+            {
+                state.open_models();
+            }
+            this.animate_settings_providers(window, cx);
+            cx.notify();
+        }));
+        models_page = models_page.child(self.settings_row("", "", add_model.into_any_element(), cx));
+        let mut advanced = settings_style::Page::new(cx)
+            .child(self.section_header(t(L10nKey::SettingsAdvanced), cx))
+            .child(self.settings_row(
+                t(L10nKey::ProvidersChooseIcon),
+                "",
+                title_icon.into_any_element(),
+                cx,
+            ));
+        for (field, labels, selected) in [
+            (
+                "context",
+                capacity_labels(draft, "context"),
+                draft.segment_index("context"),
+            ),
+            (
+                "compression",
+                capacity_labels(draft, "compression"),
+                draft.segment_index("compression"),
+            ),
+            (
+                "output",
+                capacity_labels(draft, "output"),
+                draft.segment_index("output"),
+            ),
+        ] {
+            let label = match field {
+                "context" => t(L10nKey::ProvidersContextSize),
+                "compression" => t(L10nKey::ProvidersCompression),
+                _ => t(L10nKey::ProvidersOutput),
+            };
+            let control = self.segmented(
+                SharedString::from(format!("provider-{field}")),
+                &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+                selected,
+                cx,
+                move |this, index, window, cx| {
+                    this.select_settings_provider_segment(field, index, window, cx);
+                },
             );
+            advanced = advanced.child(self.settings_row(label, "", control, cx));
+        }
+        advanced = advanced.child(self.settings_row("", "", secondary.into_any_element(), cx));
+
         div()
-            .occlude()
             .flex()
             .flex_col()
-            .bg(c.bg)
-            .opacity(opacity)
-            .min_w_0()
-            .when(!small, |el| {
-                el.absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(px(-offset))
-                    .left(px(list_width + offset))
-                    .border_l_1()
-                    .border_color(c.line)
-            })
-            .when(small, |el| {
-                el.relative().left(px(offset)).flex_1().min_h_0()
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(move |_, window, cx| {
-                if disabled {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }
-            })
-            .when(small, |el| el.min_h(px(480.)).flex_shrink_0())
-            .child(detail_fields)
-            .child(footer)
-            .when(disabled, |el| {
-                el.child(
-                    div()
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_scroll_wheel(|_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        }),
-                )
-            })
+            .w_full()
+            .child(
+                div()
+                    .pt(px(5.))
+                    .text_size(px(12.))
+                    .line_height(px(18.6))
+                    .text_color(c.muted)
+                    .child(subtitle),
+            )
+            .child(header)
+            .child(connection.done())
+            .child(credentials.done())
+            .child(models_page.done())
+            .child(advanced.done())
             .into_any_element()
     }
 

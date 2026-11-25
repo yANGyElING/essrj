@@ -8,6 +8,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsModified => "変更済み",
         L10nKey::SettingsResetValue => "既定値に戻す",
         L10nKey::SettingsSearchResults => "検索結果",
+        L10nKey::SettingsSearchSummary => "{count} 個のセクションで見つかりました。",
         L10nKey::SettingsOpenSetting => "設定を開く",
         L10nKey::SettingsNoModified => "この条件に一致する変更済みの設定はありません。",
         L10nKey::SettingsTerminalFontGroup => "ターミナルの文字",
@@ -177,6 +178,16 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "全ウィンドウのこのプロバイダーを使用する管理セッションに影響します。送信済みのリクエストと実行中のツールは完了できますが、新しいモデルリクエストは送信されません。自動切替は行いません。"
         }
         L10nKey::ProvidersSaveCustom => "カスタムとして保存",
+        L10nKey::ProvidersConnection => "接続",
+        L10nKey::ProvidersDefaultModel => "既定のモデル",
+        L10nKey::ProvidersApiDesc => "リクエストとレスポンスの形式。",
+        L10nKey::ProvidersCredentials => "認証情報",
+        L10nKey::ProvidersModelsGroup => "モデル一覧",
+        L10nKey::ProvidersAddAction => "追加",
+        L10nKey::ProvidersAddModelRow => "モデルを追加",
+        L10nKey::ProvidersContextSize => "コンテキストサイズ",
+        L10nKey::ProvidersBaseUrl => "エンドポイント",
+        L10nKey::ProvidersBaseUrlDesc => "空欄の場合は公式のエンドポイントを使います。",
         L10nKey::ProvidersAuto => "自動",
         L10nKey::ProvidersCurrentValue => "現在：{value}",
         L10nKey::ProvidersQueryLoading => "モデルを取得中…",
@@ -354,6 +365,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
              オフにしてください。代わりに輪郭が強くなります。"
         }
         L10nKey::SettingsOpenThemesFolder => "テーマフォルダを開く",
+        L10nKey::SettingsOpenThemesFolderDesc => {
+            "テーマはこのフォルダ内の .toml ファイルです。編集後にここへ戻ると再読み込みされます。"
+        }
         L10nKey::SettingsChangeThemeImage => "変更…",
         L10nKey::SettingsChooseThemeImage => "選択…",
         L10nKey::SettingsRemoveThemeImage => "削除",
@@ -377,6 +391,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "テーマを複製して色を編集するか、tty7 の YAML テーマや iTerm2 の .itermcolors をテーマフォルダに置いてください"
         }
         L10nKey::SettingsDuplicateToEdit => "複製して編集",
+        L10nKey::SettingsDuplicateToEditDesc => {
+            "現在のテーマを自由に編集できるカスタムテーマとして複製します。"
+        }
         L10nKey::SettingsHosts => "ホスト",
         L10nKey::SettingsDefaults => "デフォルト",
         L10nKey::SettingsInheritedByEveryHost => "すべてのホストに継承されます",
@@ -444,6 +461,10 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "アクティブな SSH セッションのあるタブやペインを閉じる前に確認を求めます"
         }
         L10nKey::SettingsNewHost => "新規ホスト",
+        L10nKey::SettingsConnection => "接続",
+        L10nKey::SettingsCreate => "新規作成",
+        L10nKey::SettingsAllHostsDefaults => "すべてのホストの既定値",
+        L10nKey::SettingsAllHostsDefaultsDesc => "すべてのホストに適用されます。ホストごとの詳細設定で上書きできます。",
         L10nKey::SettingsDiscardChangesTitle => "保存していない変更を破棄しますか？",
         L10nKey::SettingsDiscardChangesBody => "編集中の接続に、まだ保存していない変更があります。",
         L10nKey::SettingsKeepEditing => "編集を続ける",
@@ -857,6 +878,10 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsRestoreAllDefaultsBody => {
             "変更したキーはすべてデフォルトに戻ります。元に戻すことはできません。"
         }
+        L10nKey::SettingsResetAllDesc => {
+            "設定ページの各項目がデフォルトに戻ります。元に戻すことはできません。SSH ホストとキー割り当ては変更されません。"
+        }
+        L10nKey::SettingsRestoreAction => "復元",
         L10nKey::KeybindGoToTab => "タブ {n} へ移動",
         L10nKey::KeybindGoToWorkspace => "ワークスペース {n} へ移動",
         L10nKey::KeybindInsertNewline => "改行を挿入",

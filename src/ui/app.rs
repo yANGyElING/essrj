@@ -8162,6 +8162,21 @@ impl Tty7App {
             L10nKey::SettingsSyncWithSystem => {
                 self.set_theme_follow_system(defaults.theme_follow_system, window, cx)
             }
+            // The three preset slots are one row on the page, so they are one
+            // arm here: two of them would leave the row still counted as
+            // modified after "restore everything" was pressed.
+            L10nKey::SettingsThemeIntroTitle => {
+                self.theme_preview_restore = None;
+                let cfg = cx.global_mut::<Config>();
+                cfg.theme_preset = defaults.theme_preset.clone();
+                cfg.theme_preset_light = defaults.theme_preset_light.clone();
+                cfg.theme_preset_dark = defaults.theme_preset_dark.clone();
+                self.after_theme_change(window, cx);
+            }
+            #[cfg(target_os = "macos")]
+            L10nKey::SettingsFontThicken => {
+                self.set_font_thicken(defaults.font_thicken, cx)
+            }
             L10nKey::SettingsLegiblePalette => {
                 self.set_theme_legible_palette(defaults.theme_legible_palette, window, cx)
             }
@@ -8210,6 +8225,58 @@ impl Tty7App {
             _ => return,
         }
         self.refresh_settings_controls(title, window, cx);
+    }
+
+    /// The settings page's one global undo: every setting the page can change
+    /// goes back to the value it shipped with.
+    ///
+    /// It walks the rows that are off their default, taken from the search
+    /// catalog rather than a second list, so a row added to a page is restored
+    /// without anyone remembering to add it here.
+    pub(crate) fn reset_all_settings_values(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // One prompt for the whole sweep: several of these setters ask before
+        // they overwrite a draft, and asking per row would either stop the
+        // sweep half way or drop the rows the reader declined to leave.
+        self.with_settings_edits_resolved(window, cx, |this, window, cx| {
+            // Only the rows that are actually off their default: every setter
+            // below writes `config.json` and replays the theme, so a sweep over
+            // sixty untouched rows is a visible stall for no change at all.
+            let cfg = cx.global::<Config>().clone();
+            for title in crate::ui::settings::modified_settings_titles(&cfg) {
+                this.reset_settings_value(title, window, cx);
+            }
+            cx.notify();
+        });
+    }
+
+    /// Ask before doing it: the config holds the only record of what these
+    /// values were, so there is nothing to undo afterwards.
+    pub(crate) fn restore_all_settings_defaults(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            t(crate::ui::i18n::L10nKey::SettingsRestoreAllDefaults),
+            Some(t(crate::ui::i18n::L10nKey::SettingsResetAllDesc)),
+            &crate::ui::confirm_answers(
+                t(crate::ui::i18n::L10nKey::SettingsRestoreAllDefaults),
+                t(crate::ui::i18n::L10nKey::Cancel),
+            ),
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(0) = answer.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.reset_all_settings_values(window, cx)
+            });
+        })
+        .detach();
     }
 
     fn refresh_settings_controls(
@@ -8449,8 +8516,6 @@ impl Tty7App {
             search_rows: std::cell::RefCell::new(None),
             focused_setting: None,
             content_scroll,
-            ssh_master_scroll: gpui::ScrollHandle::new(),
-            ssh_detail_scroll: gpui::ScrollHandle::new(),
             theme_list_scroll: gpui::ScrollHandle::new(),
             search_anchor,
             reveal_first_hit: Cell::new(false),
@@ -8476,6 +8541,8 @@ impl Tty7App {
             saved_config: cx.global::<Config>().clone(),
             theme_panel_open: false,
             theme_panel_slot: crate::ui::settings::ThemeSlot::Manual,
+            theme_page_open: false,
+            list_offset: gpui::point(px(0.), px(0.)),
             theme_search,
             recording: None,
             rebinding_note: None,
@@ -9741,6 +9808,7 @@ impl Tty7App {
             // what the nav badge counted, so take the page to it.
             if moved {
                 s.reveal_first_hit.set(true);
+                s.theme_page_open = false;
             }
             if target == SettingsSection::Agents {
                 s.agent_hooks_states = crate::ui::settings::AgentHooksView::Loading;

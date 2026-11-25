@@ -8,6 +8,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsModified => "已修改",
         L10nKey::SettingsResetValue => "恢复默认值",
         L10nKey::SettingsSearchResults => "搜索结果",
+        L10nKey::SettingsSearchSummary => "在 {count} 个分区中找到以下设置。",
         L10nKey::SettingsOpenSetting => "打开设置",
         L10nKey::SettingsNoModified => "没有符合筛选条件的已修改设置。",
         L10nKey::SettingsTerminalFontGroup => "终端文字",
@@ -155,6 +156,16 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "这会影响所有窗口中使用此供应商的受管会话。已发出的模型请求和执行中的工具可完成，之后不再向其发送新模型请求，不自动切换供应商。"
         }
         L10nKey::ProvidersSaveCustom => "另存自定义",
+        L10nKey::ProvidersConnection => "连接",
+        L10nKey::ProvidersDefaultModel => "默认模型",
+        L10nKey::ProvidersApiDesc => "请求与响应的格式。",
+        L10nKey::ProvidersCredentials => "凭据",
+        L10nKey::ProvidersModelsGroup => "模型列表",
+        L10nKey::ProvidersAddAction => "添加",
+        L10nKey::ProvidersAddModelRow => "添加模型",
+        L10nKey::ProvidersContextSize => "上下文大小",
+        L10nKey::ProvidersBaseUrl => "接口地址",
+        L10nKey::ProvidersBaseUrlDesc => "留空则使用官方地址。",
         L10nKey::ProvidersAuto => "自动",
         L10nKey::ProvidersCurrentValue => "当前：{value}",
         L10nKey::ProvidersQueryLoading => "正在查询模型…",
@@ -295,6 +306,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "用两层柔和投影把窗格抬离工作区。如果屏幕上出现色带，关掉它：窗格会改用更明显的描边。"
         }
         L10nKey::SettingsOpenThemesFolder => "打开主题文件夹",
+        L10nKey::SettingsOpenThemesFolderDesc => {
+            "主题是放在这个文件夹里的 .toml 文件；改完回到这里就会重新加载。"
+        }
         L10nKey::SettingsChangeThemeImage => "更改…",
         L10nKey::SettingsChooseThemeImage => "选择…",
         L10nKey::SettingsRemoveThemeImage => "移除",
@@ -318,6 +332,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "复制一个主题即可在此编辑颜色，或把 tty7 YAML 主题、iTerm2 .itermcolors 文件放进主题文件夹。"
         }
         L10nKey::SettingsDuplicateToEdit => "复制以编辑",
+        L10nKey::SettingsDuplicateToEditDesc => "把当前主题复制成一份可以随便改的自定义主题。",
         L10nKey::SettingsHosts => "主机",
         L10nKey::SettingsDefaults => "默认值",
         L10nKey::SettingsInheritedByEveryHost => "对所有主机生效",
@@ -377,6 +392,10 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "在关闭带有活动 SSH 会话的标签页或窗格前请求确认。"
         }
         L10nKey::SettingsNewHost => "新主机",
+        L10nKey::SettingsConnection => "连接",
+        L10nKey::SettingsCreate => "新建",
+        L10nKey::SettingsAllHostsDefaults => "所有主机的默认值",
+        L10nKey::SettingsAllHostsDefaultsDesc => "对所有主机生效；主机可在自己的高级选项里覆盖。",
         L10nKey::SettingsDiscardChangesTitle => "放弃未保存的更改？",
         L10nKey::SettingsDiscardChangesBody => "当前连接有未保存的更改。",
         L10nKey::SettingsKeepEditing => "继续编辑",
@@ -733,6 +752,10 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsRestoreAllDefaults => "恢复全部默认值",
         L10nKey::SettingsRestoreAllDefaultsBody => "你改过的每一个按键都会退回默认值，且无法撤销。",
+        L10nKey::SettingsResetAllDesc => {
+            "设置页上的每一项都会退回默认值，且无法撤销；SSH 主机与键位映射不受影响。"
+        }
+        L10nKey::SettingsRestoreAction => "恢复",
         L10nKey::KeybindGoToTab => "跳到第 {n} 个标签页",
         L10nKey::KeybindGoToWorkspace => "跳到第 {n} 个工作区",
         L10nKey::KeybindInsertNewline => "插入换行",
