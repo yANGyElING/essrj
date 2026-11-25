@@ -2140,7 +2140,10 @@ impl Tty7App {
         };
         if !cfg!(test) && crate::ui::windows::WindowRegistry::count(cx) == 0 {
             #[cfg(target_os = "windows")]
-            crate::ui::agent_ask_notification::init(cx);
+            {
+                crate::ui::agent_ask_notification::init(cx);
+                crate::ui::agent_ask_center::init(cx);
+            }
             crate::ui::tray::init(cx);
         }
         app.refresh_shells(cx);
@@ -10709,6 +10712,15 @@ impl Render for Tty7App {
                     .and_then(|leaf| self.render_ssh_status_strip(&leaf, cx))
             })
             .flatten();
+        let active_pane = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.pane.focused_or_first(window, cx))
+            .map(|leaf| leaf.entity_id().as_u64());
+        #[cfg(target_os = "windows")]
+        let ask_center_overlay = crate::ui::agent_ask_center::render(active_pane, window, cx);
+        #[cfg(not(target_os = "windows"))]
+        let ask_center_overlay: Option<gpui::AnyElement> = None;
         let body = match self.tabs.get(self.active) {
             _ if self.todo_open && self.recent_open => self.render_recent(window, cx),
             _ if self.todo_open => self.render_todo(window, cx).into_any_element(),
@@ -11578,6 +11590,7 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|_, _: &ReportIssue, _window, cx| cx.open_url(ISSUES_URL)))
                 .children(bg_image)
                 .child(main_layout)
+                .when_some(ask_center_overlay, |this, overlay| this.child(overlay))
                 // Opt-in (`TTY7_INPUT_LOG=1`): paints nothing and owns no
                 // hitbox, but listens at the window level for every press,
                 // drag, release and wheel. Its lines are the baseline the

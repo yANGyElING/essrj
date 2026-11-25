@@ -2894,6 +2894,7 @@ impl Tty7App {
                 // reading surface, and the rail's top row is where the eye
                 // already goes for "what is this window doing".
                 .child(self.theme_mode_tile(cx))
+                .child(self.ask_notification_tile(window, cx))
                 // These are the same controls as the collapsed title bar's
                 // pair. Keep their hit targets and glyphs unchanged when the
                 // sidebar opens, rather than switching to row-sized tiles.

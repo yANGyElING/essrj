@@ -2338,16 +2338,17 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   const stopTitle = pi.events?.on?.("emma:workflow_changed.v1", () => syncTitle(sessionCtx));
   // Emma's questionnaire is an overlay, and Pi cannot report one as blocked:
   // `ui.custom`'s `blocked` applies to inline dialogs only. Emma now emits a
-  // synchronous presentation request with a first-wins `claim()` callback; this
-  // bridge claims only the three stage gates (shape_align / hunt_align /
-  // build_gate), whose action labels are extension-authored constants. Plain
-  // asks are left unclaimed, so Emma's own terminal questionnaire owns them.
+  // synchronous presentation request with a first-wins `claim()` callback. This
+  // bridge claims every well-formed ask it can render (plain single/multi/input,
+  // multi-question questionnaires, and the three stage gates). If this bridge is
+  // not subscribed, or another listener claims first, no request file is written
+  // and Emma's own terminal questionnaire keeps the prompt.
   //
-  // The full markdown prompt is written to a private per-pane/per-request file.
-  // The bounded OSC/status path only carries `TTY7_GATE_V1|<pane>|<request>`;
-  // the card reads the file when it opens. A click writes one per-pane answer
-  // slot; this bridge polls that slot, emits `emma:ask-user:answer`, and removes
-  // the slot only after `emma:ask-user:answer-result` acknowledges it. Rejections
+  // The full prompt is written to a private per-pane/per-request file. The
+  // bounded OSC/status path only carries `TTY7_GATE_V1|<pane>|<request>`; the
+  // card reads the file when it opens. A click writes one per-pane answer slot;
+  // this bridge polls that slot, emits `emma:ask-user:answer`, and removes the
+  // slot only after `emma:ask-user:answer-result` acknowledges it. Rejections
   // and a missing ack fall back to a cancel, so a closed/disconnected card can
   // never leave the questionnaire waiting forever.
   const GATE_LABEL = /^(?:⚡|🏁|⏸) (?:Continue|Fix|Stash|Finish)$/;
@@ -2426,26 +2427,62 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     if (!hostBridgeAllowed() || !GATE_PANE) return;
     if (typeof payload?.claim !== "function") return;
     const questions = Array.isArray(payload?.questions) ? payload.questions : [];
-    const q = questions.length === 1 ? questions[0] : undefined;
-    const options = Array.isArray(q?.options) && !q?.multiSelect ? q.options : [];
-    const labels = options.map((option: any) => String(option?.label ?? ""));
-    if (!q || !labels.length || labels.some((label: string) => !GATE_LABEL.test(label))) return;
+    // A single text-only question is answerable by the input row; multi-question
+    // asks need options on every step because that view intentionally has no input.
+    if (!questions.length || !questions.every((q: any) => Array.isArray(q?.options))) return;
+    if (questions.length > 1 && !questions.every((q: any) => q.options.length > 0)) return;
     const toolCallId = typeof payload.toolCallId === "string" ? payload.toolCallId : "";
     if (!toolCallId) return;
-    const title = (typeof q.title === "string" && q.title.trim()) || "Emma · Next step";
-    const stage = labels.some((label: string) => label.includes("Fix")) ? "Hunt Align"
-      : labels.some((label: string) => label.includes("Finish")) ? "Build Gate" : "Shape Align";
+    const first = questions[0];
+    const firstOptions = first.options;
+    const gateLabels = firstOptions.map((option: any) => String(option?.label ?? ""));
+    const isGate = questions.length === 1 && !first?.multiSelect
+      && gateLabels.length > 0 && gateLabels.every((label: string) => GATE_LABEL.test(label));
+    const kind = isGate ? "gate" : "ask";
+    const header = (q: any) => (typeof q?.header === "string" && q.header.trim())
+      || (typeof q?.title === "string" && q.title.trim())
+      || String(q?.question ?? "").slice(0, 24)
+      || "Emma · Ask";
+    const title = isGate ? "Emma · Next step"
+      : questions.length === 1 ? header(first)
+      : questions.map(header).join(" / ").slice(0, 48);
+    const stage = isGate
+      ? (gateLabels.some((label: string) => label.includes("Fix")) ? "Hunt Align"
+        : gateLabels.some((label: string) => label.includes("Finish")) ? "Build Gate" : "Shape Align")
+      : "Ask";
+    const mappedQuestions = questions.map((q: any, questionIndex: number) => ({{
+      index: questionIndex,
+      header: String(q?.header ?? ""),
+      title: String(q?.title ?? ""),
+      question: String(q?.question ?? ""),
+      preview: String(q?.preview ?? ""),
+      multiSelect: q?.multiSelect === true,
+      options: q.options.map((option: any, index: number) => ({{
+        index,
+        label: String(option?.label ?? ""),
+        description: String(option?.description ?? ""),
+        preview: String(option?.preview ?? ""),
+      }})),
+    }}));
     const requestId = randomUUID();
     const file = join(__DIR, "gate-request-" + GATE_PANE + "-" + requestId + ".json");
     const request = {{
       paneId: GATE_PANE,
       requestId,
       toolCallId,
+      kind,
       stage,
       title,
-      question: String(q.question ?? ""),
-      preview: String(q.preview ?? ""),
-      options: options.map((option: any, index: number) => ({{ index, label: String(option?.label ?? ""), action: gateAction(String(option?.label ?? "")) }})),
+      question: String(first.question ?? ""),
+      preview: String(first.preview ?? ""),
+      options: firstOptions.map((option: any, index: number) => ({{
+        index,
+        label: String(option?.label ?? ""),
+        action: gateAction(String(option?.label ?? "")),
+        description: String(option?.description ?? ""),
+        preview: String(option?.preview ?? ""),
+      }})),
+      questions: mappedQuestions,
     }};
     try {{
       const temp = file + ".tmp";
@@ -3959,19 +3996,25 @@ mod tests {
             );
             assert!(
                 bridge.contains(r#"const GATE_LABEL = /^(?:⚡|🏁|⏸) (?:Continue|Fix|Stash|Finish)$/"#),
-                "{slug} bridge admits only the stage gates' extension-authored action labels"
+                "{slug} bridge still classifies stage gates by their action labels"
             );
             assert!(
-                bridge.contains(r#"labels.some((label: string) => !GATE_LABEL.test(label))) return;"#),
-                "{slug} bridge drops ordinary asks; the terminal questionnaire owns them"
+                bridge.contains(
+                    r#"questions.length > 1 && !questions.every((q: any) => q.options.length > 0)"#
+                ),
+                "{slug} bridge claims single text-only asks and option-backed multi-asks"
             );
             assert!(
                 bridge.contains("const won = payload.claim(true);"),
-                "{slug} bridge claims the stage gate before opening its window"
+                "{slug} bridge claims the ask before opening its card"
             );
             assert!(
                 bridge.contains(r#"writeFileSync(temp, JSON.stringify(request), { mode: 0o600 });"#),
-                "{slug} bridge writes the full gate prompt to a private request file"
+                "{slug} bridge writes the full ask prompt to a private request file"
+            );
+            assert!(
+                bridge.contains("questions: mappedQuestions,"),
+                "{slug} bridge writes every question for a multi-question ask"
             );
             assert!(
                 bridge.contains(r#"message: "TTY7_GATE_V1|" + GATE_PANE + "|" + requestId"#),
@@ -4053,6 +4096,74 @@ mod tests {
             result.status.success(),
             "generated Pi bridge has invalid syntax: {}",
             String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[test]
+    fn generated_pi_bridge_claims_single_text_only_ask() {
+        let Ok(version) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        let version = String::from_utf8_lossy(&version.stdout);
+        let mut parts = version.trim().trim_start_matches('v').split('.');
+        let major = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let minor = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        if major < 22 || (major == 22 && minor < 18) {
+            return;
+        }
+
+        let host = local_host();
+        let target = HookTarget::local(&*host).expect("local hook target");
+        let bridge = pi_extension_ts(&target, HookAgent::Pi)
+            .expect("Pi bridge")
+            .replace(
+                "import { spawnSync } from \"node:child_process\";",
+                "const spawnSync = () => ({ status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });",
+            );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.ts"), bridge).unwrap();
+        std::fs::write(
+            dir.path().join("test.mjs"),
+            r#"
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+process.env.TTY7 = '1';
+process.env.TTY7_PANE = '7';
+delete process.env.TTY7_MANAGED_PI;
+globalThis.setInterval = () => 0;
+globalThis.clearInterval = () => {};
+const { default: factory } = await import('./index.ts');
+const handlers = new Map();
+const on = (name, handler) => handlers.set(name, handler);
+await factory({ on, events: { on, emit: () => {} },
+  getSessionName: () => undefined, setSessionName: () => {} });
+const ctx = { sessionManager: { getSessionId: () => 'session-1' } };
+const prompt = handlers.get('emma:ask-user:prompt');
+assert.ok(prompt, 'bridge installs the structured ask handler');
+let claimed = 0;
+prompt({ claim: () => { claimed++; return true; }, questions: [{ question: 'Explain', options: [] }], toolCallId: 'tool-1' }, ctx);
+assert.equal(claimed, 1, 'single text-only ask is claimed');
+const files = readdirSync('.').filter(name => name.startsWith('gate-request-7-'));
+assert.equal(files.length, 1, 'claimed request is written');
+const request = JSON.parse(readFileSync(files[0], 'utf8'));
+assert.equal(request.kind, 'ask');
+assert.deepEqual(request.questions[0].options, []);
+prompt({ claim: () => { claimed++; return true; }, questions: [{ question: 'A', options: [] }, { question: 'B', options: [] }], toolCallId: 'tool-2' }, ctx);
+assert.equal(claimed, 1, 'multi text-only asks stay in Emma');
+assert.equal(readdirSync('.').filter(name => name.startsWith('gate-request-7-')).length, 1);
+"#,
+        )
+        .unwrap();
+        let output = std::process::Command::new("node")
+            .arg(dir.path().join("test.mjs"))
+            .current_dir(dir.path())
+            .output()
+            .expect("run generated Pi bridge behavior test");
+        assert!(
+            output.status.success(),
+            "generated Pi bridge failed text-only claim behavior: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 

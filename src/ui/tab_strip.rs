@@ -1448,6 +1448,62 @@ impl Tty7App {
             )
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn ask_notification_tile(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let count = crate::ui::agent_ask_center::pending_count(window.window_handle(), cx);
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .id("titlebar-agent-ask-wrapper")
+            .h_full()
+            .occlude()
+            .flex_shrink_0()
+            .child(
+                titlebar_tile(
+                    Button::new("titlebar-agent-ask")
+                        .child("◔")
+                        .tooltip("待处理提问")
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            crate::ui::agent_ask_center::toggle_bell(window, cx);
+                        })),
+                    TILE_GLYPH,
+                    cx,
+                ),
+            )
+            .when(count > 0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .right(px(2.))
+                        .min_w(px(16.))
+                        .h(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(gpui::rgb(0x0a84ff))
+                        .text_color(gpui::rgb(0xffffff))
+                        .text_xs()
+                        .child(count.to_string()),
+                )
+            })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub(crate) fn ask_notification_tile(
+        &self,
+        _window: &Window,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+    }
+
     /// The app menu's trigger and card, dressed as a title-bar tile so both
     /// hosts (the rail's footer, the collapsed title bar) draw the same
     /// button. Three bars, not an ellipsis: at the footer's leading edge the
@@ -1651,6 +1707,7 @@ impl Tty7App {
         if !rail_hosts_tiles {
             chrome = chrome
                 .child(self.theme_mode_tile(cx))
+                .child(self.ask_notification_tile(window, cx))
                 .child(self.app_menu_tile(window, cx));
         }
         chrome
@@ -3111,6 +3168,7 @@ impl Tty7App {
             // than disappearing with it: a window that loses its way into
             // settings the moment it is narrowed is a window with no way back.
             .child(self.theme_mode_tile(cx))
+            .child(self.ask_notification_tile(window, cx))
             .child(
                 h_flex()
                     .occlude()

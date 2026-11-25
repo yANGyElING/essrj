@@ -86,10 +86,46 @@ pub struct EmmaGateOption {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EmmaAskOption {
+    #[serde(default)]
+    pub index: usize,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    /// Optional markdown shown as a preview for this option.
+    #[serde(default)]
+    pub preview: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmmaAskQuestion {
+    #[serde(default)]
+    pub index: usize,
+    #[serde(default)]
+    pub header: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub question: String,
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub options: Vec<EmmaAskOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EmmaGateRequest {
     pub pane_id: String,
     pub request_id: String,
     pub tool_call_id: String,
+    /// `gate` for the three stage gates, `ask` for every other claimed ask.
+    #[serde(default)]
+    pub kind: String,
     #[serde(default)]
     pub stage: String,
     #[serde(default)]
@@ -101,6 +137,10 @@ pub struct EmmaGateRequest {
     pub preview: String,
     #[serde(default)]
     pub options: Vec<EmmaGateOption>,
+    /// All questions for a plain ask. Stage-gate requests may leave this empty
+    /// and keep using the flat fields above.
+    #[serde(default)]
+    pub questions: Vec<EmmaAskQuestion>,
 }
 
 pub fn gate_request_path(pane_key: &str, request_id: &str) -> Result<PathBuf> {
@@ -143,35 +183,113 @@ pub fn touch_gate_request(request: &EmmaGateRequest) -> Result<()> {
         .with_context(|| format!("touching Emma gate request {}", path.display()))
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct EmmaGateAnswerEntry {
-    question_index: usize,
-    option_indexes: Vec<usize>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AskAnswerEntry {
+    pub question_index: usize,
+    pub option_indexes: Vec<usize>,
+    pub text: Option<String>,
+    pub notes: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EmmaGateAnswer {
+struct EmmaAskAnswerEntry {
+    question_index: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    option_indexes: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmmaAskAnswer {
     pane_id: String,
     request_id: String,
     tool_call_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancel: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    answers: Option<Vec<EmmaGateAnswerEntry>>,
+    answers: Option<Vec<EmmaAskAnswerEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    global_note: Option<String>,
 }
 
-/// Submit a stage-gate choice, or decline it with `cancel`, into the per-pane
-/// answer slot. The bridge owns the actual `emma:ask-user:answer` emission and
-/// its answer-result acknowledgement. Emma's answer channel is first-wins, so a
-/// duplicate click is harmless; the request file is re-read here so a stale
-/// card cannot answer a gate that already settled and was cleaned up.
-pub fn write_gate_answer(
+fn known_option_indexes(request: &EmmaGateRequest, question_index: usize) -> Vec<usize> {
+    if let Some(question) = request
+        .questions
+        .iter()
+        .find(|question| question.index == question_index)
+    {
+        return question.options.iter().map(|option| option.index).collect();
+    }
+    // Backwards-compatible flat gate request: its single question is index 0.
+    if question_index == 0 && request.questions.is_empty() {
+        return request.options.iter().map(|option| option.index).collect();
+    }
+    Vec::new()
+}
+
+fn validate_answer_entry(request: &EmmaGateRequest, answer: &AskAnswerEntry) -> Result<()> {
+    let question = request
+        .questions
+        .iter()
+        .find(|question| question.index == answer.question_index);
+    if !request.questions.is_empty() && question.is_none() {
+        bail!(
+            "question index {} is not part of this ask",
+            answer.question_index
+        );
+    }
+    if request.questions.is_empty() && answer.question_index != 0 {
+        bail!(
+            "question index {} is not part of this ask",
+            answer.question_index
+        );
+    }
+    let known = known_option_indexes(request, answer.question_index);
+    let has_text = answer.text.as_deref().is_some_and(|value| !value.is_empty());
+    if answer.option_indexes.is_empty() && !has_text {
+        bail!(
+            "ask answer entry for question {} is empty",
+            answer.question_index
+        );
+    }
+    for option_index in &answer.option_indexes {
+        if !known.contains(option_index) {
+            bail!(
+                "option index {option_index} is not part of question {}",
+                answer.question_index
+            );
+        }
+    }
+    if let Some(question) = question {
+        if !question.multi_select {
+            if answer.option_indexes.len() > 1 {
+                bail!(
+                    "single-select question {} takes at most one option",
+                    answer.question_index
+                );
+            }
+            if !answer.option_indexes.is_empty() && has_text {
+                bail!(
+                    "single-select question {} takes optionIndexes or text, not both",
+                    answer.question_index
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_ask_answer(
     request: &EmmaGateRequest,
-    choice: Option<usize>,
+    answers: &[AskAnswerEntry],
     cancel: bool,
-) -> Result<()> {
+    global_note: Option<String>,
+) -> Result<EmmaAskAnswer> {
     let pane_key = gate_key(&request.pane_id)?;
     let request_id = gate_key(&request.request_id)?;
     // The tool-call id is only echoed to Emma; it is not part of a path, so
@@ -180,28 +298,80 @@ pub fn write_gate_answer(
     let answers = if cancel {
         None
     } else {
-        let choice = choice.context("a gate answer needs an option index")?;
-        if !request.options.iter().any(|option| option.index == choice) {
-            bail!("option index {choice} is not part of this gate");
+        if answers.is_empty() {
+            bail!("an ask answer needs at least one entry");
         }
-        Some(vec![EmmaGateAnswerEntry {
-            question_index: 0,
-            option_indexes: vec![choice],
-        }])
+        let mut checked = Vec::with_capacity(answers.len());
+        for answer in answers {
+            validate_answer_entry(request, answer)?;
+            checked.push(EmmaAskAnswerEntry {
+                question_index: answer.question_index,
+                option_indexes: answer.option_indexes.clone(),
+                text: answer
+                    .text
+                    .as_ref()
+                    .filter(|value| !value.is_empty())
+                    .cloned(),
+                notes: answer
+                    .notes
+                    .as_ref()
+                    .filter(|value| !value.is_empty())
+                    .cloned(),
+            });
+        }
+        Some(checked)
     };
-    let answer = EmmaGateAnswer {
+    Ok(EmmaAskAnswer {
         pane_id: pane_key.to_owned(),
         request_id: request_id.to_owned(),
         tool_call_id: tool_call_id.to_owned(),
         cancel: cancel.then_some(true),
         answers,
-    };
+        global_note: global_note.filter(|value| !value.is_empty()),
+    })
+}
+
+/// Submit one or more answers into the per-pane answer slot. The bridge owns
+/// the actual `emma:ask-user:answer` emission and its acknowledgement. Emma's
+/// answer channel is first-wins, so a duplicate click is harmless; the request
+/// file is re-read here so a stale card cannot answer a request that already
+/// settled and was cleaned up.
+pub fn write_ask_answer(
+    request: &EmmaGateRequest,
+    answers: &[AskAnswerEntry],
+    cancel: bool,
+    global_note: Option<String>,
+) -> Result<()> {
+    let answer = build_ask_answer(request, answers, cancel, global_note)?;
+    let pane_key = gate_key(&request.pane_id)?;
+    let request_id = gate_key(&request.request_id)?;
     read_gate_request(pane_key, request_id)
-        .with_context(|| format!("Emma gate {request_id} is no longer pending"))?;
+        .with_context(|| format!("Emma ask {request_id} is no longer pending"))?;
     let path = gate_answer_path(pane_key)?;
     std::fs::create_dir_all(control_dir()?)?;
     write_atomic_private(&path, &serde_json::to_vec(&answer)?)?;
     Ok(())
+}
+
+/// Submit a stage-gate choice, or decline it with `cancel`, into the per-pane
+/// answer slot. Kept as a thin wrapper over the generic ask answer writer so
+/// the gate card and the plain ask cards share exactly one protocol path.
+pub fn write_gate_answer(
+    request: &EmmaGateRequest,
+    choice: Option<usize>,
+    cancel: bool,
+) -> Result<()> {
+    let answers = if cancel {
+        Vec::new()
+    } else {
+        vec![AskAnswerEntry {
+            question_index: 0,
+            option_indexes: vec![choice.context("a gate answer needs an option index")?],
+            text: None,
+            notes: None,
+        }]
+    };
+    write_ask_answer(request, &answers, cancel, None)
 }
 
 // A persistent OS-locked file serializes marker inspection/replacement/removal.
@@ -949,6 +1119,93 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_answer_validation_keeps_single_select_mutually_exclusive() {
+        let request = EmmaGateRequest {
+            pane_id: "7".into(),
+            request_id: "req".into(),
+            tool_call_id: "tool".into(),
+            kind: "ask".into(),
+            stage: String::new(),
+            title: String::new(),
+            question: String::new(),
+            preview: String::new(),
+            options: Vec::new(),
+            questions: vec![EmmaAskQuestion {
+                index: 0,
+                multi_select: false,
+                options: vec![
+                    EmmaAskOption {
+                        index: 0,
+                        label: "A".into(),
+                        description: String::new(),
+                        preview: String::new(),
+                    },
+                    EmmaAskOption {
+                        index: 1,
+                        label: "B".into(),
+                        description: String::new(),
+                        preview: String::new(),
+                    },
+                ],
+                ..Default::default()
+            }],
+        };
+        let answer = AskAnswerEntry {
+            question_index: 0,
+            option_indexes: vec![0],
+            text: Some("typed".into()),
+            notes: None,
+        };
+        let error = validate_answer_entry(&request, &answer).unwrap_err();
+        assert!(error.to_string().contains("not both"), "{error:#}");
+
+        let option_only = AskAnswerEntry {
+            text: None,
+            ..answer.clone()
+        };
+        assert!(validate_answer_entry(&request, &option_only).is_ok());
+        let text_only = AskAnswerEntry {
+            option_indexes: Vec::new(),
+            ..answer.clone()
+        };
+        assert!(validate_answer_entry(&request, &text_only).is_ok());
+
+        let mut multi_request = request.clone();
+        multi_request.questions[0].multi_select = true;
+        assert!(validate_answer_entry(&multi_request, &answer).is_ok());
+        let two_options = AskAnswerEntry {
+            option_indexes: vec![0, 1],
+            text: None,
+            ..answer.clone()
+        };
+        assert!(validate_answer_entry(&multi_request, &two_options).is_ok());
+
+        let mut text_request = request.clone();
+        text_request.questions[0].options.clear();
+        assert!(validate_answer_entry(&text_request, &text_only).is_ok());
+        assert!(validate_answer_entry(&text_request, &option_only).is_err());
+
+        let absent_question = AskAnswerEntry {
+            question_index: 9,
+            ..text_only.clone()
+        };
+        assert!(validate_answer_entry(&request, &absent_question).is_err());
+        let empty = AskAnswerEntry {
+            option_indexes: Vec::new(),
+            text: None,
+            ..text_only.clone()
+        };
+        assert!(validate_answer_entry(&request, &empty).is_err());
+
+        let built = build_ask_answer(&text_request, &[text_only], false, None).unwrap();
+        let value = serde_json::to_value(built).unwrap();
+        assert_eq!(value["paneId"], "7");
+        assert_eq!(value["requestId"], "req");
+        assert_eq!(value["toolCallId"], "tool");
+        assert_eq!(value["answers"][0]["text"], "typed");
+    }
 
     #[test]
     fn gate_notice_names_only_safe_pane_and_request_keys() {
