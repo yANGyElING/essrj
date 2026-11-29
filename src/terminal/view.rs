@@ -24266,6 +24266,58 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    fn a_click_reaches_the_terminal_before_a_cancelled_sidebar_preview_repaints(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{MouseDownEvent, MouseExitEvent, MouseMoveEvent, PlatformInput};
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        let terminal = app.update_in(&mut vcx, |app, window, cx| {
+            app.tabs[app.active].detail_pane(window, cx).unwrap()
+        });
+        let row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+        vcx.simulate_mouse_move(row, None, Modifiers::none());
+        vcx.executor()
+            .advance_clock(crate::ui::sidebar_preview::PREVIEW_DELAY);
+        vcx.run_until_parked();
+        let click = vcx.debug_bounds("sidebar-preview").unwrap().center();
+        let press = || {
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: click,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            })
+        };
+        vcx.update(|window, cx| {
+            window.dispatch_event(press(), cx);
+            assert!(!terminal.read(cx).pointer_routed_selection, "the drawn card still blocks the click that dismisses it");
+            window.dispatch_event(press(), cx);
+            assert!(terminal.read(cx).pointer_routed_selection, "the cancelled card must stop blocking subsequent presses before any repaint");
+        });
+        vcx.simulate_mouse_up(click, MouseButton::Left, Modifiers::none());
+
+        vcx.simulate_mouse_move(row, None, Modifiers::none());
+        vcx.executor()
+            .advance_clock(crate::ui::sidebar_preview::PREVIEW_DELAY);
+        vcx.run_until_parked();
+        assert_eq!(vcx.debug_bounds("sidebar-preview").unwrap().center(), click);
+        vcx.update(|window, cx| {
+            window.dispatch_event(PlatformInput::MouseExited(MouseExitEvent::default()), cx);
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                position: click,
+                pressed_button: None,
+                modifiers: Modifiers::none(),
+            }), cx);
+            window.dispatch_event(press(), cx);
+            assert!(terminal.read(cx).pointer_routed_selection, "the first click after reentry reaches the terminal using the old frame");
+        });
+        vcx.simulate_mouse_up(click, MouseButton::Left, Modifiers::none());
+    }
+
+    #[gpui::test]
     fn a_reported_terminal_drag_keeps_its_press_motion_and_release(cx: &mut TestAppContext) {
         use alacritty_terminal::vte::ansi::Processor;
         let (window, view, mut daemon) = rooted_harness(cx);

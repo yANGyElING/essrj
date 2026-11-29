@@ -32,6 +32,41 @@ pub(crate) const WM_GPUI_FRAME_READY: u32 = WM_USER + 9;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
+fn mouse_message_position(packed: u32) -> POINT {
+    POINT {
+        x: i32::from(packed as i16),
+        y: i32::from((packed >> 16) as i16),
+    }
+}
+
+fn mouse_left_window(window: HWND, target: HWND, root: HWND) -> bool {
+    target != window && root != window
+}
+
+#[cfg(test)]
+mod mouse_leave_tests {
+    use super::{HWND, mouse_left_window, mouse_message_position};
+
+    #[test]
+    fn queued_positions_keep_negative_monitor_coordinates() {
+        let packed = u32::from((-140_i16) as u16) | (u32::from((-32_i16) as u16) << 16);
+        let point = mouse_message_position(packed);
+        assert_eq!((point.x, point.y), (-140, -32));
+    }
+
+    #[test]
+    fn only_a_different_window_tree_counts_as_leaving() {
+        let window = HWND(1_usize as *mut _);
+        let child = HWND(2_usize as *mut _);
+        let other = HWND(3_usize as *mut _);
+        let none = HWND::default();
+        assert!(!mouse_left_window(window, window, window));
+        assert!(!mouse_left_window(window, child, window));
+        assert!(mouse_left_window(window, other, other));
+        assert!(mouse_left_window(window, none, none));
+    }
+}
+
 impl WindowsWindowInner {
     pub(crate) fn handle_msg(
         self: &Rc<Self>,
@@ -79,7 +114,8 @@ impl WindowsWindowInner {
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(handle),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
+            WM_MOUSELEAVE => self.handle_mouse_leave_msg(handle, TME_LEAVE),
+            WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle, TME_LEAVE | TME_NONCLIENT),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
             // If you don't interact with any elements, this will fall through to the windows default
@@ -358,10 +394,25 @@ impl WindowsWindowInner {
         if handled { Some(0) } else { Some(1) }
     }
 
-    fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
-        self.state.hovered.set(false);
-        // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
-        // the flag for tight `is_cursor_visible()` semantics.
+    fn handle_mouse_leave_msg(&self, handle: HWND, flags: TRACKMOUSEEVENT_FLAGS) -> Option<isize> {
+        if self.state.mouse_tracking.get() == Some(flags) {
+            self.state.mouse_tracking.set(None);
+        }
+        // Mouse leave observes one tracking zone at a time. Use the queued
+        // message position: the live cursor may already have returned. A
+        // title bar, resize edge, or child HWND of this window is still inside.
+        let mut cursor = mouse_message_position(unsafe { GetMessagePos() });
+        let target = unsafe { WindowFromPoint(cursor) };
+        let root = unsafe { GetAncestor(target, GA_ROOT) };
+        if !mouse_left_window(handle, target, root) {
+            return Some(0);
+        }
+
+        self.state.mouse_tracking.set(None);
+        if !self.state.hovered.replace(false) {
+            return Some(0);
+        }
+        // The next window's `WM_SETCURSOR` picks its own cursor.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
         if let Some(mut callback) = self.state.callbacks.hovered_status_change.take() {
             callback(false);
@@ -371,26 +422,9 @@ impl WindowsWindowInner {
                 .set(Some(callback));
         }
 
-        // Deliver the exit before any subsequent mouse move can re-enter.
-        // A refresh alone can coalesce the two hover changes into one frame.
-        //
-        // Only a pointer that left the whole window is an exit: moving from
-        // the client area into the title bar or a resize border arrives here
-        // as WM_MOUSELEAVE without the pointer leaving the window, and
-        // cancelling on that would drop a preview the person is still on.
-        let mut cursor = POINT::default();
-        let mut frame = RECT::default();
-        let outside = unsafe {
-            let got_cursor = GetCursorPos(&mut cursor).is_ok();
-            let got_frame = GetWindowRect(handle, &mut frame).is_ok();
-            got_cursor
-                && got_frame
-                && (cursor.x < frame.left
-                    || cursor.x >= frame.right
-                    || cursor.y < frame.top
-                    || cursor.y >= frame.bottom)
-        };
-        if outside && let Some(mut callback) = self.state.callbacks.input.take() {
+        // Deliver the exit before a subsequent mouse move can re-enter. A
+        // refresh alone can coalesce both changes into one frame.
+        if let Some(mut callback) = self.state.callbacks.input.take() {
             unsafe {
                 ScreenToClient(handle, &mut cursor).ok().log_err();
             }
@@ -1432,9 +1466,8 @@ impl WindowsWindowInner {
     }
 
     fn start_tracking_mouse(&self, handle: HWND, flags: TRACKMOUSEEVENT_FLAGS) {
-        if !self.state.hovered.get() {
-            self.state.hovered.set(true);
-            unsafe {
+        if self.state.mouse_tracking.get() != Some(flags) {
+            let tracking = unsafe {
                 TrackMouseEvent(&mut TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: flags,
@@ -1442,7 +1475,11 @@ impl WindowsWindowInner {
                     dwHoverTime: HOVER_DEFAULT,
                 })
                 .log_err()
+                .is_some()
             };
+            self.state.mouse_tracking.set(tracking.then_some(flags));
+        }
+        if !self.state.hovered.replace(true) {
             if let Some(mut callback) = self.state.callbacks.hovered_status_change.take() {
                 callback(true);
                 self.state

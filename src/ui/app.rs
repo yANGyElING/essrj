@@ -11806,6 +11806,7 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|_, _: &ReportIssue, _window, cx| cx.open_url(ISSUES_URL)))
                 .children(bg_image)
                 .child(main_layout)
+                .child(self.sidebar_preview.window_exit_listener())
                 .children(preview_layer)
                 .when_some(ask_center_overlay, |this, overlay| this.child(overlay))
                 // Opt-in (`TTY7_INPUT_LOG=1`): paints nothing and owns no

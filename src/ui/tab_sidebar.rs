@@ -7384,6 +7384,36 @@ mod preview_tests {
     }
 
     #[gpui::test]
+    fn leaving_before_the_first_hover_frame_restarts_the_preview_timer(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        vcx.run_until_parked();
+        let row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+        let preview = app.read_with(&vcx, |app, _| app.sidebar_preview.clone());
+        vcx.update(|window, cx| {
+            let enter = || gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: row,
+                pressed_button: None,
+                modifiers: gpui::Modifiers::none(),
+            });
+            window.dispatch_event(enter(), cx);
+            assert!(preview.waiting());
+            window.dispatch_event(
+                gpui::PlatformInput::MouseExited(gpui::MouseExitEvent::default()),
+                cx,
+            );
+            assert!(!preview.waiting());
+            window.dispatch_event(enter(), cx);
+            assert!(preview.waiting());
+        });
+        vcx.run_until_parked();
+        let tick = Duration::from_millis(1);
+        advance(&mut vcx, PREVIEW_DELAY - tick);
+        assert!(vcx.debug_bounds("sidebar-preview").is_none());
+        advance(&mut vcx, tick);
+        assert!(vcx.debug_bounds("sidebar-preview").is_some());
+    }
+
+    #[gpui::test]
     fn clicking_a_row_then_moving_within_it_rearms_the_preview(cx: &mut TestAppContext) {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
         vcx.run_until_parked();

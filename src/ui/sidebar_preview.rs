@@ -1,7 +1,7 @@
 //! Read-only, window-level terminal preview for a hovered sidebar row.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell as FlagCell, RefCell},
     collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
@@ -83,6 +83,7 @@ struct Card {
     row: Row,
     content: CardContent,
     position: [StickyValue; 2],
+    hitbox_enabled: Rc<FlagCell<bool>>,
 }
 
 struct Inner {
@@ -126,6 +127,15 @@ impl Inner {
                 self.fade.land(0.);
             }
         }
+    }
+
+    fn clear_card(&mut self) {
+        if let Some(card) = self.card.take() {
+            // The last painted frame can still own this hitbox. Drop it
+            // from the next input's hit test without waiting for a redraw.
+            card.hitbox_enabled.set(false);
+        }
+        self.card_hovered = false;
     }
 
     fn tracks(&self, tab: TabId) -> bool {
@@ -250,7 +260,7 @@ impl SidebarPreview {
             inner.hovered = None;
             inner.card_hovered = false;
             inner.pending = None;
-            inner.card = None;
+            inner.clear_card();
             inner.observed.clear();
             inner.fade.land(0.);
         }
@@ -282,6 +292,24 @@ impl SidebarPreview {
                 }
             }
         }
+    }
+
+    /// Installed before any row can arm a preview, including the first frame
+    /// of a hover. Exit and reentry can both arrive before the next paint.
+    pub(crate) fn window_exit_listener(&self) -> impl IntoElement + use<> {
+        let preview = self.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, window, _| {
+                    if phase == DispatchPhase::Capture && preview.cancel() {
+                        window.refresh();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size(px(0.))
     }
 
     /// Runs after the sidebar's rows prepaint. A removed, filtered, folded or
@@ -325,12 +353,6 @@ impl SidebarPreview {
                 if let Some(mut layer) = layer {
                     layer.paint(window, cx);
                 }
-                let exit = input.clone();
-                window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, window, _| {
-                    if phase == DispatchPhase::Capture && exit.cancel() {
-                        window.refresh();
-                    }
-                });
                 let scroll = input.clone();
                 window.on_mouse_event(move |_: &gpui::ScrollWheelEvent, phase, window, _| {
                     if phase == DispatchPhase::Capture && scroll.cancel() {
@@ -430,10 +452,15 @@ impl SidebarPreview {
                 }
             }
         }
+        let hitbox_enabled = inner.card.as_ref().map_or_else(
+            || Rc::new(FlagCell::new(true)),
+            |card| card.hitbox_enabled.clone(),
+        );
         inner.card = Some(Card {
             row,
             content,
             position,
+            hitbox_enabled,
         });
         Self::show(inner, now, motion);
     }
@@ -448,8 +475,7 @@ impl SidebarPreview {
     pub(crate) fn settle(&self, now: Instant) {
         let mut inner = self.0.borrow_mut();
         if inner.fade.target() == 0. && !inner.fade.travelling(now) {
-            inner.card = None;
-            inner.card_hovered = false;
+            inner.clear_card();
         }
     }
 
@@ -545,7 +571,7 @@ impl SidebarPreview {
                 .overflow_hidden()
                 // Keep the hitbox for exactly as long as the card is drawn.
                 // Re-entering a visible card can reverse an in-flight exit.
-                .block_mouse_except_scroll()
+                .block_mouse_except_scroll_while(card.hitbox_enabled.clone())
                 .on_mouse_move(move |_, window, cx| motion.hover_card(true, window, cx))
                 .on_hover(move |hovered, window, cx| {
                     if !*hovered {

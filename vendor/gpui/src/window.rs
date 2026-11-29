@@ -683,6 +683,7 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    enabled: Option<Rc<Cell<bool>>>,
 }
 
 impl Hitbox {
@@ -937,6 +938,9 @@ impl Frame {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
         for hitbox in self.hitboxes.iter().rev() {
+            if hitbox.enabled.as_ref().is_some_and(|enabled| !enabled.get()) {
+                continue;
+            }
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             if bounds.contains(&position) {
                 hit_test.ids.push(hitbox.id);
@@ -4222,6 +4226,15 @@ impl Window {
     ///
     /// This method should only be called as part of the prepaint phase of element drawing.
     pub fn insert_hitbox(&mut self, bounds: Bounds<Pixels>, behavior: HitboxBehavior) -> Hitbox {
+        self.insert_hitbox_with_gate(bounds, behavior, None)
+    }
+
+    pub(crate) fn insert_hitbox_with_gate(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        behavior: HitboxBehavior,
+        enabled: Option<Rc<Cell<bool>>>,
+    ) -> Hitbox {
         self.invalidator.debug_assert_prepaint();
 
         let content_mask = self.content_mask();
@@ -4232,6 +4245,7 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            enabled,
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox

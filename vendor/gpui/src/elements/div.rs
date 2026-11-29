@@ -33,7 +33,7 @@ use smallvec::SmallVec;
 use stacksafe::{StackSafe, stacksafe};
 use std::{
     any::{Any, TypeId},
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Ordering,
     fmt::Debug,
     marker::PhantomData,
@@ -1147,6 +1147,14 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Block non-scroll input while `enabled` is true. Clearing the gate also
+    /// removes this element from hit testing before the next frame is drawn.
+    fn block_mouse_except_scroll_while(mut self, enabled: Rc<Cell<bool>>) -> Self {
+        self.interactivity().block_mouse_except_scroll();
+        self.interactivity().hitbox_enabled = Some(enabled);
+        self
+    }
+
     /// Set the given styles to be applied when this element, specifically, is focused.
     /// Requires that the element is focusable. Elements can be made focusable using [`InteractiveElement::track_focus`].
     fn focus(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
@@ -1855,6 +1863,7 @@ pub struct Interactivity {
     pub(crate) tooltip_show_delay: Option<Duration>,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
+    pub(crate) hitbox_enabled: Option<Rc<Cell<bool>>>,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
     pub(crate) tab_stop: bool,
@@ -2041,7 +2050,11 @@ impl Interactivity {
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
                             let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                Some(window.insert_hitbox_with_gate(
+                                    bounds,
+                                    self.hitbox_behavior,
+                                    self.hitbox_enabled.clone(),
+                                ))
                             } else {
                                 None
                             };
