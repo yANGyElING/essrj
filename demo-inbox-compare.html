@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inbox · 修改前 / 修改后</title>
+<style>
+:root{
+  color-scheme:dark;
+  --page:#08090c;
+
+  --old-board:#0d0e12;
+  --old-column:#15161b;
+  --old-card:#1b1c22;
+  --old-chip:#26272d;
+  --old-line:#25262d;
+  --old-line-soft:#1e1f25;
+  --old-line-strong:#343640;
+  --old-text:#e9eaef;
+  --old-sub:#8d8f9a;
+  --old-faint:#5d5f6a;
+  --old-blue:#7aa2ff;
+  --old-green:#45c48d;
+  --old-red:#ff7a85;
+
+  --new-canvas:#0a0b0e;
+  --new-surface:#14151a;
+  --new-surface-hover:#181920;
+  --new-raised:#1c1d24;
+  --new-field:#111217;
+  --new-line:#21232a;
+  --new-line-soft:#191b21;
+  --new-line-strong:#333640;
+  --new-text:#eef0f5;
+  --new-sub:#9da0ac;
+  --new-faint:#6b6e7a;
+  --new-blue:#82aaff;
+  --new-green:#4cc38a;
+  --new-red:#ff7b85;
+  --new-amber:#e3b341;
+
+  --feature:#79c79a;
+  --bug:#ff9aa2;
+  --enhance:#8fb4ff;
+  --refactor:#c3a6f0;
+  --docs:#d6c184;
+  --out:cubic-bezier(.16,1,.3,1);
+}
+*{box-sizing:border-box}
+html,body{min-height:100%}
+body{
+  margin:0;background:var(--page);color:var(--new-text);
+  font:13px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  font-variant-numeric:tabular-nums;
+}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer;text-align:inherit}
+::selection{background:rgba(130,170,255,.24)}
+*{scrollbar-width:thin;scrollbar-color:var(--new-line-strong) transparent}
+
+.bar{
+  position:sticky;top:0;z-index:20;display:flex;justify-content:center;
+  padding:13px 24px 12px;background:rgba(8,9,12,.82);
+  border-bottom:1px solid rgba(33,35,42,.9);backdrop-filter:blur(18px);
+}
+.switch{display:flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:var(--new-field)}
+.switch button{height:28px;padding:0 14px;border-radius:7px;font-size:12px;color:var(--new-faint);transition:background .12s,color .12s}
+.switch button:hover{color:var(--new-sub)}
+.switch button[aria-pressed="true"]{background:var(--new-raised);color:var(--new-text);box-shadow:inset 0 0 0 1px var(--new-line)}
+.screen{display:none;width:min(1800px,calc(100% - 48px));margin:0 auto;padding:24px 0 60px}
+body[data-screen="before"] .screen.before,
+body[data-screen="after"] .screen.after{display:block}
+
+/* =====================================================================
+   Before: four fixed 400px columns inside a 1690px page, colored lanes,
+   calendar chips on every card, and a large header separated from filters.
+   ===================================================================== */
+.before{color:var(--old-text)}
+.b-head{display:flex;align-items:flex-start;gap:16px;padding:4px 24px 0}
+.b-title{display:flex;flex-direction:column;gap:9px;min-width:0}
+.b-title h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em;line-height:1.2}
+.b-summary{display:flex;align-items:center;gap:16px;font-size:12px;color:var(--old-sub);white-space:nowrap}
+.b-summary .dot{display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:var(--old-blue);vertical-align:1px}
+.b-head-actions{display:flex;align-items:center;gap:16px;margin-left:auto;flex:none}
+.b-search{display:flex;align-items:center;gap:8px;width:330px;height:36px;padding:0 13px;border-radius:10px;border:1px solid var(--old-line-soft);background:var(--old-card);color:var(--old-faint);font-size:12px}
+.b-search:hover{border-color:var(--old-line)}
+.b-search input{width:100%;min-width:0;border:0;outline:0;background:none;font:inherit;color:var(--old-text)}
+.b-search input::placeholder{color:var(--old-faint)}
+.b-views{display:flex;align-items:center;gap:1px;padding:3px;border-radius:9px;background:var(--old-column);flex:none}
+.b-views button{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:var(--old-faint)}
+.b-views button:hover{color:var(--old-sub)}
+.b-views button[aria-pressed="true"]{background:var(--old-card);color:var(--old-text);box-shadow:inset 0 0 0 1px var(--old-line-soft)}
+
+.b-filters{display:flex;align-items:center;flex-wrap:wrap;gap:1px;row-gap:6px;padding:18px 24px 16px}
+.b-filters .label{padding-right:4px;font-size:11px;color:var(--old-faint);white-space:nowrap}
+.b-chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 7px;border-radius:6px;font-size:11.5px;color:var(--old-sub);white-space:nowrap}
+.b-chip:hover{background:var(--old-column);color:var(--old-text)}
+.b-chip[aria-pressed="true"]{background:var(--old-card);color:var(--old-text);box-shadow:inset 0 0 0 1px var(--old-line-soft)}
+.b-chip .kd{width:6px;height:6px;border-radius:50%;flex:none}
+.b-sep{width:1px;height:12px;margin:0 5px;background:var(--old-line);flex:none}
+.b-chip.more{gap:3px;color:var(--old-faint)}
+
+.b-page{width:1690px;max-width:100%;margin:0 auto;display:flex;flex-direction:column;min-height:0}
+.b-composer{margin:0 16px 20px;padding:10px 12px 9px;border-radius:14px;border:1px solid var(--old-line);background:var(--old-column);flex:none}
+.b-compose-row{display:flex;align-items:center;gap:8px;height:38px;padding:0 8px;border-radius:8px;font-size:12.5px;color:var(--old-faint)}
+.b-compose-row:hover{background:var(--old-board)}
+
+.b-board{display:flex;align-items:flex-start;gap:14px;padding:0 24px 20px;overflow-x:auto;scrollbar-gutter:stable}
+.b-col{flex:0 0 400px;width:400px;min-width:400px;min-height:0;padding:8px;border-radius:12px;border:1px solid var(--old-line-soft);background:var(--old-column);display:flex;flex-direction:column;gap:8px}
+.b-col-head{display:flex;align-items:center;gap:8px;height:28px;padding:0 6px 11px;flex:none;font-size:13px;font-weight:600;color:var(--old-text)}
+.b-col-head .n{min-width:20px;height:20px;padding:0 6px;border-radius:6px;background:var(--old-chip);color:var(--old-sub);font-size:11px;font-weight:500;display:grid;place-items:center}
+.b-card{padding:12px;border-radius:10px;border:1px solid var(--old-line-soft);background:var(--old-card);transition:border-color .12s,opacity .12s}
+.b-card:hover{border-color:var(--old-line-strong)}
+.b-card.closed{opacity:.66}
+.b-card.closed:hover{opacity:1}
+.b-date{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;margin-bottom:10px;border-radius:6px;border:1px solid #2a2b32;font-size:11px;color:var(--old-sub)}
+.b-title-text{font-size:13.5px;font-weight:600;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.b-note{margin-top:4px;font-size:12px;line-height:1.62;color:var(--old-sub);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.b-foot{display:flex;align-items:center;gap:7px;margin-top:12px;min-width:0;font-size:11px;color:var(--old-faint)}
+.b-mark{display:grid;place-items:center;width:16px;height:16px;border-radius:4px;flex:none;font-size:7.5px;font-weight:700;background:rgba(143,180,255,.22);color:var(--enhance)}
+.b-proj{color:var(--old-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.b-id{color:var(--old-faint);font-size:10.5px;letter-spacing:.01em}
+.b-kind{display:inline-flex;align-items:center;gap:5px;height:18px;padding:0 6px;border-radius:5px;margin-left:auto;flex:none;font-size:10.5px;font-weight:500;background:rgba(143,180,255,.12)}
+.b-kind::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.b-kind.feature{background:rgba(121,199,154,.12)}
+.b-kind.bug{background:rgba(255,154,162,.12)}
+.b-kind.enhance{background:rgba(143,180,255,.12)}
+.b-kind.refactor{background:rgba(195,166,240,.12)}
+.b-done{display:inline-flex;align-items:center;gap:5px;margin-left:auto;flex:none;color:var(--old-green);font-size:11px}
+
+/* =====================================================================
+   After: one 1360px reading column, four fluid lanes, quiet lane headers,
+   borderless cards, and one four-part hierarchy per card.
+   ===================================================================== */
+.after{color:var(--new-text)}
+.a-page{width:100%;max-width:1360px;margin:0 auto;padding:30px 0 56px}
+.a-head{display:flex;align-items:center;gap:24px;flex-wrap:wrap;margin-bottom:22px;padding:0 24px}
+.a-id{display:flex;align-items:baseline;gap:14px;min-width:0;flex:none}
+.a-id h1{margin:0;font-size:20px;font-weight:600;letter-spacing:-.01em;line-height:1.2}
+.a-summary{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--new-faint);white-space:nowrap}
+.a-summary .live{display:inline-flex;align-items:center;gap:6px}
+.a-summary .dot{width:6px;height:6px;border-radius:50%;background:var(--new-blue)}
+.a-head-actions{display:flex;align-items:center;gap:10px;margin-left:auto;flex:none}
+.a-search{display:flex;align-items:center;gap:8px;width:248px;height:34px;padding:0 11px;border-radius:9px;background:var(--new-field);color:var(--new-faint);font-size:12.5px}
+.a-search:hover{color:var(--new-sub);box-shadow:inset 0 0 0 1px var(--new-line)}
+.a-search input{width:100%;min-width:0;border:0;outline:0;background:none;font:inherit;color:var(--new-text)}
+.a-search input::placeholder{color:var(--new-faint)}
+.a-views{display:flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:var(--new-field);flex:none}
+.a-views button{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--new-faint)}
+.a-views button:hover{color:var(--new-sub)}
+.a-views button[aria-pressed="true"]{background:var(--new-raised);color:var(--new-text);box-shadow:inset 0 0 0 1px var(--new-line)}
+
+.a-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px 22px;margin-bottom:20px;padding:0 24px}
+.a-group{display:flex;align-items:center;gap:2px;min-width:0}
+.a-label{padding-right:6px;font-size:11.5px;color:var(--new-faint);white-space:nowrap}
+.a-chip{display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:6px;font-size:12px;color:var(--new-sub);white-space:nowrap}
+.a-chip:hover{background:var(--new-surface);color:var(--new-text)}
+.a-chip[aria-pressed="true"]{background:var(--new-raised);color:var(--new-text);box-shadow:inset 0 0 0 1px var(--new-line)}
+.a-chip .kd{width:6px;height:6px;border-radius:50%;margin-right:6px;flex:none}
+.a-chip.more{gap:3px;color:var(--new-faint)}
+
+.a-composer{margin:0 24px 16px;padding:10px 0 9px;border-radius:14px;border:1px solid var(--new-line);background:var(--new-surface);flex:none}
+.a-compose-row{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;border-radius:8px;font-size:12.5px;color:var(--new-faint)}
+.a-compose-row:hover{background:var(--new-surface-hover);color:var(--new-sub)}
+
+.a-board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:start;gap:16px;padding:0 24px}
+.a-col{min-width:0;display:flex;flex-direction:column}
+.a-col-head{display:flex;align-items:center;gap:7px;height:28px;margin:0 2px 8px}
+.a-col-head .cd{width:6px;height:6px;border-radius:50%;flex:none}
+.a-col-head .cd.blue{background:var(--new-blue)}
+.a-col-head .cd.amber{background:var(--new-amber)}
+.a-col-head .cd.green{background:var(--new-green)}
+.a-col-name{font-size:12.5px;font-weight:600;color:var(--new-text)}
+.a-col-count{font-size:11.5px;color:var(--new-faint)}
+.a-cards{display:flex;flex-direction:column;gap:8px}
+
+.a-card{display:block;width:100%;padding:13px 13px 11px;border-radius:10px;border:1px solid var(--new-line-soft);background:var(--new-surface);transition:border-color .12s,background .12s}
+.a-card:hover{border-color:var(--new-line-strong);background:var(--new-surface-hover)}
+.a-card-title{font-size:13.5px;font-weight:500;line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.a-card-note{margin-top:4px;font-size:12px;line-height:1.6;color:var(--new-sub);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.a-track-row{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:11.5px;color:var(--new-sub)}
+.a-track{display:flex;gap:3px;flex:none}
+.a-track i{width:12px;height:3px;border-radius:2px;background:var(--new-field)}
+.a-track i.done{background:var(--new-blue)}
+.a-track i.live{background:rgba(130,170,255,.45)}
+.a-track i.err{background:var(--new-red)}
+.a-track-row .agent{margin-left:auto;color:var(--new-faint);font-size:11px}
+.a-card-foot{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:11px;color:var(--new-faint)}
+.a-kind{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:500;flex:none}
+.a-kind i{width:5px;height:5px;border-radius:50%;background:currentColor;flex:none}
+.a-kind.feature{color:var(--feature)}
+.a-kind.bug{color:var(--bug)}
+.a-kind.enhance{color:var(--enhance)}
+.a-kind.refactor{color:var(--refactor)}
+.a-kind.docs{color:var(--docs)}
+.a-proj{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px}
+.a-date{margin-left:auto;flex:none}
+.a-check{flex:none;display:inline-flex;color:var(--new-green)}
+
+/* =====================================================================
+   Responsive: the new view folds to a horizontal lane row before it would
+   squeeze cards; the old view keeps 400px lanes and scrolls the board.
+   ===================================================================== */
+@media (max-width:1400px){
+  .screen{width:calc(100% - 32px)}
+  .a-summary{display:none}
+  .b-head{gap:14px}
+  .b-search{width:260px}
+}
+@media (max-width:900px){
+  .screen{width:calc(100% - 24px);padding-top:16px}
+  .a-head,.b-head{align-items:flex-start;flex-wrap:wrap}
+  .a-head-actions,.b-head-actions{width:100%;margin-left:0}
+  .a-search,.b-search{width:auto;flex:1}
+  .a-board{display:flex;overflow-x:auto;padding-bottom:8px}
+  .a-col{flex:0 0 272px;width:272px}
+}
+</style>
+</head>
+<body data-screen="after">
+<div class="bar">
+  <div class="switch" role="group" aria-label="版本">
+    <button type="button" data-screen-btn="before" aria-pressed="false">修改前</button>
+    <button type="button" data-screen-btn="after" aria-pressed="true">修改后</button>
+  </div>
+</div>
+
+<!-- =========================== before =========================== -->
+<section class="screen before" aria-label="修改前">
+  <header class="b-head">
+    <div class="b-title">
+      <h1>Inbox</h1>
+      <div class="b-summary" aria-label="任务概览">
+        <span><i class="dot"></i>2 进行中</span>
+        <span>2 待办</span>
+        <span>1 已暂停</span>
+      </div>
+    </div>
+    <div class="b-head-actions">
+      <label class="b-search">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <input type="text" placeholder="搜索任务、项目" aria-label="搜索任务、项目">
+      </label>
+      <div class="b-views" role="group" aria-label="视图">
+        <button type="button" aria-label="列表" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+        <button type="button" aria-label="看板" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="4.5" width="5" height="15" rx="1.5"/><rect x="9.5" y="4.5" width="5" height="10" rx="1.5"/><rect x="15.5" y="4.5" width="5" height="13" rx="1.5"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <div class="b-filters">
+    <span class="label">项目</span>
+    <button class="b-chip" aria-pressed="true">全部</button>
+    <button class="b-chip" aria-pressed="false">tty7</button>
+    <button class="b-chip" aria-pressed="false">demo</button>
+    <span class="b-sep"></span>
+    <span class="label">类型</span>
+    <button class="b-chip" aria-pressed="true">全部</button>
+    <button class="b-chip" aria-pressed="false"><i class="kd" style="background:var(--feature)"></i>Feature</button>
+    <button class="b-chip" aria-pressed="false"><i class="kd" style="background:var(--bug)"></i>Bug</button>
+    <button class="b-chip" aria-pressed="false"><i class="kd" style="background:var(--enhance)"></i>Enhance</button>
+    <button class="b-chip more" aria-pressed="false">更多
+      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m3 4.6 3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </div>
+
+  <div class="b-page">
+    <div class="b-composer"><div class="b-compose-row">记下想法…</div></div>
+
+    <main class="b-board" aria-label="看板">
+      <section class="b-col" aria-label="待办">
+        <div class="b-col-head">待办<span class="n">2</span></div>
+        <article class="b-card">
+          <div class="b-date"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="2" stroke="currentColor" stroke-width="1.2"/><path d="M5 2v3M11 2v3M2.5 7h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>10月26日</div>
+          <div class="b-title-text">项目选择器移到左上角</div>
+          <div class="b-note">把远端切换器移到左上角，点击可展开列表；重复区域不再挤压一级导航。</div>
+          <div class="b-foot"><span class="b-mark">T</span><span class="b-proj">tty7</span><span class="b-id">3f2a9c1d</span><span class="b-kind enhance">Enhance</span></div>
+        </article>
+        <article class="b-card">
+          <div class="b-date"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="2" stroke="currentColor" stroke-width="1.2"/><path d="M5 2v3M11 2v3M2.5 7h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>10月26日</div>
+          <div class="b-title-text">窗口外框给页面留出安全距</div>
+          <div class="b-note">最外框的窗口控件压在页面顶部，内容区需要预留安全距离。</div>
+          <div class="b-foot"><span class="b-mark">T</span><span class="b-proj">tty7</span><span class="b-id">8b1d4e2a</span><span class="b-kind bug">Bug</span></div>
+        </article>
+      </section>
+
+      <section class="b-col" aria-label="进行中">
+        <div class="b-col-head">进行中<span class="n">2</span></div>
+        <article class="b-card">
+          <div class="b-date"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="2" stroke="currentColor" stroke-width="1.2"/><path d="M5 2v3M11 2v3M2.5 7h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>刚刚</div>
+          <div class="b-title-text">统一侧栏与顶栏间距</div>
+          <div class="b-note">窄窗口下侧栏和顶栏的留白不一致，统一为 12px。</div>
+          <div class="b-foot"><span class="b-mark">T</span><span class="b-proj">tty7</span><span class="b-id">c7a1f903</span><span class="b-kind feature">Feature</span></div>
+        </article>
+        <article class="b-card">
+          <div class="b-date"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="2" stroke="currentColor" stroke-width="1.2"/><path d="M5 2v3M11 2v3M2.5 7h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>8 分钟前</div>
+          <div class="b-title-text">侧栏拖拽加入阻尼与吸附</div>
+          <div class="b-note">拖动侧栏时跟随鼠标过紧，加入阻尼并在释放后吸附到常用宽度。</div>
+          <div class="b-foot"><span class="b-mark" style="background:rgba(195,166,240,.22);color:var(--refactor)">D</span><span class="b-proj">demo</span><span class="b-id">e4b7a120</span><span class="b-kind enhance">Enhance</span></div>
+        </article>
+      </section>
+
+      <section class="b-col" aria-label="已暂停">
+        <div class="b-col-head">已暂停<span class="n">1</span></div>
+        <article class="b-card">
+          <div class="b-date"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="2" stroke="currentColor" stroke-width="1.2"/><path d="M5 2v3M11 2v3M2.5 7h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>2 小时前</div>
+          <div class="b-title-text">右键菜单按用途分组</div>
+          <div class="b-note">菜单项太多，按文件、编辑、视图分组，减少一级项。</div>
+          <div class="b-foot"><span class="b-mark">T</span><span class="b-proj">tty7</span><span class="b-id">a1c9e472</span><span class="b-kind refactor">Refactor</span></div>
+        </article>
+      </section>
+
+      <section class="b-col" aria-label="已关闭">
+        <div class="b-col-head">已关闭<span class="n">2</span></div>
+        <article class="b-card closed">
+          <div class="b-date"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="2" stroke="currentColor" stroke-width="1.2"/><path d="M5 2v3M11 2v3M2.5 7h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>10月16日</div>
+          <div class="b-title-text">把侧栏状态收敛为四种</div>
+          <div class="b-note">状态只有待办、进行中、已暂停、已关闭，其他阶段不再暴露成状态。</div>
+          <div class="b-foot"><span class="b-mark">T</span><span class="b-proj">tty7</span><span class="b-id">1d8f3b60</span><span class="b-done"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.2 8.4 3 3 6.4-6.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>已完成</span></div>
+        </article>
+        <article class="b-card closed">
+          <div class="b-date"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="2" stroke="currentColor" stroke-width="1.2"/><path d="M5 2v3M11 2v3M2.5 7h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>10月15日</div>
+          <div class="b-title-text">恢复上次打开的会话</div>
+          <div class="b-note">启动时恢复上次的标签和布局，找不到会话时安静地退回首页。</div>
+          <div class="b-foot"><span class="b-mark">T</span><span class="b-proj">tty7</span><span class="b-id">5a0e8c13</span><span class="b-done"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.2 8.4 3 3 6.4-6.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>已完成</span></div>
+        </article>
+      </section>
+    </main>
+  </div>
+</section>
+
+<!-- =========================== after =========================== -->
+<section class="screen after" aria-label="修改后">
+  <div class="a-page">
+    <header class="a-head">
+      <div class="a-id">
+        <h1>Inbox</h1>
+        <div class="a-summary" aria-label="任务概览">
+          <span class="live"><i class="dot"></i>2 进行中</span>
+          <span>2 待办</span>
+          <span>1 已暂停</span>
+          <span>2 已关闭</span>
+        </div>
+      </div>
+      <div class="a-head-actions">
+        <label class="a-search">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <input type="text" placeholder="搜索任务、项目" aria-label="搜索任务、项目">
+        </label>
+        <div class="a-views" role="group" aria-label="视图">
+          <button type="button" aria-label="列表" aria-pressed="false"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+          <button type="button" aria-label="看板" aria-pressed="true"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="2.6" width="3.4" height="10.8" rx="1.1" stroke="currentColor" stroke-width="1.4"/><rect x="6.3" y="2.6" width="3.4" height="7.2" rx="1.1" stroke="currentColor" stroke-width="1.4"/><rect x="10.4" y="2.6" width="3.4" height="9" rx="1.1" stroke="currentColor" stroke-width="1.4"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <div class="a-filters">
+      <div class="a-group">
+        <span class="a-label">项目</span>
+        <button class="a-chip" aria-pressed="true">全部</button>
+        <button class="a-chip" aria-pressed="false">tty7</button>
+        <button class="a-chip" aria-pressed="false">demo</button>
+      </div>
+      <div class="a-group">
+        <span class="a-label">类型</span>
+        <button class="a-chip" aria-pressed="true">全部</button>
+        <button class="a-chip" aria-pressed="false"><i class="kd" style="background:var(--feature)"></i>Feature</button>
+        <button class="a-chip" aria-pressed="false"><i class="kd" style="background:var(--bug)"></i>Bug</button>
+        <button class="a-chip" aria-pressed="false"><i class="kd" style="background:var(--enhance)"></i>Enhance</button>
+        <button class="a-chip more" aria-pressed="false">更多
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m3 4.6 3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="a-composer"><div class="a-compose-row">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      记下想法…
+    </div></div>
+
+    <main class="a-board" aria-label="看板">
+      <section class="a-col" aria-label="待办">
+        <div class="a-col-head"><span class="a-col-name">待办</span><span class="a-col-count">2</span></div>
+        <div class="a-cards">
+          <article class="a-card">
+            <div class="a-card-title">项目选择器移到左上角</div>
+            <div class="a-card-note">把远端切换器移到左上角，点击可展开列表；重复区域不再挤压一级导航。</div>
+            <div class="a-card-foot"><span class="a-kind enhance"><i></i>Enhance</span><span class="a-proj">tty7</span><span class="a-date">10月26日</span></div>
+          </article>
+          <article class="a-card">
+            <div class="a-card-title">窗口外框给页面留出安全距</div>
+            <div class="a-card-note">最外框的窗口控件压在页面顶部，内容区需要预留安全距离。</div>
+            <div class="a-card-foot"><span class="a-kind bug"><i></i>Bug</span><span class="a-proj">tty7</span><span class="a-date">10月26日</span></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="a-col" aria-label="进行中">
+        <div class="a-col-head"><span class="cd blue"></span><span class="a-col-name">进行中</span><span class="a-col-count">2</span></div>
+        <div class="a-cards">
+          <article class="a-card">
+            <div class="a-card-title">统一侧栏与顶栏间距</div>
+            <div class="a-card-note">窄窗口下侧栏和顶栏的留白不一致，统一为 12px。</div>
+            <div class="a-track-row"><span class="a-track" aria-label="已澄清，实现中"><i class="done"></i><i class="live"></i><i></i></span><span>实现中</span><span class="agent">Pi</span></div>
+            <div class="a-card-foot"><span class="a-kind feature"><i></i>Feature</span><span class="a-proj">tty7</span><span class="a-date">刚刚</span></div>
+          </article>
+          <article class="a-card">
+            <div class="a-card-title">侧栏拖拽加入阻尼与吸附</div>
+            <div class="a-card-note">拖动侧栏时跟随鼠标过紧，加入阻尼并在释放后吸附到常用宽度。</div>
+            <div class="a-track-row"><span class="a-track" aria-label="失败"><i class="done"></i><i class="err"></i><i></i></span><span style="color:var(--new-red)">失败 · 等待重试</span><span class="agent">Pi</span></div>
+            <div class="a-card-foot"><span class="a-kind enhance"><i></i>Enhance</span><span class="a-proj">demo</span><span class="a-date">8 分钟前</span></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="a-col" aria-label="已暂停">
+        <div class="a-col-head"><span class="cd amber"></span><span class="a-col-name">已暂停</span><span class="a-col-count">1</span></div>
+        <div class="a-cards">
+          <article class="a-card">
+            <div class="a-card-title">右键菜单按用途分组</div>
+            <div class="a-card-note">菜单项太多，按文件、编辑、视图分组，减少一级项。</div>
+            <div class="a-card-foot"><span class="a-kind refactor"><i></i>Refactor</span><span class="a-proj">tty7</span><span class="a-date">2 小时前</span></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="a-col" aria-label="已关闭">
+        <div class="a-col-head"><span class="cd green"></span><span class="a-col-name">已关闭</span><span class="a-col-count">2</span></div>
+        <div class="a-cards">
+          <article class="a-card">
+            <div class="a-card-title">把侧栏状态收敛为四种</div>
+            <div class="a-card-note">状态只有待办、进行中、已暂停、已关闭，其他阶段不再暴露成状态。</div>
+            <div class="a-card-foot"><span class="a-kind refactor"><i></i>Refactor</span><span class="a-proj">tty7</span><span class="a-date">10月16日</span><span class="a-check"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.2 8.4 3 3 6.4-6.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+          </article>
+          <article class="a-card">
+            <div class="a-card-title">恢复上次打开的会话</div>
+            <div class="a-card-note">启动时恢复上次的标签和布局，找不到会话时安静地退回首页。</div>
+            <div class="a-card-foot"><span class="a-kind bug"><i></i>Bug</span><span class="a-proj">tty7</span><span class="a-date">10月15日</span><span class="a-check"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3.2 8.4 3 3 6.4-6.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+</section>
+
+<script>
+  const setScreen = (screen) => {
+    document.body.dataset.screen = screen;
+    for (const btn of document.querySelectorAll("[data-screen-btn]")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.screenBtn === screen));
+    }
+  };
+  const initial = new URLSearchParams(location.search).get("screen");
+  if (initial === "before" || initial === "after") setScreen(initial);
+  for (const btn of document.querySelectorAll("[data-screen-btn]")) {
+    btn.addEventListener("click", () => setScreen(btn.dataset.screenBtn));
+  }
+  for (const chip of document.querySelectorAll(".b-chip, .a-chip")) {
+    chip.addEventListener("click", () => {
+      if (chip.classList.contains("more")) return;
+      chip.setAttribute("aria-pressed", String(chip.getAttribute("aria-pressed") !== "true"));
+    });
+  }
+</script>
+</body>
+</html>

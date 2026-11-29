@@ -1,30 +1,54 @@
-//! In-app center for Emma asks claimed by the tty7 bridge.
+//! tty7's notification centre for the asks its bridge claims from Emma.
 //!
 //! Only a claimed ask reaches this module: the Pi bridge writes a private
 //! request file and folds a one-line notice into the pane status. Anything
 //! unclaimed stays with Emma's own terminal questionnaire.
+//!
+//! An ask is a question an agent is blocked on, so it is shown where the
+//! person already is and nowhere else:
+//!
+//! * the pane in front owns its ask — its sheet opens over the window and
+//!   stays until it is answered or put aside;
+//! * an ask from any other pane never takes the screen. It lands in the
+//!   centre behind the bell, which opens by itself for a few seconds to say
+//!   so and then folds back;
+//! * putting a sheet aside (`Esc`, a click outside, "Later") answers nothing.
+//!   The ask waits in the centre and greets the person again the next time
+//!   its pane comes to the front.
+//!
+//! Nothing here expires an ask. Only an answer, Emma withdrawing the request,
+//! or the window closing ends one.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Context, ElementId, Entity, Global,
-    Window, div, prelude::*, px, rgb,
+    AnimationExt, AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, ElementId, Entity,
+    FocusHandle, Focusable, Global, MouseButton, Pixels, SharedString, Window, div, prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, Sizable};
+use gpui_component::{ActiveTheme, Icon, IconName, h_flex, v_flex};
 use tty7_core::core::managed_pi::{
-    AskAnswerEntry, EmmaGateRequest, write_ask_answer, write_gate_answer,
+    AskAnswerEntry, EmmaAskQuestion, EmmaGateRequest, write_ask_answer, write_gate_answer,
 };
 
+use crate::core::cli_agent::CLIAgent;
 use crate::terminal::notification::Notification;
 use crate::ui::app::Tty7App;
+use crate::ui::i18n::{L10nKey, t};
+use crate::ui::sidebar_motion::{MOVE, STATE, sticky_animation};
 
-const LIFETIME: Duration = Duration::from_secs(5);
-const STACK_WIDTH: f32 = 800.;
-const STACK_HEIGHT: f32 = 560.;
+/// How long the centre stays open after it opened by itself.
+const PEEK: Duration = Duration::from_secs(6);
+/// How long "Submitted" stays on the sheet before the sheet leaves.
+const SETTLE: Duration = Duration::from_millis(420);
+/// How often a pending ask renews its lease on the request file.
+const LEASE: Duration = Duration::from_secs(4);
+
+const SHEET_WIDTH: f32 = 560.;
+const GATE_WIDTH: f32 = 720.;
+const PANEL_WIDTH: f32 = 320.;
 
 static SENDER: Mutex<Option<smol::channel::Sender<Notification>>> = Mutex::new(None);
 
@@ -34,26 +58,242 @@ impl Global for CenterGlobal {}
 
 #[derive(Default)]
 struct CenterState {
+    /// Every pending ask, oldest first.
     asks: Vec<AskCard>,
-    collapsed: Vec<AskCard>,
-    bell_owner: Option<AnyWindowHandle>,
-    seq: u64,
+    /// What each window is showing of them.
+    desks: Vec<Desk>,
+}
+
+/// One window's view of the centre.
+struct Desk {
+    owner: AnyWindowHandle,
+    /// The ask whose sheet is open.
+    sheet: Option<String>,
+    /// Whether the list behind the bell is open.
+    panel: bool,
+    /// Set while the list opened by itself: when it folds back.
+    peek: Option<Instant>,
+    /// Bumped whenever a surface appears, so its entrance replays.
+    generation: usize,
+    /// Where the bell was last painted; the list hangs from it.
+    anchor: Option<Bounds<Pixels>>,
+    focus: Option<FocusHandle>,
+    /// The sheet opened and has not taken the keyboard yet.
+    grab_focus: bool,
+    /// A surface of ours had the keyboard on the last frame.
+    held: bool,
+    /// The pane that was in front the last time this window rendered.
+    front: Option<u64>,
+}
+
+impl Desk {
+    fn new(owner: AnyWindowHandle) -> Self {
+        Self {
+            owner,
+            sheet: None,
+            panel: false,
+            peek: None,
+            generation: 0,
+            anchor: None,
+            focus: None,
+            grab_focus: false,
+            held: false,
+            front: None,
+        }
+    }
+
+    fn show(&mut self, id: &str) {
+        self.sheet = Some(id.to_owned());
+        self.panel = false;
+        self.peek = None;
+        self.grab_focus = true;
+        self.generation += 1;
+    }
+}
+
+impl CenterState {
+    fn desk(&mut self, owner: AnyWindowHandle) -> &mut Desk {
+        if let Some(at) = self.desks.iter().position(|desk| desk.owner == owner) {
+            return &mut self.desks[at];
+        }
+        self.desks.push(Desk::new(owner));
+        self.desks.last_mut().expect("just pushed")
+    }
+
+    fn ask(&mut self, id: &str) -> Option<&mut AskCard> {
+        self.asks.iter_mut().find(|ask| ask.id == id)
+    }
+
+    fn remove(&mut self, id: &str) {
+        self.asks.retain(|ask| ask.id != id);
+        for desk in &mut self.desks {
+            if desk.sheet.as_deref() == Some(id) {
+                desk.sheet = None;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    Pending,
+    /// Written. The sheet says so for [`SETTLE`] and then leaves.
+    Done,
 }
 
 #[derive(Clone)]
 struct AskCard {
     id: String,
-    request: EmmaGateRequest,
+    request: Arc<EmmaGateRequest>,
     owner: AnyWindowHandle,
     pane: Option<u64>,
     input: Entity<InputState>,
-    expires_at: Option<Instant>,
-    frozen: bool,
-    done: bool,
-    submitting: bool,
+    draft: Draft,
+    phase: Phase,
+    /// Put aside by hand; stays in the centre until its pane comes back.
+    snoozed: bool,
+    /// The last write failed; the sheet says so until the next attempt.
+    failed: bool,
+}
+
+/// What the person has chosen so far. Kept apart from the card so the rules
+/// that turn it into an answer can be tested without a window.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+struct Draft {
     step: usize,
+    /// Per question: the chosen options, by their own `index`.
     selected: Vec<Vec<usize>>,
-    seq: u64,
+    /// Per question: the free-text answer.
+    texts: Vec<String>,
+}
+
+impl Draft {
+    fn new(request: &EmmaGateRequest) -> Self {
+        let slots = slots(request);
+        Self {
+            step: 0,
+            selected: vec![Vec::new(); slots],
+            texts: vec![String::new(); slots],
+        }
+    }
+}
+
+/// A flat request is one question; a questionnaire has one slot per question.
+fn slots(request: &EmmaGateRequest) -> usize {
+    request.questions.len().max(1)
+}
+
+/// Whether a slot takes one answer. A flat request has no flag and is read
+/// as single choice, which is what its radio-shaped options say.
+fn single(request: &EmmaGateRequest, slot: usize) -> bool {
+    request
+        .questions
+        .get(slot)
+        .is_none_or(|question| !question.multi_select)
+}
+
+fn text_of(draft: &Draft, slot: usize) -> &str {
+    draft.texts.get(slot).map_or("", |text| text.trim())
+}
+
+/// The options that count for a slot. Emma rejects a single-choice answer
+/// carrying both an option and text, so there the typed answer — the later,
+/// more specific act — replaces the option.
+fn picked(request: &EmmaGateRequest, draft: &Draft, slot: usize) -> Vec<usize> {
+    if single(request, slot) && !text_of(draft, slot).is_empty() {
+        return Vec::new();
+    }
+    draft.selected.get(slot).cloned().unwrap_or_default()
+}
+
+fn answered(request: &EmmaGateRequest, draft: &Draft, slot: usize) -> bool {
+    !picked(request, draft, slot).is_empty() || !text_of(draft, slot).is_empty()
+}
+
+fn first_open(request: &EmmaGateRequest, draft: &Draft) -> Option<usize> {
+    (0..slots(request)).find(|slot| !answered(request, draft, *slot))
+}
+
+fn answers(request: &EmmaGateRequest, draft: &Draft) -> Vec<AskAnswerEntry> {
+    (0..slots(request))
+        .filter(|slot| answered(request, draft, *slot))
+        .map(|slot| {
+            let text = text_of(draft, slot);
+            AskAnswerEntry {
+                // Emma matches on the question's own index, not its position.
+                question_index: request.questions.get(slot).map_or(0, |q| q.index),
+                option_indexes: picked(request, draft, slot),
+                text: (!text.is_empty()).then(|| text.to_owned()),
+                notes: None,
+            }
+        })
+        .collect()
+}
+
+/// Choose an option. Returns whether the slot's typed answer was dropped,
+/// which a single choice does: picking an option after typing means the
+/// option, and the two cannot travel together.
+fn choose(request: &EmmaGateRequest, draft: &mut Draft, slot: usize, option: usize) -> bool {
+    let Some(values) = draft.selected.get_mut(slot) else {
+        return false;
+    };
+    if !single(request, slot) {
+        match values.iter().position(|index| *index == option) {
+            Some(at) => {
+                values.remove(at);
+            }
+            None => values.push(option),
+        }
+        return false;
+    }
+    *values = vec![option];
+    draft
+        .texts
+        .get_mut(slot)
+        .is_some_and(|text| !std::mem::take(text).is_empty())
+}
+
+fn is_gate(request: &EmmaGateRequest) -> bool {
+    match request.kind.as_str() {
+        "gate" => true,
+        "ask" => false,
+        // Older requests predate `kind`; only the flat stage-gate shape qualifies.
+        _ => {
+            !request.options.is_empty()
+                && request
+                    .options
+                    .iter()
+                    .all(|option| !option.action.is_empty())
+        }
+    }
+}
+
+/// The gate's option for one of its two buttons: `stash` on the quiet one,
+/// every other action on the primary.
+fn gate_choice(request: &EmmaGateRequest, stash: bool) -> Option<usize> {
+    request
+        .options
+        .iter()
+        .find(|option| (option.action == "stash") == stash)
+        .map(|option| option.index)
+}
+
+fn gate_label(request: &EmmaGateRequest, index: usize) -> String {
+    request
+        .options
+        .iter()
+        .find(|option| option.index == index)
+        .map(|option| option.label.clone())
+        .unwrap_or_default()
+}
+
+fn title_of(request: &EmmaGateRequest) -> String {
+    let title = request.title.trim();
+    if title.is_empty() {
+        "Emma".to_owned()
+    } else {
+        title.to_owned()
+    }
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -77,6 +317,7 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn show(notification: Notification) {
     let sent = SENDER
         .lock()
@@ -88,45 +329,17 @@ pub(crate) fn show(notification: Notification) {
     }
 }
 
-pub(crate) fn pending_count(handle: AnyWindowHandle, cx: &App) -> usize {
-    cx_global(cx, |state| {
-        state
-            .asks
-            .iter()
-            .chain(state.collapsed.iter())
-            .filter(|ask| ask.owner == handle)
-            .count()
-    })
-    .unwrap_or(0)
-}
-
-pub(crate) fn toggle_bell(window: &mut Window, cx: &mut App) {
-    let handle = window.window_handle();
-    let changed = cx_global_mut(cx, |state| {
-        state.bell_owner = if state.bell_owner == Some(handle) {
-            None
-        } else {
-            Some(handle)
-        };
-    });
-    if changed.is_some() {
-        window.refresh();
-    }
-}
-
-fn cx_global<T>(cx: &App, f: impl FnOnce(&CenterState) -> T) -> Option<T> {
-    let state = cx.global::<CenterGlobal>();
-    let guard = state.0.lock().ok()?;
+fn read<T>(cx: &App, f: impl FnOnce(&CenterState) -> T) -> Option<T> {
+    let guard = cx.try_global::<CenterGlobal>()?.0.lock().ok()?;
     Some(f(&guard))
 }
 
-fn cx_global_mut<T>(cx: &App, f: impl FnOnce(&mut CenterState) -> T) -> Option<T> {
-    let state = cx.global::<CenterGlobal>();
-    let mut guard = state.0.lock().ok()?;
+fn write<T>(cx: &App, f: impl FnOnce(&mut CenterState) -> T) -> Option<T> {
+    let mut guard = cx.try_global::<CenterGlobal>()?.0.lock().ok()?;
     Some(f(&mut guard))
 }
 
-fn async_global<T>(cx: &AsyncApp, f: impl FnOnce(&CenterState) -> T) -> Option<T> {
+fn read_async<T>(cx: &AsyncApp, f: impl FnOnce(&CenterState) -> T) -> Option<T> {
     cx.try_read_global::<CenterGlobal, Option<T>>(|global, _| {
         let guard = global.0.lock().ok()?;
         Some(f(&guard))
@@ -134,11 +347,45 @@ fn async_global<T>(cx: &AsyncApp, f: impl FnOnce(&CenterState) -> T) -> Option<T
     .flatten()
 }
 
-fn async_global_mut<T>(cx: &AsyncApp, f: impl FnOnce(&mut CenterState) -> T) -> Option<T> {
+fn write_async<T>(cx: &AsyncApp, f: impl FnOnce(&mut CenterState) -> T) -> Option<T> {
     cx.update_global::<CenterGlobal, Option<T>>(|global, _| {
         let mut guard = global.0.lock().ok()?;
         Some(f(&mut guard))
     })
+}
+
+fn refresh(owner: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
+    owner.update(cx, |_, window, _| window.refresh()).is_ok()
+}
+
+/// How many asks wait in this window, for the bell's badge.
+pub(crate) fn pending_count(handle: AnyWindowHandle, cx: &App) -> usize {
+    read(cx, |state| {
+        state
+            .asks
+            .iter()
+            .filter(|ask| ask.owner == handle && ask.phase != Phase::Done)
+            .count()
+    })
+    .unwrap_or(0)
+}
+
+/// The bell reports where it was painted, so the list can hang from it in
+/// either host — the rail's corner or the collapsed title bar.
+pub(crate) fn set_anchor(handle: AnyWindowHandle, bounds: Bounds<Pixels>, cx: &App) {
+    let _ = write(cx, |state| state.desk(handle).anchor = Some(bounds));
+}
+
+pub(crate) fn toggle_bell(window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let _ = write(cx, |state| {
+        let desk = state.desk(handle);
+        desk.panel = !desk.panel;
+        desk.peek = None;
+        desk.grab_focus = desk.panel;
+        desk.generation += 1;
+    });
+    window.refresh();
 }
 
 fn open(notification: Notification, cx: &mut AsyncApp) {
@@ -160,11 +407,19 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
                 return;
             }
         };
+    // The bridge may repeat a notice; the request it names is one ask, and
+    // the one already here may be half answered.
+    let known = read_async(cx, |state| {
+        state.asks.iter().any(|ask| ask.id == request.request_id)
+    });
+    if known == Some(true) {
+        return;
+    }
     let input = match owner.update(cx, |_, window, cx| {
         cx.new(|cx| {
             InputState::new(window, cx)
                 .multi_line(true)
-                .placeholder("补充说明…")
+                .placeholder(t(L10nKey::AskOther))
         })
     }) {
         Ok(input) => input,
@@ -174,95 +429,77 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
         }
     };
     let id = request.request_id.clone();
-    let pane = notification.pane;
-    let question_count = request.questions.len().max(1);
-    let Some(seq) = async_global_mut(cx, |state| {
-        state.seq = state.seq.wrapping_add(1);
-        let seq = state.seq;
-        state.asks.push(AskCard {
-            id: id.clone(),
-            request,
-            owner,
-            pane,
-            input,
-            expires_at: Some(Instant::now() + LIFETIME),
-            frozen: false,
-            done: false,
-            submitting: false,
-            step: 0,
-            selected: vec![Vec::new(); question_count],
-            seq,
-        });
-        seq
-    }) else {
-        return;
+    let card = AskCard {
+        id: id.clone(),
+        draft: Draft::new(&request),
+        request: Arc::new(request),
+        owner,
+        pane: notification.pane,
+        input,
+        phase: Phase::Pending,
+        snoozed: false,
+        failed: false,
     };
-    schedule_expiry(id.clone(), owner, seq, cx);
-    schedule_tick(id.clone(), owner, cx);
+    let peeking = write_async(cx, |state| admit(state, card));
+    if peeking == Some(true) {
+        schedule_peek(owner, cx);
+    }
     schedule_lease(id, owner, cx);
-    let _ = owner.update(cx, |_, window, _| window.refresh());
+    refresh(owner, cx);
 }
 
-fn schedule_expiry(id: String, owner: AnyWindowHandle, seq: u64, cx: &mut AsyncApp) {
+/// Take an ask in and decide how it announces itself. Returns whether the
+/// list opened by itself for it.
+fn admit(state: &mut CenterState, card: AskCard) -> bool {
+    let (id, owner, pane) = (card.id.clone(), card.owner, card.pane);
+    state.asks.push(card);
+    let desk = state.desk(owner);
+    if desk.sheet.is_some() || desk.panel {
+        // Something is already in hand; the badge is notice enough.
+        return false;
+    }
+    if pane.is_some() && desk.front == pane {
+        desk.show(&id);
+        return false;
+    }
+    desk.panel = true;
+    desk.peek = Some(Instant::now() + PEEK);
+    desk.generation += 1;
+    true
+}
+
+/// Fold the list back once its peek has run out. A list the person touched
+/// has no `peek` left and stays.
+fn schedule_peek(owner: AnyWindowHandle, cx: &mut AsyncApp) {
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(LIFETIME).await;
-        let expired = async_global_mut(cx, |state| {
-            let Some(position) = state
-                .asks
-                .iter()
-                .position(|ask| ask.id == id && ask.seq == seq)
-            else {
-                return false;
-            };
-            let ask = &state.asks[position];
-            if ask.frozen || ask.done || !ask.expires_at.is_some_and(|at| Instant::now() >= at) {
+        cx.background_executor().timer(PEEK).await;
+        let folded = write_async(cx, |state| {
+            let desk = state.desk(owner);
+            if !desk.peek.is_some_and(|at| Instant::now() >= at) {
                 return false;
             }
-            let ask = state.asks.remove(position);
-            state.collapsed.push(ask);
+            desk.peek = None;
+            desk.panel = false;
             true
         });
-        if expired == Some(true) {
-            let _ = owner.update(cx, |_, window, _| window.refresh());
+        if folded == Some(true) {
+            refresh(owner, cx);
         }
     })
     .detach();
 }
 
-fn schedule_tick(id: String, owner: AnyWindowHandle, cx: &mut AsyncApp) {
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(250))
-                .await;
-            let Some(active) = async_global(cx, |state| {
-                state
-                    .asks
-                    .iter()
-                    .any(|ask| ask.id == id && !ask.frozen && !ask.done && ask.expires_at.is_some())
-            }) else {
-                break;
-            };
-            if !active {
-                break;
-            }
-            if owner.update(cx, |_, window, _| window.refresh()).is_err() {
-                break;
-            }
-        }
-    })
-    .detach();
-}
-
+/// Keep the request file's lease alive while the ask is pending. Emma's
+/// bridge reads a stale lease as a UI that went away and cancels the ask, so
+/// a hard tty7 exit cannot leave the questionnaire waiting forever.
 fn schedule_lease(id: String, owner: AnyWindowHandle, cx: &mut AsyncApp) {
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor().timer(Duration::from_secs(4)).await;
-            let Some(request) = async_global(cx, |state| {
+            cx.background_executor().timer(LEASE).await;
+            let Some(request) = read_async(cx, |state| {
                 state
                     .asks
                     .iter()
-                    .chain(state.collapsed.iter())
                     .find(|ask| ask.id == id)
                     .map(|ask| ask.request.clone())
             })
@@ -270,15 +507,17 @@ fn schedule_lease(id: String, owner: AnyWindowHandle, cx: &mut AsyncApp) {
                 break;
             };
             if owner.update(cx, |_, _, _| ()).is_err() {
-                let _ = tty7_core::core::managed_pi::write_ask_answer(&request, &[], true, None);
-                remove(&id, cx);
+                // The window is gone and nobody can answer: hand the ask back.
+                let _ = write_ask_answer(&request, &[], true, None);
+                let _ = write_async(cx, |state| state.remove(&id));
                 break;
             }
             if tty7_core::core::managed_pi::read_gate_request(&request.pane_id, &request.request_id)
                 .is_err()
             {
-                remove(&id, cx);
-                let _ = owner.update(cx, |_, window, _| window.refresh());
+                // Emma settled or withdrew it; there is nothing left to answer.
+                let _ = write_async(cx, |state| state.remove(&id));
+                refresh(owner, cx);
                 break;
             }
             let _ = tty7_core::core::managed_pi::touch_gate_request(&request);
@@ -287,11 +526,222 @@ fn schedule_lease(id: String, owner: AnyWindowHandle, cx: &mut AsyncApp) {
     .detach();
 }
 
-fn remove(id: &str, cx: &AsyncApp) {
-    let _ = async_global_mut(cx, |state| {
-        state.asks.retain(|ask| ask.id != id);
-        state.collapsed.retain(|ask| ask.id != id);
+fn card(id: &str, cx: &App) -> Option<AskCard> {
+    read(cx, |state| state.asks.iter().find(|ask| ask.id == id).cloned()).flatten()
+}
+
+fn typed(card: &AskCard, cx: &App) -> String {
+    card.input.read(cx).value().to_string()
+}
+
+/// The card's draft with what is in the text field right now folded in: the
+/// field belongs to the question on screen and is only copied out when the
+/// person moves to another one.
+fn live(card: &AskCard, cx: &App) -> Draft {
+    let mut draft = card.draft.clone();
+    if let Some(text) = draft.texts.get_mut(draft.step) {
+        *text = typed(card, cx);
+    }
+    draft
+}
+
+/// Put the sheet aside without answering. The ask stays in the centre.
+fn put_aside(id: &str, window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let _ = write(cx, |state| {
+        if let Some(ask) = state.ask(id) {
+            ask.snoozed = true;
+        }
+        let desk = state.desk(handle);
+        if desk.sheet.as_deref() == Some(id) {
+            desk.sheet = None;
+        }
     });
+    window.refresh();
+}
+
+/// Open an ask's sheet from the list. Returns the pane to bring forward.
+fn present(id: &str, window: &mut Window, cx: &mut App) -> Option<u64> {
+    let handle = window.window_handle();
+    let pane = write(cx, |state| {
+        let ask = state.ask(id)?;
+        ask.snoozed = false;
+        let pane = ask.pane;
+        state.desk(handle).show(id);
+        pane
+    })
+    .flatten();
+    window.refresh();
+    pane
+}
+
+fn close_panel(window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let _ = write(cx, |state| {
+        let desk = state.desk(handle);
+        desk.panel = false;
+        desk.peek = None;
+    });
+    window.refresh();
+}
+
+fn set_step(id: &str, step: usize, window: &mut Window, cx: &mut App) {
+    let Some(card) = card(id, cx) else {
+        return;
+    };
+    if step >= slots(&card.request) || step == card.draft.step {
+        return;
+    }
+    let leaving = typed(&card, cx);
+    let arriving = write(cx, |state| {
+        let ask = state.ask(id)?;
+        let from = ask.draft.step;
+        *ask.draft.texts.get_mut(from)? = leaving;
+        ask.draft.step = step;
+        ask.draft.texts.get(step).cloned()
+    })
+    .flatten();
+    if let Some(text) = arriving {
+        card.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+    window.refresh();
+}
+
+fn select(id: &str, slot: usize, option: usize, window: &mut Window, cx: &mut App) {
+    let Some(card) = card(id, cx) else {
+        return;
+    };
+    if card.phase != Phase::Pending {
+        return;
+    }
+    let draft = live(&card, cx);
+    let dropped = write(cx, |state| {
+        let ask = state.ask(id)?;
+        ask.draft = draft;
+        ask.failed = false;
+        Some(choose(&ask.request, &mut ask.draft, slot, option))
+    })
+    .flatten();
+    if dropped == Some(true) && slot == card.draft.step {
+        card.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+    window.refresh();
+}
+
+/// The primary action: answer, or — while a questionnaire still has an open
+/// question — go to it.
+fn submit(id: &str, window: &mut Window, cx: &mut App) {
+    let Some(card) = card(id, cx) else {
+        return;
+    };
+    if card.phase != Phase::Pending {
+        return;
+    }
+    let request = card.request.clone();
+    let result = if is_gate(&request) {
+        match gate_primary(&request) {
+            Some(choice) => write_gate_answer(&request, Some(choice), false),
+            None => Err(anyhow::anyhow!("gate has no primary option")),
+        }
+    } else {
+        let draft = live(&card, cx);
+        if let Some(open) = first_open(&request, &draft) {
+            set_step(id, open, window, cx);
+            return;
+        }
+        write_ask_answer(&request, &answers(&request, &draft), false, None)
+    };
+    settle(&card, result, window, cx);
+}
+
+/// The gate's primary decision: the first option that moves the work on,
+/// and failing that whatever it offers first.
+fn gate_primary(request: &EmmaGateRequest) -> Option<usize> {
+    gate_choice(request, false).or_else(|| request.options.first().map(|option| option.index))
+}
+
+/// Answer a gate with one of its options.
+fn decide(id: &str, choice: usize, window: &mut Window, cx: &mut App) {
+    let Some(card) = card(id, cx) else {
+        return;
+    };
+    if card.phase != Phase::Pending {
+        return;
+    }
+    let result = write_gate_answer(&card.request, Some(choice), false);
+    settle(&card, result, window, cx);
+}
+
+fn settle(card: &AskCard, result: anyhow::Result<()>, window: &mut Window, cx: &mut App) {
+    let id = card.id.clone();
+    let owner = card.owner;
+    match result {
+        Ok(()) => {
+            let _ = write(cx, |state| {
+                if let Some(ask) = state.ask(&id) {
+                    ask.phase = Phase::Done;
+                    ask.failed = false;
+                }
+            });
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(SETTLE).await;
+                let _ = write_async(cx, |state| state.remove(&id));
+                refresh(owner, cx);
+            })
+            .detach();
+        }
+        Err(error) => {
+            // Usually the request already settled elsewhere; the lease loop
+            // drops the card on its next pass. Say so rather than sit silent.
+            log::warn!("could not submit Emma ask answer: {error:#}");
+            let _ = write(cx, |state| {
+                if let Some(ask) = state.ask(&id) {
+                    ask.failed = true;
+                }
+            });
+        }
+    }
+    window.refresh();
+}
+
+/// The colours every surface here is drawn in, read once per frame from the
+/// live theme so the centre follows light and dark like the rest of the app.
+#[derive(Clone, Copy)]
+struct Ink {
+    card: gpui::Hsla,
+    border: gpui::Hsla,
+    text: gpui::Hsla,
+    soft: gpui::Hsla,
+    wash: gpui::Hsla,
+    accent: gpui::Hsla,
+    on_accent: gpui::Hsla,
+    danger: gpui::Hsla,
+    dark: bool,
+}
+
+fn ink(cx: &App) -> Ink {
+    let theme = cx.theme();
+    let accent: gpui::Hsla = cx
+        .try_global::<crate::ui::presets::ActiveAccent>()
+        .map_or(theme.primary, |accent| gpui::rgb(accent.0).into());
+    let dark = crate::ui::presets::surface_is_dark(theme.popover);
+    Ink {
+        card: theme.popover,
+        border: theme.border,
+        text: theme.foreground,
+        soft: theme.muted_foreground,
+        wash: theme.foreground.opacity(if dark { 0.06 } else { 0.04 }),
+        accent,
+        on_accent: if accent.l > 0.62 {
+            gpui::black()
+        } else {
+            gpui::white()
+        },
+        danger: theme.danger,
+        dark,
+    }
 }
 
 fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<gpui::BoxShadow> {
@@ -304,879 +754,1053 @@ fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<gpui::BoxShadow> {
     }]
 }
 
-fn is_gate(request: &EmmaGateRequest) -> bool {
-    if request.kind == "gate" {
-        return true;
-    }
-    if request.kind == "ask" {
-        return false;
-    }
-    // Older requests predate `kind`; only the flat stage-gate shape qualifies.
-    !request.options.is_empty()
-        && request
-            .options
-            .iter()
-            .all(|option| !option.action.is_empty())
-}
-
-fn all_answered(card: &AskCard, cx: &App) -> bool {
-    let multi_question = card.request.questions.len() > 1;
-    let text = if multi_question {
-        String::new()
-    } else {
-        card.input.read(cx).value().trim().to_owned()
+/// The agent's plate, as the sidebar draws it, so an ask is recognised by
+/// the same mark as the row it came from.
+fn agent_mark(agent: Option<CLIAgent>, size: f32, dark: bool) -> gpui::Div {
+    use crate::ui::sidebar_panes::{STACK_ASPECT, STACK_RADIUS, card_edge, pane_plate};
+    let (field, mark) = pane_plate(agent, dark);
+    let glyph = match agent {
+        Some(agent) => Icon::empty().path(agent.icon_path()).size(px(size * 0.64)),
+        None => Icon::empty()
+            .path("icons/tty7-terminal-card.svg")
+            .size(px(size)),
     };
-    if card.request.questions.is_empty() {
-        return !card.selected.first().is_some_and(|v| v.is_empty()) || !text.is_empty();
-    }
-    card.request.questions.iter().enumerate().all(|(i, _q)| {
-        !card.selected.get(i).is_some_and(|v| v.is_empty())
-            || (!multi_question && i == card.step && !text.is_empty())
-    })
-}
-
-fn answers_for(card: &AskCard, cx: &App) -> Vec<AskAnswerEntry> {
-    let multi_question = card.request.questions.len() > 1;
-    let text = if multi_question {
-        String::new()
-    } else {
-        card.input.read(cx).value().trim().to_owned()
-    };
-    let count = card.request.questions.len().max(1);
-    (0..count)
-        .map(|i| {
-            let option_indexes = card.selected.get(i).cloned().unwrap_or_default();
-            let single = card
-                .request
-                .questions
-                .get(i)
-                .is_some_and(|question| !question.multi_select);
-            AskAnswerEntry {
-                question_index: i,
-                // Emma rejects single-select answers that carry both an option
-                // and free text. The input serves as the free-text answer only
-                // when no option was chosen.
-                option_indexes: option_indexes.clone(),
-                text: if i == card.step
-                    && !text.is_empty()
-                    && (!single || option_indexes.is_empty())
-                {
-                    Some(text.clone())
-                } else {
-                    None
-                },
-                notes: None,
-            }
+    div()
+        .flex_none()
+        .w(px(size))
+        .h(px((size * STACK_ASPECT).round()))
+        .rounded(px(size * STACK_RADIUS))
+        .bg(gpui::rgb(field))
+        .when_some(card_edge(field, dark), |plate, edge| {
+            plate.border_1().border_color(gpui::rgb(edge))
         })
-        .filter(|entry| !entry.option_indexes.is_empty() || entry.text.is_some())
-        .collect()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(glyph.text_color(gpui::rgb(mark)))
 }
 
-fn gate_choice(request: &EmmaGateRequest, stash: bool) -> Option<usize> {
-    request
-        .options
+/// Who is asking: the pane's agent and the name of the tab it lives in.
+fn source(
+    app: &Tty7App,
+    pane: Option<u64>,
+    window: &Window,
+    cx: &App,
+) -> (Option<CLIAgent>, Option<String>) {
+    let Some(pane) = pane else {
+        return (None, None);
+    };
+    app.tabs
         .iter()
-        .find(|option| (option.action == "stash") == stash)
-        .map(|option| option.index)
+        .enumerate()
+        .find_map(|(index, tab)| {
+            let slot = tab
+                .pane
+                .leaves()
+                .into_iter()
+                .find(|leaf| leaf.entity_id().as_u64() == pane)?;
+            Some((
+                slot.terminal().and_then(|terminal| terminal.read(cx).agent()),
+                Some(app.tab_label(tab, index, Some(window), cx)),
+            ))
+        })
+        .unwrap_or((None, None))
 }
 
-fn claim_submit(id: &str, cx: &App) -> bool {
-    cx_global_mut(cx, |state| {
-        let Some(ask) = state
-            .asks
-            .iter_mut()
-            .chain(state.collapsed.iter_mut())
-            .find(|ask| ask.id == id)
-        else {
-            return false;
-        };
-        if ask.submitting {
-            false
-        } else {
-            ask.submitting = true;
-            true
-        }
-    })
-    .unwrap_or(false)
-}
-
-fn release_submit(id: &str, cx: &App) {
-    let _ = cx_global_mut(cx, |state| {
-        if let Some(ask) = state
-            .asks
-            .iter_mut()
-            .chain(state.collapsed.iter_mut())
-            .find(|ask| ask.id == id)
-        {
-            ask.submitting = false;
-        }
-    });
-}
-
-fn submit(id: &str, window: &mut Window, cx: &mut App) {
-    if !claim_submit(id, cx) {
-        return;
-    }
-    let card = cx_global(&*cx, |state| {
-        state
-            .asks
-            .iter()
-            .chain(state.collapsed.iter())
-            .find(|ask| ask.id == id)
-            .cloned()
-    })
-    .flatten();
-    let Some(card) = card else {
-        release_submit(id, cx);
-        return;
-    };
-    let result = if is_gate(&card.request) {
-        let choice = gate_choice(&card.request, false)
-            .or_else(|| card.request.options.first().map(|option| option.index));
-        match choice {
-            Some(choice) => write_gate_answer(&card.request, Some(choice), false),
-            None => Err(anyhow::anyhow!("gate has no primary option")),
-        }
-    } else {
-        let answers = answers_for(&card, cx);
-        if answers.is_empty() {
-            release_submit(id, cx);
-            return;
-        }
-        write_ask_answer(&card.request, &answers, false, None)
-    };
-    match result {
-        Ok(()) => {
-            let _ = cx_global_mut(&*cx, |state| {
-                if let Some(ask) = state
-                    .asks
-                    .iter_mut()
-                    .chain(state.collapsed.iter_mut())
-                    .find(|ask| ask.id == id)
-                {
-                    ask.done = true;
-                }
-            });
-            window.refresh();
-            let owner = card.owner;
-            let card_id = card.id.clone();
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(320))
-                    .await;
-                remove(&card_id, cx);
-                let _ = owner.update(cx, |_, window, _| window.refresh());
-            })
-            .detach();
-        }
-        Err(error) => {
-            log::warn!("could not submit Emma ask answer: {error:#}");
-            release_submit(id, cx);
-            window.refresh();
-        }
+/// The line under an ask's title: where it came from and what kind it is.
+fn byline(tab: Option<&str>, request: &EmmaGateRequest) -> String {
+    let stage = request.stage.trim();
+    match (tab, stage.is_empty()) {
+        (Some(tab), false) => format!("{tab} · {stage}"),
+        (Some(tab), true) => tab.to_owned(),
+        (None, false) => stage.to_owned(),
+        (None, true) => "Emma".to_owned(),
     }
 }
 
-fn gate_stash(id: &str, window: &mut Window, cx: &mut App) {
-    if !claim_submit(id, cx) {
-        return;
+/// Fade a surface in and let it settle the last few pixels, on the same
+/// damped curve the sidebar moves on. `rise` is the distance it travels.
+fn arrive(
+    surface: gpui::Stateful<gpui::Div>,
+    key: (SharedString, usize),
+    length: Duration,
+    rise: f32,
+) -> AnyElement {
+    if !crate::ui::tab_strip::badge_motion_enabled() {
+        return surface.into_any_element();
     }
-    let card = cx_global(&*cx, |state| {
-        state
-            .asks
-            .iter()
-            .chain(state.collapsed.iter())
-            .find(|ask| ask.id == id)
-            .cloned()
-    })
-    .flatten();
-    let Some(card) = card else {
-        release_submit(id, cx);
-        return;
-    };
-    let Some(choice) = gate_choice(&card.request, true) else {
-        release_submit(id, cx);
-        return;
-    };
-    if let Err(error) = write_gate_answer(&card.request, Some(choice), false) {
-        log::warn!("could not stash Emma gate: {error:#}");
-        release_submit(id, cx);
-        window.refresh();
-        return;
-    }
-    let _ = cx_global_mut(&*cx, |state| {
-        if let Some(ask) = state
-            .asks
-            .iter_mut()
-            .chain(state.collapsed.iter_mut())
-            .find(|ask| ask.id == id)
-        {
-            ask.done = true;
-        }
-    });
-    window.refresh();
-    let owner = card.owner;
-    let card_id = card.id.clone();
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(Duration::from_millis(320))
-            .await;
-        remove(&card_id, cx);
-        let _ = owner.update(cx, |_, window, _| window.refresh());
-    })
-    .detach();
-}
-
-fn select(id: &str, question_index: usize, option_index: usize, window: &mut Window, cx: &App) {
-    let changed = cx_global_mut(cx, |state| {
-        let Some(card) = state.asks.iter_mut().find(|ask| ask.id == id) else {
-            return false;
-        };
-        let multi = card
-            .request
-            .questions
-            .get(question_index)
-            .is_some_and(|q| q.multi_select);
-        let values = card
-            .selected
-            .get_mut(question_index)
-            .expect("selection row exists");
-        if multi {
-            if let Some(position) = values.iter().position(|index| *index == option_index) {
-                values.remove(position);
-            } else {
-                values.push(option_index);
-            }
-        } else {
-            *values = vec![option_index];
-        }
-        true
-    });
-    if changed == Some(true) {
-        window.refresh();
-    }
-}
-
-fn set_step(id: &str, step: usize, window: &mut Window, cx: &App) {
-    let changed = cx_global_mut(cx, |state| {
-        if let Some(card) = state.asks.iter_mut().find(|ask| ask.id == id) {
-            card.step = step;
-            true
-        } else {
-            false
-        }
-    });
-    if changed == Some(true) {
-        window.refresh();
-    }
-}
-
-fn activate(id: &str, window: &mut Window, cx: &mut App) {
-    let card = cx_global_mut(&*cx, |state| {
-        let ask = state
-            .collapsed
-            .iter()
-            .position(|ask| ask.id == id)
-            .map(|position| state.collapsed.remove(position))
-            .or_else(|| {
-                state
-                    .asks
-                    .iter()
-                    .position(|ask| ask.id == id)
-                    .map(|position| state.asks.remove(position))
-            });
-        let Some(mut ask) = ask else {
-            return None;
-        };
-        ask.frozen = true;
-        ask.expires_at = None;
-        state.seq = state.seq.wrapping_add(1);
-        ask.seq = state.seq;
-        state.asks.insert(0, ask.clone());
-        Some(ask)
-    })
-    .flatten();
-    if let Some(card) = card {
-        let handle = window.window_handle();
-        let _ = cx_global_mut(cx, |state| {
-            if state.bell_owner == Some(handle) {
-                state.bell_owner = None;
-            }
-        });
-        if let Some(pane) = card.pane {
-            cx.defer(move |cx| crate::ui::tray::reveal_pane(pane, cx));
-        }
-    }
-    window.refresh();
+    surface
+        .with_animation(key, sticky_animation(length), move |surface, delta| {
+            surface.opacity(delta).mt(px(rise * (1. - delta)))
+        })
+        .into_any_element()
 }
 
 pub(crate) fn render(
+    app: &Tty7App,
     active_pane: Option<u64>,
     window: &mut Window,
     cx: &mut Context<Tty7App>,
 ) -> Option<AnyElement> {
-    // The pane that is currently in front owns its ask: it stays open until
-    // answered and never collapses into the bell.
     let handle = window.window_handle();
-    let _ = cx_global_mut(&*cx, |state| {
-        for ask in &mut state.asks {
-            if ask.owner == handle && active_pane.is_some() && ask.pane == active_pane {
-                ask.frozen = true;
-                ask.expires_at = None;
+    let (asks, sheet, panel, anchor, generation, focus, grab, released) = write(cx, |state| {
+        // A pane coming to the front brings its asks back out of the centre.
+        if state.desk(handle).front != active_pane {
+            state.desk(handle).front = active_pane;
+            for ask in &mut state.asks {
+                if ask.owner == handle && active_pane.is_some() && ask.pane == active_pane {
+                    ask.snoozed = false;
+                }
             }
         }
-    });
-
-    let (asks, stack_asks, collapsed, bell_open) = cx_global(&*cx, |state| {
-        let mut asks: Vec<AskCard> = state
+        // The pane in front owns its ask: open it unless one is in hand.
+        if state.desk(handle).sheet.is_none() && active_pane.is_some() {
+            let next = state
+                .asks
+                .iter()
+                .find(|ask| {
+                    ask.owner == handle
+                        && ask.pane == active_pane
+                        && !ask.snoozed
+                        && ask.phase == Phase::Pending
+                })
+                .map(|ask| ask.id.clone());
+            if let Some(id) = next {
+                state.desk(handle).show(&id);
+            }
+        }
+        let asks: Vec<AskCard> = state
             .asks
             .iter()
             .filter(|ask| ask.owner == handle)
             .cloned()
             .collect();
-        asks.sort_by(|a, b| b.frozen.cmp(&a.frozen).then_with(|| b.seq.cmp(&a.seq)));
-        let stack_asks: Vec<AskCard> = asks.iter().take(3).cloned().collect();
-        let collapsed: Vec<AskCard> = state
-            .collapsed
-            .iter()
-            .filter(|ask| ask.owner == handle)
-            .cloned()
-            .collect();
+        let desk = state.desk(handle);
+        let sheet = desk.sheet.clone();
+        // A list that opened by itself is only a notice: it must not take
+        // the keyboard from whoever is typing in the terminal.
+        let manual = desk.panel && desk.peek.is_none();
+        let holding = sheet.is_some() || manual;
+        let grab = std::mem::take(&mut desk.grab_focus) && holding;
+        // Once our surface is gone the terminal gets the keyboard back,
+        // however the surface left.
+        let released = desk.held && !holding;
+        desk.held = holding;
         (
             asks,
-            stack_asks,
-            collapsed,
-            state.bell_owner == Some(handle),
+            sheet,
+            desk.panel,
+            desk.anchor,
+            desk.generation,
+            desk.focus.clone(),
+            grab,
+            released,
         )
     })?;
-
-    let viewport = window.viewport_size();
-    let stack_left = (viewport.width - px(STACK_WIDTH)).max(px(0.)) / 2.;
-    let stack_top = (viewport.height - px(STACK_HEIGHT)).max(px(0.)) / 2.;
-
-    let mut layers = Vec::new();
-    for (layer, ask) in stack_asks.iter().enumerate().rev() {
-        let width = match layer {
-            1 => STACK_WIDTH - 40.,
-            2 => STACK_WIDTH - 80.,
-            _ => STACK_WIDTH,
-        };
-        let left = stack_left + px((STACK_WIDTH - width) / 2.);
-        let top = match layer {
-            1 => stack_top - px(17.),
-            2 => stack_top - px(31.),
-            _ => stack_top,
-        };
-        layers.push(render_card(ask, layer == 0, left, top, width, window, cx));
+    if released {
+        app.focus_active(window, cx);
     }
-
-    let bell = if bell_open {
-        div()
-            .absolute()
-            .left(px(12.))
-            .top(px(48.))
-            .w(px(340.))
-            .max_h(px(420.))
-            .overflow_y_scrollbar()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(rgb(0xe3e3e6))
-            .bg(rgb(0xffffff))
-            .shadow(shadow(16., 40., 0.18))
-            .p(px(8.))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(rgb(0x707078))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .child("待处理的问题"),
-            )
-            .children(collapsed.iter().chain(asks.iter()).map(|ask| {
-                let id = ask.id.clone();
-                let title = ask.request.title.clone();
-                let pane = ask.pane;
-                div()
-                    .id(ElementId::Name(format!("ask-bell-item-{}", id).into()))
-                    .cursor_pointer()
-                    .rounded(px(8.))
-                    .px(px(10.))
-                    .py(px(9.))
-                    .hover(|style| style.bg(rgb(0xf2f2f7)))
-                    .on_click(move |_, window, cx| activate(&id, window, cx))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(0x8a8a91))
-                            .child(format!("来自会话 {}", pane.unwrap_or(0))),
-                    )
-            }))
-            .into_any_element()
-    } else {
-        div().into_any_element()
-    };
-
-    if asks.is_empty() && collapsed.is_empty() {
+    if sheet.is_none() && !panel {
         return None;
     }
-
-    Some(
-        div()
-            .id("tty7-ask-center-overlay")
-            .absolute()
-            .inset_0()
-            .children(layers)
-            .child(bell)
-            .into_any_element(),
-    )
+    let focus = focus.unwrap_or_else(|| {
+        let focus = cx.focus_handle();
+        let _ = write(cx, |state| state.desk(handle).focus = Some(focus.clone()));
+        focus
+    });
+    if grab {
+        window.focus(&focus, cx);
+    }
+    let ink = ink(cx);
+    let open = sheet
+        .as_deref()
+        .and_then(|id| asks.iter().find(|ask| ask.id == id));
+    let layer = match open {
+        Some(ask) => render_sheet(app, ask, &focus, generation, ink, window, cx),
+        None => render_panel(app, &asks, anchor, &focus, generation, ink, window, cx),
+    };
+    Some(layer)
 }
 
-fn render_card(
-    ask: &AskCard,
-    top: bool,
-    left: gpui::Pixels,
-    top_px: gpui::Pixels,
-    width: f32,
-    window: &mut Window,
-    cx: &Context<Tty7App>,
-) -> AnyElement {
-    let gate = is_gate(&ask.request);
-    let ready = gate || all_answered(ask, cx);
-    let id = ask.id.clone();
-    let title = if ask.request.title.trim().is_empty() {
-        "Emma · Ask".to_owned()
-    } else {
-        ask.request.title.clone()
-    };
-    let countdown = if top && !ask.frozen && !ask.done {
-        let remaining = ask
-            .expires_at
-            .map(|at| {
-                at.saturating_duration_since(Instant::now()).as_secs_f32() / LIFETIME.as_secs_f32()
-            })
-            .unwrap_or(0.)
-            .clamp(0., 1.);
-        Some(remaining)
-    } else {
-        None
-    };
-
-    let mut card = div()
-        .id(ElementId::Name(format!("tty7-ask-card-{}", id).into()))
-        .absolute()
-        .left(left)
-        .top(top_px)
-        .w(px(width))
-        .min_h(px(400.))
-        .rounded(px(16.))
-        .bg(rgb(0xffffff))
-        .shadow(shadow(18., 48., 0.10))
-        .border_1()
-        .border_color(rgb(0xe9e9ec))
-        .p(px(16.))
-        .px(px(22.))
-        .pb(px(18.))
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-        .when(top, |card| card.occlude())
-        .when(top, |card| {
-            card.on_click(cx.listener({
-                let id = id.clone();
-                move |_, _, window, cx| activate(&id, window, cx)
-            }))
-        });
-
-    if let Some(remaining) = countdown {
-        card = card.child(
-            div()
-                .absolute()
-                .left(px(0.))
-                .top(px(0.))
-                .h(px(3.))
-                .w(px(width * remaining))
-                .bg(rgb(0x0a84ff))
-                .rounded(px(2.)),
-        );
+/// One question as the sheet draws it. A flat request — the older shape, with
+/// its options beside the title — reads as a single question.
+fn question_at(request: &EmmaGateRequest, slot: usize) -> EmmaAskQuestion {
+    if let Some(question) = request.questions.get(slot) {
+        return question.clone();
     }
+    EmmaAskQuestion {
+        question: request.question.clone(),
+        preview: request.preview.clone(),
+        options: request
+            .options
+            .iter()
+            .map(|option| tty7_core::core::managed_pi::EmmaAskOption {
+                index: option.index,
+                label: option.label.clone(),
+                description: String::new(),
+                preview: String::new(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
 
-    card = card.child(
-        div()
-            .text_size(px(24.))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .line_height(px(30.))
-            .text_color(rgb(0x17171a))
-            .child(title.clone()),
-    );
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Weight {
+    Primary,
+    Quiet,
+}
 
-    let sheet = if gate {
-        render_gate_sheet(ask, &id, window, cx)
-    } else {
-        render_ask_sheet(ask, &id, top, window, cx)
+/// A footer button, drawn here rather than borrowed so the primary takes the
+/// app's accent and the quiet one stays text until it is pointed at.
+fn action(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    weight: Weight,
+    enabled: bool,
+    ink: Ink,
+) -> gpui::Stateful<gpui::Div> {
+    let base = div()
+        .id(id)
+        .flex_none()
+        .h(px(30.))
+        .px(px(14.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(label.into());
+    let base = match weight {
+        Weight::Primary => base.bg(ink.accent).text_color(ink.on_accent),
+        Weight::Quiet => base.text_color(ink.soft),
     };
-    card = card.child(sheet);
+    if !enabled {
+        return base.opacity(0.4);
+    }
+    base.cursor_pointer().map(|button| match weight {
+        Weight::Primary => button
+            .hover(|s| s.opacity(0.9))
+            .active(|s| s.opacity(0.8)),
+        Weight::Quiet => button
+            .hover(move |s| s.bg(ink.wash).text_color(ink.text))
+            .active(move |s| s.bg(ink.wash.opacity(0.1))),
+    })
+}
 
-    if gate {
-        let stash = gate_choice(&ask.request, true);
-        let primary = gate_choice(&ask.request, false)
-            .or_else(|| ask.request.options.first().map(|option| option.index));
-        card = card.child(
+fn render_sheet(
+    app: &Tty7App,
+    ask: &AskCard,
+    focus: &FocusHandle,
+    generation: usize,
+    ink: Ink,
+    window: &mut Window,
+    cx: &mut Context<Tty7App>,
+) -> AnyElement {
+    let id = ask.id.clone();
+    let request = ask.request.clone();
+    let gate = is_gate(&request);
+    let done = ask.phase == Phase::Done;
+    let draft = live(ask, cx);
+    let viewport = window.viewport_size();
+    let width = if gate { GATE_WIDTH } else { SHEET_WIDTH }
+        .min((viewport.width.as_f32() - 48.).max(240.));
+    let max_height = (viewport.height.as_f32() - 96.).max(240.);
+    let (agent, tab) = source(app, ask.pane, window, cx);
+
+    let header = h_flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.))
+        .child(agent_mark(agent, 22., ink.dark))
+        .child(
+            v_flex()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(15.))
+                        .line_height(px(20.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(ink.text)
+                        .child(title_of(&request)),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(ink.soft)
+                        .child(byline(tab.as_deref(), &request)),
+                ),
+        )
+        .child(
             div()
+                .id("ask-sheet-close")
+                .when(cfg!(test), |d| d.debug_selector(|| "ask-sheet-close".into()))
+                .flex_none()
+                .size(px(26.))
+                .rounded(px(7.))
                 .flex()
-                .flex_row()
-                .justify_between()
                 .items_center()
-                .child(if let Some(option) = stash {
-                    Button::new(ElementId::Name(format!("ask-gate-stash-{}", id).into()))
-                        .label(stash_label(&ask.request, option))
-                        .small()
-                        .on_click(cx.listener({
-                            let id = id.clone();
-                            move |_, _, window, cx| gate_stash(&id, window, cx)
-                        }))
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
-                })
-                .child(if let Some(option) = primary {
-                    Button::new(ElementId::Name(format!("ask-gate-primary-{}", id).into()))
-                        .label(primary_label(&ask.request, option))
-                        .small()
-                        .primary()
-                        .on_click(cx.listener({
-                            let id = id.clone();
-                            move |_, _, window, cx| submit(&id, window, cx)
-                        }))
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(ink.soft)
+                .hover(move |s| s.bg(ink.wash).text_color(ink.text))
+                .child(Icon::new(IconName::Close).size(px(14.)))
+                .on_click({
+                    let id = id.clone();
+                    move |_, window, cx| put_aside(&id, window, cx)
                 }),
         );
-    } else if ask.request.questions.len() <= 1 {
-        card = card.child(
-            div().flex().flex_row().justify_end().child(
-                Button::new(ElementId::Name(format!("ask-submit-{}", id).into()))
-                    .label(if ask.done { "已提交 ✓" } else { "提交" })
-                    .small()
-                    .primary()
-                    .disabled(!ready)
-                    .on_click(cx.listener({
-                        let id = id.clone();
-                        move |_, _, window, cx| submit(&id, window, cx)
-                    })),
-            ),
-        );
-    }
 
-    card.into_any_element()
+    let body = if gate {
+        gate_body(&request, max_height, ink)
+    } else {
+        ask_body(ask, &draft, max_height, ink, cx)
+    };
+
+    // The footer: what went wrong on the left, what can be done on the right.
+    let open = (!gate).then(|| first_open(&request, &draft)).flatten();
+    let primary = if done {
+        format!("{} ✓", t(L10nKey::AskSubmitted))
+    } else if gate {
+        gate_primary(&request)
+            .map(|index| gate_label(&request, index))
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| t(L10nKey::AskSubmit).to_owned())
+    } else if open.is_some_and(|slot| slot != draft.step) {
+        t(L10nKey::AskNext).to_owned()
+    } else {
+        t(L10nKey::AskSubmit).to_owned()
+    };
+    // The primary is live as soon as pressing it does something: answer, or
+    // move on to the question still open.
+    let ready = !done && (gate || open.is_none_or(|slot| slot != draft.step));
+    let mut footer = h_flex().flex_none().items_center().gap(px(8.)).child(
+        div()
+            .min_w_0()
+            .flex_1()
+            .truncate()
+            .text_size(px(12.))
+            .text_color(ink.danger)
+            .when(ask.failed, |note| note.child(t(L10nKey::AskFailed))),
+    );
+    if !done {
+        footer = footer.child(
+            action("ask-later", t(L10nKey::AskLater), Weight::Quiet, true, ink).on_click({
+                let id = id.clone();
+                move |_, window, cx| put_aside(&id, window, cx)
+            }),
+        );
+        // Every other decision the gate offers sits beside the primary one.
+        let primary = gate.then(|| gate_primary(&request)).flatten();
+        for option in request.options.iter().filter(|_| gate) {
+            let index = option.index;
+            if Some(index) == primary || option.label.trim().is_empty() {
+                continue;
+            }
+            footer = footer.child(
+                action(
+                    ("ask-decide", index),
+                    option.label.clone(),
+                    Weight::Quiet,
+                    true,
+                    ink,
+                )
+                .on_click({
+                    let id = id.clone();
+                    move |_, window, cx| decide(&id, index, window, cx)
+                }),
+            );
+        }
+    }
+    footer = footer.child(
+        action("ask-primary", primary, Weight::Primary, ready, ink)
+            .when(cfg!(test), |d| d.debug_selector(|| "ask-primary".into()))
+            .on_click({
+                let id = id.clone();
+                move |_, window, cx| submit(&id, window, cx)
+            }),
+    );
+
+    let card = v_flex()
+        .id(ElementId::Name(format!("ask-sheet-{id}").into()))
+        .when(cfg!(test), |d| d.debug_selector(|| "ask-sheet".into()))
+        .occlude()
+        .w(px(width))
+        .max_h(px(max_height))
+        .p(px(18.))
+        .gap(px(14.))
+        .rounded(px(14.))
+        .bg(ink.card)
+        .border_1()
+        .border_color(ink.border)
+        .shadow(shadow(24., 64., if ink.dark { 0.5 } else { 0.18 }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(header)
+        .child(body)
+        .child(footer);
+
+    let typing = ask.input.focus_handle(cx);
+    let slot = draft.step;
+    let options: Vec<usize> = question_at(&request, slot)
+        .options
+        .iter()
+        .map(|option| option.index)
+        .collect();
+    div()
+        .id("ask-sheet-layer")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(crate::ui::presets::scrim_fill(cx))
+        .track_focus(focus)
+        .on_mouse_down(MouseButton::Left, {
+            let id = id.clone();
+            move |_, window, cx| put_aside(&id, window, cx)
+        })
+        .on_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
+            let key = ev.keystroke.key.as_str();
+            let chord = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+            let in_text = typing.is_focused(window);
+            match key {
+                "escape" => put_aside(&id, window, cx),
+                // In the text field a bare Enter is a new line.
+                "enter" if chord || !in_text => submit(&id, window, cx),
+                _ if !in_text && !gate && !chord => {
+                    // 1–9 pick the option in that place.
+                    let place = key.parse::<usize>().ok().filter(|n| *n >= 1);
+                    let Some(option) = place.and_then(|n| options.get(n - 1)) else {
+                        return;
+                    };
+                    select(&id, slot, *option, window, cx);
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+        })
+        .flex()
+        .flex_col()
+        .items_center()
+        .pt(px(48.))
+        .child(arrive(
+            card,
+            (SharedString::from("ask-sheet-in"), generation),
+            MOVE,
+            10.,
+        ))
+        .into_any_element()
 }
 
-fn render_gate_sheet(
-    ask: &AskCard,
-    id: &str,
-    _window: &mut Window,
-    _cx: &Context<Tty7App>,
-) -> AnyElement {
-    let document = if ask.request.preview.trim().is_empty() {
-        ask.request.question.clone()
+/// A stage gate is a document to read and one decision under it.
+fn gate_body(request: &EmmaGateRequest, max_height: f32, ink: Ink) -> AnyElement {
+    let document = if request.preview.trim().is_empty() {
+        request.question.clone()
     } else {
-        ask.request.preview.clone()
+        request.preview.clone()
     };
     div()
-        .id(ElementId::Name(format!("ask-sheet-{}", id).into()))
+        .id("ask-gate-document")
         .flex_1()
-        .min_h(px(360.))
-        .max_h(px(500.))
+        .min_h(px(120.))
+        .max_h(px((max_height - 150.).max(120.)))
         .overflow_y_scrollbar()
-        .rounded(px(12.))
-        .border_1()
-        .border_color(rgb(0xe3e3e6))
-        .bg(rgb(0xfcfcfd))
-        .p(px(20.))
-        .px(px(22.))
+        .rounded(px(10.))
+        .bg(ink.wash)
+        .px(px(18.))
+        .py(px(14.))
+        .text_size(px(13.))
+        .text_color(ink.text)
         .child(gpui_component::text::TextView::markdown(
-            ElementId::Name(format!("ask-gate-markdown-{}", id).into()),
+            ElementId::Name(format!("ask-gate-markdown-{}", request.request_id).into()),
             document,
         ))
         .into_any_element()
 }
 
-fn render_ask_sheet(
-    ask: &AskCard,
-    id: &str,
-    top: bool,
-    window: &mut Window,
-    cx: &Context<Tty7App>,
-) -> AnyElement {
-    let questions = &ask.request.questions;
-    let multi_question = questions.len() > 1;
-    let mut sheet = div()
-        .id(ElementId::Name(format!("ask-sheet-{}", id).into()))
-        .flex_1()
-        .min_h(px(0.))
-        .max_h(px(420.))
-        .overflow_y_scrollbar()
-        .rounded(px(12.))
-        .border_1()
-        .border_color(rgb(0xe3e3e6))
-        .bg(rgb(0xfcfcfd))
-        .p(px(16.))
-        .px(px(18.))
+/// The radio or checkbox in front of an option.
+fn option_mark(multi: bool, selected: bool, ink: Ink) -> gpui::Div {
+    let mark = div()
+        .flex_none()
+        .mt(px(1.))
+        .size(px(16.))
         .flex()
-        .flex_col()
-        .gap(px(14.));
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(if selected {
+            ink.accent
+        } else {
+            ink.soft.opacity(0.55)
+        });
+    if multi {
+        return mark
+            .rounded(px(4.))
+            .when(selected, |mark| {
+                mark.bg(ink.accent).child(
+                    Icon::new(IconName::Check)
+                        .size(px(11.))
+                        .text_color(ink.on_accent),
+                )
+            });
+    }
+    mark.rounded_full().when(selected, |mark| {
+        mark.child(div().size(px(8.)).rounded_full().bg(ink.accent))
+    })
+}
 
-    if multi_question {
-        let mut tabs = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .rounded(px(10.))
-            .bg(rgb(0xf2f2f7))
-            .p(px(3.))
-            .gap(px(4.));
-        for (index, question) in questions.iter().enumerate() {
-            let answered = ask
-                .selected
-                .get(index)
-                .is_some_and(|selected| !selected.is_empty());
-            let label = if question.header.trim().is_empty() {
-                format!("Q{}", index + 1)
+fn ask_body(
+    ask: &AskCard,
+    draft: &Draft,
+    max_height: f32,
+    ink: Ink,
+    cx: &mut Context<Tty7App>,
+) -> AnyElement {
+    let id = ask.id.clone();
+    let request = &ask.request;
+    let count = slots(request);
+    let slot = draft.step.min(count - 1);
+    let question = question_at(request, slot);
+    let locked = ask.phase != Phase::Pending;
+    let mut body = v_flex()
+        .id("ask-body")
+        .flex_1()
+        .min_h_0()
+        .max_h(px((max_height - 150.).max(120.)))
+        .overflow_y_scrollbar()
+        .gap(px(10.));
+
+    if count > 1 {
+        // One chip per question: where you are, and what is still open.
+        let mut steps = h_flex().flex_none().flex_wrap().gap(px(6.));
+        for index in 0..count {
+            let here = index == slot;
+            let ok = answered(request, draft, index);
+            let header = request.questions[index].header.trim();
+            let label = if header.is_empty() {
+                format!("{}", index + 1)
             } else {
-                question.header.clone()
+                header.to_owned()
             };
-            let mark = if answered { "■" } else { "□" };
-            let id = id.to_owned();
-            tabs = tabs.child(
-                div()
-                    .id(ElementId::NamedInteger(
-                        format!("ask-tab-{}", id).into(),
-                        index as u64,
-                    ))
+            steps = steps.child(
+                h_flex()
+                    .id(("ask-step", index))
+                    .when(cfg!(test), |d| {
+                        d.debug_selector(move || format!("ask-step-{index}").into())
+                    })
+                    .h(px(24.))
+                    .px(px(9.))
+                    .gap(px(5.))
+                    .items_center()
+                    .rounded(px(12.))
                     .cursor_pointer()
-                    .rounded(px(8.))
-                    .when(index == ask.step, |tab| tab.bg(rgb(0xffffff)))
-                    .px(px(12.))
-                    .py(px(7.))
-                    .text_size(px(13.))
+                    .text_size(px(12.))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(format!("{mark} {label}"))
-                    .on_click(move |_, window, cx| {
-                        activate(&id, window, cx);
-                        set_step(&id, index, window, cx)
+                    .map(|chip| {
+                        if here {
+                            chip.bg(ink.accent.opacity(0.14)).text_color(ink.accent)
+                        } else {
+                            chip.text_color(ink.soft)
+                                .hover(move |s| s.bg(ink.wash).text_color(ink.text))
+                        }
+                    })
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .when(ok, |dot| dot.bg(ink.accent))
+                            .when(!ok, |dot| {
+                                dot.border_1().border_color(ink.soft.opacity(0.6))
+                            }),
+                    )
+                    .child(label)
+                    .on_click({
+                        let id = id.clone();
+                        move |_, window, cx| set_step(&id, index, window, cx)
                     }),
             );
         }
-        let all_done = all_answered(ask, cx);
-        let id = id.to_owned();
-        tabs = tabs.child(
-            div()
-                .id(ElementId::Name(format!("ask-tab-submit-{}", id).into()))
-                .cursor_pointer()
-                .rounded(px(8.))
-                .when(all_done, |tab| tab.bg(rgb(0xffffff)))
-                .px(px(12.))
-                .py(px(7.))
-                .text_size(px(13.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(if all_done {
-                    rgb(0x0a84ff)
-                } else {
-                    rgb(0x9a9aa1)
-                })
-                .child("✓ 提交")
-                .on_click(move |_, window, cx| {
-                    if all_answered_card(&id, window, cx) {
-                        submit(&id, window, cx)
-                    }
-                }),
-        );
-        sheet = sheet.child(tabs);
+        body = body.child(steps);
     }
 
-    let index = if multi_question { ask.step } else { 0 };
-    let question = questions.get(index).cloned().unwrap_or_default();
-    if multi_question && !question.question.trim().is_empty() {
-        sheet = sheet.child(
+    let text = question.question.trim();
+    if !text.is_empty() && text != request.title.trim() {
+        body = body.child(
             div()
-                .text_size(px(16.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .line_height(px(24.))
-                .text_color(rgb(0x17171a))
-                .child(question.question.clone()),
+                .text_size(px(14.))
+                .line_height(px(21.))
+                .text_color(ink.text)
+                .child(text.to_owned()),
         );
     }
     if !question.preview.trim().is_empty() {
-        sheet = sheet.child(
+        body = body.child(
             div()
-                .text_size(px(16.))
-                .line_height(px(26.))
-                .text_color(rgb(0x3a3a3c))
-                .child(question.preview.clone()),
+                .rounded(px(10.))
+                .bg(ink.wash)
+                .px(px(14.))
+                .py(px(10.))
+                .text_size(px(13.))
+                .text_color(ink.text)
+                .child(gpui_component::text::TextView::markdown(
+                    ElementId::Name(format!("ask-preview-{id}-{slot}").into()),
+                    question.preview.clone(),
+                )),
+        );
+    }
+    if question.multi_select {
+        body = body.child(
+            div()
+                .text_size(px(11.))
+                .text_color(ink.soft)
+                .child(t(L10nKey::AskMulti)),
         );
     }
 
-    for option in &question.options {
-        let option_index = option.index;
-        let selected = ask
-            .selected
-            .get(index)
-            .is_some_and(|values| values.contains(&option_index));
-        let multi = question.multi_select;
-        let id = id.to_owned();
-        let mark = if multi {
-            div()
-                .w(px(18.))
-                .h(px(18.))
-                .flex_none()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if selected {
-                    rgb(0x0a84ff)
-                } else {
-                    rgb(0xc7c7cd)
+    let chosen = picked(request, draft, slot);
+    let mut list = v_flex().gap(px(4.));
+    for (place, option) in question.options.iter().enumerate() {
+        let index = option.index;
+        let selected = chosen.contains(&index);
+        list = list.child(
+            h_flex()
+                .id(("ask-option", place))
+                .when(cfg!(test), |d| {
+                    d.debug_selector(move || format!("ask-option-{place}").into())
                 })
-                .bg(if selected {
-                    rgb(0x0a84ff)
-                } else {
-                    rgb(0xffffff)
-                })
-                .when(selected, |mark| {
-                    mark.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(0xffffff))
-                            .child("✓"),
-                    )
-                })
-        } else {
-            div()
-                .w(px(18.))
-                .h(px(18.))
-                .flex_none()
-                .rounded_full()
-                .border_1()
-                .border_color(if selected {
-                    rgb(0x0a84ff)
-                } else {
-                    rgb(0xc7c7cd)
-                })
-                .when(selected, |mark| {
-                    mark.child(
-                        div()
-                            .w(px(8.))
-                            .h(px(8.))
-                            .ml(px(4.))
-                            .mt(px(4.))
-                            .rounded_full()
-                            .bg(rgb(0x0a84ff)),
-                    )
-                })
-        };
-        sheet = sheet.child(
-            div()
-                .id(ElementId::NamedInteger(
-                    format!("ask-option-{}-{}", id, index).into(),
-                    option_index as u64,
-                ))
-                .cursor_pointer()
-                .flex()
-                .flex_row()
                 .items_start()
                 .gap(px(10.))
+                .px(px(10.))
+                .py(px(8.))
                 .rounded(px(9.))
-                .border_1()
-                .border_color(if selected {
-                    rgb(0x0a84ff)
-                } else {
-                    rgb(0xe3e3e6)
+                .map(|row| {
+                    if selected {
+                        row.bg(ink.accent.opacity(0.12))
+                    } else {
+                        row.hover(move |s| s.bg(ink.wash))
+                    }
                 })
-                .bg(if selected {
-                    rgb(0xf3f8ff)
-                } else {
-                    rgb(0xffffff)
+                .when(!locked, |row| {
+                    row.cursor_pointer().on_click({
+                        let id = id.clone();
+                        move |_, window, cx| select(&id, slot, index, window, cx)
+                    })
                 })
-                .px(px(15.))
-                .py(px(11.))
-                .hover(|row| row.bg(rgb(0xf7f7fa)))
-                .on_click(move |_, window, cx| {
-                    activate(&id, window, cx);
-                    select(&id, index, option_index, window, cx)
-                })
-                .child(mark)
+                .child(option_mark(question.multi_select, selected, ink))
                 .child(
-                    div()
+                    v_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(ink.text)
+                                .child(option.label.clone()),
+                        )
+                        .when(!option.description.trim().is_empty(), |text| {
+                            text.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(17.))
+                                    .text_color(ink.soft)
+                                    .child(option.description.clone()),
+                            )
+                        }),
+                )
+                // The key that picks this option, for the first nine.
+                .when(place < 9, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .mt(px(1.))
+                            .text_size(px(11.))
+                            .text_color(ink.soft.opacity(0.7))
+                            .child(format!("{}", place + 1)),
+                    )
+                }),
+        );
+    }
+    body = body.child(list);
+
+    // Free text is always an answer: for a single choice it stands in for
+    // the options, for a multiple choice it travels with them.
+    body = body.child(
+        div()
+            .flex_none()
+            .rounded(px(9.))
+            .border_1()
+            .border_color(ink.border)
+            .p(px(4.))
+            .child(Input::new(&ask.input).appearance(false).h(px(54.))),
+    );
+    let _ = cx;
+    body.into_any_element()
+}
+
+/// The list behind the bell: every ask still waiting in this window. A row
+/// takes you to its pane and opens the ask there.
+#[allow(clippy::too_many_arguments)]
+fn render_panel(
+    app: &Tty7App,
+    asks: &[AskCard],
+    anchor: Option<Bounds<Pixels>>,
+    focus: &FocusHandle,
+    generation: usize,
+    ink: Ink,
+    window: &mut Window,
+    cx: &mut Context<Tty7App>,
+) -> AnyElement {
+    let handle = window.window_handle();
+    let peeking = read(cx, |state| {
+        state
+            .desks
+            .iter()
+            .any(|desk| desk.owner == handle && desk.peek.is_some())
+    })
+    .unwrap_or(false);
+    let viewport = window.viewport_size();
+    let width = PANEL_WIDTH.min((viewport.width.as_f32() - 16.).max(200.));
+    let (left, top) = match anchor {
+        Some(bounds) => (bounds.left().as_f32(), bounds.bottom().as_f32() + 6.),
+        None => (12., 48.),
+    };
+    let left = left.min(viewport.width.as_f32() - width - 8.).max(8.);
+    let max_height = (viewport.height.as_f32() - top - 16.).max(120.);
+
+    let pending: Vec<&AskCard> = asks
+        .iter()
+        .filter(|ask| ask.phase == Phase::Pending)
+        .collect();
+    let first = pending.first().map(|ask| ask.id.clone());
+
+    let header = h_flex()
+        .flex_none()
+        .h(px(30.))
+        .px(px(8.))
+        .gap(px(6.))
+        .items_center()
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(ink.soft)
+        .child(t(L10nKey::AskCenterTitle))
+        .when(!pending.is_empty(), |header| {
+            header.child(
+                div()
+                    .text_color(ink.soft.opacity(0.7))
+                    .child(format!("{}", pending.len())),
+            )
+        });
+
+    let mut list = v_flex().gap(px(1.));
+    for (place, ask) in pending.iter().enumerate() {
+        let (agent, tab) = source(app, ask.pane, window, cx);
+        let id = ask.id.clone();
+        list = list.child(
+            h_flex()
+                .id(("ask-row", place))
+                .when(cfg!(test), |d| {
+                    d.debug_selector(move || format!("ask-row-{place}").into())
+                })
+                .h(px(44.))
+                .px(px(8.))
+                .gap(px(10.))
+                .items_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(ink.wash))
+                .child(agent_mark(agent, 20., ink.dark))
+                .child(
+                    v_flex()
                         .min_w_0()
                         .flex_1()
                         .child(
                             div()
-                                .text_size(px(14.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(option.label.clone()),
+                                .truncate()
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(ink.text)
+                                .child(title_of(&ask.request)),
                         )
-                        .when(!option.description.trim().is_empty(), |body| {
-                            body.child(
-                                div()
-                                    .mt(px(3.))
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
-                                    .text_color(rgb(0x707078))
-                                    .child(option.description.clone()),
-                            )
-                        }),
-                ),
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .line_height(px(15.))
+                                .text_color(ink.soft)
+                                .child(byline(tab.as_deref(), &ask.request)),
+                        ),
+                )
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(px(13.))
+                        .text_color(ink.soft.opacity(0.7)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(pane) = present(&id, window, cx) {
+                        this.reveal_pane(pane, window, cx);
+                    }
+                })),
         );
     }
+    let content = if pending.is_empty() {
+        div()
+            .h(px(56.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.))
+            .text_color(ink.soft)
+            .child(t(L10nKey::AskCenterEmpty))
+            .into_any_element()
+    } else {
+        div()
+            .id("ask-panel-list")
+            .max_h(px((max_height - 44.).max(88.)))
+            .overflow_y_scrollbar()
+            .child(list)
+            .into_any_element()
+    };
 
-    let selected = ask.selected.get(index).cloned().unwrap_or_default();
-    let option_chosen = !multi_question && !question.multi_select && !selected.is_empty();
-    if !multi_question && !option_chosen {
-        sheet = sheet.child(
-            div()
-                .mt(px(2.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(rgb(0xe3e3e6))
-                .bg(rgb(0xffffff))
-                .p(px(8.))
-                .child(Input::new(&ask.input).h(px(56.))),
-        );
+    let card = v_flex()
+        .id("ask-panel")
+        .when(cfg!(test), |d| d.debug_selector(|| "ask-panel".into()))
+        .occlude()
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .p(px(6.))
+        .rounded(px(12.))
+        .bg(ink.card)
+        .border_1()
+        .border_color(ink.border)
+        .shadow(shadow(12., 32., if ink.dark { 0.45 } else { 0.14 }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        // Reaching for a list that opened by itself keeps it: it stops being
+        // a notice on a timer and becomes a list in hand.
+        .on_hover(move |hovered, window, cx| {
+            if !*hovered {
+                return;
+            }
+            let kept = write(cx, |state| state.desk(handle).peek.take().is_some());
+            if kept == Some(true) {
+                window.refresh();
+            }
+        })
+        .child(header)
+        .child(content);
+    let card = arrive(
+        card,
+        (SharedString::from("ask-panel-in"), generation),
+        STATE,
+        -6.,
+    );
+
+    // A notice must not swallow clicks meant for the terminal under it.
+    if peeking {
+        return div().absolute().inset_0().child(card).into_any_element();
     }
-    let _ = (top, window);
-    sheet.into_any_element()
+    div()
+        .id("ask-panel-layer")
+        .absolute()
+        .inset_0()
+        .track_focus(focus)
+        .on_mouse_down(MouseButton::Left, |_, window, cx| close_panel(window, cx))
+        .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+            match ev.keystroke.key.as_str() {
+                "escape" => close_panel(window, cx),
+                "enter" => {
+                    let Some(id) = first.as_deref() else {
+                        return;
+                    };
+                    if let Some(pane) = present(id, window, cx) {
+                        this.reveal_pane(pane, window, cx);
+                    }
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+        }))
+        .child(card)
+        .into_any_element()
 }
 
-fn all_answered_card(id: &str, _window: &mut Window, cx: &App) -> bool {
-    cx_global(&*cx, |state| {
-        state
-            .asks
-            .iter()
-            .find(|ask| ask.id == id)
-            .is_some_and(|ask| all_answered(ask, cx))
-    })
-    .unwrap_or(false)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn stash_label(request: &EmmaGateRequest, index: usize) -> String {
-    request
-        .options
-        .iter()
-        .find(|option| option.index == index)
-        .map(|option| option.label.clone())
-        .unwrap_or_else(|| "Stash".to_owned())
-}
+    fn request(json: &str) -> EmmaGateRequest {
+        serde_json::from_str(json).expect("a request")
+    }
 
-fn primary_label(request: &EmmaGateRequest, index: usize) -> String {
-    request
-        .options
-        .iter()
-        .find(|option| option.index == index)
-        .map(|option| option.label.clone())
-        .unwrap_or_else(|| "Continue".to_owned())
+    fn questionnaire() -> EmmaGateRequest {
+        request(
+            r#"{"paneId":"p","requestId":"r","toolCallId":"t","kind":"ask","title":"Plan",
+            "questions":[
+              {"index":3,"header":"Scope","question":"How wide?",
+               "options":[{"index":0,"label":"Narrow"},{"index":1,"label":"Wide"}]},
+              {"index":7,"header":"Checks","question":"Which checks?","multiSelect":true,
+               "options":[{"index":0,"label":"Unit"},{"index":1,"label":"Lint"}]}
+            ]}"#,
+        )
+    }
+
+    #[test]
+    fn answers_are_keyed_by_the_questions_own_index() {
+        let request = questionnaire();
+        let mut draft = Draft::new(&request);
+        choose(&request, &mut draft, 0, 1);
+        choose(&request, &mut draft, 1, 0);
+        choose(&request, &mut draft, 1, 1);
+        let answers = answers(&request, &draft);
+        assert_eq!(answers.len(), 2);
+        assert_eq!((answers[0].question_index, &answers[0].option_indexes), (3, &vec![1]));
+        assert_eq!((answers[1].question_index, &answers[1].option_indexes), (7, &vec![0, 1]));
+    }
+
+    #[test]
+    fn a_single_choice_carries_an_option_or_text_never_both() {
+        let request = questionnaire();
+        let mut draft = Draft::new(&request);
+        choose(&request, &mut draft, 0, 0);
+        // Typing after picking: the typed answer is the answer.
+        draft.texts[0] = "  somewhere between  ".into();
+        let typed = &answers(&request, &draft)[0];
+        assert!(typed.option_indexes.is_empty());
+        assert_eq!(typed.text.as_deref(), Some("somewhere between"));
+        // Picking after typing: the option is, and the text is dropped.
+        assert!(choose(&request, &mut draft, 0, 1));
+        let picked = &answers(&request, &draft)[0];
+        assert_eq!(picked.option_indexes, vec![1]);
+        assert_eq!(picked.text, None);
+    }
+
+    #[test]
+    fn a_multiple_choice_toggles_and_keeps_its_text() {
+        let request = questionnaire();
+        let mut draft = Draft::new(&request);
+        choose(&request, &mut draft, 1, 0);
+        choose(&request, &mut draft, 1, 1);
+        assert!(!choose(&request, &mut draft, 1, 0));
+        draft.texts[1] = "and a smoke run".into();
+        assert_eq!(first_open(&request, &draft), Some(0));
+        let answer = &answers(&request, &draft)[0];
+        assert_eq!(answer.option_indexes, vec![1]);
+        assert_eq!(answer.text.as_deref(), Some("and a smoke run"));
+    }
+
+    #[test]
+    fn a_flat_request_is_one_question_at_index_zero() {
+        let request = request(
+            r#"{"paneId":"p","requestId":"r","toolCallId":"t","kind":"ask","question":"Go?",
+            "options":[{"index":0,"label":"Yes"},{"index":1,"label":"No"}]}"#,
+        );
+        assert!(!is_gate(&request));
+        assert_eq!(slots(&request), 1);
+        assert_eq!(question_at(&request, 0).options.len(), 2);
+        let mut draft = Draft::new(&request);
+        assert_eq!(first_open(&request, &draft), Some(0));
+        choose(&request, &mut draft, 0, 1);
+        assert_eq!(first_open(&request, &draft), None);
+        let answers = answers(&request, &draft);
+        assert_eq!((answers[0].question_index, &answers[0].option_indexes), (0, &vec![1]));
+    }
+
+    #[test]
+    fn a_gate_leads_with_the_option_that_moves_the_work_on() {
+        let request = request(
+            r#"{"paneId":"p","requestId":"r","toolCallId":"t","kind":"gate","stage":"shape",
+            "options":[{"index":0,"label":"Stash","action":"stash"},
+                       {"index":1,"label":"Continue","action":"continue"},
+                       {"index":2,"label":"Fix","action":"fix"}]}"#,
+        );
+        assert!(is_gate(&request));
+        assert_eq!(gate_primary(&request), Some(1));
+        assert_eq!(gate_label(&request, 1), "Continue");
+        assert_eq!(byline(Some("api"), &request), "api · shape");
+    }
+
+    #[gpui::test]
+    fn an_ask_opens_over_its_own_pane_and_waits_behind_the_bell_otherwise(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        let front = app.update_in(&mut vcx, |app, window, cx| {
+            app.tabs[app.active]
+                .pane
+                .focused_or_first(window, cx)
+                .map(|leaf| leaf.entity_id().as_u64())
+        });
+        assert!(front.is_some(), "the harness has a pane in front");
+        let push = |vcx: &mut gpui::VisualTestContext, id: &str, pane: Option<u64>| {
+            app.update_in(vcx, |_, window, cx| {
+                let input = cx.new(|cx| InputState::new(window, cx).multi_line(true));
+                let mut request = questionnaire();
+                request.request_id = id.into();
+                let card = AskCard {
+                    id: id.into(),
+                    draft: Draft::new(&request),
+                    request: Arc::new(request),
+                    owner: window.window_handle(),
+                    pane,
+                    input,
+                    phase: Phase::Pending,
+                    snoozed: false,
+                    failed: false,
+                };
+                let _ = write(cx, |state| admit(state, card));
+                window.refresh();
+            });
+            vcx.run_until_parked();
+        };
+        let pending = |vcx: &mut gpui::VisualTestContext| {
+            app.update_in(vcx, |_, window, cx| {
+                pending_count(window.window_handle(), cx)
+            })
+        };
+
+        // Another pane's ask never takes the screen: it lands in the list.
+        push(&mut vcx, "far", front.map(|pane| pane + 1_000_000));
+        assert_eq!(pending(&mut vcx), 1);
+        assert!(vcx.debug_bounds("ask-panel").is_some(), "the list peeks");
+        assert!(vcx.debug_bounds("ask-sheet").is_none());
+
+        // Its row opens it.
+        let row = vcx.debug_bounds("ask-row-0").expect("a row for the ask");
+        vcx.simulate_click(row.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("ask-sheet").is_some(), "the row opens the ask");
+        assert!(vcx.debug_bounds("ask-panel").is_none());
+
+        // Choosing is not answering, and putting it aside answers nothing.
+        let option = vcx.debug_bounds("ask-option-1").expect("an option");
+        vcx.simulate_click(option.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        let chosen = app.update_in(&mut vcx, |_, _, cx| {
+            card("far", cx).map(|card| card.draft.selected[0].clone())
+        });
+        assert_eq!(chosen, Some(vec![1]));
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("ask-sheet").is_none(), "Esc puts it aside");
+        assert_eq!(pending(&mut vcx), 1, "and it is still waiting");
+
+        // The pane in front owns its ask: it opens at once.
+        push(&mut vcx, "near", front);
+        assert!(vcx.debug_bounds("ask-sheet").is_some());
+        assert_eq!(pending(&mut vcx), 2);
+        let close = vcx.debug_bounds("ask-sheet-close").expect("a close button");
+        vcx.simulate_click(close.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("ask-sheet").is_none());
+        assert_eq!(pending(&mut vcx), 2);
+    }
 }

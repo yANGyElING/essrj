@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tty7 · 标签页预览 A/B</title>
+<style>
+:root{color-scheme:dark;--bg:#1c1d20;--rail:#17181a;--line:#ffffff13;--ink:#f2f2f4;--muted:#a4a5ad;--accent:#abbaef;--terminal:#141519;--glass:#2a2b30ed;--mono:ui-monospace,"Cascadia Mono",Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans)}
+[hidden]{display:none!important}button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.app{min-height:100vh;display:grid;grid-template-columns:232px minmax(0,1fr)}
+.rail{background:var(--rail);border-right:1px solid var(--line);padding:20px 12px;position:sticky;top:0;height:100dvh;overflow:auto}
+.brand{display:flex;align-items:center;gap:9px;padding:0 8px;font-weight:650}.brand i,.glyph{display:grid;place-items:center;flex:none;font:600 12px var(--mono);font-style:normal}.brand i{width:22px;height:22px;border:1px solid var(--line);border-radius:6px;color:var(--accent)}
+.workspace{margin:29px 8px 22px;color:var(--muted);font-size:12px}.workspace strong{display:block;color:var(--ink);font-size:13px}.workspace small{font-family:var(--mono)}
+.group{margin:16px 8px 5px;color:var(--muted);font-size:11px;font-weight:600}.session{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border:1px solid transparent;border-radius:7px;background:none;text-align:left;font-size:12px}.session:hover,.session[data-preview]{background:#ffffff09}.session[aria-pressed=true]{background:#ffffff10;border-color:var(--line)}.session .glyph{width:22px;height:22px;border-radius:6px;background:#ffffff08;color:#b9bac4}.row-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dot{width:6px;height:6px;flex:none;border-radius:50%;background:#9799a4}.dot.working{background:#9aade7}.dot.wait{background:#f1bf78}.dot.error{background:#f08c96}
+.rail-hint{margin:22px 8px 0;color:var(--muted);font-size:11px}
+main{min-width:0;width:100%;max-width:1032px;margin:0 auto;padding:42px clamp(18px,4vw,52px) 38px}.eyebrow{font:600 11px var(--mono);letter-spacing:.14em;color:var(--accent)}h1{margin:8px 0;font-size:clamp(24px,3vw,34px);letter-spacing:-.035em;line-height:1.22}.lead{margin:0;max-width:56ch;color:var(--muted)}
+.controls{margin:26px 0 22px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;border:1px solid var(--line);border-radius:10px;background:#ffffff04}.controls label,.controls p{font-size:12px;color:var(--muted)}.controls p{margin:0}.control{display:flex;gap:10px;align-items:center}.seg{display:flex;gap:2px;background:#101114;border:1px solid var(--line);padding:2px;border-radius:8px}.seg button{border:0;border-radius:5px;background:none;color:#bbbcc5;font-size:12px;padding:4px 10px}.seg button[aria-pressed=true]{color:var(--ink);background:#35373f}
+.context{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;margin-bottom:12px;font-size:12px;color:var(--muted)}.context strong{color:#dedee4;font-weight:600}
+.compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}.variant{min-width:0}.variant h2{display:flex;align-items:center;gap:8px;font-size:14px;margin:0 0 9px}.index{display:grid;place-items:center;width:20px;height:20px;border:1px solid var(--line);border-radius:5px;color:var(--accent);font:11px var(--mono)}.variant p{margin:11px 0 0;color:var(--muted);font-size:12px;line-height:1.65}
+.card{min-width:0;background:var(--glass);backdrop-filter:blur(24px) saturate(1.35);border:1px solid #ffffff1c;border-radius:13px;box-shadow:0 14px 30px -12px #000a,inset 0 1px #ffffff0a;overflow:hidden}.card.quick{padding:12px}.card-head{display:flex;align-items:flex-start;gap:8px;margin-bottom:10px}.card-head .glyph{width:24px;height:24px;background:#ffffff0d;border-radius:6px;color:#c6c7d1}.card-name{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:13px;font-weight:650;line-height:1.35;align-self:center;flex:1;min-width:0}.flag{align-self:center;display:flex;align-items:center;gap:5px;font-size:10px;color:#e8cba6;white-space:nowrap}.flag.error{color:#f0b0b8}
+.screen{height:204px;overflow:hidden;background:var(--terminal);color:#cdced7;padding:13px;font:11px/17px var(--mono);font-variant-ligatures:none;box-shadow:inset 0 0 0 1px #ffffff0c}.quick .screen{border-radius:7px}.safari .screen{border-radius:0;box-shadow:none}.line{overflow:hidden;white-space:pre;text-overflow:ellipsis;height:17px}.line.dim{color:#9396a5}.line.good{color:#a1cfaa}.line.warn{color:#f0c17e}.line.error{color:#f5a1aa}.line.cmd{color:#f0f0f5}.cursor{display:inline-block;width:6px;height:12px;vertical-align:-2px;background:#b7bad1;border-radius:1px}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:#b9bac4}.where{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}.foot-right{white-space:nowrap;flex:none}.foot kbd{font:10px var(--mono);border-radius:4px;background:#ffffff0d;padding:3px 5px;color:#dbdce4}.caption{padding:9px 12px;border-top:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600}
+.verdict{margin-top:26px;border-top:1px solid var(--line);padding-top:14px;font-size:12px;color:var(--muted)}.verdict strong{color:var(--ink)}
+#float{position:fixed;z-index:2;width:min(368px,calc(100vw - 24px));transform-origin:var(--origin,left center);pointer-events:none}#float[data-open]{pointer-events:auto}#float .card{box-shadow:0 20px 48px -12px #000c,inset 0 1px #ffffff14}
+@media(max-width:1050px){.app{grid-template-columns:200px minmax(0,1fr)}}
+@media(max-width:800px){.app{grid-template-columns:166px minmax(0,1fr)}.compare{grid-template-columns:minmax(0,420px)}main{padding-top:28px}}
+@media(max-width:530px){.app{display:block}.rail{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line);padding:12px}.workspace,.group,.rail-hint{display:none}#sessions{display:flex;gap:5px;margin-top:10px}.session{flex:1;min-width:0;padding:5px}.session .glyph,.session .dot{display:none}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail" aria-label="标签页演示">
+    <div class="brand"><i aria-hidden="true">7</i> tty7</div>
+    <div class="workspace"><strong>设计工作区</strong><small>~/projects/tty7</small></div>
+    <div class="group">会话</div>
+    <div id="sessions"></div>
+    <p class="rail-hint">悬停满 1 秒看浮层<br>点击切换两张对比卡的会话</p>
+  </aside>
+  <main>
+    <div class="eyebrow">TTY7 / SIDEBAR PREVIEW</div>
+    <h1>同一个终端，两种预览</h1>
+    <p class="lead">两张卡用完全相同的终端画面、颜色和字号。区别在于：画面之外，还应该告诉你什么？</p>
+    <div class="controls">
+      <div class="control"><label id="layout-label">悬停时显示</label><div class="seg" role="group" aria-labelledby="layout-label">
+        <button type="button" data-layout="quick" aria-pressed="true">Quick Look 式</button>
+        <button type="button" data-layout="safari" aria-pressed="false">Safari 式</button>
+      </div></div>
+      <p>选一种布局，再悬停左侧标签页。</p>
+    </div>
+    <div class="context"><span>对比会话：<strong id="sample-title" aria-live="polite"></strong></span><span>演示数据 · 只读快照</span></div>
+    <div class="compare">
+      <section class="variant"><h2><span class="index">A</span> Quick Look 式</h2><div id="quick"></div><p>标题放在顶部，允许两行。只有等待确认或出错时才加状态提示；路径、分支和快捷键退到底部。</p></section>
+      <section class="variant"><h2><span class="index">B</span> Safari 标签页式</h2><div id="safari"></div><p>画面铺满卡片，底边只留一行标题。更适合通过屏幕内容快速认出标签页。</p></section>
+    </div>
+    <p class="verdict"><strong>默认推荐 A。</strong>多个终端长得很像时，路径和分支能帮你分辨；如果主要靠画面找标签页，B 更轻。</p>
+  </main>
+</div>
+<div id="float" role="tooltip" hidden></div>
+<script>
+'use strict';
+const samples = [
+  {title:'检查左侧标签页的预览内容与窗口布局',cwd:'~/projects/tty7',branch:'feat/sidebar-preview',age:'刚刚',mark:'>_',state:'working',lines:[
+    ['cmd','$ cargo test sidebar_preview'],['dim','    Finished test profile in 0.83s'],['','running 4 tests'],['good','✓ preview_opens_after_delay'],['good','✓ leaving_row_cancels_preview'],['good','✓ keeps_terminal_rows_intact'],['good','✓ clamps_card_to_window'],['',''],['good','test result: ok. 4 passed'],['cmd','$ git diff --stat',true]]},
+  {title:'检查主题对比度',cwd:'~/projects/tty7',branch:'feat/theme',age:'2 分钟前',mark:'✳',state:'wait',flag:'等待确认',lines:[
+    ['cmd','$ theme-check --surface sidebar'],['','Checking light and dark presets…'],['good','✓ Selected row contrast'],['warn','! Muted text needs review'],['',''],['dim','Proposed change'],['','Raise muted text contrast'],['',''],['warn','Apply the adjustment? [y/N]'],['cmd','> ',true]]},
+  {title:'远程 · 文档站部署检查',cwd:'/srv/docs',branch:'main',age:'3 分钟前',mark:'◇',state:'error',flag:'出错',lines:[
+    ['cmd','docs@staging:~$ ./check-service'],['','Checking documentation service…'],['good','✓ Configuration loaded'],['good','✓ Static files present'],['',''],['error','✗ Service did not start'],['error','  Port 8443 is already in use'],['dim','exit status 1'],['',''],['cmd','docs@staging:~$ ',true]]}
+];
+const $ = id => document.getElementById(id);
+const pop = $('float');
+const rail = $('sessions');
+const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function card(sample, layout, index){
+  const title = esc(sample.title);
+  const screen = `<div class="screen" aria-label="终端画面">${sample.lines.map(([tone,line,cursor]) => `<div class="line ${tone}">${esc(line)}${cursor?'<span class="cursor" aria-hidden="true"></span>':''}</div>`).join('')}</div>`;
+  if(layout === 'safari') return `<article class="card safari">${screen}<div class="caption">${title}</div></article>`;
+  const flag = sample.flag ? `<span class="flag ${sample.state}"><i class="dot ${sample.state}" aria-hidden="true"></i>${esc(sample.flag)}</span>` : '';
+  return `<article class="card quick"><div class="card-head"><span class="glyph" aria-hidden="true">${esc(sample.mark)}</span><span class="card-name">${title}</span>${flag}</div>${screen}<div class="foot"><span class="where">${esc(sample.cwd)} · ${esc(sample.branch)}</span><span class="foot-right">${esc(sample.age)} · <kbd>Ctrl ${index+1}</kbd></span></div></article>`;
+}
+rail.innerHTML = samples.map((s,i) => `<button type="button" class="session" data-index="${i}" aria-pressed="false"><span class="glyph" aria-hidden="true">${esc(s.mark)}</span><span class="row-name">${esc(s.title)}</span><i class="dot ${s.state}" aria-hidden="true"></i></button>`).join('');
+const rows = [...rail.children];
+let layout = 'quick', anchor = null, target = null, pending, grace, finish, animation;
+function select(index){
+  rows.forEach((row,i) => row.setAttribute('aria-pressed',String(i===index)));
+  $('sample-title').textContent = samples[index].title;
+  for (const type of ['quick','safari']) $(type).innerHTML = card(samples[index],type,index);
+}
+function place(row){
+  const r=row.getBoundingClientRect(), railRect=rail.closest('aside').getBoundingClientRect();
+  const w=pop.offsetWidth,h=pop.offsetHeight,margin=12;
+  const right=railRect.right+10;
+  const x=Math.max(margin,Math.min(right,innerWidth-w-margin));
+  const center=r.top+(r.height-h)/2;
+  const desiredY=right+w<=innerWidth-margin?center:r.bottom+8;
+  const y=Math.max(margin,Math.min(desiredY,innerHeight-h-margin));
+  pop.style.left=`${x}px`;pop.style.top=`${y}px`;
+  pop.style.setProperty('--origin',right+w<=innerWidth-margin?'left center':'top center');
+}
+function cancelPending(){clearTimeout(pending);target=null;}
+function close(instant=false){
+  cancelPending();clearTimeout(grace);clearTimeout(finish);
+  const wasOpen=!!anchor;
+  if(anchor){anchor.removeAttribute('data-preview');anchor.removeAttribute('aria-describedby');anchor=null;}
+  pop.removeAttribute('data-open');
+  if(instant || reduce.matches){animation?.cancel();pop.hidden=true;return;}
+  if(!wasOpen){if(!pop.hidden)finish=setTimeout(()=>{pop.hidden=true;animation?.cancel();},150);return;}
+  const {opacity,transform}=getComputedStyle(pop);
+  animation?.cancel();
+  animation=pop.animate([{opacity,transform},{opacity:0,transform:'translateX(-2px) scale(.985)'}],{duration:140,easing:'ease-in',fill:'forwards'});
+  finish=setTimeout(()=>{pop.hidden=true;animation?.cancel();},145);
+}
+function open(row){
+  cancelPending();clearTimeout(grace);clearTimeout(finish);animation?.cancel();
+  const i=Number(row.dataset.index);
+  anchor=row;pop.innerHTML=card(samples[i],layout,i);pop.hidden=false;
+  pop.setAttribute('data-open','');row.setAttribute('data-preview','');row.setAttribute('aria-describedby','float');
+  place(row);
+  if(!reduce.matches) animation=pop.animate([{opacity:0,transform:'translateX(-5px) scale(.96)'},{opacity:1,transform:'none'}],{duration:240,easing:'cubic-bezier(.2,.9,.25,1)'});
+}
+function leaveSoon(){clearTimeout(grace);if(anchor)grace=setTimeout(()=>close(),120);}
+for(const row of rows){
+  row.addEventListener('pointerenter',e=>{
+    if(e.pointerType==='touch')return;
+    clearTimeout(grace);
+    if(anchor===row)return;
+    if(anchor)close(true);
+    cancelPending();target=row;
+    pending=setTimeout(()=>{if(target===row)open(row);},1000);
+  });
+  row.addEventListener('pointerleave',()=>{if(target===row)cancelPending();if(anchor===row)leaveSoon();});
+  row.addEventListener('click',()=>select(Number(row.dataset.index)));
+}
+pop.addEventListener('pointerenter',()=>clearTimeout(grace));
+pop.addEventListener('pointerleave',leaveSoon);
+document.querySelectorAll('.seg button').forEach(button=>button.addEventListener('click',()=>{
+  close(true);layout=button.dataset.layout;
+  document.querySelectorAll('.seg button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+}));
+window.addEventListener('scroll',()=>close(true),true);
+window.addEventListener('resize',()=>close(true));
+window.addEventListener('blur',()=>close(true));
+document.addEventListener('keydown',e=>{if(e.key==='Escape')close(true);});
+select(0);
+</script>
+</body>
+</html>

@@ -710,7 +710,8 @@ impl Render for DragTab {
         };
         // The plate the row leads with, standing on its own instead of in the
         // row's cut-out ring: the same field and ink the stack paints.
-        let (field, mark_ink) = crate::ui::sidebar_panes::pane_plate(card.agent);
+        let dark_rail = crate::ui::presets::surface_is_dark(gpui::rgb(sf.base).into());
+        let (field, mark_ink) = crate::ui::sidebar_panes::pane_plate(card.agent, dark_rail);
         let mark = match card.agent {
             Some(agent) => Icon::empty()
                 .path(agent.icon_path())
@@ -720,35 +721,48 @@ impl Render for DragTab {
             // The terminal's chevron is drawn in the card's own square.
             None => Icon::empty()
                 .path("icons/tty7-terminal-card.svg")
-                .size(px(24.))
+                .size(px(22.))
                 .text_color(gpui::rgb(mark_ink))
                 .into_any_element(),
         };
-        let dot = card.status.map(|status| {
-            let fills = *cx.global::<crate::ui::presets::ActiveFills>();
-            let fill: gpui::Hsla = match status {
-                crate::core::cli_agent::AgentStatus::Working => {
-                    gpui::rgb(fills.sidebar_warning).into()
-                }
-                crate::core::cli_agent::AgentStatus::Done => {
-                    gpui::rgb(fills.sidebar_success).into()
-                }
-                crate::core::cli_agent::AgentStatus::Error => {
-                    gpui::rgb(fills.sidebar_danger).into()
-                }
-                crate::core::cli_agent::AgentStatus::Waiting => {
-                    gpui::rgb(fills.sidebar_waiting).into()
-                }
-                _ => cx.theme().muted_foreground,
-            };
-            let hollow = status == crate::core::cli_agent::AgentStatus::Waiting;
-            div()
+        let dot = match card.status {
+            Some(status) => {
+                let fills = *cx.global::<crate::ui::presets::ActiveFills>();
+                let fill: gpui::Hsla = match status {
+                    crate::core::cli_agent::AgentStatus::Working => {
+                        gpui::rgb(fills.sidebar_warning).into()
+                    }
+                    crate::core::cli_agent::AgentStatus::Done => {
+                        gpui::rgb(fills.sidebar_success).into()
+                    }
+                    crate::core::cli_agent::AgentStatus::Error => {
+                        gpui::rgb(fills.sidebar_danger).into()
+                    }
+                    crate::core::cli_agent::AgentStatus::Waiting => {
+                        gpui::rgb(fills.sidebar_waiting).into()
+                    }
+                    crate::core::cli_agent::AgentStatus::Idle => {
+                        gpui::rgb(fills.sidebar_idle).into()
+                    }
+                };
+                let hollow = status == crate::core::cli_agent::AgentStatus::Waiting;
+                div()
+                    .flex_shrink_0()
+                    .size(px(ROW_STATUS_DOT))
+                    .rounded_full()
+                    .when(!hollow, |d| d.bg(fill))
+                    .when(hollow, |d| d.border_1().border_color(fill))
+            }
+            // No agent: the row draws a hollow ring there, and the card is the
+            // row lifted — it has to carry the same mark or the row changes
+            // shape the moment it leaves the list.
+            None => div()
                 .flex_shrink_0()
                 .size(px(ROW_STATUS_DOT))
                 .rounded_full()
-                .when(!hollow, |d| d.bg(fill))
-                .when(hollow, |d| d.border_1().border_color(fill))
-        });
+                .border_1()
+                .border_color(cx.theme().muted_foreground),
+        };
         h_flex()
             .w(px(card.width + DRAG_CARD_BLEED.0))
             .h(px(card.height + DRAG_CARD_BLEED.1))
@@ -756,7 +770,7 @@ impl Render for DragTab {
             .gap(px(8.))
             .pl(px(6.))
             .pr(px(8.))
-            .rounded(px(7.))
+            .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
             // The rail's own surface: the row lifted, not a generic chip. It
             // stays fully opaque — a drag that faded its subject out was the
             // thing this replaced.
@@ -776,9 +790,16 @@ impl Render for DragTab {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.))
-                    .rounded(px(6.))
+                    // The stack's front card, lifted with the row: the same
+                    // wide plate, the same corner and the same hairline.
+                    .w(px(24.))
+                    .h(px(22.))
+                    .rounded(px(24. * crate::ui::sidebar_panes::STACK_RADIUS))
                     .bg(gpui::rgb(field))
+                    .when_some(
+                        crate::ui::sidebar_panes::card_edge(field, dark_rail),
+                        |plate, edge| plate.border_1().border_color(gpui::rgb(edge)),
+                    )
                     .child(mark),
             )
             .child(
@@ -807,7 +828,7 @@ impl Render for DragTab {
                         )
                     }),
             )
-            .when_some(dot, |row, dot| row.child(dot))
+            .child(dot)
             .into_any_element()
     }
 }
@@ -1456,19 +1477,42 @@ impl Tty7App {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let count = crate::ui::agent_ask_center::pending_count(window.window_handle(), cx);
+        let handle = window.window_handle();
+        let count = crate::ui::agent_ask_center::pending_count(handle, cx);
+        let accent: gpui::Hsla = cx
+            .try_global::<crate::ui::presets::ActiveAccent>()
+            .map_or(cx.theme().primary, |accent| gpui::rgb(accent.0).into());
+        let on_accent = if accent.l > 0.62 {
+            gpui::black()
+        } else {
+            gpui::white()
+        };
+        let ring = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.base);
         div()
             .relative()
             .flex()
             .items_center()
             .id("titlebar-agent-ask-wrapper")
+            .when(cfg!(test), |d| d.debug_selector(|| "ask-bell".into()))
             .h_full()
             .occlude()
             .flex_shrink_0()
+            // Where the bell was painted is where its list hangs from, in
+            // whichever host drew it.
+            .child(
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        crate::ui::agent_ask_center::set_anchor(handle, bounds, cx)
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(titlebar_tile(
                 Button::new("titlebar-agent-ask")
-                    .child("◔")
-                    .tooltip("待处理提问")
+                    .icon(Icon::empty().path("icons/bell.svg"))
+                    .tooltip(t(L10nKey::AskCenterTitle))
                     .on_click(cx.listener(|_, _, window, cx| {
                         crate::ui::agent_ask_center::toggle_bell(window, cx);
                     })),
@@ -1479,18 +1523,31 @@ impl Tty7App {
                 d.child(
                     div()
                         .absolute()
-                        .top(px(2.))
-                        .right(px(2.))
-                        .min_w(px(16.))
-                        .h(px(16.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
+                        .top(px(1.))
+                        .right(px(0.))
+                        .p(px(1.5))
                         .rounded_full()
-                        .bg(gpui::rgb(0x0a84ff))
-                        .text_color(gpui::rgb(0xffffff))
-                        .text_xs()
-                        .child(count.to_string()),
+                        .bg(ring)
+                        .child(
+                            div()
+                                .min_w(px(13.))
+                                .h(px(13.))
+                                .px(px(3.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(accent)
+                                .text_color(on_accent)
+                                .text_size(px(9.))
+                                .line_height(px(13.))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .child(if count > 9 {
+                                    "9+".to_owned()
+                                } else {
+                                    count.to_string()
+                                }),
+                        ),
                 )
             })
     }
@@ -1971,6 +2028,10 @@ impl Tty7App {
     /// `working_dot` draws Working as the blue breathing dot the badges use
     /// instead of the tab surface's amber spinner: a Recent row is a lamp, not
     /// a loading pill, and the spinner there reads as a second tab chrome.
+    /// `shell_ring` answers a row with no agent at all — a plain shell, an SSH
+    /// login, a pane still connecting: the same slot, holding a hollow ring in
+    /// the muted ink, so the row's trailing end says "nothing running here"
+    /// instead of looking like it forgot to draw something.
     pub(crate) fn row_status_dot(
         &self,
         status: Option<crate::core::cli_agent::AgentStatus>,
@@ -1978,9 +2039,30 @@ impl Tty7App {
         _surface: gpui::Hsla,
         scale: f32,
         working_dot: bool,
+        shell_ring: bool,
         cx: &App,
     ) -> Option<gpui::AnyElement> {
-        let status = status?;
+        let slot = || {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .min_w(px(ROW_STATUS_SLOT))
+        };
+        let Some(status) = status else {
+            return shell_ring.then(|| {
+                slot()
+                    .child(
+                        div()
+                            .size(px((ROW_STATUS_DOT * scale).round().max(1.)))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(cx.theme().muted_foreground),
+                    )
+                    .into_any_element()
+            });
+        };
         let hollow = status == crate::core::cli_agent::AgentStatus::Waiting;
         let fills = *cx.global::<crate::ui::presets::ActiveFills>();
         let ink = crate::ui::presets::badge_fill(
@@ -1996,15 +2078,8 @@ impl Tty7App {
             crate::core::cli_agent::AgentStatus::Done => gpui::rgb(fills.sidebar_success).into(),
             crate::core::cli_agent::AgentStatus::Error => gpui::rgb(fills.sidebar_danger).into(),
             crate::core::cli_agent::AgentStatus::Waiting => gpui::rgb(fills.sidebar_waiting).into(),
-            _ => ink,
-        };
-        let slot = || {
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .min_w(px(ROW_STATUS_SLOT))
+            // Present but not running: violet, not the rail's grey.
+            crate::core::cli_agent::AgentStatus::Idle => gpui::rgb(fills.sidebar_idle).into(),
         };
         Some(
             match unread > 0 {
@@ -2078,6 +2153,33 @@ impl Tty7App {
                                         .border_1()
                                         .border_color(fill.opacity(0.5 * (1. - p))),
                                 )
+                                .into_any_element()
+                        } else if status == crate::core::cli_agent::AgentStatus::Done
+                            && badge_motion_enabled()
+                            && !cfg!(test)
+                            && scale >= 1.
+                        {
+                            // Finished: a soft halo swells out of the dot and
+                            // sinks back, once per badge breath. A sine over
+                            // the ramp, so it never snaps at either end.
+                            let breath = (self.sidebar_badge_phase.get() * std::f32::consts::PI)
+                                .sin()
+                                .max(0.);
+                            let halo = ROW_STATUS_DOT + 6. * breath;
+                            let inset = (ROW_STATUS_DOT - halo) / 2.;
+                            div()
+                                .relative()
+                                .size(px(ROW_STATUS_DOT))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(inset))
+                                        .top(px(inset))
+                                        .size(px(halo))
+                                        .rounded_full()
+                                        .bg(fill.opacity(0.26 * breath)),
+                                )
+                                .child(dot)
                                 .into_any_element()
                         } else {
                             dot.into_any_element()

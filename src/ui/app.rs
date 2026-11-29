@@ -1168,6 +1168,10 @@ pub struct Tty7App {
     pane_layout_gen: u64,
     pub(crate) mod_hint_badges: bool,
     pub(crate) mod_hint_gen: u64,
+    /// Whether one of the work `activate` owes the new tab is already queued
+    /// for the end of the frame. Rapid switching then costs one tail, not one
+    /// per click.
+    activate_tail_pending: bool,
     pub(crate) record_gen: u64,
     pub(crate) home_focus: gpui::FocusHandle,
     pub(crate) todo_open: bool,
@@ -1325,6 +1329,11 @@ pub struct Tty7App {
     #[cfg(test)]
     pub(crate) chip_motion_for_test: Cell<Option<bool>>,
     pub(crate) sidebar_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// How far the row in the air is drawn from the place it will land, as the
+    /// last frame that saw the drag measured it. The row hands that distance
+    /// to the motion clock on the frame it lands, so it slides in from under
+    /// the pointer instead of appearing where the slot already was.
+    pub(crate) sidebar_release: Cell<Option<(tty7_core::core::machine::TabId, f32)>>,
     /// Where each tab's sidebar row sits in the list's own content
     /// coordinates, written from paint by the row canvases. The selection
     /// pill is positioned from this, so scrolling carries it with the rows.
@@ -1985,6 +1994,7 @@ impl Tty7App {
             pane_layout_gen: 0,
             mod_hint_badges: false,
             mod_hint_gen: 0,
+            activate_tail_pending: false,
             record_gen: 0,
             home_focus: cx.focus_handle(),
             todo_open: false,
@@ -2081,6 +2091,7 @@ impl Tty7App {
             #[cfg(test)]
             chip_motion_for_test: Cell::new(None),
             sidebar_slots: Rc::new(RefCell::new(Vec::new())),
+            sidebar_release: Cell::new(None),
             sidebar_stable_tops: Rc::new(RefCell::new(std::collections::HashMap::new())),
             sidebar_group_slots: Rc::new(RefCell::new(Vec::new())),
             sidebar_divider: Rc::new(Cell::new(None)),
@@ -6292,13 +6303,41 @@ impl Tty7App {
                 .iter()
                 .any(|candidate| candidate.entity_id() == leaf.entity_id())
         });
-        self.maybe_refresh_diff_overlay(cx);
-        self.refresh_recent_sessions(cx);
-        if self.code_panel_visible() && !returning_from_todo {
-            self.file_tree_refresh_roots(window, cx);
+        // Only what the click is owed lands in this frame: the highlight, the
+        // focus and the reveal. Everything that can be slow — the diff
+        // overlay, the history, the file tree's roots, the session write — is
+        // owed to the *switch*, not to the frame, and waits for the paint
+        // below. A tab whose contents are still loading then cannot hold the
+        // click up.
+        let refresh_roots = self.code_panel_visible() && !returning_from_todo;
+        if refresh_roots {
             self.file_tree.focus_handle.focus(window, cx);
         } else {
             self.focus_active(window, cx);
+        }
+        cx.notify();
+        // One tail per frame: a rapid run of activations shares the work the
+        // last of them would do anyway.
+        if !self.activate_tail_pending {
+            self.activate_tail_pending = true;
+            let app = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                app.update(cx, |this, cx| {
+                    this.activate_tail_pending = false;
+                    this.activate_tail(window, cx, refresh_roots);
+                })
+                .ok();
+            });
+        }
+    }
+
+    /// The half of [`Self::activate`] that answers to no click: what the old
+    /// inline tail did, one frame later, once the highlight is on screen.
+    fn activate_tail(&mut self, window: &mut Window, cx: &mut Context<Self>, refresh_roots: bool) {
+        self.maybe_refresh_diff_overlay(cx);
+        self.refresh_recent_sessions(cx);
+        if refresh_roots {
+            self.file_tree_refresh_roots(window, cx);
         }
         self.save_session(cx);
         cx.notify();
@@ -8174,9 +8213,7 @@ impl Tty7App {
                 self.after_theme_change(window, cx);
             }
             #[cfg(target_os = "macos")]
-            L10nKey::SettingsFontThicken => {
-                self.set_font_thicken(defaults.font_thicken, cx)
-            }
+            L10nKey::SettingsFontThicken => self.set_font_thicken(defaults.font_thicken, cx),
             L10nKey::SettingsLegiblePalette => {
                 self.set_theme_legible_palette(defaults.theme_legible_palette, window, cx)
             }
@@ -10680,10 +10717,18 @@ impl Render for Tty7App {
             // Taken first either way: this is what ends the drag, and the merge
             // below must not find the tab it just moved still in the air.
             let landed = crate::ui::reorder::take_landed(&self.reorder);
+            let release = self.sidebar_release.take();
             if let Some((tab, zone)) = self.tab_merge.take() {
                 self.merge_tab(tab, zone, window, cx);
             } else if let Some(order) = landed.order {
                 self.apply_tab_order(&order, cx);
+                // The card is drawn under the pointer; the row it becomes is
+                // already in its slot. Start the row from where the card was
+                // and let the rail's spring carry it home.
+                if let Some((tab, held)) = release {
+                    let drawn = self.sidebar_row_motion.shifted(tab).unwrap_or(0.);
+                    self.sidebar_row_motion.shift(tab, held - drawn);
+                }
             }
             // Also what ends the pane drag, so it is taken whichever of the two
             // readings the last frame left behind.
@@ -10827,11 +10872,11 @@ impl Render for Tty7App {
             .and_then(|tab| tab.pane.focused_or_first(window, cx))
             .map(|leaf| leaf.entity_id().as_u64());
         #[cfg(target_os = "windows")]
-        let ask_center_overlay = crate::ui::agent_ask_center::render(active_pane, window, cx);
+        let ask_center_overlay = crate::ui::agent_ask_center::render(self, active_pane, window, cx);
         #[cfg(not(target_os = "windows"))]
         let ask_center_overlay: Option<gpui::AnyElement> = None;
-        let body = match self.tabs.get(self.active) {
-            _ if self.todo_open && self.recent_open => self.render_recent(window, cx),
+        let body: gpui::AnyElement = match self.tabs.get(self.active) {
+            _ if self.todo_open && self.recent_open => self.render_recent(window, cx).into_any_element(),
             _ if self.todo_open => self.render_todo(window, cx).into_any_element(),
             None => self.render_home(cx).into_any_element(),
             Some(active_tab) => {
@@ -11126,6 +11171,25 @@ impl Render for Tty7App {
                     .into_any_element()
             }
         };
+        // A tab that has just come to the front has nothing on screen yet: it
+        // arrives over 140ms instead of cutting in, so the content follows the
+        // highlight the click already moved. Keyed by the tab, so a switch
+        // starts a new arrival and standing still does not.
+        let body: gpui::AnyElement = match self.tabs.get(self.active).filter(|_| !self.todo_open) {
+            Some(tab) => div()
+                .size_full()
+                .child(body)
+                .with_animation(
+                    gpui::SharedString::from(format!("pane-arrive-{:?}", tab.tree_id.get())),
+                    crate::ui::sidebar_motion::sticky_animation(std::time::Duration::from_millis(
+                        140,
+                    )),
+                    |el, delta| el.opacity(delta),
+                )
+                .into_any_element(),
+            None => body,
+        };
+
 
         let title_bar = if cfg!(target_os = "macos") {
             TitleBar::new()
@@ -14327,6 +14391,55 @@ pub(crate) mod test_window {
         });
         vcx.background_executor.run_until_parked();
         (app, vcx, stream)
+    }
+
+    /// A 待办 task with a two-line note, so a card has the height a real one
+    /// has. Tests that need inbox rows seed these instead of reading the
+    /// machine's own `~/.emma/ideas`, which would make them depend on whatever
+    /// the developer happens to have filed.
+    pub(crate) fn inbox_task(id: &str) -> crate::ui::inbox_tasks::Task {
+        use crate::ui::ideas::{IdeaEntry, IdeaKind, IdeaStatus};
+        crate::ui::inbox_tasks::Task {
+            idea: IdeaEntry {
+                id: id.into(),
+                title: "修一行很长的标题让它占两行".into(),
+                original: "修一行很长的标题让它占两行".into(),
+                understanding: "说明也会占两行，卡片才有真实的高度。".into(),
+                status: IdeaStatus::Pending,
+                kind: Some(IdeaKind::Bug),
+                priority: None,
+                created_at: 0,
+                project_path: None,
+                project_name: Some("tty7".into()),
+            },
+            stage: crate::ui::inbox_tasks::Stage::Todo,
+            record: None,
+            report: None,
+            prd: None,
+            updated_at: 0,
+        }
+    }
+
+    /// The Inbox workbench, opened on `view` with `tasks` seeded after the
+    /// first poll has landed (that poll reads the real idea store).
+    pub(crate) fn inbox_workbench(
+        cx: &mut TestAppContext,
+        view: crate::ui::inbox_tasks::ViewMode,
+        tasks: Vec<crate::ui::inbox_tasks::Task>,
+    ) -> (
+        Entity<Tty7App>,
+        VisualTestContext,
+        Vec<crate::daemon::transport::Stream>,
+    ) {
+        let (app, mut vcx, streams) = harness_with_tabs(cx, 1);
+        app.update_in(&mut vcx, |app, window, cx| app.open_todo(window, cx));
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, cx| {
+            app.todo_ui.tasks = tasks;
+            app.todo_set_view(view, cx);
+        });
+        vcx.run_until_parked();
+        (app, vcx, streams)
     }
 
     /// Wait until the window has actually stopped drawing — which is not the

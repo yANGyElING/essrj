@@ -13,11 +13,12 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, h_flex, tooltip::Tooltip,
 use tty7_core::core::machine::TabId;
 
 use crate::core::cli_agent::{AgentStatus, CLIAgent};
+use crate::core::subagents::Status;
 use crate::ui::{
     app::Tty7App,
     i18n::{L10nKey, t},
     pane::PaneSlot,
-    sidebar_motion::{MOVE_MS, StickyValue, TRAVEL_MS},
+    sidebar_motion::{MOVE, MOVE_MS, STATE, StickyValue, TRAVEL_MS},
 };
 
 pub(crate) struct PanePicker {
@@ -159,14 +160,96 @@ impl RankTravel {
     }
 }
 
+/// The subagent mark's own clock. It follows the pane in hand: it grows in
+/// when that pane has subagents and sinks back when it does not — including
+/// when the stack is dealt a different front pane.
+#[derive(Default)]
+struct SubMark {
+    /// `None` until the first frame, so a row is born with its mark already
+    /// in place instead of playing an entrance nobody caused.
+    presence: Option<StickyValue>,
+    /// Whose plate the mark wears. Held while the mark leaves, so it fades
+    /// out as the mark it was rather than as the next pane's.
+    agent: Option<CLIAgent>,
+}
+
+impl SubMark {
+    /// The mark to draw this frame — whose plate, and how far in — and
+    /// whether it is still moving.
+    fn observe(
+        &mut self,
+        front: Option<&PaneFace>,
+        motion: bool,
+        now: Instant,
+    ) -> (Option<(Option<CLIAgent>, f32)>, bool) {
+        let shown = front.is_some_and(|pane| pane.subagents);
+        let target = if shown { 1. } else { 0. };
+        if shown {
+            self.agent = front.and_then(|pane| pane.agent);
+        }
+        let spring = self
+            .presence
+            .get_or_insert_with(|| StickyValue::new(target).with_length(STATE));
+        if !motion {
+            spring.land(target);
+        } else if (spring.target() - target).abs() > 0.001 {
+            spring.set(target, now);
+        }
+        let presence = spring.value(now);
+        let mark = (presence > 0.01).then_some((self.agent, presence));
+        (mark, spring.travelling(now))
+    }
+}
+
+/// One subagent's row under the session row that owns it.
+const SUB_ROW_HEIGHT: f32 = 28.;
+/// The gap above each subagent row; the same pitch the session rows keep.
+const SUB_ROW_GAP: f32 = 2.;
+/// Subagent rows drawn at most: the newest ones. The pane's own panel keeps
+/// the whole list; the rail is for the runs still worth a glance.
+const SUB_ROWS_MAX: usize = 8;
+
+/// Whether a session row's subagents are open, and how far along the travel
+/// is. Kept per row; a row that leaves the rail comes back closed.
+#[derive(Default)]
+pub(crate) struct SubRows {
+    open: bool,
+    share: Option<StickyValue>,
+}
+
+impl SubRows {
+    /// Open or shut, leaving from wherever the rows are drawn right now: MOVE
+    /// to open and STATE to shut, the way a group folds.
+    pub(crate) fn toggle(&mut self, now: Instant) {
+        self.open = !self.open;
+        let target = if self.open { 1. } else { 0. };
+        let from = self
+            .share
+            .map(|spring| spring.value(now))
+            .unwrap_or(1. - target);
+        let mut spring =
+            StickyValue::new(from).with_length(if self.open { MOVE } else { STATE });
+        spring.set(target, now);
+        self.share = Some(spring);
+    }
+
+    /// How open the rows are this frame, and whether they are still moving.
+    fn share(&self, motion: bool, now: Instant) -> (f32, bool) {
+        match (motion, self.share) {
+            (true, Some(spring)) => (spring.value(now), spring.travelling(now)),
+            _ => (if self.open { 1. } else { 0. }, false),
+        }
+    }
+}
+
 /// The slot a session row's card stack sits in: a front card and the two
 /// slivers behind it, each ending [`STACK_STEP`] further right, fill it
 /// exactly.
-pub(crate) const STACK_SLOT: f32 = 28.;
+pub(crate) const STACK_SLOT: f32 = 30.;
 /// The box the cards are centred in.
 const STACK_HEIGHT: f32 = 24.;
 /// The front card: the pane in hand.
-const STACK_TILE: f32 = 20.;
+const STACK_TILE: f32 = 22.;
 /// How much further right each card behind ends.
 const STACK_STEP: f32 = 4.;
 /// How much smaller each card behind is than the one in front of it.
@@ -185,7 +268,10 @@ const STACK_FAN_TAIL_MS: f32 = 60.;
 const STACK_LAYERS: usize = 3;
 /// A card's corner radius, as a share of its side. Shared with the pane
 /// header's mark so a session reads as the same shape in both places.
-pub(crate) const STACK_RADIUS: f32 = 0.27;
+pub(crate) const STACK_RADIUS: f32 = 0.32;
+/// A card lies a little wider than it is tall — a label, not a playing card.
+/// The mark stays square and centred, so only the plate gives up height.
+pub(crate) const STACK_ASPECT: f32 = 0.91;
 /// How far the front card leans, in degrees. Only a split row leans: one card
 /// is the row's own icon and stays upright, so a session that gains a pane is
 /// the only thing that gains the tilt.
@@ -225,6 +311,10 @@ pub(crate) struct PaneFace {
     pub(crate) ssh: Option<u32>,
     /// The machine a pane still connecting is dialling.
     pub(crate) machine: Option<SharedString>,
+    /// Whether this pane's agent has subagent runs. The stack marks the front
+    /// card with it, so the mark follows the pane in hand: promote a pane
+    /// without subagents and the mark goes with the card that left.
+    pub(crate) subagents: bool,
 }
 
 impl PaneFace {
@@ -288,21 +378,28 @@ struct CardPaint {
 /// stack draws these itself; a row lifted out of the rail draws one plate on
 /// its own, and it has to be the same plate or the card is a different object
 /// from the row it came from.
-pub(crate) fn pane_plate(agent: Option<CLIAgent>) -> (u32, u32) {
-    let paint = card_paint(agent);
+pub(crate) fn pane_plate(agent: Option<CLIAgent>, dark_rail: bool) -> (u32, u32) {
+    let paint = card_paint(agent, dark_rail);
     (paint.field, paint.ink)
 }
 
-fn card_paint(agent: Option<CLIAgent>) -> CardPaint {
+/// The shell's tile on a dark rail, and the same tile turned over for a light
+/// one: same chevron, same shape, the two inks swapped.
+const SHELL_DARK: (u32, u32) = (0x17171A, 0xECEAE4);
+const SHELL_LIGHT: (u32, u32) = (0xF7F7F5, 0x2A2A2E);
+
+fn card_paint(agent: Option<CLIAgent>, dark_rail: bool) -> CardPaint {
     let Some(agent) = agent else {
-        // A shell, or a pane still connecting: the terminal's own dark tile.
+        // A shell, or a pane still connecting: the terminal's own tile, dark
+        // on a dark rail and light on a light one.
         // The chevron's size and its left bias are laid out in
         // `icons/tty7-terminal-card.svg`, in the card's own square, so `mark`
         // and `nudge` stay neutral — `stack_card` does not read them for a
         // shell, and changing them here would do nothing.
+        let (field, ink) = if dark_rail { SHELL_DARK } else { SHELL_LIGHT };
         return CardPaint {
-            field: 0x17171A,
-            ink: 0xECEAE4,
+            field,
+            ink,
             mark: 1.,
             nudge: (0., 0.),
         };
@@ -334,16 +431,20 @@ fn card_paint(agent: Option<CLIAgent>) -> CardPaint {
 /// light one on a light rail would otherwise dissolve into the row. Blended
 /// into the field up front, so it is an opaque colour like everything else in
 /// the stack.
-fn card_edge(field: u32, dark_rail: bool) -> Option<u32> {
+///
+/// Every card wears one, whatever its brand: a light grey line on a dark
+/// field, a soft grey one on a light or coloured field. A card that needed no
+/// help staying a shape still reads as the same object as its neighbours.
+pub(crate) fn card_edge(field: u32, dark_rail: bool) -> Option<u32> {
     let c = |shift: u32| ((field >> shift) & 0xFF) as f32 / 255.;
     let luma = 0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0);
     let (toward, t) = match (luma < 0.16, luma > 0.8, dark_rail) {
-        (true, _, true) => (0xFFFFFF, 0.11),
-        (true, _, false) => return None,
-        (_, true, true) => (0xFFFFFF, 0.07),
-        (_, true, false) => (0x000000, 0.09),
-        (_, _, true) => return None,
-        (_, _, false) => (0x000000, 0.06),
+        (true, _, true) => (0xFFFFFF, 0.18),
+        (true, _, false) => (0xFFFFFF, 0.22),
+        (_, true, true) => (0x000000, 0.16),
+        (_, true, false) => (0x000000, 0.14),
+        (_, _, true) => (0xFFFFFF, 0.22),
+        (_, _, false) => (0x000000, 0.12),
     };
     Some(crate::ui::presets::mix(field, toward, t))
 }
@@ -439,17 +540,21 @@ fn stack_card(
     opacity: f32,
     surface: &StackSurface,
 ) -> gpui::Stateful<gpui::Div> {
-    let paint = card_paint(agent);
+    let paint = card_paint(agent, surface.dark);
     let turn = tilt.to_radians();
     let fill = surface.fill;
     let edge = card_edge(paint.field, surface.dark);
     let plate_radius = size * STACK_RADIUS;
+    // The plate is wider than it is tall; the mark keeps its square and sits
+    // in the middle of it. Whole pixels, so the plate's edges stay crisp.
+    let tall = (size * STACK_ASPECT).round();
+    let mark_top = 1. + (tall - size) / 2.;
     let mark = match agent {
         Some(agent) => Icon::empty()
             .path(agent.icon_path())
             .absolute()
             .left(px(1.))
-            .top(px(1.))
+            .top(px(mark_top))
             .size(px(size))
             .text_color(gpui::rgb(paint.ink))
             // The mark keeps its own side inside the card: scale it around
@@ -467,7 +572,7 @@ fn stack_card(
             .path("icons/tty7-terminal-card.svg")
             .absolute()
             .left(px(1.))
-            .top(px(1.))
+            .top(px(mark_top))
             .size(px(size))
             .text_color(gpui::rgb(paint.ink))
             .transform(gpui::Transformation::rotate(gpui::radians(turn))),
@@ -480,8 +585,9 @@ fn stack_card(
         })
         .absolute()
         .left(px(left - 1.))
-        .top(px((STACK_HEIGHT - size) / 2. - 1.))
-        .size(px(size + 2.))
+        .top(px(((STACK_HEIGHT - tall) / 2.).round() - 1.))
+        .w(px(size + 2.))
+        .h(px(tall + 2.))
         .opacity(opacity)
         .child(
             canvas(
@@ -582,7 +688,10 @@ fn count_badge(tab: TabId, count: usize, surface: &StackSurface) -> gpui::Statef
         .on_click(|_, _, _| {})
         .absolute()
         .right(px(-5.))
-        .bottom(px(-3.))
+        // The top corner: the bottom one belongs to the pane in hand — its
+        // subagent mark and its connection dot — and a count is about the
+        // whole stack, not about that pane.
+        .top(px(-3.))
         .p(px(1.5))
         .rounded(px(8.5))
         .bg(gpui::rgb(surface.fill))
@@ -615,6 +724,87 @@ fn count_badge(tab: TabId, count: usize, surface: &StackSurface) -> gpui::Statef
                 .text_color(gpui::rgb(surface.badge_ink))
                 .child(count.to_string()),
         )
+}
+
+/// The side of the subagent mark's plate, without its ring.
+const SUB_MARK: f32 = 8.;
+
+/// The mark a pane with subagents wears on its card's bottom-right corner: the
+/// pane's own plate again, a third the size, ringed in the row's surface so it
+/// reads as a second card tucked under the first. `presence` is how far in it
+/// is, 0 to 1: it grows out of the corner and fades with the same spring.
+fn sub_mark(
+    tab: TabId,
+    agent: Option<CLIAgent>,
+    presence: f32,
+    surface: &StackSurface,
+) -> gpui::Stateful<gpui::Div> {
+    let paint = card_paint(agent, surface.dark);
+    let edge = card_edge(paint.field, surface.dark);
+    let hover = surface.hover;
+    let pressed = surface.pressed;
+    let group = surface.group.clone();
+    let grown = 0.6 + 0.4 * presence;
+    let plate = SUB_MARK * grown;
+    let side = plate + 2.;
+    // Centred on a fixed point of the front card's corner, so it grows in
+    // place instead of sliding as it appears.
+    let centre = (STACK_TILE - 1., STACK_HEIGHT - 3.);
+    let glyph = match agent {
+        Some(agent) => Icon::empty()
+            .path(agent.icon_path())
+            .transform(gpui::Transformation::scale(gpui::size(paint.mark, paint.mark))),
+        None => Icon::empty().path("icons/tty7-terminal-card.svg"),
+    };
+    div()
+        .id(SharedString::from(format!("stack-sub-{tab}")))
+        // Same reason as the count: it covers the cards behind, and a click
+        // on it must reach the stack rather than promote whatever is under it.
+        .on_click(|_, _, _| {})
+        .when(cfg!(test), |mark| {
+            mark.debug_selector(move || format!("pane-trigger-sub-{tab}").into())
+        })
+        .absolute()
+        .left(px(centre.0 - side / 2.))
+        .top(px(centre.1 - side / 2.))
+        .size(px(side))
+        .p(px(1.))
+        .rounded(px(plate * STACK_RADIUS + 1.))
+        .opacity(presence)
+        .bg(gpui::rgb(surface.fill))
+        .when_some(hover, |ring, fill| {
+            ring.group_hover(group.clone(), move |s| s.bg(gpui::rgb(fill)))
+        })
+        .when_some(pressed, |ring, fill| {
+            ring.group_active(group.clone(), move |s| s.bg(gpui::rgb(fill)))
+        })
+        .child(
+            div()
+                .size_full()
+                .rounded(px(plate * STACK_RADIUS))
+                .bg(gpui::rgb(paint.field))
+                .when_some(edge, |plate, edge| {
+                    plate.border_1().border_color(gpui::rgb(edge))
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph.size(px(plate)).text_color(gpui::rgb(paint.ink))),
+        )
+}
+
+/// A session row's subagent rows: open or shut, and where the travel is.
+/// Keyed by the row, so the label's double-click and the rows read one state.
+pub(crate) fn sub_rows_state(
+    tab: TabId,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Entity<SubRows> {
+    window.use_keyed_state(
+        SharedString::from(format!("sub-rows-{tab}")),
+        cx,
+        |_, _| SubRows::default(),
+    )
 }
 
 impl Tty7App {
@@ -655,6 +845,7 @@ impl Tty7App {
                         PaneSlot::Connecting(pending) => Some(pending.read(cx).machine.clone()),
                         PaneSlot::Ready(_) => None,
                     },
+                    subagents: terminal.is_some_and(|t| t.read(cx).has_subagents()),
                 }
             })
             .collect()
@@ -743,8 +934,9 @@ impl Tty7App {
             stack = stack.child(count_badge(tab, panes.len(), surface));
         }
         // The front pane's connection dot, on the front card's corner where
-        // the plain avatar kept it. The total badge owns that corner once
-        // there is one; two marks would sit on top of each other. While a
+        // the plain avatar kept it. The count sits on the top corner, so the
+        // two never meet; a pane with subagents wears their mark on this
+        // corner, and the dot steps across to the other one. While a
         // promoted card travels, `panes` is already in the new order but the
         // card at the front is still the old one, so take the pane whose card
         // is drawn there rather than `panes[0]`.
@@ -753,11 +945,11 @@ impl Tty7App {
             .zip(ranks)
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
             .map(|(pane, _)| pane);
-        if let Some(rgb) = front.and_then(|p| p.ssh).filter(|_| !badged) {
+        if let Some((rgb, sub)) = front.and_then(|p| p.ssh.map(|rgb| (rgb, p.subagents))) {
             stack = stack.child(
                 div()
                     .absolute()
-                    .left(px(STACK_TILE - 4.))
+                    .left(px(if sub { -2. } else { STACK_TILE - 4. }))
                     .top(px((STACK_HEIGHT - STACK_TILE) / 2. + STACK_TILE - 4.))
                     .size(px(6.))
                     .rounded_full()
@@ -767,6 +959,194 @@ impl Tty7App {
             );
         }
         stack
+    }
+
+    /// The pane in hand's subagents as rows hanging off its session row, and
+    /// the height they take this frame. `None` while they are shut, when the
+    /// pane has none, or when the rail is too narrow to print them.
+    ///
+    /// They are that pane's, like the corner mark: promoting a pane without
+    /// subagents takes the rows away with the mark, and coming back restores
+    /// them, because the row remembers it was open.
+    pub(crate) fn sub_rows(
+        &self,
+        index: usize,
+        tab: TabId,
+        front: Option<&PaneFace>,
+        state: &gpui::Entity<SubRows>,
+        dark: bool,
+        motion: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(gpui::AnyElement, f32)> {
+        let front = front.filter(|face| face.subagents)?;
+        let (share, travelling) = state.read(cx).share(motion, Instant::now());
+        if travelling {
+            window.request_animation_frame();
+        }
+        if share <= 0.001 {
+            return None;
+        }
+        let leaf = front.leaf;
+        let terminal = self
+            .tabs
+            .get(index)?
+            .pane
+            .leaves()
+            .into_iter()
+            .find(|slot| slot.entity_id() == leaf)
+            .and_then(|slot| slot.terminal().cloned())?;
+        let (snapshot, stale_cut) = {
+            let view = terminal.read(cx);
+            let snapshot = view.subagents()?;
+            let cut = view.subagents_stale_cutoff_for(&snapshot);
+            (snapshot, cut)
+        };
+        let skip = snapshot.runs.len().saturating_sub(SUB_ROWS_MAX);
+        let runs = &snapshot.runs[skip..];
+        if runs.is_empty() {
+            return None;
+        }
+        let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
+        let fills = *cx.global::<crate::ui::presets::ActiveFills>();
+        let muted = cx.theme().muted_foreground;
+        let rail = muted.opacity(0.4);
+        let paint = card_paint(front.agent, dark);
+        let edge = card_edge(paint.field, dark);
+        let last = runs.len() - 1;
+        // The rail drops from the middle of the session row's front card.
+        let stem = 6. + STACK_TILE / 2. - 0.5;
+        let mid = (SUB_ROW_HEIGHT / 2.).round();
+        let rows = runs.iter().enumerate().map(|(n, run)| {
+            let stale = stale_cut.is_some() && run.status.running();
+            let dot = match run.status {
+                Status::Running if !stale => fills.sidebar_warning,
+                Status::Completed => fills.sidebar_success,
+                Status::Error => fills.sidebar_danger,
+                _ => fills.sidebar_idle,
+            };
+            let title: SharedString = match run.title.trim() {
+                "" => run.name.clone().into(),
+                title => title.to_string().into(),
+            };
+            let elapsed = crate::ui::subagent_runtime::elapsed_at(run, stale_cut);
+            let state = crate::ui::subagent_runtime::status_label(if stale {
+                Status::Interrupted
+            } else {
+                run.status
+            });
+            let tip = format!("{} · {state} · {elapsed}", run.name);
+            let run_id = run.id.clone();
+            let glyph = match front.agent {
+                Some(agent) => Icon::empty()
+                    .path(agent.icon_path())
+                    .transform(gpui::Transformation::scale(gpui::size(paint.mark, paint.mark))),
+                None => Icon::empty().path("icons/tty7-terminal-card.svg"),
+            };
+            div()
+                .relative()
+                .w_full()
+                .flex_shrink_0()
+                .pt(px(SUB_ROW_GAP))
+                // The elbow into this row, starting in the gap above it so the
+                // rail is one unbroken line down from the session's card.
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(stem))
+                        .top(px(0.))
+                        .w(px(9.))
+                        .h(px(SUB_ROW_GAP + mid))
+                        .border_l_1()
+                        .border_b_1()
+                        .rounded_bl(px(6.))
+                        .border_color(rail),
+                )
+                .when(n < last, |row| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .left(px(stem))
+                            .top(px(SUB_ROW_GAP + mid - 6.))
+                            .bottom(px(0.))
+                            .w(px(1.))
+                            .bg(rail),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("sub-row-{tab}-{run_id}")))
+                        .when(cfg!(test), |row| {
+                            row.debug_selector(move || format!("sub-row-{tab}-{n}"))
+                        })
+                        .h(px(SUB_ROW_HEIGHT))
+                        .ml(px(stem + 12.))
+                        .pl(px(4.))
+                        .pr(px(6.))
+                        .gap(px(6.))
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(gpui::rgb(sf.hover)))
+                        .active(move |s| s.bg(gpui::rgb(sf.pressed)))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.activate(index, window, cx);
+                            this.show_subagent_run(leaf, run_id.clone(), cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(16.))
+                                .h(px((16. * STACK_ASPECT).round()))
+                                .rounded(px(16. * STACK_RADIUS))
+                                .bg(gpui::rgb(paint.field))
+                                .when_some(edge, |plate, edge| {
+                                    plate.border_1().border_color(gpui::rgb(edge))
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(glyph.size(px(14.)).text_color(gpui::rgb(paint.ink))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(gpui::rgb(sf.text_resting))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(muted)
+                                .child(elapsed),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(14.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().size(px(6.)).rounded_full().bg(gpui::rgb(dot))),
+                        ),
+                )
+        });
+        let full = runs.len() as f32 * (SUB_ROW_HEIGHT + SUB_ROW_GAP);
+        let height = full * share;
+        let block = div()
+            .w_full()
+            .flex_shrink_0()
+            .h(px(height))
+            .overflow_hidden()
+            .opacity(share)
+            .child(v_flex().w_full().flex_shrink_0().children(rows));
+        Some((block.into_any_element(), height))
     }
 
     /// A session row's leading icon slot: its panes as a Rex-style card stack.
@@ -782,6 +1162,22 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        // The pane in hand's subagent mark, on its own STATE-beat spring. Read
+        // from `panes[0]`: the mark is about the pane the row now shows, so
+        // promoting a pane without subagents starts it leaving at once.
+        let (sub, growing) = window
+            .use_keyed_state(
+                SharedString::from(format!("stack-sub-{tab}")),
+                cx,
+                |_, _| SubMark::default(),
+            )
+            .update(cx, |mark, _| {
+                mark.observe(panes.first(), motion, Instant::now())
+            });
+        if growing {
+            window.request_animation_frame();
+        }
+        let sub = sub.map(|(agent, presence)| sub_mark(tab, agent, presence, surface));
         if panes.len() <= 1 {
             // A row that loses its split mid-promotion must forget the move
             // it was in: otherwise the next split interpolates the surviving
@@ -800,6 +1196,7 @@ impl Tty7App {
                 .unwrap_or_else(|| t(L10nKey::PanePickerTitle).to_string());
             return self
                 .stack_body(tab, panes, &[0.], surface, &[], false, cx)
+                .children(sub)
                 .id(SharedString::from(format!("pane-stack-{tab}")))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .into_any_element();
@@ -855,6 +1252,7 @@ impl Tty7App {
                 .join(" · ")
         );
         self.stack_body(tab, panes, &ranks, surface, &fans, true, cx)
+            .children(sub)
             .id(trigger_id)
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-trigger-{tab}").into())
@@ -1653,18 +2051,19 @@ mod tests {
             vcx.debug_bounds(format!("stack-card-{tab}-{}", order[k].as_u64()).leak())
                 .unwrap()
         };
-        assert_eq!(slot.size.width, px(28.));
+        assert_eq!(slot.size.width, px(30.));
         assert_eq!(slot.size.height, px(24.));
+        // Each plate lies a tenth wider than it is tall, centred in the slot.
         let front = card(0);
-        assert_eq!(front.size, gpui::size(px(22.), px(22.)));
+        assert_eq!(front.size, gpui::size(px(24.), px(22.)));
         assert_eq!(front.left(), slot.left() - px(1.));
         assert_eq!(front.top(), slot.top() + px(1.));
         let one = card(1);
-        assert_eq!(one.size, gpui::size(px(20.), px(20.)));
+        assert_eq!(one.size, gpui::size(px(22.), px(20.)));
         assert_eq!(one.left(), slot.left() + px(5.));
         assert_eq!(one.top(), slot.top() + px(2.));
         let two = card(2);
-        assert_eq!(two.size, gpui::size(px(18.), px(18.)));
+        assert_eq!(two.size, gpui::size(px(20.), px(18.)));
         assert_eq!(two.left(), slot.left() + px(11.));
         assert_eq!(two.right(), slot.right() + px(1.));
     }
@@ -1729,6 +2128,114 @@ mod tests {
                 "the row springs back after a click on its pane stack"
             );
         });
+    }
+
+    /// The corner mark and the rows under a session row are the pane in hand's
+    /// subagents: a double-click opens them, and promoting a pane that has
+    /// none takes both away.
+    #[gpui::test]
+    fn subagents_hang_off_the_pane_in_hand(cx: &mut gpui::TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        use crate::core::subagents::{Mode, Run, Snapshot};
+        use crate::daemon::protocol::DaemonMsg;
+        use crate::ui::pane::Pane;
+
+        let (app, mut vcx, mut stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        let tab = app.update_in(&mut vcx, |app, _, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+            cx.notify();
+            app.tabs[0].tree_id.get()
+        });
+        vcx.run_until_parked();
+        let sub = format!("pane-trigger-sub-{tab}").leak() as &'static str;
+        let first_row = format!("sub-row-{tab}-0").leak() as &'static str;
+        let second_row = format!("sub-row-{tab}-1").leak() as &'static str;
+        assert!(vcx.debug_bounds(sub).is_none(), "no subagents, no mark");
+
+        let run = |id: &str, status: Status| Run {
+            id: id.into(),
+            name: "Explore".into(),
+            title: format!("task {id}"),
+            status,
+            started_at: 10,
+            completed_at: None,
+            mode: Mode::Live,
+            truncated: false,
+            events: Vec::new(),
+        };
+        DaemonMsg::Subagents(Some(Snapshot {
+            v: 1,
+            session_id: "root".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![run("a", Status::Running), run("b", Status::Completed)],
+            partial: false,
+        }))
+        .encode(&mut stream)
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if app.update_in(&mut vcx, |app, _, cx| {
+                app.tabs[0].pane.terminals()[0].read(cx).has_subagents()
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the pane never took the snapshot");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.update_in(&mut vcx, |_, _, cx| cx.notify());
+        vcx.run_until_parked();
+
+        let mark = vcx.debug_bounds(sub).expect("the pane in hand has subagents");
+        let stack = mark;
+        assert!(mark.size.width > px(0.));
+        assert!(
+            vcx.debug_bounds(first_row).is_none(),
+            "the rows stay shut until asked for"
+        );
+
+        // Double-click the row's label: the rows open instead of a rename.
+        let at = gpui::point(stack.right() + px(48.), mark.center().y - px(8.));
+        vcx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        vcx.run_until_parked();
+        let one = vcx.debug_bounds(first_row).expect("the first subagent's row");
+        let two = vcx.debug_bounds(second_row).expect("the second subagent's row");
+        assert_eq!(one.size.height, px(SUB_ROW_HEIGHT));
+        assert_eq!(two.top() - one.bottom(), px(SUB_ROW_GAP));
+        assert!(one.left() > mark.left(), "the rows are indented under the card");
+
+        // A second pane without subagents takes the screen: mark and rows go.
+        app.update_in(&mut vcx, |app, window, cx| {
+            let first = app.tabs[0].pane.first_leaf().unwrap();
+            let other = pending_for_test(cx, "no-subagents".into(), false);
+            let leaf = other.entity_id();
+            app.tabs[0].pane =
+                Pane::split_node(gpui::Axis::Horizontal, 0.5, Pane::leaf(first), Pane::leaf(other));
+            app.choose_picker_pane(tab, leaf, window, cx);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let front = app.update_in(&mut vcx, |app, window, cx| {
+            app.tab_pane_faces(0, window, cx)
+                .first()
+                .map(|face| face.subagents)
+        });
+        assert_eq!(front, Some(false), "the pane in hand has no subagents");
+        assert!(vcx.debug_bounds(sub).is_none(), "the mark left with the pane");
+        assert!(vcx.debug_bounds(first_row).is_none(), "and so did its rows");
     }
 
     #[gpui::test]

@@ -490,6 +490,27 @@ impl Tty7App {
         cx.notify();
     }
 
+    /// A subagent's row in the rail was clicked: the pane's panel comes back
+    /// if it was put away, and shows that run.
+    pub(crate) fn show_subagent_run(
+        &mut self,
+        pane: EntityId,
+        run: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self.subagent_sides.borrow_mut().get_mut(&pane) {
+            if state.away() {
+                state.hidden = false;
+                state.folded.clear();
+                state.dismissed = None;
+                state.hovered = false;
+            }
+            state.focus = Some(run);
+            state.follow = false;
+        }
+        cx.notify();
+    }
+
     /// A box's fold button was clicked: that box goes away, the other stays.
     pub(crate) fn subagent_side_fold(
         &mut self,

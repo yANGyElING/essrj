@@ -16,6 +16,10 @@ pub(crate) const TRACK_RADIUS: Pixels = px(8.);
 /// Inset cards, interactive rows, and floating panels share the A style scale.
 pub(crate) const CARD_RADIUS: Pixels = px(10.);
 pub(crate) const ROW_RADIUS: Pixels = px(7.);
+/// A sidebar session row's own scale: its 46px rows, hover wash, press layer
+/// and selection pill are rounder than the lists elsewhere in the app, which
+/// stay on [`ROW_RADIUS`].
+pub(crate) const SIDEBAR_ROW_RADIUS: Pixels = px(10.);
 pub(crate) const POPOVER_RADIUS: Pixels = px(10.);
 
 pub(crate) const HAIRLINE: Pixels = px(1.);

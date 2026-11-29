@@ -541,11 +541,7 @@ fn double_clicking_a_single_pane_title_renames_from_the_header(cx: &mut TestAppC
     let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
     vcx.run_until_parked();
     let first = app.read_with(&vcx, |app, _| {
-        app.tabs[0]
-            .pane
-            .first_leaf()
-            .expect("pane")
-            .entity_id()
+        app.tabs[0].pane.first_leaf().expect("pane").entity_id()
     });
     let title = vcx
         .debug_bounds(format!("pane-title-{}", first.as_u64()).leak())

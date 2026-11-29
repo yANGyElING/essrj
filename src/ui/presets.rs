@@ -94,10 +94,17 @@ pub struct Interactions {
 impl Global for Interactions {}
 
 pub mod state {
-    pub const HOVER: f32 = 1.18;
-    pub const SELECTED: f32 = 1.30;
-    pub const PRESSED: f32 = 1.55;
-    pub const CURSOR: f32 = 1.70;
+    /// The five rungs a surface climbs under the pointer. Each one is a
+    /// contrast step against the surface below it, not a fixed colour, so the
+    /// ladder reads the same on a white rail and on a black one. The steps
+    /// between the top three are what the sidebar's polish kept: the resting
+    /// selection moved up to 1.44, and press and cursor moved with it so the
+    /// press is still a visible squish and the cursor rung is still a step
+    /// above the selection.
+    pub const HOVER: f32 = 1.22;
+    pub const SELECTED: f32 = 1.44;
+    pub const PRESSED: f32 = 1.68;
+    pub const CURSOR: f32 = 1.88;
     pub const TEXT_RESTING: f32 = 4.6;
     pub const TEXT_STEP: f32 = 1.4;
 }
@@ -161,6 +168,9 @@ pub struct ActiveFills {
     pub sidebar_danger: u32,
     pub sidebar_success: u32,
     pub sidebar_waiting: u32,
+    /// An agent that is present but not running: a quiet violet rather than
+    /// the rail's grey, so "idle" still reads as a state and not as nothing.
+    pub sidebar_idle: u32,
 }
 
 impl Global for ActiveFills {}
@@ -2018,9 +2028,9 @@ mod tests {
             (
                 "resting",
                 raise(signed_off_rail, fg, state::SELECTED),
-                mix(bg, dracula.foreground, 0.12),
+                mix(bg, dracula.foreground, 0.145),
             ),
-            ("cursor", s.window.cursor, mix(bg, dracula.foreground, 0.17)),
+            ("cursor", s.window.cursor, mix(bg, dracula.foreground, 0.20)),
         ] {
             assert!(
                 contrast(now, legacy) < 1.05,
@@ -2766,6 +2776,7 @@ ansi:
             sidebar_danger: 0x666666,
             sidebar_success: 0x777777,
             sidebar_waiting: 0x888888,
+            sidebar_idle: 0x999999,
         };
         let rgb_of = |fill: gpui::Hsla| (u32::from(gpui::Rgba::from(fill)) >> 8) & 0xff_ffff;
         let alpha_of = |fill: gpui::Hsla| fill.a;

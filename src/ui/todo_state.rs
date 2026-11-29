@@ -78,8 +78,6 @@ pub(crate) struct TodoUi {
     /// Bumped on every 列表/看板 switch so each swap gets its own fade
     /// instead of reusing the previous one's finished clock.
     pub(crate) view_gen: u64,
-    pub(crate) show_done: bool,
-    pub(crate) show_discarded: bool,
     /// Panes this window started for a task, for 跳转.
     panes: HashMap<String, gpui::EntityId>,
     /// Tasks whose prompt file is being written, on their way to an agent.
@@ -146,6 +144,12 @@ impl Tty7App {
                 ui.selected = ui.selected.iter().filter(|id| alive(id)).cloned().collect();
                 if ui.panel.as_ref().is_some_and(|id| !alive(id)) {
                     ui.panel = None;
+                }
+                // A cursor on a task that is gone would leave Enter opening a
+                // panel that cannot be drawn, and the first Escape eating the
+                // key to dismiss it.
+                if ui.cursor.as_ref().is_some_and(|id| !alive(id)) {
+                    ui.cursor = None;
                 }
                 cx.notify();
             });

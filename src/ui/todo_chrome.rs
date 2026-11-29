@@ -65,20 +65,15 @@ impl Tty7App {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.))
+                    .size(px(28.))
                     .rounded(px(7.))
                     .cursor_pointer()
                     .when(active, |button| {
                         button
-                            .bg(colors.card)
+                            .bg(colors.column)
                             .text_color(colors.text)
-                            .shadow(vec![BoxShadow {
-                                color: colors.line_soft,
-                                offset: point(px(0.), px(0.)),
-                                blur_radius: px(0.),
-                                spread_radius: px(0.),
-                                inset: true,
-                            }])
+                            .border_1()
+                            .border_color(colors.line)
                     })
                     .when(!active, |button| {
                         button
@@ -90,41 +85,42 @@ impl Tty7App {
                         let label = label;
                         move |window, cx| Tooltip::new(label).build(window, cx)
                     })
-                    .child(Icon::empty().path(icon).size(px(14.)))
+                    .child(Icon::empty().path(icon).size(px(15.)))
                     .on_click(cx.listener(move |this, _, _, cx| this.todo_set_view(value, cx)))
             };
         h_flex()
             .id("todo-header")
             .when(cfg!(test), |d| d.debug_selector(|| "todo-header".into()))
             .flex_shrink_0()
-            .items_start()
+            .items_center()
             .flex_wrap()
-            .gap(px(16.))
-            .pt(px(22.))
-            .pl(px(lead))
-            .pr(px(tail))
-            .pb(px(4.))
+            .gap(px(24.))
+            .pt(px(30.))
+            .pl(px((lead - 24.).max(0.)))
+            .pr(px((tail - 24. + 8.).max(0.)))
+            .pb(px(18.))
             .child(
-                v_flex()
+                h_flex()
                     .flex_shrink_0()
-                    .gap(px(9.))
+                    .items_baseline()
+                    .gap(px(14.))
                     .child(
                         div()
                             .when(cfg!(test), |d| d.debug_selector(|| "todo-title".into()))
-                            .text_size(px(22.))
+                            .text_size(px(20.))
                             .font_weight(FontWeight(600.))
                             .child("Inbox"),
                     )
                     .child(
                         h_flex()
-                            .gap(px(16.))
+                            .gap(px(12.))
                             .text_size(px(12.))
                             .text_color(colors.sub)
                             .child(
                                 h_flex()
                                     .gap(px(6.))
                                     .items_center()
-                                    .child(div().size(px(7.)).rounded_full().bg(colors.blue))
+                                    .child(div().size(px(6.)).rounded_full().bg(colors.blue))
                                     .child(format!(
                                         "{} 进行中",
                                         self.todo_ui
@@ -149,40 +145,52 @@ impl Tty7App {
                                     .iter()
                                     .filter(|task| { StatusFilter::Paused.matches(task) })
                                     .count()
+                            ))
+                            .child(format!(
+                                "{} 已关闭",
+                                self.todo_ui
+                                    .tasks
+                                    .iter()
+                                    .filter(|task| { StatusFilter::Closed.matches(task) })
+                                    .count()
                             )),
                     ),
             )
             .child(slack)
             .child(
                 h_flex()
-                    .w(px(330.))
-                    .h(px(36.))
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(13.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(colors.line_soft)
-                    .bg(colors.card)
-                    .text_size(px(12.))
-                    .text_color(colors.faint)
-                    .child(Icon::new(IconName::Search).size(px(14.)))
-                    .child(Input::new(&self.todo_search).appearance(false).xsmall()),
-            )
-            .child(
-                h_flex()
-                    .id("todo-view-toggle")
-                    .when(cfg!(test), |d| {
-                        d.debug_selector(|| "todo-view-toggle".into())
-                    })
-                    .flex_shrink_0()
-                    .p(px(3.))
-                    .gap(px(1.))
-                    .rounded(px(9.))
-                    .bg(colors.column)
-                    .child(layout("列表", "icons/list-flat.svg", ViewMode::List, cx))
-                    .child(layout("看板", "icons/todo-board.svg", ViewMode::Board, cx)),
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(
+                        h_flex()
+                            .w(px(248.))
+                            .h(px(34.))
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(11.))
+                            .rounded(px(9.))
+                            .bg(colors.chip)
+                            .text_size(px(12.5))
+                            .text_color(colors.faint)
+                            .child(Icon::new(IconName::Search).size(px(14.)))
+                            .child(Input::new(&self.todo_search).appearance(false).xsmall()),
+                    )
+                    .child(
+                        h_flex()
+                            .id("todo-view-toggle")
+                            .when(cfg!(test), |d| {
+                                d.debug_selector(|| "todo-view-toggle".into())
+                            })
+                            .flex_shrink_0()
+                            .p(px(3.))
+                            .gap(px(2.))
+                            .rounded(px(9.))
+                            .bg(colors.chip)
+                            .child(layout("列表", "icons/list-flat.svg", ViewMode::List, cx))
+                            .child(layout("看板", "icons/todo-board.svg", ViewMode::Board, cx)),
+                    ),
             )
     }
 
@@ -198,21 +206,21 @@ impl Tty7App {
                 .aria_selected(active)
                 .flex_shrink_0()
                 .h(px(24.))
-                .px(px(7.))
+                .px(px(8.))
                 .rounded(px(6.))
                 .items_center()
                 .gap(px(5.))
-                .text_size(px(11.5))
+                .text_size(px(12.))
                 .cursor_pointer()
                 .when(active, |s| {
-                    s.bg(colors.card)
+                    s.bg(colors.column)
                         .text_color(colors.text)
                         .border_1()
-                        .border_color(colors.line_soft)
+                        .border_color(colors.line)
                 })
                 .when(!active, |s| {
                     s.text_color(colors.sub)
-                        .hover(move |s| s.bg(colors.column).text_color(colors.text))
+                        .hover(move |s| s.bg(colors.card).text_color(colors.text))
                 })
                 .active(|s| s.opacity(0.86))
                 .when_some(dot, |s, ink| {
@@ -221,11 +229,11 @@ impl Tty7App {
                 .child(label)
         };
         let group = |label: &'static str| {
-            h_flex().min_w_0().items_center().gap(px(1.)).child(
+            h_flex().min_w_0().items_center().gap(px(2.)).child(
                 div()
                     .flex_shrink_0()
-                    .pr(px(4.))
-                    .text_size(px(11.))
+                    .pr(px(6.))
+                    .text_size(px(11.5))
                     .text_color(colors.faint)
                     .child(label),
             )
@@ -374,22 +382,14 @@ impl Tty7App {
             );
         h_flex()
             .id("todo-filters")
+            .when(cfg!(test), |d| d.debug_selector(|| "todo-filters".into()))
             .flex_shrink_0()
             .min_w_0()
             .flex_wrap()
             .items_center()
-            .gap(px(4.))
-            .mx(px(18.))
-            .mb(px(16.))
-            .child(project_group)
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(12.))
-                    .flex_shrink_0()
-                    .bg(colors.line)
-                    .mx(px(5.)),
-            )
+            .gap(px(8.))
+            .mb(px(20.))
+            .child(project_group.mr(px(14.)))
             .child(kind_group)
     }
 
@@ -415,9 +415,8 @@ impl Tty7App {
             .when(cfg!(test), |d| d.debug_selector(|| "todo-composer".into()))
             .flex_shrink_0()
             .relative()
-            .mx(px(16.))
-            .mb(px(20.))
-            .px(px(12.))
+            .mb(px(16.))
+            .px(px(0.))
             .pt(px(10.))
             .pb(px(9.))
             .rounded(px(14.))
@@ -873,6 +872,7 @@ impl Tty7App {
             let (design_count, build_count) = (design.len(), build.len());
             float()
                 .id("todo-bulk")
+                .when(cfg!(test), |d| d.debug_selector(|| "todo-bulk".into()))
                 .child(
                     div()
                         .px(px(6.))
@@ -1046,6 +1046,14 @@ mod header_layout_tests {
             title.left() >= expand.right(),
             "the title runs under the leading chrome: {title:?} vs {expand:?}"
         );
+        let filters = vcx
+            .debug_bounds("todo-filters")
+            .expect("the filters are drawn");
+        assert_eq!(
+            title.left() - filters.left(),
+            px(146.5),
+            "the title and filters no longer share the centered rail: {title:?} vs {filters:?}"
+        );
         let chrome = vcx
             .debug_bounds("local-window-chrome")
             .expect("the trailing chrome stays put");
@@ -1058,10 +1066,9 @@ mod header_layout_tests {
         );
     }
 
-    /// The reservation must also hold at the smallest window the app allows,
-    /// where the title and controls no longer fit beside the floating chrome
-    /// on their own: the header wraps the controls to the next row instead of
-    /// letting anything slide underneath.
+    /// The reservation must also hold at the smallest window the app allows.
+    /// The header now sits inside a 24px centered rail, so the floating window
+    /// chrome only has to clear the rail's own right margin.
     #[gpui::test]
     fn header_controls_survive_the_narrowest_window(cx: &mut gpui::TestAppContext) {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);

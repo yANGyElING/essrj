@@ -606,7 +606,19 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let active = self.active;
-        let titles = self.sidebar_titles(window, cx);
+        let mut titles = self.sidebar_titles(window, cx);
+        // Read once, up here: the rows below fold and fade against the same
+        // keys, and a row filed under its project has nothing left to say on
+        // its second line — the heading above it already names the directory.
+        // A row outside a project group (pinned, ungrouped, or the flat list
+        // with grouping off) keeps the line: there it is the only place the
+        // directory is written.
+        let keys: Rc<Vec<Option<GroupKey>>> = Rc::new(self.sidebar_group_keys(cx));
+        for (row, key) in titles.iter_mut().zip(keys.iter()) {
+            if key.as_ref().and_then(GroupKey::auto).is_some() {
+                row.1 = None;
+            }
+        }
         // The width was sampled by [`Self::sidebar_width_tick`] before the
         // layout read it, so this render only reads.
         // The width stays where the config put it, or where the user last
@@ -700,7 +712,6 @@ impl Tty7App {
         // built before the groups, and a pill on a row that is unfolding or
         // whose group is folding has to fade and shrink with it. The group
         // area clips and fades the row; the pill sits outside it.
-        let keys: Rc<Vec<Option<GroupKey>>> = Rc::new(self.sidebar_group_keys(cx));
         let active_enter = motion_on
             .then(|| active_row.and_then(|(_, id)| self.sidebar_row_motion.enter(id)))
             .flatten()
@@ -897,7 +908,12 @@ impl Tty7App {
         // the list's content coordinates, so it scrolls with the rows and the
         // list clips it; painting under every row means the outgoing and
         // incoming halves of a crossing always stack the same way.
-        if active_top.is_some() {
+        //
+        // A drag that picked up the selected row takes the pill with it: the
+        // row itself gives up its paint (`lifted_tab` below), and a fill left
+        // standing in the list is the placeholder box the lift replaced.
+        let pill_lifted = active_row.is_some_and(|(_, id)| lifted_tab == Some(id));
+        if active_top.is_some() && !pill_lifted {
             list = list.child(
                 div()
                     .absolute()
@@ -905,9 +921,9 @@ impl Tty7App {
                     .right(px(row_metrics::LIST_PAD))
                     .top(px(selection_pill.y()))
                     .h(px(ROW_HEIGHT_SESSION * pill_share))
-                    .rounded(crate::ui::rounding::ROW_RADIUS)
+                    .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                     .bg(gpui::rgb(sf.selected))
-                    .opacity(0.92 * pill_share)
+                    .opacity(pill_share)
                     .when(cfg!(test), |d| {
                         d.debug_selector(|| "sidebar-selection-pill".into())
                     }),
@@ -1135,6 +1151,10 @@ impl Tty7App {
                 && folds_apply
                 && groups.is_folded(group_key.as_ref());
             let mut rows: Vec<ContextMenu<Stateful<Div>>> = Vec::new();
+            // Each row's subagent rows, in step with `rows`, and the height
+            // they add to the group's box this frame.
+            let mut sub_blocks: Vec<Option<AnyElement>> = Vec::new();
+            let mut sub_height = 0.;
             // The header keeps counting every row the group has; folding only
             // stops them being drawn. Nothing downstream then registers a
             // rectangle for them, which is what keeps a pane from being
@@ -1260,6 +1280,12 @@ impl Tty7App {
                 // The leading slot draws the session's panes as a card stack;
                 // the front card is the pane in hand.
                 let pane_faces = self.tab_pane_faces(i, window, cx);
+                // Double-clicking a row whose pane in hand has subagents opens
+                // them under it instead of renaming.
+                let has_subs = pane_faces.first().is_some_and(|face| face.subagents);
+                let sub_state =
+                    crate::ui::sidebar_panes::sub_rows_state(tab.tree_id.get(), window, cx);
+                let sub_open = sub_state.clone();
                 let badge_extra = if show_badges && badge_pos < 9 {
                     row_metrics::BADGE + row_metrics::GAP
                 } else {
@@ -1288,6 +1314,7 @@ impl Tty7App {
                         rail_fill,
                         dot_scale,
                         false,
+                        true,
                         cx,
                     ),
                 }
@@ -1596,6 +1623,13 @@ impl Tty7App {
                                 // it armed on mouse-down. Stopping here left
                                 // the row squished after a rename started.
                                 this.activate(i, window, cx);
+                                if has_subs {
+                                    sub_state.update(cx, |rows, cx| {
+                                        rows.toggle(std::time::Instant::now());
+                                        cx.notify();
+                                    });
+                                    return;
+                                }
                                 this.start_rename_on(
                                     i,
                                     RenameSurface::Sidebar,
@@ -1759,6 +1793,16 @@ impl Tty7App {
                     None
                 };
 
+                // What only the frame holding the drag knows: how far the
+                // card is drawn from the slot it will take. The landing frame
+                // starts the row from there, so it slides out from under the
+                // pointer instead of appearing where the slot already is.
+                if lifted_tab == Some(row_id)
+                    && let Some(p) = &row_preview
+                {
+                    self.sidebar_release.set(Some((row_id, p.held.as_f32())));
+                }
+
                 let row = h_flex()
                     // Anchor the pill, hover wash and measurement canvas to
                     // this row, not the containing session group.
@@ -1830,7 +1874,7 @@ impl Tty7App {
                     .gap(px(row_metrics::GAP))
                     .px(px(if icons_only { 0. } else { row_metrics::ROW_PAD }))
                     .when(icons_only, |row| row.justify_center().gap_0())
-                    .rounded(crate::ui::rounding::ROW_RADIUS)
+                    .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                     // A row waiting on the user wears a still, faint wash under
                     // the selected pill. It used to breathe the whole row at up
                     // to 32%, and two or three waiting agents made the rail
@@ -1840,7 +1884,7 @@ impl Tty7App {
                             div()
                                 .absolute()
                                 .inset_0()
-                                .rounded(crate::ui::rounding::ROW_RADIUS)
+                                .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                                 .bg(waiting_ink.opacity(0.07)),
                         )
                     })
@@ -1862,7 +1906,7 @@ impl Tty7App {
                                 .id(("sidebar-hover-wash", i))
                                 .absolute()
                                 .inset_0()
-                                .rounded(crate::ui::rounding::ROW_RADIUS)
+                                .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                                 .bg(gpui::rgb(sf.hover))
                                 .opacity(a),
                         )
@@ -1876,7 +1920,7 @@ impl Tty7App {
                             div()
                                 .absolute()
                                 .inset(px(p))
-                                .rounded(crate::ui::rounding::ROW_RADIUS)
+                                .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                                 .bg(gpui::rgb(pressed_ink))
                                 .opacity(p),
                         )
@@ -2151,6 +2195,23 @@ impl Tty7App {
                 rows.push(row.context_menu(move |menu, window, cx| {
                     Tty7App::tab_context_menu(menu, i, true, &menu_app, window, cx)
                 }));
+                let block = match icons_only {
+                    true => None,
+                    false => self.sub_rows(
+                        i,
+                        row_id,
+                        pane_faces.first(),
+                        &sub_open,
+                        dark_rail,
+                        motion_on,
+                        window,
+                        cx,
+                    ),
+                };
+                sub_blocks.push(block.map(|(block, height)| {
+                    sub_height += height;
+                    block
+                }));
             }
 
             // An empty pinned group is still drawn: it is kept until deleted.
@@ -2177,46 +2238,31 @@ impl Tty7App {
                 rows.into_iter().map(Some).collect();
             let rows: Vec<AnyElement> = row_display
                 .into_iter()
-                .map(|slot| match &row_preview {
-                    // The row in the air leaves its place empty, and the place
-                    // is drawn: an accent wash inset by a hairline, where the
-                    // card will land. The hint is the target *slot* in the
-                    // flow, so it keeps that slot's position and height; the
-                    // card under the pointer already follows `p.held`, and
-                    // offsetting the hint by the same amount sent it sliding
-                    // up and down the column with the pointer.
-                    Some(p) if p.from == slot => deferred(
-                        div()
-                            .relative()
-                            .h(px(ROW_HEIGHT_SESSION))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(crate::ui::rounding::ROW_RADIUS)
-                                    .bg(cx.theme().drag_border.opacity(0.10))
-                                    .shadow(vec![gpui::BoxShadow {
-                                        color: cx.theme().drag_border.opacity(0.35),
-                                        offset: gpui::point(px(0.), px(0.)),
-                                        blur_radius: px(0.),
-                                        spread_radius: px(1.),
-                                        inset: true,
-                                    }]),
-                            )
-                            .child(rows[slot].take().expect("each slot emitted once")),
-                    )
-                    .into_any_element(),
-                    // Every other row travels on the motion clock: its place
-                    // already jumped when the order changed, and the offset it
-                    // carried into this frame is what draws it where it was.
-                    Some(_) => rows[slot]
+                .map(|slot| {
+                    let block = sub_blocks[slot].take();
+                    // The dragged row is drawn, and the list rests on its own
+                    // displacement: the row that was picked up gives up its
+                    // paint, the rows it crossed travel on the motion clock,
+                    // and the place it will land in is the gap they left. A
+                    // wash drawn in that gap would be a second, competing
+                    // statement of the same thing — and it read as a box left
+                    // behind under the card.
+                    let row = rows[slot]
                         .take()
                         .expect("each slot emitted once")
-                        .into_any_element(),
-                    None => rows[slot]
-                        .take()
-                        .expect("each slot emitted once")
-                        .into_any_element(),
+                        .into_any_element();
+                    match block {
+                        // The subagent rows share the row's place in the
+                        // column, so the list's gap never doubles around a
+                        // block that is still opening.
+                        Some(block) => v_flex()
+                            .w_full()
+                            .flex_shrink(0.)
+                            .child(row)
+                            .child(block)
+                            .into_any_element(),
+                        None => row,
+                    }
                 })
                 .collect();
             // A pinned group carries a mark. It is the only thing separating
@@ -2652,7 +2698,7 @@ impl Tty7App {
                         .items_center()
                         .gap(px(row_metrics::GAP))
                         .pl_1p5()
-                        .rounded(crate::ui::rounding::ROW_RADIUS)
+                        .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                         .cursor_pointer()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
@@ -2707,7 +2753,8 @@ impl Tty7App {
                     // bottom, so the rows slide up under the header as it
                     // shuts.
                     let n = visible_tabs.len() as f32;
-                    let rows_height = n * ROW_HEIGHT_SESSION + (n - 1.).max(0.) * ROW_GAP;
+                    let rows_height =
+                        n * ROW_HEIGHT_SESSION + (n - 1.).max(0.) * ROW_GAP + sub_height;
                     let area = v_flex()
                         .w_full()
                         .flex_shrink(0.)
@@ -2961,7 +3008,7 @@ impl Tty7App {
                     .items_center()
                     .gap(px(row_metrics::GAP))
                     .px(px(row_metrics::ROW_PAD))
-                    .rounded(crate::ui::rounding::ROW_RADIUS)
+                    .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                     .cursor_pointer()
                     .when(self.todo_open && !self.recent_open, |row| {
                         row.bg(gpui::rgb(sf.selected))
@@ -3056,7 +3103,7 @@ impl Tty7App {
                 .items_center()
                 .gap(px(row_metrics::GAP))
                 .px(px(row_metrics::ROW_PAD))
-                .rounded(crate::ui::rounding::ROW_RADIUS)
+                .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                 .cursor_pointer()
                 .when(recent_active, |row| row.bg(gpui::rgb(sf.selected)))
                 .when(!recent_active, |row| {

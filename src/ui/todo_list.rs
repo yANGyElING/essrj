@@ -5,7 +5,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, Div, FontWeight, IntoElement, ParentElement,
     SharedString, Stateful, Styled, div, ease_out_quint, prelude::*, px,
 };
-use gpui_component::{Icon, IconName, h_flex, v_flex};
+use gpui_component::{Icon, IconName, InteractiveElementExt as _, h_flex, v_flex};
 
 use crate::ui::{
     app::Tty7App,
@@ -76,6 +76,62 @@ mod tests {
             list_title("一二三四五六七八九十十一\n\n正文", "另一段理解"),
             "一二三四五六七八九十"
         );
+    }
+
+    /// The list treats the pointer the same way the board does: one click moves
+    /// the selection, a double click opens the panel, Enter opens it for the
+    /// cursor and Escape closes it.
+    #[gpui::test]
+    fn a_single_click_selects_and_a_double_click_opens_the_panel(cx: &mut gpui::TestAppContext) {
+        use crate::ui::app::test_window::{inbox_task, inbox_workbench};
+        use crate::ui::inbox_tasks::ViewMode;
+        let (app, mut vcx, _streams) =
+            inbox_workbench(cx, ViewMode::List, vec![inbox_task("a"), inbox_task("b")]);
+
+        let row = vcx.debug_bounds("todo-row-a").expect("row is drawn");
+        vcx.simulate_click(row.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| {
+            assert_eq!(app.todo_ui.cursor.as_deref(), Some("a"));
+            assert!(
+                app.todo_ui.panel.is_none(),
+                "a single click must not reflow the page with the panel"
+            );
+        });
+
+        let at = vcx
+            .debug_bounds("todo-row-a")
+            .expect("row is drawn")
+            .center();
+        vcx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+        });
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| {
+            assert_eq!(app.todo_ui.panel.as_deref(), Some("a"));
+        });
+
+        // Escape closes the panel; Enter opens it again for the cursor.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| {
+            assert!(app.todo_ui.panel.is_none(), "escape closes the panel");
+        });
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| {
+            assert_eq!(app.todo_ui.panel.as_deref(), Some("a"));
+        });
     }
 }
 
@@ -202,25 +258,31 @@ impl Tty7App {
         };
         h_flex()
             .id(SharedString::from(format!("todo-row-{id}")))
-            .items_start()
-            .gap(px(10.))
-            .px(px(8.))
+            .when(cfg!(test), {
+                let id = id.clone();
+                move |row| row.debug_selector(move || format!("todo-row-{id}").into())
+            })
+            .items_center()
+            .min_h(px(58.))
+            .gap(px(12.))
+            .px(px(10.))
             .py(px(10.))
             .rounded(px(9.))
             .cursor_pointer()
-            .when(current, |row| row.bg(colors.column))
-            .hover(move |row| row.bg(colors.column))
+            .when(current, |row| row.bg(colors.chip))
+            .when(!current, |row| row.hover(move |row| row.bg(colors.hover)))
             .active(|row| row.opacity(0.92))
-            .child(div().mt(px(1.)).child(self.todo_checkbox(task, "row", cx)))
+            .child(self.todo_checkbox(task, "row", cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(3.))
+                    .gap(px(5.))
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(13.))
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
                             .when(muted, |title| title.text_color(colors.sub))
                             .child(list_title(&task.idea.original, &task.idea.understanding)),
                     )
@@ -236,22 +298,12 @@ impl Tty7App {
                                 meta.child(
                                     h_flex()
                                         .flex_shrink_0()
-                                        .h(px(18.))
-                                        .px(px(6.))
-                                        .rounded(px(5.))
                                         .items_center()
                                         .gap(px(5.))
-                                        .text_size(px(10.5))
+                                        .text_size(px(11.5))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .bg(ink.opacity(0.12))
                                         .text_color(ink)
-                                        .child(
-                                            div()
-                                                .size(px(5.))
-                                                .flex_shrink_0()
-                                                .rounded_full()
-                                                .bg(ink),
-                                        )
+                                        .child(div().size(px(5.)).rounded_full().bg(ink))
                                         .child(kind.label()),
                                 )
                             })
@@ -268,16 +320,17 @@ impl Tty7App {
             .child(
                 div()
                     .flex_shrink_0()
-                    .mt(px(1.))
                     .text_size(px(11.5))
                     .text_color(status_ink)
                     .child(status),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.todo_ui.cursor = Some(id.clone());
-                this.todo_ui.panel = Some(id.clone());
-                cx.notify();
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this: &mut Self, _, _, cx| this.todo_point_at(&id, false, cx)
             }))
+            .on_double_click(
+                cx.listener(move |this: &mut Self, _, _, cx| this.todo_point_at(&id, true, cx)),
+            )
             .into_any_element()
     }
 
@@ -289,9 +342,8 @@ impl Tty7App {
             .flex_1()
             .min_h_0()
             .gap(px(2.))
-            .mt(px(22.))
-            .px(px(16.))
-            .pb(px(84.))
+            .px(px(0.))
+            .pb(px(crate::ui::todo::INBOX_BOTTOM_INSET))
             .overflow_y_scroll();
         if visible.is_empty() {
             let filtered = !self.todo_ui.tasks.is_empty();

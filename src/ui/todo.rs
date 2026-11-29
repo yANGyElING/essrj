@@ -7,8 +7,8 @@
 //! State and actions are in `todo_state`; the model in `inbox_tasks`.
 
 use gpui::{
-    App, Context, Div, Focusable as _, FontWeight, Hsla, IntoElement, KeyDownEvent, ParentElement,
-    Styled, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Focusable as _, FontWeight, Hsla, IntoElement, KeyDownEvent,
+    ParentElement, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
@@ -17,8 +17,16 @@ use crate::ui::{
     app::Tty7App,
     ideas::{IdeaKind, IdeaPriority},
     inbox_tasks::{Phase, Stage, Task, ViewMode},
-    todo_board::BOARD_PAGE_WIDTH,
 };
+
+/// Shared content width of the Inbox page. Keeping both views on the same
+/// column means switching between them does not shift the surrounding chrome.
+pub(crate) const INBOX_MAX_WIDTH: f32 = 1360.;
+
+/// Room under the content for the floating bulk bar and toast, which sit 22px
+/// off the bottom edge and are 42 high. Both views reserve it so the last row
+/// or card can always be scrolled clear of them.
+pub(crate) const INBOX_BOTTOM_INSET: f32 = 84.;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Colors {
@@ -31,8 +39,9 @@ pub(crate) struct Colors {
     /// The quieter hairline inside columns and above the composer's actions.
     pub(crate) line_soft: Hsla,
     pub(crate) text: Hsla,
+    /// Readable secondary text: counts, card metadata, and quiet hints.
     pub(crate) sub: Hsla,
-    /// Meta text that only needs to be found, not read: counts, group labels.
+    /// Decorative only: group labels and inactive icons. Keep text on `sub`.
     pub(crate) faint: Hsla,
     /// Card hover edges and the composer's focus edge: a step above `line`.
     pub(crate) line_strong: Hsla,
@@ -47,20 +56,20 @@ impl Colors {
         let color =
             |dark_value, light_value| gpui::rgb(if dark { dark_value } else { light_value }).into();
         Self {
-            board: color(0x0d0e12, 0xf6f6f8),
-            column: color(0x15161b, 0xececf0),
-            card: color(0x1b1c22, 0xffffff),
-            hover: color(0x202128, 0xf0f0f3),
-            chip: color(0x26272d, 0xe9e9ee),
-            line: color(0x25262d, 0xe0e0e6),
-            line_strong: color(0x343640, 0xd7d7de),
-            line_soft: color(0x1e1f25, 0xeeeef2),
-            text: color(0xe9eaef, 0x1c1c21),
-            sub: color(0x8d8f9a, 0x6a6a74),
-            faint: color(0x5d5f6a, 0x9a9aa4),
-            blue: color(0x7aa2ff, 0x2563c9),
-            green: color(0x45c48d, 0x16794b),
-            red: color(0xff7a85, 0xc23535),
+            board: color(0x0a0b0e, 0xf7f7f9),
+            column: color(0x14151a, 0xffffff),
+            card: color(0x14151a, 0xffffff),
+            hover: color(0x181920, 0xf5f5f8),
+            chip: color(0x1c1d24, 0xeeeef2),
+            line: color(0x21232a, 0xe4e4ea),
+            line_strong: color(0x333640, 0xcfd0d8),
+            line_soft: color(0x191b21, 0xededf1),
+            text: color(0xeef0f5, 0x1b1c21),
+            sub: color(0x9da0ac, 0x63666f),
+            faint: color(0x8d909c, 0x6d717d),
+            blue: color(0x82aaff, 0x2f6fe4),
+            green: color(0x4cc38a, 0x1a7f52),
+            red: color(0xff7b85, 0xc93c45),
         }
     }
 }
@@ -302,17 +311,6 @@ impl Tty7App {
             .collect()
     }
 
-    /// Visible tasks of one board column, most urgent then most recent first.
-    pub(crate) fn todo_group<'a>(&self, visible: &[&'a Task], stages: &[Stage]) -> Vec<&'a Task> {
-        by_urgency(
-            visible
-                .iter()
-                .copied()
-                .filter(|task| stages.contains(&task.stage))
-                .collect(),
-        )
-    }
-
     /// Visible tasks of one list group. An interrupted task needs the user
     /// as much as a failed one, so the list files it with them; the board
     /// keeps it in the column of the work it was doing.
@@ -346,6 +344,19 @@ impl Tty7App {
             .flat_map(|(_, stages)| self.todo_list_group(&visible, stages, cx))
             .map(|task| task.id().to_string())
             .collect()
+    }
+
+    /// A pointer click on a card or a list row. One click moves the selection,
+    /// and only a double click opens the detail panel: the panel reflows the
+    /// page, so it should not appear just because the pointer passed through.
+    /// While the panel is open, a single click retargets it, so two tasks never
+    /// look current at once.
+    pub(crate) fn todo_point_at(&mut self, id: &str, open_panel: bool, cx: &mut Context<Self>) {
+        self.todo_ui.cursor = Some(id.to_string());
+        if open_panel || self.todo_ui.panel.is_some() {
+            self.todo_ui.panel = Some(id.to_string());
+        }
+        cx.notify();
     }
 
     fn todo_move_cursor(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -446,6 +457,18 @@ impl Tty7App {
             .panel
             .as_deref()
             .and_then(|id| self.todo_ui.task(id));
+        // Header and filters share one centered rail with the cards. On a
+        // narrow terminal column they fall back to the same 24px page margin.
+        let rail = |child: AnyElement| {
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .min_w_0()
+                .px(px(24.))
+                .max_w(px(INBOX_MAX_WIDTH))
+                .mx_auto()
+                .child(child)
+        };
         v_flex()
             .id("todo-workbench")
             .track_focus(&self.todo_focus)
@@ -459,12 +482,17 @@ impl Tty7App {
             .min_h_0()
             .bg(colors.board)
             .text_color(colors.text)
-            .child(self.todo_header(window, cx))
-            .child(self.todo_filters(cx))
+            .child(rail(self.todo_header(window, cx).into_any_element()))
+            .child(rail(self.todo_filters(cx).into_any_element()))
             .child(
                 h_flex()
+                    .w_full()
+                    .max_w(px(INBOX_MAX_WIDTH))
+                    .mx_auto()
+                    .px(px(24.))
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .items_start()
                     .child(
                         v_flex()
@@ -474,12 +502,6 @@ impl Tty7App {
                             .min_w_0()
                             .h_full()
                             .min_h_0()
-                            .when(matches!(self.todo_ui.index.view, ViewMode::Board), |page| {
-                                // The board keeps four readable columns and
-                                // leaves the extra window width as breathing
-                                // room instead of stretching its cards.
-                                page.w(px(BOARD_PAGE_WIDTH)).max_w_full().mx_auto()
-                            })
                             .child(self.todo_composer(window, cx))
                             .child(content),
                     )
@@ -595,26 +617,6 @@ pub(crate) fn track(stage: Stage, phase: Option<Phase>, cx: &App) -> impl IntoEl
         }))
 }
 
-pub(crate) fn priority_bars(priority: IdeaPriority, ink: Hsla) -> impl IntoElement + use<> {
-    let filled = match priority {
-        IdeaPriority::High => 3,
-        IdeaPriority::Medium => 2,
-        IdeaPriority::Low => 1,
-    };
-    h_flex()
-        .flex_shrink_0()
-        .items_end()
-        .gap(px(1.5))
-        .h(px(10.))
-        .children((0..3).map(move |bar| {
-            div()
-                .w(px(2.))
-                .h(px(3. + 3. * bar as f32))
-                .rounded(px(1.))
-                .bg(ink.opacity(if bar < filled { 1. } else { 0.28 }))
-        }))
-}
-
 pub(crate) fn priority_label(priority: IdeaPriority) -> &'static str {
     match priority {
         IdeaPriority::High => "高",
@@ -649,39 +651,6 @@ pub(crate) fn day_label(then: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     format!("{month}月{day}日")
-}
-
-/// Two letters of a project, for the board card's avatar.
-pub(crate) fn project_mark(name: &str) -> String {
-    let mut chars = name.chars();
-    let first: String = chars.by_ref().take(2).collect();
-    if first.is_empty() {
-        "?".to_string()
-    } else if first
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_uppercase())
-    {
-        first.to_uppercase()
-    } else {
-        first
-    }
-}
-
-/// The avatar ink for a project: stable per name, so a project keeps its
-/// colour across columns and sessions without a registry.
-pub(crate) fn project_ink(name: &str, cx: &App) -> Hsla {
-    let colors = Colors::new(cx);
-    let palette = [
-        colors.blue,
-        kind_ink(IdeaKind::Feature, cx),
-        kind_ink(IdeaKind::Docs, cx),
-        kind_ink(IdeaKind::Refactor, cx),
-        colors.red,
-    ];
-    let hash = name.bytes().fold(0u64, |hash, byte| {
-        hash.wrapping_mul(31).wrapping_add(byte as u64)
-    });
-    palette[(hash % palette.len() as u64) as usize]
 }
 
 pub(crate) fn relative_time(then: u64, now: u64) -> String {
