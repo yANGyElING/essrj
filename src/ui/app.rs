@@ -1172,6 +1172,8 @@ pub struct Tty7App {
     /// for the end of the frame. Rapid switching then costs one tail, not one
     /// per click.
     activate_tail_pending: bool,
+    activate_tail_generation: u64,
+    activate_refresh_roots: bool,
     pub(crate) record_gen: u64,
     pub(crate) home_focus: gpui::FocusHandle,
     pub(crate) todo_open: bool,
@@ -1995,6 +1997,8 @@ impl Tty7App {
             mod_hint_badges: false,
             mod_hint_gen: 0,
             activate_tail_pending: false,
+            activate_tail_generation: 0,
+            activate_refresh_roots: false,
             record_gen: 0,
             home_focus: cx.focus_handle(),
             todo_open: false,
@@ -6316,19 +6320,9 @@ impl Tty7App {
             self.focus_active(window, cx);
         }
         cx.notify();
-        // One tail per frame: a rapid run of activations shares the work the
-        // last of them would do anyway.
-        if !self.activate_tail_pending {
-            self.activate_tail_pending = true;
-            let app = cx.entity().downgrade();
-            window.on_next_frame(move |window, cx| {
-                app.update(cx, |this, cx| {
-                    this.activate_tail_pending = false;
-                    this.activate_tail(window, cx, refresh_roots);
-                })
-                .ok();
-            });
-        }
+        self.activate_tail_generation += 1;
+        self.activate_refresh_roots = refresh_roots;
+        self.activate_tail_pending = true;
     }
 
     /// The half of [`Self::activate`] that answers to no click: what the old
@@ -6336,7 +6330,7 @@ impl Tty7App {
     fn activate_tail(&mut self, window: &mut Window, cx: &mut Context<Self>, refresh_roots: bool) {
         self.maybe_refresh_diff_overlay(cx);
         self.refresh_recent_sessions(cx);
-        if refresh_roots {
+        if refresh_roots && self.code_panel_visible() && !self.todo_open {
             self.file_tree_refresh_roots(window, cx);
         }
         self.save_session(cx);
@@ -10695,6 +10689,20 @@ impl Render for Tty7App {
         #[cfg(test)]
         render_probe::record();
         let prof = crate::ui::perf::enabled().then(std::time::Instant::now);
+        // Registered during this draw, so the callback runs only after this
+        // selection has painted. An intervening switch gets its own frame.
+        if std::mem::take(&mut self.activate_tail_pending) {
+            let generation = self.activate_tail_generation;
+            let app = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                app.update(cx, |this, cx| {
+                    if this.activate_tail_generation == generation {
+                        this.activate_tail(window, cx, this.activate_refresh_roots);
+                    }
+                })
+                .ok();
+            });
+        }
         // Every window's root is this view, so setting the rem here is what
         // makes `ui_font_size` reach the whole interface — the rem ladder
         // (`text_sm`, `text_xs`, `rems(..)`) resolves against it, and the
@@ -15798,6 +15806,30 @@ mod displayed_gpui_tests {
                 displayed_for_test(cx, back),
                 Some(true),
                 "switching tabs hands the frame loop to the new tab"
+            );
+        });
+    }
+
+    /// A click on a tab owes the frame its highlight and nothing else. The
+    /// work that can be slow — the diff overlay, the history, the file tree's
+    /// roots, the session write — is handed to the frame callback
+    /// `Window::on_next_frame` keeps, so a tab still loading its contents
+    /// cannot hold the switch up.
+    ///
+    /// The test platform leaves `on_request_frame` a no-op, so those callbacks
+    /// never drain here; what this pins is the split — the selection is this
+    /// frame's, and the rest is waiting on the frame rather than already run.
+    #[gpui::test]
+    fn activating_a_tab_leaves_its_slow_work_for_the_frame_after(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.run_until_parked();
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.activate(1, window, cx);
+            assert_eq!(app.active, 1, "the highlight is this frame's");
+            assert!(
+                app.activate_tail_pending,
+                "and the rest is waiting for the frame to be drawn"
             );
         });
     }
