@@ -841,9 +841,9 @@ pub(crate) fn render(
     active_pane: Option<u64>,
     window: &mut Window,
     cx: &mut Context<Tty7App>,
-) -> Option<AnyElement> {
+) -> (Option<AnyElement>, bool) {
     let handle = window.window_handle();
-    let (asks, sheet, panel, anchor, generation, focus, grab, released) = write(cx, |state| {
+    let Some((asks, sheet, panel, anchor, generation, focus, grab, released)) = write(cx, |state| {
         // A pane coming to the front brings its asks back out of the centre.
         if state.desk(handle).front != active_pane {
             state.desk(handle).front = active_pane;
@@ -896,12 +896,14 @@ pub(crate) fn render(
             grab,
             released,
         )
-    })?;
+    }) else {
+        return (None, false);
+    };
     if released {
         app.focus_active(window, cx);
     }
     if sheet.is_none() && !panel {
-        return None;
+        return (None, false);
     }
     let focus = focus.unwrap_or_else(|| {
         let focus = cx.focus_handle();
@@ -915,11 +917,12 @@ pub(crate) fn render(
     let open = sheet
         .as_deref()
         .and_then(|id| asks.iter().find(|ask| ask.id == id));
+    let modal = open.is_some();
     let layer = match open {
         Some(ask) => render_sheet(app, ask, &focus, generation, ink, window, cx),
         None => render_panel(app, &asks, anchor, &focus, generation, ink, window, cx),
     };
-    Some(layer)
+    (Some(layer), modal)
 }
 
 /// One question as the sheet draws it. A flat request — the older shape, with
@@ -1793,9 +1796,17 @@ mod tests {
         assert!(vcx.debug_bounds("ask-sheet").is_none(), "Esc puts it aside");
         assert_eq!(pending(&mut vcx), 1, "and it is still waiting");
 
-        // The pane in front owns its ask: it opens at once.
+        // The pane in front owns its ask: it opens at once, even while
+        // the pointer is still over an open sidebar preview's source row.
+        let sidebar_row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+        vcx.simulate_mouse_move(sidebar_row, None, gpui::Modifiers::none());
+        vcx.executor().advance_clock(crate::ui::sidebar_preview::PREVIEW_DELAY);
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("sidebar-preview").is_some());
         push(&mut vcx, "near", front);
         assert!(vcx.debug_bounds("ask-sheet").is_some());
+        assert!(vcx.debug_bounds("sidebar-preview").is_none());
+        assert!(!app.update_in(&mut vcx, |app, _, _| app.sidebar_preview.active()));
         assert_eq!(pending(&mut vcx), 2);
         let close = vcx.debug_bounds("ask-sheet-close").expect("a close button");
         vcx.simulate_click(close.center(), gpui::Modifiers::default());

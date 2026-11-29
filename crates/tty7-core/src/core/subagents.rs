@@ -27,6 +27,10 @@ pub struct Run {
     #[serde(default)]
     pub completed_at: Option<u64>,
     pub mode: Mode,
+    /// The run's own Pi session file, so a page can reopen the conversation
+    /// once the run has settled.
+    #[serde(default)]
+    pub session: Option<String>,
     #[serde(default)]
     pub truncated: bool,
     pub events: Vec<Event>,
@@ -390,6 +394,7 @@ mod tests {
                 started_at: 1,
                 completed_at: Some(2),
                 mode: Mode::Live,
+                session: None,
                 truncated: false,
                 events: vec![Event {
                     id: "e".into(),
@@ -436,6 +441,7 @@ mod tests {
             started_at: 1,
             completed_at: None,
             mode: Mode::Live,
+            session: None,
             truncated: false,
             events: vec![Event {
                 id: "e".into(),
@@ -469,6 +475,7 @@ mod tests {
             started_at: 1_000,
             completed_at,
             mode: Mode::Live,
+            session: None,
             truncated: false,
             events: vec![],
         };

@@ -2274,6 +2274,50 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     (globalThis as any)[Symbol.for("tty7:host-event-bus")] = pi.events;
     bindObservations();
   }});
+  // A prompt typed into the pane's subagent page while the run is still live:
+  // tty7 writes one JSON slot and this poll hands it to that running subagent,
+  // so the message reaches the run itself instead of starting another one.
+  const SUBAGENT_MESSAGE_FILE = PANE ? join(__DIR, "subagent-message-" + PANE.replace(/^%/, "") + ".json") : "";
+  let lastSubagentMessage = "";
+  let subagentMessagePoll: ReturnType<typeof setInterval> | undefined;
+  const runningSubagents = new Set<string>();
+  const stopSubagentMessagePoll = () => {{
+    if (!subagentMessagePoll) return;
+    clearInterval(subagentMessagePoll);
+    subagentMessagePoll = undefined;
+  }};
+  // Only polled while a subagent is running: a settled run is reopened as its
+  // own Pi terminal, so there is nothing to hand it through this slot.
+  const ensureSubagentMessagePoll = () => {{
+    if (subagentMessagePoll || !SUBAGENT_MESSAGE_FILE) return;
+    subagentMessagePoll = setInterval(() => {{
+      let raw: string;
+      try {{ raw = readFileSync(SUBAGENT_MESSAGE_FILE, "utf8"); }} catch {{ return; }}
+      if (raw === lastSubagentMessage) return;
+      lastSubagentMessage = raw;
+      try {{ rmSync(SUBAGENT_MESSAGE_FILE, {{ force: true }}); }} catch {{}}
+      let command: any;
+      try {{ command = JSON.parse(raw); }} catch {{ return; }}
+      const agentId = typeof command?.agentId === "string" ? command.agentId : "";
+      const message = typeof command?.message === "string" ? command.message : "";
+      if (!agentId || !message) return;
+      try {{
+        pi.events?.emit?.("subagents:rpc:steer", {{ requestId: "tty7-" + Date.now(), agentId, message }});
+      }} catch {{}}
+    }}, 400);
+    subagentMessagePoll.unref?.();
+  }};
+  const stopSubagentStart = pi.events?.on?.("subagents:started", (data: any) => {{
+    if (typeof data?.id !== "string" || !data.id) return;
+    runningSubagents.add(data.id);
+    ensureSubagentMessagePoll();
+  }});
+  const settleSubagent = (data: any) => {{
+    runningSubagents.delete(data?.id);
+    if (!runningSubagents.size) stopSubagentMessagePoll();
+  }};
+  const stopSubagentDone = pi.events?.on?.("subagents:completed", settleSubagent);
+  const stopSubagentFailed = pi.events?.on?.("subagents:failed", settleSubagent);
   let stopEffort: (() => void) | undefined;
   let stopModel: (() => void) | undefined;
   // Both managed and standalone Pi persist session names through the SDK;
@@ -2550,6 +2594,7 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     removeGateFile(GATE_ANSWER_FILE);
     stopGateResult?.();
     observations.dispose(); sender.dispose(); stopReady?.(); stopTitle?.(); stopAsk?.(); stopAskPrompt?.();
+    stopSubagentStart?.(); stopSubagentDone?.(); stopSubagentFailed?.(); stopSubagentMessagePoll(); runningSubagents.clear();
     if ((globalThis as any)[Symbol.for("tty7:host-event-bus")] === pi.events) {{
       delete (globalThis as any)[Symbol.for("tty7:host-event-bus")];
     }}

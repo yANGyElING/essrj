@@ -6747,6 +6747,7 @@ mod tests {
                 started_at: 1_000,
                 completed_at: None,
                 mode: Mode::Live,
+                session: None,
                 truncated: false,
                 events: vec![],
             }],

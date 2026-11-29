@@ -364,18 +364,6 @@ struct GroupDiff {
     rows: Vec<usize>,
 }
 
-/// What a sidebar row rendered, next to what it had to leave out, so the
-/// hover card can be built by comparison instead of deriving the same strings
-/// a second time — the two derivations have to agree, and the shortest way to
-/// guarantee that is to only ever have one.
-struct SidebarRowShown {
-    /// The elided title, and the full string it came from. `None` when the
-    /// row is showing a placeholder (`Shell 3`) rather than a real title,
-    /// which nothing can expand.
-    title: Option<(SharedString, SharedString)>,
-    branch: Option<(SharedString, SharedString, u32, u32)>,
-}
-
 #[derive(Clone)]
 pub(crate) struct DragGroup;
 
@@ -383,19 +371,6 @@ impl Render for DragGroup {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
     }
-}
-
-/// Every detail a sidebar row could not fit, collected so the hover card can
-/// be rendered from cloneable data (an `AnyElement` cannot be cloned, but the
-/// tooltip closure has to rebuild its content on every hover).
-#[derive(Clone)]
-struct SidebarInfo {
-    /// Full path, when the row's title was elided.
-    title: Option<SharedString>,
-    /// Full branch plus diff counts, when the row's branch was elided.
-    branch: Option<(SharedString, u32, u32)>,
-    /// Remote host, when the avatar only shows a dot for it.
-    host: Option<SharedString>,
 }
 
 impl Tty7App {
@@ -1008,21 +983,9 @@ impl Tty7App {
             weight: FontWeight::MEDIUM,
             ..meta_font.clone()
         };
-        // On the rail the diff counts are metadata like the branch beside
-        // them, so they take its caption ink; the hover card, which is where
-        // someone goes to read them, keeps the resting green and red.
+        // Diff counts share the branch's muted ink.
         let rail_fill: gpui::Hsla = gpui::rgb(sf.base).into();
         let count_ink = cx.theme().muted_foreground;
-        let added_ink = crate::ui::presets::resting_ink(
-            cx.theme().success,
-            cx.theme().muted_foreground,
-            rail_fill,
-        );
-        let removed_ink = crate::ui::presets::resting_ink(
-            cx.theme().danger,
-            cx.theme().muted_foreground,
-            rail_fill,
-        );
         // A pinned group is drawn with no tabs in it — it is kept, and the
         // row it grows says how to fill it — except while a search is
         // narrowing the list, where a group with nothing matching is noise.
@@ -1456,11 +1419,8 @@ impl Tty7App {
                 let title_size = 0.78125 * rem;
                 let meta_size = META_REM * rem;
                 let title_font = if is_active { &title_font_active } else { &font };
-                // Resolve against every tab before folding/filtering; hover retains the full path.
-                let (row_title, second, full) = &titles[i];
+                let (row_title, second, _) = &titles[i];
                 let title_text = SharedString::from(row_title.clone());
-                let full_title = full.clone().map(SharedString::from);
-                let mut branch_shown: Option<(SharedString, SharedString, u32, u32)> = None;
                 let _ = match shared_git.is_some() {
                     true => None,
                     false => tab.git_status(Some(window), cx),
@@ -1485,12 +1445,6 @@ impl Tty7App {
                         &g.branch,
                         branch_avail,
                     );
-                    branch_shown = Some((
-                        shown.clone(),
-                        SharedString::from(g.branch.clone()),
-                        g.added,
-                        g.removed,
-                    ));
                     line = line.child(div().flex_1().min_w_0().truncate().child(shown));
                     if g.added > 0 || g.removed > 0 {
                         let mut counts = h_flex()
@@ -1547,17 +1501,8 @@ impl Tty7App {
                     .as_ref()
                     .filter(|r| r.on_sidebar() && r.tab == tab.tree_id.get())
                     .map(|r| r.input.clone());
+                let rename_input_is_idle = rename_input.is_none();
 
-                let shown = SidebarRowShown {
-                    title: full_title.map(|full| (shown_title.clone(), full)),
-                    branch: branch_shown.clone(),
-                };
-                let info = self.sidebar_info(tab, window, cx, &shown);
-                // Colors are captured by value so the tooltip builder (which
-                // borrows no app state) can style the card on its own.
-                let muted = cx.theme().muted_foreground;
-                let success = added_ink;
-                let danger = removed_ink;
                 // The double-click handler is a `move` closure; give it its own
                 // prefill instead of moving the row title the drag card needs.
                 let rename_prefill = title_text.to_string();
@@ -1639,83 +1584,6 @@ impl Tty7App {
                                 );
                             }
                         }))
-                        .when_some(info, |col, info| {
-                            col.tooltip(move |window, cx| {
-                                // `Tooltip::element` rebuilds its content on
-                                // every hover, so the captured info is cloned
-                                // per call instead of being moved out.
-                                let info = info.clone();
-                                gpui_component::tooltip::Tooltip::element(move |_window, _cx| {
-                                    let card = v_flex()
-                                        .gap_1()
-                                        // The card is the one place that
-                                        // promised the whole string, so a long
-                                        // path wraps here rather than being
-                                        // truncated a second time.
-                                        .when_some(info.title.clone(), |c, title| {
-                                            c.child(
-                                                div()
-                                                    .max_w(px(420.))
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(title),
-                                            )
-                                        })
-                                        .when_some(
-                                            info.branch.clone(),
-                                            |c, (branch, added, removed)| {
-                                                let mut line = h_flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(
-                                                        gpui::svg()
-                                                            .path("icons/git-branch.svg")
-                                                            .flex_shrink_0()
-                                                            .size(px(11.))
-                                                            .text_color(muted),
-                                                    )
-                                                    .child(div().child(branch));
-                                                if added > 0 {
-                                                    line = line.child(
-                                                        div()
-                                                            .text_color(success)
-                                                            .child(format!("+{added}")),
-                                                    );
-                                                }
-                                                if removed > 0 {
-                                                    line = line.child(
-                                                        div()
-                                                            .text_color(danger)
-                                                            .child(format!("−{removed}")),
-                                                    );
-                                                }
-                                                c.child(line)
-                                            },
-                                        )
-                                        .when_some(info.host.clone(), |c, host| {
-                                            c.child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(
-                                                        gpui::svg()
-                                                            .path("icons/machine-remote.svg")
-                                                            .flex_shrink_0()
-                                                            .size(px(11.))
-                                                            .text_color(muted),
-                                                    )
-                                                    .child(div().truncate().child(host)),
-                                            )
-                                        });
-                                    card
-                                })
-                                .build(window, cx)
-                            })
-                        })
                         .child(
                             v_flex()
                                 .w_full()
@@ -1738,8 +1606,6 @@ impl Tty7App {
                                     col.child(second_line(dir, cx).opacity(second_ink))
                                 }),
                         )
-                        // Git metadata remains available to the hover card, but the
-                        // row itself is reserved for the title and its directory.
                         .into_any_element(),
                 };
 
@@ -1863,10 +1729,31 @@ impl Tty7App {
                     .when_some(shift, |s, dy| s.top(px(dy)))
                     .on_hover({
                         let motion = motion.clone();
-                        move |hovered, window, _cx| {
+                        let preview = self.sidebar_preview.clone();
+                        move |hovered, window, cx| {
                             motion.set_hover(row_id, *hovered);
+                            if !*hovered {
+                                preview.leave_row(row_id, window, cx);
+                            }
                             window.refresh();
                         }
+                    })
+                    .when(!folded && rename_input_is_idle, |row| {
+                        let preview = self.sidebar_preview.clone();
+                        let slots = self.sidebar_slots.clone();
+                        row.on_mouse_move(move |event, window, cx| {
+                            // A click or key can reset the preview without
+                            // changing GPUI's cached hover edge for this row.
+                            if event.pressed_button.is_none()
+                                && window.is_window_active()
+                                && !cx.has_active_drag()
+                                && let Some(anchor) = slots.borrow().get(i).copied().filter(|row| {
+                                    row.size.width > px(0.) && row.size.height > px(0.)
+                                })
+                            {
+                                preview.enter_row(row_id, anchor, window, cx);
+                            }
+                        })
                     })
                     .flex_shrink_0()
                     .items_center()
@@ -1962,6 +1849,7 @@ impl Tty7App {
                                 // same frame, so a scrolled list keeps the
                                 // pill on its row.
                                 let stable = self.sidebar_stable_tops.clone();
+                                let preview = self.sidebar_preview.clone();
                                 let reveal = self.sidebar_reveal.clone();
                                 let scroll = self.sidebar_scroll.clone();
                                 let id = tab.tree_id.get();
@@ -1994,6 +1882,9 @@ impl Tty7App {
                                     }
                                     if let Some(s) = by_tab.borrow_mut().get_mut(i) {
                                         *s = bounds;
+                                    }
+                                    if !folded && rename_input_is_idle {
+                                        preview.observe_row(id, bounds, window);
                                     }
                                     let view = scroll.bounds();
                                     stable.borrow_mut().insert(
@@ -3668,50 +3559,6 @@ impl Tty7App {
             .into_any_element()
     }
 
-    /// What the sidebar row hid: the full title, the full branch and diff
-    /// counts, the working directory, and the remote host the avatar only
-    /// dots. `None` when the row showed everything — a card would add noise,
-    /// not information. The host is included even for an untruncated row,
-    /// because the title strips the `user@host:` prefix the avatar cannot
-    /// spell out.
-    ///
-    /// Every line is decided by comparing what the row rendered against the
-    /// string it was elided from. Both come from the row itself: deriving
-    /// them here a second time is how a renamed tab ended up with a name the
-    /// row shortened and the card refused to expand.
-    fn sidebar_info(
-        &self,
-        tab: &crate::ui::app::Tab,
-        window: &mut Window,
-        cx: &gpui::App,
-        shown: &SidebarRowShown,
-    ) -> Option<SidebarInfo> {
-        let elided = |pair: &Option<(SharedString, SharedString)>| {
-            pair.as_ref()
-                .filter(|(shown, full)| shown != full)
-                .map(|(_, full)| full.clone())
-        };
-        let mut info = SidebarInfo {
-            title: elided(&shown.title),
-            branch: shown
-                .branch
-                .as_ref()
-                .filter(|(shown, full, _, _)| shown != full)
-                .map(|(_, full, added, removed)| (full.clone(), *added, *removed)),
-            host: None,
-        };
-        // The host is read off the same leaf the title and cwd came from; a
-        // split tab whose panes sit on different machines would otherwise
-        // name whichever one happens to be first.
-        if let Some(target) = tab.pane.focused_or_first(window, cx).and_then(|leaf| {
-            leaf.read(cx)
-                .remote_context()
-                .map(|r| SharedString::from(r.target.clone()))
-        }) {
-            info.host = Some(target);
-        }
-        (info.title.is_some() || info.branch.is_some() || info.host.is_some()).then_some(info)
-    }
 
     /// Where a tab being dragged in the sidebar would land if let go now,
     /// when that is somewhere other than a new place in its own group.
@@ -7398,5 +7245,298 @@ mod rename_surface_tests {
                 "the row is not left pressed"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use crate::ui::app::test_window::harness_with_tabs;
+    use crate::ui::sidebar_preview::PREVIEW_DELAY;
+    use gpui::TestAppContext;
+    use std::time::Duration;
+
+    fn advance(vcx: &mut gpui::VisualTestContext, duration: Duration) {
+        vcx.executor().advance_clock(duration);
+        vcx.run_until_parked();
+    }
+
+    /// The real GPUI timer opens the card at one second, not a tick earlier.
+    #[gpui::test]
+    fn resting_on_a_row_opens_the_preview(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.run_until_parked();
+
+        let row = vcx
+            .debug_bounds("sidebar-row-0")
+            .expect("the first row is drawn")
+            .center();
+        vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(
+            app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()),
+            "the row's second starts on hover"
+        );
+        let tick = Duration::from_millis(1);
+        advance(&mut vcx, PREVIEW_DELAY - tick);
+        assert!(vcx.debug_bounds("sidebar-preview").is_none());
+        assert!(app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+
+        advance(&mut vcx, tick);
+        let card = vcx
+            .debug_bounds("sidebar-preview")
+            .expect("a second on the row opens the card");
+        assert!(
+            card.left() > row.x,
+            "the card hangs beside the row, not over it"
+        );
+    }
+
+    #[gpui::test]
+    fn an_open_preview_follows_the_next_row_and_survives_moving_into_the_card(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.run_until_parked();
+        let first = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+        let second = vcx.debug_bounds("sidebar-row-1").unwrap().center();
+        vcx.simulate_mouse_move(first, None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        advance(&mut vcx, PREVIEW_DELAY);
+        let start = vcx.debug_bounds("sidebar-preview").unwrap();
+        vcx.simulate_mouse_move(second, None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        advance(&mut vcx, Duration::from_millis(179));
+        assert_eq!(vcx.debug_bounds("sidebar-preview"), Some(start));
+        advance(&mut vcx, Duration::from_millis(1));
+        let followed = vcx.debug_bounds("sidebar-preview").expect("the card stays open");
+        assert!(followed.top() > start.top());
+        vcx.simulate_mouse_move(followed.center(), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        advance(&mut vcx, PREVIEW_DELAY);
+        assert!(vcx.debug_bounds("sidebar-preview").is_some());
+        vcx.simulate_mouse_move(gpui::point(px(640.), px(12.)), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        advance(&mut vcx, Duration::from_millis(120));
+        assert!(vcx.debug_bounds("sidebar-preview").is_none());
+    }
+
+    #[gpui::test]
+    fn leaving_the_window_or_using_the_keyboard_cancels_preview(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.run_until_parked();
+        let row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+        for exit_window in [true, false] {
+            for already_open in [false, true] {
+                // Stay on the same row; a new mouse move can rearm the preview.
+                vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+                if already_open {
+                    advance(&mut vcx, PREVIEW_DELAY);
+                    assert!(vcx.debug_bounds("sidebar-preview").is_some());
+                } else {
+                    assert!(app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+                }
+                if exit_window {
+                    vcx.simulate_event(gpui::MouseExitEvent {
+                        position: row,
+                        ..Default::default()
+                    });
+                } else {
+                    vcx.simulate_keystrokes("escape");
+                }
+                assert!(!app.update(&mut vcx, |app, _| app.sidebar_preview.active()));
+                advance(&mut vcx, PREVIEW_DELAY);
+                assert!(vcx.debug_bounds("sidebar-preview").is_none());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn leaving_and_reentering_between_frames_restarts_the_preview_timer(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        vcx.run_until_parked();
+        let row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+        vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+        let elapsed = Duration::from_millis(900);
+        advance(&mut vcx, elapsed);
+        assert!(app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+
+        // Dispatch through the same painted frame: no render can observe the
+        // intermediate window hover state or repair the old timer for us.
+        vcx.update(|window, cx| {
+            window.dispatch_event(gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
+                position: row,
+                ..Default::default()
+            }), cx);
+            window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: row,
+                pressed_button: None,
+                modifiers: gpui::Modifiers::none(),
+            }), cx);
+        });
+        vcx.run_until_parked();
+        let tick = Duration::from_millis(1);
+        advance(&mut vcx, PREVIEW_DELAY - tick);
+        assert!(vcx.debug_bounds("sidebar-preview").is_none());
+        assert!(app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+        advance(&mut vcx, tick);
+        assert!(vcx.debug_bounds("sidebar-preview").is_some());
+    }
+
+    #[gpui::test]
+    fn clicking_a_row_then_moving_within_it_rearms_the_preview(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        vcx.run_until_parked();
+        let row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+        vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+        advance(&mut vcx, PREVIEW_DELAY);
+        assert!(vcx.debug_bounds("sidebar-preview").is_some());
+        vcx.simulate_click(row, gpui::Modifiers::none());
+        assert!(vcx.debug_bounds("sidebar-preview").is_none());
+        vcx.simulate_mouse_move(row + gpui::point(px(2.), px(0.)), None, gpui::Modifiers::none());
+        assert!(app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+        advance(&mut vcx, PREVIEW_DELAY);
+        assert!(vcx.debug_bounds("sidebar-preview").is_some());
+    }
+
+    #[gpui::test]
+    fn scrolling_cancels_pending_and_open_previews(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 18);
+        vcx.run_until_parked();
+        let row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+        vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: row,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-48.))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        assert!(!app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+        advance(&mut vcx, PREVIEW_DELAY);
+        assert!(vcx.debug_bounds("sidebar-preview").is_none());
+
+        // Start another hover after the scroll, without moving the original row back.
+        vcx.simulate_mouse_move(gpui::point(px(640.), px(12.)), None, gpui::Modifiers::none());
+        let row = vcx.debug_bounds("sidebar-row-2").unwrap().center();
+        vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        advance(&mut vcx, PREVIEW_DELAY);
+        assert!(vcx.debug_bounds("sidebar-preview").is_some());
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: row,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-48.))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("sidebar-preview").is_none());
+    }
+
+    #[gpui::test]
+    fn closing_the_source_tab_or_sidebar_clears_the_preview(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 3);
+        vcx.run_until_parked();
+        for close_tab in [true, false] {
+            vcx.simulate_mouse_move(gpui::point(px(640.), px(12.)), None, gpui::Modifiers::none());
+            let row = vcx.debug_bounds("sidebar-row-1").unwrap().center();
+            vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+            vcx.run_until_parked();
+            advance(&mut vcx, PREVIEW_DELAY);
+            assert!(vcx.debug_bounds("sidebar-preview").is_some());
+            app.update(&mut vcx, |app, cx| {
+                if close_tab {
+                    app.tabs.remove(1);
+                } else {
+                    app.sidebar_collapsed = true;
+                }
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            assert!(vcx.debug_bounds("sidebar-preview").is_none());
+            assert!(!app.update(&mut vcx, |app, _| app.sidebar_preview.active()));
+        }
+    }
+
+    #[gpui::test]
+    fn opening_a_modal_cancels_a_pending_or_visible_preview(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.run_until_parked();
+        for already_open in [false, true] {
+            vcx.simulate_mouse_move(gpui::point(px(640.), px(12.)), None, gpui::Modifiers::none());
+            let row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+            vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+            vcx.run_until_parked();
+            if already_open {
+                advance(&mut vcx, PREVIEW_DELAY);
+                assert!(vcx.debug_bounds("sidebar-preview").is_some());
+            } else {
+                assert!(app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+            }
+            app.update_in(&mut vcx, |app, window, cx| {
+                app.open_worktree_prompt(
+                    tty7_core::host::local::LocalHost::new(),
+                    PathBuf::from("repo"),
+                    crate::core::worktree::WorktreeDefaults {
+                        name: "preview-test".into(),
+                        base: "main".into(),
+                        dir: "repo/worktrees/preview-test".into(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+            advance(&mut vcx, PREVIEW_DELAY);
+            assert!(vcx.debug_bounds("sidebar-preview").is_none());
+            assert!(!app.update(&mut vcx, |app, _| app.sidebar_preview.active()));
+            app.update(&mut vcx, |app, cx| {
+                app.worktree_prompt = None;
+                cx.notify();
+            });
+            vcx.run_until_parked();
+        }
+    }
+
+    /// A pane no agent drives — a plain shell, an SSH login, one still
+    /// connecting — has no state to report and used to leave its column blank.
+    /// It wears a hollow ring now: the same 7px mark in the same slot, empty
+    /// inside, so the row's trailing end still reads as a column.
+    #[gpui::test]
+    fn a_shell_row_wears_a_hollow_ring(cx: &mut TestAppContext) {
+        let (_app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        vcx.run_until_parked();
+
+        let ring = vcx
+            .debug_bounds("sidebar-shell-ring")
+            .expect("a row with no agent marks its own column");
+        assert_eq!(ring.size, gpui::size(px(7.), px(7.)), "the size of a state dot");
+        assert!(
+            vcx.debug_bounds("sidebar-status-0").is_some(),
+            "and it sits in the row's status slot, where a state would"
+        );
+    }
+
+    /// Crossing the rail on the way somewhere else never opens anything.
+    #[gpui::test]
+    fn leaving_before_the_second_cancels_the_preview(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.run_until_parked();
+
+        let row = vcx
+            .debug_bounds("sidebar-row-0")
+            .expect("the first row is drawn")
+            .center();
+        vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        advance(&mut vcx, Duration::from_millis(400));
+        assert!(app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+        vcx.simulate_mouse_move(gpui::point(px(600.), px(12.)), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(!app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+        advance(&mut vcx, PREVIEW_DELAY);
+
+        assert!(
+            vcx.debug_bounds("sidebar-preview").is_none(),
+            "the second was cut short, so no card"
+        );
     }
 }

@@ -308,6 +308,22 @@ pub(crate) fn label_of(
     }
 }
 
+/// The caption for the sidebar preview. Its own two-line layout decides where
+/// to elide, so it must not inherit the strip's shorter path or title budget.
+pub(crate) fn full_label_of(
+    view: &crate::ui::machine_mirror::TabView,
+    index: usize,
+    home: Option<&std::path::Path>,
+) -> String {
+    use crate::ui::machine_mirror::TabLabel;
+    match view.label() {
+        TabLabel::Osc(raw) | TabLabel::Cwd(raw) if !raw.trim().is_empty() => {
+            abbreviate_home(raw.trim(), home).into_owned()
+        }
+        _ => label_of(view, index, home),
+    }
+}
+
 /// What a row can add on hover: the name behind the one [`label_of`] cut down,
 /// or `None` when it cut nothing and the tooltip would only repeat the row.
 ///
@@ -2055,6 +2071,9 @@ impl Tty7App {
                 slot()
                     .child(
                         div()
+                            .when(cfg!(test), |d| {
+                                d.debug_selector(|| "sidebar-shell-ring".into())
+                            })
                             .size(px((ROW_STATUS_DOT * scale).round().max(1.)))
                             .rounded_full()
                             .border_1()

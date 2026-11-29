@@ -111,14 +111,14 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
 .effort:hover{background:var(--hover)}
 .effort-dot{width:8px;height:8px;border-radius:50%;background:var(--done)}
 
-/* ── 预览卡：系统浮层的做法 ──────────────────────────────────
-   两套皮肤共用同一副骨架：
-   mac  —— NSPopover：12px 圆角、vibrancy 材质（blur 28 + saturate 180%）、
-           0.5px 内描边高光、文字层级只靠白色透明度、240ms 加速出场曲线。
-   ios  —— Context Menu / Liquid Glass：20px 圆角、更厚的模糊、更柔更大的
-           外阴影、由 JS 采样出的弹簧曲线（linear()），且没有箭头。
-   两套都把「表面」与「动画」分开：.peek 只负责定位（translate3d），
-   .peek-body 负责淡入与缩放，行间移动只动 .peek。 */
+/* ── 预览卡：Safari 标签页式 ────────────────────────────────
+   画面就是卡片：终端快照铺满，底边一条标题。
+   三层各管一件事：
+     .peek        — 定位（translate3d），行间移动只动它；
+     .peek-body   — 入场/出场的淡入与缩放（WAAPI 驱动）；
+     .peek-clip   — 材质与圆角，并把画面和标题条裁进卡片里。
+   风格分两套：mac 用 NSPopover 的 vibrancy 与加速曲线，ios 用
+   更厚的玻璃、更大的圆角与采样出来的弹簧曲线。 */
 .peek{
   position:fixed;left:0;top:0;z-index:40;
   width:var(--pv-w);
@@ -127,45 +127,49 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
   will-change:transform;
 }
 .peek.snap{transition:none}
-.peek-body{
-  position:relative;padding:var(--pv-pad);border-radius:var(--pv-r);
+.peek-body{position:relative;transform-origin:left center}
+/* 材质挂在裁切层上：圆角、模糊、内描边高光都由它一次性给出，
+   子元素不用各自算圆角。箭头是这个层之外的，所以不会被裁掉。 */
+.peek-clip{
+  border-radius:var(--pv-r);overflow:hidden;
   background:var(--pv-surface);
   backdrop-filter:blur(var(--pv-blur)) saturate(var(--pv-sat));
   -webkit-backdrop-filter:blur(var(--pv-blur)) saturate(var(--pv-sat));
   box-shadow:var(--pv-shadow),inset 0 0 0 .5px var(--pv-hair),inset 0 .5px 0 var(--pv-gloss);
-  transform-origin:left center;
 }
 /* 入场与出场由 JS 用 WAAPI 播，时长与曲线从这里取，
    所以风格只靠下面这组变量切换，不用改 JS。 */
 
 /* mac：系统深色 popover 的灰阶与透明度 */
 .peek[data-style=mac]{
-  --pv-w:344px;--pv-pad:12px;--pv-r:12px;--pv-gap:10px;
+  --pv-w:380px;--pv-r:12px;--pv-gap:10px;
   --pv-surface:rgba(38,38,41,.74);--pv-blur:28px;--pv-sat:180%;
   --pv-hair:rgba(255,255,255,.14);--pv-gloss:rgba(255,255,255,.07);
   --pv-shadow:0 16px 40px -12px rgba(0,0,0,.55),0 4px 12px rgba(0,0,0,.34);
   --pv-in-dur:240ms;--pv-in-ease:cubic-bezier(.2,.9,.25,1);
   --pv-out-dur:140ms;--pv-move-dur:230ms;--pv-move-ease:cubic-bezier(.3,.8,.2,1);
+  /* 终端那一块用不透明的终端底色，不再套一层玻璃：
+     预览要长得像切过去会看到的样子。 */
+  --pv-term:#121316;
   --pv-ink:rgba(255,255,255,.94);--pv-ink2:rgba(255,255,255,.56);--pv-ink3:rgba(255,255,255,.36);
-  --pv-hairline:rgba(255,255,255,.09);--pv-well:rgba(0,0,0,.30);--pv-chrome:rgba(255,255,255,.07);
-  --pv-title:13px;--pv-mark:22px;--pv-well-r:8px;--pv-gap-head:10px;
+  --pv-hairline:rgba(255,255,255,.09);
+  --pv-shot-h:172px;--pv-shot-pad:13px 14px;--pv-cap-pad:9px 12px;
+  --pv-cap-size:12.5px;--pv-cap-bg:rgba(255,255,255,.045);
 }
 /* ios：更厚的玻璃、更大的圆角与行距，弹簧入场 */
 .peek[data-style=ios]{
-  --pv-w:340px;--pv-pad:15px;--pv-r:20px;--pv-gap:8px;
+  --pv-w:380px;--pv-r:20px;--pv-gap:8px;
   --pv-surface:rgba(48,48,52,.62);--pv-blur:42px;--pv-sat:190%;
   --pv-hair:rgba(255,255,255,.20);--pv-gloss:rgba(255,255,255,.12);
   --pv-shadow:0 28px 64px -18px rgba(0,0,0,.66),0 6px 18px rgba(0,0,0,.32);
   --pv-in-dur:var(--spring-dur,420ms);--pv-in-ease:var(--spring,ease-out);
   --pv-out-dur:170ms;--pv-move-dur:360ms;--pv-move-ease:var(--spring,ease-out);
+  --pv-term:#0e0f12;
   --pv-ink:rgba(255,255,255,.96);--pv-ink2:rgba(255,255,255,.62);--pv-ink3:rgba(255,255,255,.40);
-  --pv-hairline:rgba(255,255,255,.12);--pv-well:rgba(255,255,255,.055);--pv-chrome:rgba(255,255,255,.10);
-  --pv-title:15px;--pv-mark:28px;--pv-well-r:12px;--pv-gap-head:12px;
+  --pv-hairline:rgba(255,255,255,.12);
+  --pv-shot-h:178px;--pv-shot-pad:14px 15px;--pv-cap-pad:11px 14px;
+  --pv-cap-size:13.5px;--pv-cap-bg:rgba(255,255,255,.07);
 }
-.peek[data-style=ios] .peek-path{font-size:11px}
-.peek[data-style=ios] .peek-state{font-size:12px}
-.peek[data-style=ios] .peek-state .dot{width:7px;height:7px}
-.peek[data-style=ios] .peek-foot{font-size:11.5px}
 
 /* 指向那一行的尖角：mac 有（NSPopover 的 arrow），ios 没有（锚定在元素上） */
 .peek-arrow{position:absolute;left:-5.5px;width:11px;height:11px;border-radius:2px;
@@ -174,37 +178,24 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
   transform:rotate(45deg)}
 .peek[data-style=ios] .peek-arrow{display:none}
 
-.peek-head{display:flex;align-items:center;gap:var(--pv-gap-head)}
-.peek-icon{width:var(--pv-mark);height:var(--pv-mark);flex:none;border-radius:calc(var(--pv-mark) * .25);
-  display:grid;place-items:center;background:var(--pv-chrome);color:var(--pv-ink2);
-  font:600 calc(var(--pv-mark) * .5)/1 var(--mono)}
-.peek-icon .icon{width:calc(var(--pv-mark) * .6);height:calc(var(--pv-mark) * .6)}
-.peek-titles{flex:1;min-width:0}
-.peek-title{font-size:var(--pv-title);font-weight:590;letter-spacing:-.01em;line-height:1.3;
-  color:var(--pv-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* 第二行只放「我在哪」：路径、分支标签、改动量 */
-.peek-path{display:flex;align-items:center;gap:6px;margin-top:3px;min-width:0;
-  font:10.5px/1.4 var(--mono);color:var(--pv-ink2)}
-.peek-path .cwd{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.peek-path .chip{flex:none;padding:0 5px;border-radius:4px;background:var(--pv-chrome);
-  font-size:9.5px;color:var(--pv-ink2)}
-.peek-path .diff{flex:none;font-size:10px}
-.peek-path .diff b{font-weight:600;color:var(--done)}
-.peek-path .diff i{font-style:normal;font-weight:600;color:var(--danger)}
-/* 状态：系统里是一个小圆点加一行字，不是彩色小标签 */
-.peek-state{flex:none;display:flex;align-items:center;gap:5px;font-size:11px;color:var(--pv-ink2)}
+/* 底边标题条：一行标题（最多两行），异常时才在右侧出声 */
+.peek-caption{display:flex;align-items:flex-start;gap:10px;padding:var(--pv-cap-pad);
+  background:var(--pv-cap-bg);box-shadow:inset 0 1px 0 var(--pv-hairline)}
+.peek-cap{flex:1;min-width:0;font-size:var(--pv-cap-size);font-weight:600;line-height:1.45;
+  letter-spacing:-.01em;color:var(--pv-ink);overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* 只有「在等你」和「出错」才说话。正常跑着的会话不加任何标记，
+   这也是 Safari 式最要紧的一条：常态下不该多一行东西。 */
+.peek-state{flex:none;display:flex;align-items:center;gap:5px;margin-left:auto;padding-top:2px;
+  font-size:10.5px;color:var(--pv-ink3);white-space:nowrap}
 .peek-state .dot{width:6px;height:6px;border-radius:50%;background:var(--pv-ink3)}
-.peek-state.working .dot{background:var(--working)}
 .peek-state.wait .dot{background:var(--warning)}
-.peek-state.done .dot{background:var(--done)}
 .peek-state.error .dot{background:var(--danger)}
 
-/* 终端画面：浮在卡片上的一块内嵌玻璃，高度固定——行间移动时卡片不忽高忽低。
+/* 终端快照就是卡片主体：不透明的终端底色，高度固定（行间移动时卡片不忽高忽低）。
    放不下的行整行剪掉（从末尾留），不留半行。 */
-.peek-shot{position:relative;overflow:hidden;margin-top:11px;
-  padding:9px 10px 10px;border-radius:var(--pv-well-r);
-  background:var(--pv-well);box-shadow:inset 0 0 0 .5px var(--pv-hairline);
-  height:106px;font:10.5px/1.58 var(--mono)}
+.peek-shot{height:var(--pv-shot-h);overflow:hidden;padding:var(--pv-shot-pad);
+  background:var(--pv-term);font:10.5px/1.6 var(--mono)}
 .sl{display:block;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:var(--pv-ink2)}
 .sl.cmd{color:var(--pv-ink)}
 .sl.cmd::before{content:"$ ";color:var(--pv-ink3)}
@@ -217,17 +208,11 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
   background:var(--pv-ink2);animation:caret 1.05s steps(1,end) infinite}
 @keyframes caret{0%,55%{opacity:1}56%,100%{opacity:0}}
 
-/* 底部一行脚注：左边快捷键，右边活动时间 */
-.peek-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;
-  margin-top:10px;padding-top:9px;box-shadow:inset 0 1px 0 var(--pv-hairline);
-  font-size:11px;color:var(--pv-ink3)}
-.peek-foot .key{display:flex;align-items:center;gap:5px}
-.peek-foot kbd{padding:1px 5px;border-radius:4px;background:var(--pv-chrome);
-  box-shadow:inset 0 0 0 .5px var(--pv-hairline);font:10px var(--mono);color:var(--pv-ink2)}
-.peek-foot .meta{font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 没有脚注：路径、分支、改动量、快捷键都不进这张卡。
+   它们要么行里已经有（改动量），要么靠画面里的提示符自证（路径）。 */
 
 /* ── 右侧说明：第一列空着，当预览卡的舞台 ────────────────── */
-.doc{flex:1;min-width:0;overflow:auto;display:grid;grid-template-columns:384px minmax(0,1fr);
+.doc{flex:1;min-width:0;overflow:auto;display:grid;grid-template-columns:412px minmax(0,1fr);
   align-content:start;padding:34px 26px 44px 0}
 .doc>*{grid-column:2}
 .doc h1{margin:0 0 6px;font-size:17px;font-weight:600}
@@ -307,8 +292,8 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
   </aside>
 
   <main class="doc">
-    <h1>标签页悬停 1 秒 · 预览卡</h1>
-    <p class="lead">鼠标在 sidebar 的标签页上停留满 1 秒，右侧浮出一张预览卡：这张标签页的终端当前画面，加上行里塞不下的坐标。停留不满 1 秒就走开是「路过」，不弹；满 1 秒才是「我在看它」。卡的材质、层级排版与动效按 macOS 浮层（NSPopover）做，另附一套 iOS 上下文菜单的做法可切。</p>
+    <h1>标签页悬停 1 秒 · Safari 式预览</h1>
+    <p class="lead">画面就是卡片：终端快照铺满，底边只留一行标题。画面之外只加两样东西——长标题允许换两行，以及在等你或出错时那颗状态点。停在标签页上满 1 秒才弹，不满就走开是「路过」。</p>
 
     <h2>先试一下</h2>
     <div class="panel">
@@ -332,41 +317,32 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
 
     <h2>为什么是这样</h2>
     <ul class="spec">
+      <li><b>画面占全卡。</b>终端快照 200–208px（约 10 行），铺到卡片边缘，不再套一层内嵌玻璃。预览要长得像切过去会看到的样子，而真实终端是不透明的——所以这里用的是终端底色，不是第二个弹性容器。</li>
+      <li><b>标题在底边，允许两行。</b>Safari 式只留一条说明。单行会把长标题截掉，而截掉之后就分不出「检查左侧标签页的预览内容」和「检查左侧标签页的动效」，所以给两行，到顶了才省略。</li>
+      <li><b>状态点只在异常时出现。</b>等待确认/出错时，标题右侧多一颗点加四个字；正常跑的会话一个字不加。这是纯 Safari 式会丢的信息：画面不一定看得出来 agent 正在等你拍板。</li>
+      <li><b>其它全不进卡片。</b>改动量行里已经画了（<code>+12 −3</code>），cwd 在画面里的提示符和分组头上就有，快捷键也不是看预览时要做的事。多一行元信息，画面就少一行。</li>
+      <li><b>尺寸（380px 宽）是为标题服务的。</b>两行 × 大约 26 个字，是常见终端标题的长度；再窄就要截，再宽就盖住右边的编辑器。</li>
       <li><b>1 秒是门槛，不是动画时长。</b>计时从指针进入行开始，离开就作废；<code>0 ms</code> 摸一下就会弹，是因为你已经把延迟调到 0 了。</li>
-      <li><b>材质，不是一块实色。</b>半透明表面 + <code>backdrop-filter: blur() saturate()</code>（mac 28px / 180%，iOS 42px / 190%），外加 0.5px 内描边高光。圆角 12px（mac popover）/ 20px（iOS 上下文菜单），阴影大而软、向下偏移，不靠描边分界。</li>
-      <li><b>层级只用白色透明度。</b>标题 94% / 次要 56% / 脚注 36%，一共三档；彩色只留给真正有意义的三个状态点与增删行数。原来的彩色小标签在系统里没有对应物。</li>
-      <li><b>排版：三行字，各管一件事。</b>标题（13–14px semibold，单行省略）；第二行只回答「在哪」——路径 + 分支 chip + <code>+12 −3</code>；底部一条发丝线隔开的脚注放快捷键与最近活动。中间是等宽 10.5px 的终端画面，作为一块内嵌玻璃（<code>inset</code> 描边 + 更深的底）。</li>
-      <li><b>入场：从锚点长出来。</b>mac 用 240ms <code>cubic-bezier(.2,.9,.25,1)</code>：scale <code>.96 → 1</code> 加横向 <code>-5px → 0</code>，<code>transform-origin:left center</code>。iOS 切到真正采样的弹簧曲线（<code>linear()</code>，阻尼 0.78 / 响应 0.30s），会轻微过冲。两者都不做内容逐行错位动画——系统浮层没有这个。</li>
+      <li><b>入场：从锚点长出来。</b>mac 用 240ms <code>cubic-bezier(.2,.9,.25,1)</code>：scale <code>.96 → 1</code> 加横向 <code>-5px → 0</code>，<code>transform-origin:left center</code>。iOS 切到真正采样的弹簧曲线（<code>linear()</code>，阻尼 0.78 / 响应 0.30s），会轻微过冲。两者都不做内容逐行错位动画。</li>
       <li><b>在行间移动不重播。</b>卡片已显示时换行，只改内容并把卡平移过去（230ms），入场不再播，否则扫一眼列表就是一片闪烁。</li>
       <li><b>离开有 120ms 宽限。</b>从行到卡的 10px 空隙里指针会短暂悬空，这段宽限让「想读卡」不会把卡关掉；真正离开才以 140ms 收回（反向缩放 + 横向 -2px）。</li>
-      <li><b>尖角只有 mac 有。</b>NSPopover 带箭头，始终对准那一行的中心；iOS 的上下文菜单不画箭头，卡片直接铺在锚点旁，间隙也从 10px 收到 8px。</li>
-      <li><b>内容只放行里放不下的。</b>终端画面固定高度、从末尾留整行——卡片不会因为某张标签页输出更长就变高，行间移动时也不会跳。</li>
+      <li><b>材质与尖角。</b>半透明表面 + <code>blur(28px) saturate(180%)</code>（iOS 42px / 190%）+ 0.5px 内描边高光，圆角 12px / 20px。尖角只有 mac 有（NSPopover 带箭头，始终对准那一行的中心），iOS 上下文菜单不画箭头。</li>
     </ul>
 
-    <p class="note">这是设计提案的静态 demo：终端画面与状态都是演示数据。两套风格的尺寸、圆角、模糊、曲线都是上面这些参数，右侧面板可以现调延迟观察时序。真实实现落在 <code>src/ui/tab_sidebar.rs</code>：一个延迟计时器，加一个挂在轨右缘外的绝对定位层。</p>
+    <p class="note">这是设计提案的静态 demo：终端画面与状态都是演示数据。右侧面板可以现调延迟观察时序，也能在 macOS / iOS 两套材质与曲线间切换。真实实现落在 <code>src/ui/tab_sidebar.rs</code>：一个延迟计时器，加一个挂在轨右缘外的绝对定位层。</p>
   </main>
 </div>
 
 <div class="peek" id="peek" data-style="mac" hidden role="tooltip">
   <div class="peek-body" id="peek-body">
-    <span class="peek-arrow" id="peek-arrow"></span>
-    <div class="peek-head">
-      <span class="peek-icon" id="peek-icon"></span>
-      <div class="peek-titles">
-        <div class="peek-title" id="peek-title"></div>
-        <div class="peek-path">
-          <span class="cwd" id="peek-cwd"></span>
-          <span class="chip" id="peek-branch"></span>
-          <span class="diff" id="peek-diff"></span>
-        </div>
+    <div class="peek-clip">
+      <div class="peek-shot" id="peek-shot"></div>
+      <div class="peek-caption">
+        <span class="peek-cap" id="peek-cap"></span>
+        <span class="peek-state" id="peek-state" hidden><i class="dot"></i><span id="peek-state-text"></span></span>
       </div>
-      <span class="peek-state" id="peek-state"><i class="dot"></i><span id="peek-state-text"></span></span>
     </div>
-    <div class="peek-shot" id="peek-shot"></div>
-    <div class="peek-foot">
-      <span class="key"><kbd id="peek-key"></kbd>切换</span>
-      <span class="meta" id="peek-meta"></span>
-    </div>
+    <span class="peek-arrow" id="peek-arrow"></span>
   </div>
 </div>
 
@@ -420,7 +396,7 @@ const groups = [
             ['out','  再读取 pane 树'],['dim','  3 个测试通过 · 12 分钟前完成']] }
   ]},
   { id:'server', name:'server', branch:'main', remote:true, rows:[
-    { id:6, title:'部署检查', agent:'claude', status:'error', state:'出错', remote:true, unread:1,
+    { id:6, title:'docs@staging: /srv/docs — 部署检查与服务重启验证', agent:'claude', status:'error', state:'出错', remote:true, unread:1,
       cwd:'/srv/app', branch:'main', add:0, del:2, key:'Ctrl 6', meta:'3 小时前 · 退出码 1',
       shot:[['cmd','./deploy.sh'],['out','→ 打包 tty7-server (x86_64-unknown-linux-musl)'],
             ['out','→ 上传 /srv/app/tty7-server'],['err','Error: 端口 8443 已被占用'],
@@ -473,27 +449,21 @@ const allRows = () => groups.flatMap(g => g.rows);
 const rowById = id => allRows().find(r => r.id === id);
 
 function renderPeek(r){
-  $('#peek-icon').innerHTML = r.agent ? BRAND[r.agent] : icon(r.remote ? 'machine-remote' : 'terminal');
-  $('#peek-title').textContent = r.title;
-  $('#peek-cwd').textContent = r.cwd;
-  const br = $('#peek-branch');
-  br.textContent = r.branch || '';
-  br.hidden = !r.branch;
-  const diff = $('#peek-diff');
-  const plus = r.add ? `<b>+${r.add}</b>` : '';
-  const minus = r.del ? `<i>−${r.del}</i>` : '';
-  diff.innerHTML = plus + (plus && minus ? ' ' : '') + minus;
-  diff.hidden = !plus && !minus;
+  $('#peek-cap').textContent = r.title;
+  // 只有「在等你」和「出错」才出声；正常跑着的会话不加任何标记
   const st = $('#peek-state');
-  st.className = 'peek-state ' + (r.status || 'idle');
-  $('#peek-state-text').textContent = r.state;
+  const alert = r.status === 'wait' || r.status === 'error';
+  st.className = 'peek-state ' + (r.status || '');
+  st.hidden = !alert;
+  $('#peek-state-text').textContent = alert ? r.state : '';
   const shot = $('#peek-shot');
   shot.innerHTML = r.shot.map(([kind, text]) =>
     kind === 'caret' ? '<span class="sl"><span class="caret"></span></span>'
                      : `<span class="sl ${kind}">${esc(text)}</span>`).join('');
   // 从末尾往前留整行，放不下的丢掉，宁可少一行也不留半行
+  const cs = getComputedStyle(shot);
+  const avail = shot.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
   const lines = [...shot.children];
-  const avail = shot.clientHeight - 19;
   let acc = 0, start = lines.length;
   for (let i = lines.length - 1; i >= 0; i--){
     const lh = lines[i].offsetHeight;   // offsetHeight 不受卡片入场缩放影响
@@ -501,8 +471,6 @@ function renderPeek(r){
     acc += lh; start = i;
   }
   lines.slice(0, start).forEach(el => el.remove());
-  $('#peek-key').textContent = r.key;
-  $('#peek-meta').textContent = r.meta;
 }
 
 /* ── 时序：进入行 → 等 delay → 弹出；离开 → 取消 ───────────── */

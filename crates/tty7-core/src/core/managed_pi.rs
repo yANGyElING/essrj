@@ -71,6 +71,31 @@ fn gate_key(value: &str) -> Result<&str> {
     }
 }
 
+/// The per-pane slot tty7's Pi bridge polls to hand a prompt typed into the
+/// subagent page to the run that is still live. One message at a time: a new
+/// `id` replaces whatever was there.
+pub fn subagent_message_path(pane_key: &str) -> Result<PathBuf> {
+    Ok(control_dir()?.join(format!("subagent-message-{}.json", gate_key(pane_key)?)))
+}
+
+pub fn write_subagent_message(pane_key: &str, agent_id: &str, message: &str) -> Result<()> {
+    let pane_key = gate_key(pane_key)?;
+    let path = subagent_message_path(pane_key)?;
+    std::fs::create_dir_all(control_dir()?)?;
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    let body = serde_json::json!({
+        "id": id,
+        "paneId": pane_key,
+        "agentId": agent_id,
+        "message": message,
+    });
+    crate::core::config::write_atomic_private(&path, &serde_json::to_vec(&body)?)?;
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmmaGateOption {

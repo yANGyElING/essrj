@@ -22,10 +22,11 @@
 use std::collections::{BTreeSet, HashMap};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, EntityId, FontWeight, Hsla, Pixels,
-    SharedString, Styled, Window, div, ease_out_quint, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, Context, Entity, EntityId, FontWeight, Hsla, Pixels,
+    SharedString, Styled, Subscription, Window, div, ease_out_quint, linear_color_stop,
+    linear_gradient, prelude::*, px,
 };
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::core::cli_agent::AgentStatus;
@@ -100,6 +101,16 @@ pub(crate) struct SubagentSideUi {
     /// the arrival animation replay after a hide/show.
     was_visible: bool,
     appear_gen: u64,
+}
+
+/// One run opened as a page over its pane's terminal: the conversation, and a
+/// prompt box under it. A live run takes the prompt itself; a settled one is
+/// reopened in its own Pi terminal.
+pub(crate) struct SubagentPage {
+    pub(crate) pane: EntityId,
+    pub(crate) run: String,
+    input: Entity<InputState>,
+    _sub: Subscription,
 }
 
 impl SubagentSideUi {
@@ -244,6 +255,102 @@ fn wrap(text: &str, cols: usize) -> Vec<String> {
 /// identity — a later user message (a steer) is not the task, and the tail may
 /// well begin with a prompt of its own. Returns the lines and how many the cap
 /// hid.
+/// The colours the stream's one-line grammar draws with.
+struct FeedInk {
+    fg: Hsla,
+    muted: Hsla,
+    dim: Hsla,
+    mauve: Hsla,
+    teal: Hsla,
+    danger: Hsla,
+    yellow: Hsla,
+}
+
+/// The tail of a run as rows: `(glyph, body, glyph colour, body colour)`.
+/// The side box and the full page read the same run through this, so the two
+/// never drift into different grammars.
+fn feed_lines(
+    run: &Run,
+    inner_cols: usize,
+    ink: &FeedInk,
+) -> Vec<(String, String, Hsla, Option<Hsla>)> {
+    let (events, hidden) = side_events(run);
+    let mut lines: Vec<(String, String, Hsla, Option<Hsla>)> = Vec::new();
+    for ev in events {
+        match ev.kind {
+            EventKind::Prompt => {
+                let text = tail_chars(&ev.text, 600);
+                for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
+                    let lead = if ix == 0 { "❯ " } else { "  " };
+                    lines.push((lead.to_string(), line, ink.yellow, Some(ink.fg)));
+                }
+            }
+            EventKind::Thinking => {
+                let text = tail_chars(&ev.text, 600);
+                for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
+                    let lead = if ix == 0 { "· " } else { "  " };
+                    lines.push((lead.to_string(), line, ink.mauve.opacity(0.85), None));
+                }
+            }
+            EventKind::Tool => {
+                let status_ink = match ev.status {
+                    Some(Status::Error) => ink.danger,
+                    Some(Status::Running) | None => working(),
+                    Some(Status::Completed) => done_color(),
+                    Some(_) => warn(),
+                };
+                let name = ev.name.as_deref().unwrap_or("Tool");
+                let args = clip(&ev.text, 40);
+                let call = if args.is_empty() || args == "{}" {
+                    name.to_string()
+                } else {
+                    format!("{name} {args}")
+                };
+                let body = if ev.status == Some(Status::Error) {
+                    status_ink
+                } else {
+                    ink.muted
+                };
+                lines.push(("  └ ".to_string(), call, body, None));
+            }
+            EventKind::Result => {
+                let text = tail_chars(&ev.text, 600);
+                for (ix, line) in wrap(&text, inner_cols.saturating_sub(2))
+                    .into_iter()
+                    .enumerate()
+                {
+                    let lead = if ix == 0 { "    └ " } else { "      " };
+                    lines.push((lead.to_string(), line, ink.teal, None));
+                }
+            }
+            EventKind::Text => {
+                let text = tail_chars(&ev.text, 600);
+                for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
+                    let lead = if ix == 0 { "● " } else { "  " };
+                    lines.push((lead.to_string(), line, ink.fg, None));
+                }
+            }
+        }
+    }
+    if run.truncated || hidden > 0 {
+        let note = if hidden > 0 {
+            format!("↑ 较早事件已裁剪 · {hidden} 条")
+        } else {
+            "↑ 内容已裁剪".to_string()
+        };
+        lines.insert(0, (String::new(), note, ink.dim, None));
+    }
+    if lines.is_empty() {
+        let text = if run.truncated {
+            "历史事件已裁剪"
+        } else {
+            "没有事件"
+        };
+        lines.push((String::new(), text.to_string(), ink.dim, None));
+    }
+    lines
+}
+
 fn side_events(run: &Run) -> (Vec<&Event>, usize) {
     let mut events: Vec<&Event> = run.events.iter().rev().take(MAX_EVENTS).rev().collect();
     if let Some(first) = run.events.iter().find(|ev| ev.kind == EventKind::Prompt)
@@ -359,6 +466,25 @@ impl Tty7App {
             let fit = panel_geometry(rect.w, (rect.h - chrome_h).max(0.));
             let mut state = states.remove(&id).unwrap_or_default();
             state.can_fit = fit.is_some();
+            // An opened run takes the pane's whole body, whatever the pane's
+            // width: it is the page, not the floating panel.
+            let opened = self
+                .subagent_page
+                .as_ref()
+                .filter(|page| page.pane == id)
+                .and_then(|page| {
+                    let snapshot = view.subagents()?;
+                    let run = snapshot.runs.iter().find(|run| run.id == page.run)?.clone();
+                    let stale_cut = view.subagents_stale_cutoff_for(&snapshot);
+                    Some((run, stale_cut))
+                });
+            if let Some((run, stale_cut)) = opened {
+                let width = (rect.w - 2. * PANEL_INSET).max(0.);
+                let element = self.render_subagent_page(id, &run, stale_cut, width, window, cx);
+                sides.insert(id, element);
+                states.insert(id, state);
+                continue;
+            }
             let Some((width, cap)) = fit else {
                 state.was_visible = false;
                 state.hovered = false;
@@ -490,12 +616,13 @@ impl Tty7App {
         cx.notify();
     }
 
-    /// A subagent's row in the rail was clicked: the pane's panel comes back
-    /// if it was put away, and shows that run.
+    /// A subagent's row in the rail was clicked: that run opens as a page over
+    /// its pane's terminal, with the prompt box focused.
     pub(crate) fn show_subagent_run(
         &mut self,
         pane: EntityId,
         run: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(state) = self.subagent_sides.borrow_mut().get_mut(&pane) {
@@ -505,10 +632,96 @@ impl Tty7App {
                 state.dismissed = None;
                 state.hovered = false;
             }
-            state.focus = Some(run);
+            state.focus = Some(run.clone());
             state.follow = false;
         }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .submit_on_enter(true)
+                .placeholder("给这个子代理发消息…")
+        });
+        input.update(cx, |state, cx| state.focus(window, cx));
+        let sub = cx.subscribe_in(&input, window, |this, _input, ev, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.send_subagent_message(window, cx);
+            }
+        });
+        self.subagent_page = Some(SubagentPage {
+            pane,
+            run,
+            input,
+            _sub: sub,
+        });
         cx.notify();
+    }
+
+    /// Close the open run page, back to the pane's terminal.
+    pub(crate) fn close_subagent_page(&mut self, cx: &mut Context<Self>) {
+        if self.subagent_page.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The prompt box's Enter: a live run receives the message itself, a
+    /// settled one is reopened in its own Pi terminal.
+    fn send_subagent_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.subagent_page.as_ref() else {
+            return;
+        };
+        let text = page.input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let pane = page.pane;
+        let run_id = page.run.clone();
+        let Some(terminal) = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.pane.leaves())
+            .find(|leaf| leaf.entity_id() == pane)
+            .and_then(|leaf| leaf.terminal().cloned())
+        else {
+            return;
+        };
+        let Some((running, session, cwd, pane_id)) = ({
+            let view = terminal.read(cx);
+            view.subagents().and_then(|snapshot| {
+                snapshot
+                    .runs
+                    .iter()
+                    .find(|run| run.id == run_id)
+                    .map(|run| {
+                        (
+                            run.status.running(),
+                            run.session.clone(),
+                            view.cwd(),
+                            view.pane_id,
+                        )
+                    })
+            })
+        }) else {
+            return;
+        };
+        if running {
+            if let Err(error) = crate::core::managed_pi::write_subagent_message(
+                &pane_id.to_string(),
+                &run_id,
+                &text,
+            ) {
+                log::warn!("could not hand the subagent a message: {error}");
+                return;
+            }
+            page.input
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            return;
+        }
+        let Some(session) = session else {
+            log::info!("subagent {run_id} kept no Pi session; nothing to reopen");
+            return;
+        };
+        self.close_subagent_page(cx);
+        let cwd = cwd.unwrap_or_default();
+        self.new_tab_running(cwd, format!("pi --session \"{session}\""), window, cx);
     }
 
     /// A box's fold button was clicked: that box goes away, the other stays.
@@ -698,12 +911,172 @@ impl Tty7App {
             }
             if let Some(app) = weak.upgrade() {
                 app.update(cx, |this, cx| {
+                    // An open run page is the first thing Esc puts away.
+                    if this.subagent_page.is_some() {
+                        this.close_subagent_page(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if this.hide_hovered_subagent_side(cx) {
                         cx.stop_propagation();
                     }
                 });
             }
         }));
+    }
+
+    /// One run as a page over its pane's terminal: the conversation, and the
+    /// prompt box under it. Opaque, so the terminal underneath is not left
+    /// half-visible behind the text.
+    fn render_subagent_page(
+        &self,
+        pane: EntityId,
+        run: &Run,
+        stale_cut: Option<u64>,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(page) = self.subagent_page.as_ref() else {
+            return div().into_any_element();
+        };
+        let rem = window.rem_size().as_f32();
+        let small = px(FONT_EM * rem * 0.92);
+        let tiny = px(FONT_EM * rem * 0.84);
+        let line_h = FONT_EM * rem * LINE_MUL;
+        let fg = cx.theme().sidebar_foreground;
+        let muted = cx.theme().muted_foreground;
+        let dim = muted.opacity(0.62);
+        let panel_fill = crate::ui::theme::workspace_background(cx);
+        let ink = FeedInk {
+            fg,
+            muted,
+            dim,
+            mauve: gpui::rgb(0xbd93f7).into(),
+            teal: cx.theme().cyan,
+            danger: cx.theme().danger,
+            yellow: cx.theme().yellow,
+        };
+        let stale = stale_cut.is_some();
+        let spin = SPIN[(now_ms() / 160) as usize % SPIN.len()];
+        let (run_glyph, run_color) = glyph(run, stale && run.status.running(), spin);
+        let elapsed = crate::ui::subagent_runtime::elapsed_at(run, stale_cut);
+        let status = crate::ui::subagent_runtime::status_label(run.status);
+        let inner_cols = (((width - 48.) / (FONT_EM * rem * CHAR_RATIO)) as usize).max(20);
+        let key = pane.as_u64();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (glyph_text, body, glyph_ink, body_ink) in feed_lines(run, inner_cols, &ink) {
+            rows.push(
+                h_flex()
+                    .h(px(line_h))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(tiny)
+                            .text_color(glyph_ink)
+                            .child(SharedString::from(glyph_text)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(tiny)
+                            .text_color(body_ink.unwrap_or(glyph_ink))
+                            .child(SharedString::from(body)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let head = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.))
+            .px(px(14.))
+            .h(px(line_h + 14.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(small)
+                    .text_color(run_color)
+                    .child(run_glyph),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(small)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(SharedString::from(run.name.clone())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(small)
+                    .text_color(muted)
+                    .child(SharedString::from(run.title.clone())),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(tiny)
+                    .text_color(dim)
+                    .child(SharedString::from(format!("{status} · {elapsed}"))),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("subagent-page-close-{key}")))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .text_size(small)
+                    .text_color(dim)
+                    .hover(|d| d.text_color(fg))
+                    .child("×")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_subagent_page(cx))),
+            );
+        div()
+            .when(cfg!(test), |d| d.debug_selector(|| "subagent-page".into()))
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
+            .occlude()
+            .bg(panel_fill)
+            .text_color(fg)
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(
+                v_flex()
+                    .id(SharedString::from(format!("subagent-page-feed-{key}")))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(14.))
+                    .pb(px(6.))
+                    .children(rows),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(muted.opacity(0.18))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&page.input).appearance(false)),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// One pane's panel: the SUBAGENTS list, the focused run's LIVE stream,
@@ -869,7 +1242,7 @@ impl Tty7App {
         let (run_glyph, run_color) = glyph(run, stale && run.status.running(), spin);
         let elapsed = crate::ui::subagent_runtime::elapsed_at(run, stale_cut);
         if !state.folded.contains("live") {
-            let (events, hidden) = side_events(run);
+            let (_, hidden) = side_events(run);
             let run_tools = run
                 .events
                 .iter()
@@ -951,87 +1324,16 @@ impl Tty7App {
             }
             // The same one-line grammar as the run viewer: the glyph carries
             // the role, so a screenshot reads the same in Chinese and English.
-            // Only the ❯ glyph is yellow; the task text stays in the main
-            // colour, exactly as in the detail viewer. Each entry is
-            // (glyph, body, glyph colour, optional body colour override).
-            let mut lines: Vec<(String, String, Hsla, Option<Hsla>)> = Vec::new();
-            for ev in events {
-                match ev.kind {
-                    EventKind::Prompt => {
-                        let text = tail_chars(&ev.text, 600);
-                        for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
-                            let lead = if ix == 0 { "❯ " } else { "  " };
-                            lines.push((
-                                lead.to_string(),
-                                line,
-                                cx.theme().yellow,
-                                Some(fg),
-                            ));
-                        }
-                    }
-                    EventKind::Thinking => {
-                        let text = tail_chars(&ev.text, 600);
-                        for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
-                            let lead = if ix == 0 { "· " } else { "  " };
-                            lines.push((lead.to_string(), line, mauve.opacity(0.85), None));
-                        }
-                    }
-                    EventKind::Tool => {
-                        let ink = match ev.status {
-                            Some(Status::Error) => danger,
-                            Some(Status::Running) | None => working(),
-                            Some(Status::Completed) => done_color(),
-                            Some(_) => warn(),
-                        };
-                        let name = ev.name.as_deref().unwrap_or("Tool");
-                        let args = clip(&ev.text, 40);
-                        let call = if args.is_empty() || args == "{}" {
-                            name.to_string()
-                        } else {
-                            format!("{name} {args}")
-                        };
-                        let body = if ev.status == Some(Status::Error) {
-                            ink
-                        } else {
-                            muted
-                        };
-                        lines.push(("  └ ".to_string(), call, body, None));
-                    }
-                    EventKind::Result => {
-                        let text = tail_chars(&ev.text, 600);
-                        for (ix, line) in wrap(&text, inner_cols.saturating_sub(2))
-                            .into_iter()
-                            .enumerate()
-                        {
-                            let lead = if ix == 0 { "    └ " } else { "      " };
-                            lines.push((lead.to_string(), line, teal, None));
-                        }
-                    }
-                    EventKind::Text => {
-                        let text = tail_chars(&ev.text, 600);
-                        for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
-                            let lead = if ix == 0 { "● " } else { "  " };
-                            lines.push((lead.to_string(), line, fg, None));
-                        }
-                    }
-                }
-            }
-            if run.truncated || hidden > 0 {
-                let note = if hidden > 0 {
-                    format!("↑ 较早事件已裁剪 · {hidden} 条")
-                } else {
-                    "↑ 内容已裁剪".to_string()
-                };
-                lines.insert(0, (String::new(), note, dim, None));
-            }
-            if lines.is_empty() {
-                let text = if run.truncated {
-                    "历史事件已裁剪"
-                } else {
-                    "没有事件"
-                };
-                lines.push((String::new(), text.to_string(), dim, None));
-            }
+            let ink = FeedInk {
+                fg,
+                muted,
+                dim,
+                mauve,
+                teal,
+                danger,
+                yellow: cx.theme().yellow,
+            };
+            let lines = feed_lines(run, inner_cols, &ink);
             // The stream scrolls inside its cap instead of running to the
             // bottom of the pane: every line the run has (up to MAX_EVENTS)
             // stays reachable, and the box pins itself to the newest.
@@ -1188,7 +1490,6 @@ impl Tty7App {
             )
             .into_any_element()
     }
-
 }
 
 #[cfg(test)]
@@ -1205,6 +1506,7 @@ mod tests {
             started_at,
             completed_at: None,
             mode: Mode::Live,
+            session: None,
             truncated: false,
             events,
         }
@@ -1401,6 +1703,63 @@ mod tests {
         assert!(
             vcx.debug_bounds("subagent-side").is_some(),
             "a dismissed review needs one click, not two"
+        );
+    }
+
+    /// A run's row opens it as a page over the pane's whole body, and closing
+    /// the page gives the terminal back at the same size it had before.
+    #[gpui::test]
+    fn a_run_row_opens_a_page_over_the_terminal(cx: &mut gpui::TestAppContext) {
+        use crate::daemon::protocol::DaemonMsg;
+
+        let (app, mut vcx, mut stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        let body_before = vcx.debug_bounds("pane-body").expect("the pane body");
+        DaemonMsg::Subagents(Some(Snapshot {
+            v: 1,
+            session_id: "root".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![run(
+                "a",
+                Status::Running,
+                vec![tool("Bash", Status::Running)],
+                10,
+            )],
+            partial: false,
+        }))
+        .encode(&mut stream)
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if app.update_in(&mut vcx, |app, _, cx| {
+                app.tabs[0].pane.terminals()[0].read(cx).has_subagents()
+            }) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let pane = app.update_in(&mut vcx, |app, _, _| {
+            app.tabs[0].pane.terminals()[0].entity_id()
+        });
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.show_subagent_run(pane, "a".into(), window, cx)
+        });
+        vcx.run_until_parked();
+        let page = vcx.debug_bounds("subagent-page").expect("the run page");
+        assert_eq!(
+            page.size, body_before.size,
+            "the page left part of the terminal showing"
+        );
+        app.update_in(&mut vcx, |app, _, cx| app.close_subagent_page(cx));
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("subagent-page").is_none());
+        assert_eq!(
+            vcx.debug_bounds("pane-body").expect("the pane body").size,
+            body_before.size,
+            "the terminal did not come back at its own size"
         );
     }
 
@@ -1638,7 +1997,10 @@ mod tests {
         let (shown, _) = side_events(&steered);
         assert_eq!(shown.first().map(|ev| ev.id.as_str()), Some("p0"));
         assert_eq!(
-            shown.iter().filter(|ev| ev.kind == EventKind::Prompt).count(),
+            shown
+                .iter()
+                .filter(|ev| ev.kind == EventKind::Prompt)
+                .count(),
             2
         );
     }

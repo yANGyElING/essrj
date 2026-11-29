@@ -46,6 +46,22 @@ function session(messages=[]) {
 }
 function assistant(text) {return {role:'assistant',content:[{type:'text',text}]};}
 
+test('a run carries the Pi session file the pane reopens it from',async()=>{
+  const h=harness();
+  const record={id:'r',type:'Explore',description:'task',status:'running',rootSessionId:'root',startedAt:1000};
+  h.records.set('r',record);h.bus.emit('subagents:started',record);
+  assert.equal(h.latest().runs[0].session,undefined);
+  record.sessionFile='C:/sessions/subagent.jsonl';
+  record.session=session();
+  await wait(180);
+  assert.equal(h.latest().runs[0].session,'C:/sessions/subagent.jsonl');
+  record.status='completed';record.completedAt=2000;
+  h.bus.emit('subagents:completed',{id:'r',status:'completed'});
+  await wait(180);
+  assert.equal(h.latest().runs[0].session,'C:/sessions/subagent.jsonl');
+  h.controller.dispose();
+});
+
 test('late session, live updates before turn end, identical messages and terminal history',async()=>{
   const h=harness();
   const record={id:'r',type:'Explore',description:'task',status:'running',rootSessionId:'root',startedAt:1000};

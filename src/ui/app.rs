@@ -738,8 +738,20 @@ impl Tab {
         tty7_core::core::tab_view::TabView,
         Option<std::path::PathBuf>,
     ) {
+        let leaf = self.title_leaf(window, cx);
+        self.label_view_for_leaf(leaf.as_ref(), cx)
+    }
+
+    fn label_view_for_leaf(
+        &self,
+        leaf: Option<&Entity<TerminalView>>,
+        cx: &App,
+    ) -> (
+        tty7_core::core::tab_view::TabView,
+        Option<std::path::PathBuf>,
+    ) {
         let name = self.name.clone();
-        let Some(leaf) = self.title_leaf(window, cx) else {
+        let Some(leaf) = leaf else {
             return (
                 tty7_core::core::tab_view::TabView {
                     id: self.tree_id.get(),
@@ -1350,6 +1362,10 @@ pub struct Tty7App {
     /// Where the divider between the pinned groups and the rest was drawn
     /// last frame.
     pub(crate) sidebar_divider: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The card that opens when the pointer rests on a row. Cloned into the
+    /// row's hover handler, which writes through it: hover fires with `&mut
+    /// App`, where the view itself is out of reach.
+    pub(crate) sidebar_preview: crate::ui::sidebar_preview::SidebarPreview,
     /// This workspace's pinned groups and folds, as the machine tree holds
     /// them.
     pub(crate) sidebar_groups: crate::core::group_key::WorkspaceGroups,
@@ -1400,6 +1416,8 @@ pub struct Tty7App {
     pub(crate) subagent_sides: RefCell<
         std::collections::HashMap<gpui::EntityId, crate::ui::subagent_side::SubagentSideUi>,
     >,
+    /// The run opened as a page over its pane's terminal, if any.
+    pub(crate) subagent_page: Option<crate::ui::subagent_side::SubagentPage>,
     #[cfg(test)]
     pub(crate) aside_motion_for_test: Cell<bool>,
     pub(crate) split_confirmation: Option<(gpui::EntityId, u64)>,
@@ -1852,6 +1870,8 @@ impl Tty7App {
             if window.is_window_active() {
                 WorkspaceStore::focus(cx, this.workspace);
                 this.refresh_git_status_all(cx);
+            } else if this.sidebar_preview.cancel() {
+                cx.notify();
             }
         });
         let this = cx.weak_entity();
@@ -2099,6 +2119,7 @@ impl Tty7App {
             sidebar_stable_tops: Rc::new(RefCell::new(std::collections::HashMap::new())),
             sidebar_group_slots: Rc::new(RefCell::new(Vec::new())),
             sidebar_divider: Rc::new(Cell::new(None)),
+            sidebar_preview: Default::default(),
             sidebar_groups: Default::default(),
             pane_area: Rc::new(Cell::new(None)),
             pane_edges: Rc::new(Cell::new(None)),
@@ -2127,6 +2148,7 @@ impl Tty7App {
             right_panel_motion: None,
             right_panel_motion_gen: 0,
             subagent_sides: RefCell::new(std::collections::HashMap::new()),
+            subagent_page: None,
             #[cfg(test)]
             aside_motion_for_test: Cell::new(false),
             split_confirmation: None,
@@ -10880,7 +10902,10 @@ impl Render for Tty7App {
             .and_then(|tab| tab.pane.focused_or_first(window, cx))
             .map(|leaf| leaf.entity_id().as_u64());
         #[cfg(target_os = "windows")]
-        let ask_center_overlay = crate::ui::agent_ask_center::render(self, active_pane, window, cx);
+        let (ask_center_overlay, ask_modal) =
+            crate::ui::agent_ask_center::render(self, active_pane, window, cx);
+        #[cfg(not(target_os = "windows"))]
+        let ask_modal = false;
         #[cfg(not(target_os = "windows"))]
         let ask_center_overlay: Option<gpui::AnyElement> = None;
         let body: gpui::AnyElement = match self.tabs.get(self.active) {
@@ -11468,6 +11493,18 @@ impl Render for Tty7App {
                     .child(self.render_settings(window, cx))
             });
 
+        let worktree_prompt = self.render_worktree_prompt_overlay(cx);
+        let ssh_prompt = self.render_ssh_prompt_overlay(window, cx);
+        let block_preview = ask_modal || settings_overlay.is_some()
+            || worktree_prompt.is_some()
+            || ssh_prompt.is_some()
+            || self.pane_picker.is_some()
+            || self.palette.is_some();
+        let sidebar_preview = self.render_sidebar_preview(block_preview, window, cx);
+        let preview_layer = self.sidebar_preview.active().then(|| {
+            self.sidebar_preview.begin_layout();
+            self.sidebar_preview.window_layer(sidebar_preview)
+        });
         let root =
             div()
                 .id("tty7-root")
@@ -11769,6 +11806,7 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|_, _: &ReportIssue, _window, cx| cx.open_url(ISSUES_URL)))
                 .children(bg_image)
                 .child(main_layout)
+                .children(preview_layer)
                 .when_some(ask_center_overlay, |this, overlay| this.child(overlay))
                 // Opt-in (`TTY7_INPUT_LOG=1`): paints nothing and owns no
                 // hitbox, but listens at the window level for every press,
@@ -11795,16 +11833,12 @@ impl Render for Tty7App {
                 // and the side panels too. Parented to `body_area` it was
                 // clipped to the terminal area, which read as "only the
                 // terminal is busy".
-                .when_some(self.render_worktree_prompt_overlay(cx), |this, el| {
-                    this.child(el)
-                })
+                .children(worktree_prompt)
                 // Same reason, and the ssh prompt has more claim to it than any
                 // of them: nothing in the window can proceed until the password
                 // is answered, so the scrim has to cover the whole window and
                 // not stop at the terminal area.
-                .when_some(self.render_ssh_prompt_overlay(window, cx), |this, el| {
-                    this.child(el)
-                })
+                .children(ssh_prompt)
                 .children(self.render_pane_picker(window, cx))
                 .children(self.render_model_menu(window, cx))
                 .children(self.render_think_menu(window, cx))
@@ -11830,6 +11864,87 @@ fn theme_reveal_veil(cx: &App) -> Hsla {
 }
 
 impl Tty7App {
+    fn render_sidebar_preview(
+        &self,
+        blocked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let preview = &self.sidebar_preview;
+        if blocked
+            || !self.sidebar_open(cx)
+            || !window.is_window_active()
+            || (cfg!(all(windows, not(test))) && !window.is_window_hovered())
+            || window.last_input_was_keyboard()
+            || cx.has_active_drag()
+            || self.sidebar_dragging.get()
+        {
+            preview.cancel();
+            return None;
+        }
+        if !preview.active() {
+            return None;
+        }
+        let viewport = window.viewport_size();
+        let sidebar_edge = px(self.sidebar_drawn_px(window, cx));
+        let Some(lines) = crate::ui::sidebar_preview::line_count(viewport, sidebar_edge) else {
+            preview.cancel();
+            return None;
+        };
+        preview.retain_tabs(|id| self.tabs.iter().any(|tab| tab.tree_id.get() == id));
+        let now = std::time::Instant::now();
+        preview.settle(now);
+        if let Some((tab, anchor)) = preview.take_ready(window.mouse_position()) {
+            if let Some(content) = self.preview_content(tab, lines, window, cx) {
+                preview.open(tab, anchor, content, viewport, sidebar_edge, now);
+            } else {
+                preview.cancel();
+            }
+        }
+        if preview.travelling(now) {
+            window.request_animation_frame();
+        }
+        preview.render(now, viewport, sidebar_edge, cx)
+    }
+
+    /// What the card says about `tab`.
+    ///
+    /// The screen is read once, here, off the publication the terminal already
+    /// keeps for the UI — never off the parser's term lock, which belongs to
+    /// another thread. A tab that is still connecting has no screen to show and
+    /// opens nothing.
+    fn preview_content(
+        &self,
+        tab_id: tty7_core::core::machine::TabId,
+        line_count: usize,
+        window: &Window,
+        cx: &App,
+    ) -> Option<crate::ui::sidebar_preview::CardContent> {
+        use crate::core::cli_agent::AgentStatus;
+
+        let index = self.tabs.iter().position(|tab| tab.tree_id.get() == tab_id)?;
+        let tab = &self.tabs[index];
+        let status = tab.agent_status(cx);
+        let alert = match status {
+            Some(AgentStatus::Waiting) => Some(gpui::SharedString::from(t(
+                crate::ui::i18n::L10nKey::AgentStatusWaiting,
+            ))),
+            Some(AgentStatus::Error) => Some(gpui::SharedString::from(t(
+                crate::ui::i18n::L10nKey::AgentStatusError,
+            ))),
+            _ => None,
+        };
+        let view = tab.title_leaf(Some(window), cx)?;
+        let snapshot = view.read(cx).terminal.published.snapshot();
+        let (label, home) = tab.label_view_for_leaf(Some(&view), cx);
+        Some(crate::ui::sidebar_preview::CardContent {
+            title: crate::ui::tab_strip::full_label_of(&label, index, home.as_deref()).into(),
+            alert,
+            failed: matches!(status, Some(AgentStatus::Error)),
+            lines: crate::ui::sidebar_preview::tail_lines(&snapshot, line_count),
+        })
+    }
+
     fn render_theme_reveal(&self) -> Option<impl IntoElement> {
         let motion = self.theme_reveal.clone()?;
         let animate_progress = motion.progress.clone();
@@ -16454,6 +16569,53 @@ mod tab_focus_memory_tests {
             Some(landed.entity_id()),
             "another pane landing leaves the tab's answer alone"
         );
+    }
+
+    #[gpui::test]
+    fn sidebar_preview_reads_the_remembered_pane_and_uses_its_full_title(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Handler as _;
+        use crate::terminal::view::quiet_test_pane;
+        use crate::ui::app::test_window::harness_with_tabs;
+
+        let (app, mut vcx, _main_streams) = harness_with_tabs(cx, 1);
+        let long_title = "Review the sidebar preview in the right split after switching tabs";
+        let (id, ready, _split_streams) = app.update_in(&mut vcx, |app, window, cx| {
+            let (left, left_stream) = quiet_test_pane(2, window, cx);
+            let (right, right_stream) = quiet_test_pane(3, window, cx);
+            let ready = [(&left, "left prompt"), (&right, "right prompt")].map(|(view, text)| {
+                view.read(cx).terminal.published.enqueue_with_result(move |term| {
+                    for ch in text.chars() {
+                        term.input(ch);
+                    }
+                }).ok().expect("queue test output")
+            });
+            right.update(cx, |view, _| view.title = long_title.to_string());
+            let tab = Tab::new(Pane::split_node(
+                Axis::Horizontal,
+                0.5,
+                Pane::leaf(PaneSlot::Ready(left)),
+                Pane::leaf(PaneSlot::Ready(right.clone())),
+            ));
+            let id = tab.tree_id.get();
+            app.tabs.push(tab);
+            remember_leaf_in(&mut app.tabs, right.entity_id());
+            cx.notify();
+            (id, ready, (left_stream, right_stream))
+        });
+        for rx in ready {
+            smol::block_on(async {
+                smol::future::race(async { rx.recv().await.is_ok() }, async {
+                    smol::Timer::after(std::time::Duration::from_secs(2)).await;
+                    false
+                }).await
+            }).then_some(()).expect("terminal published test output");
+        }
+        app.update_in(&mut vcx, |app, window, cx| {
+            assert_eq!(app.active, 0);
+            let card = app.preview_content(id, 9, window, cx).unwrap();
+            assert_eq!(card.title.as_ref(), long_title);
+            assert_eq!(card.lines, ["right prompt"]);
+        });
     }
 
     /// The wiring, end to end. `watch_pane_focus` is the subscription that

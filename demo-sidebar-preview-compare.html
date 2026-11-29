@@ -20,7 +20,7 @@ main{min-width:0;width:100%;max-width:1032px;margin:0 auto;padding:42px clamp(18
 .compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}.variant{min-width:0}.variant h2{display:flex;align-items:center;gap:8px;font-size:14px;margin:0 0 9px}.index{display:grid;place-items:center;width:20px;height:20px;border:1px solid var(--line);border-radius:5px;color:var(--accent);font:11px var(--mono)}.variant p{margin:11px 0 0;color:var(--muted);font-size:12px;line-height:1.65}
 .card{min-width:0;background:var(--glass);backdrop-filter:blur(24px) saturate(1.35);border:1px solid #ffffff1c;border-radius:13px;box-shadow:0 14px 30px -12px #000a,inset 0 1px #ffffff0a;overflow:hidden}.card.quick{padding:12px}.card-head{display:flex;align-items:flex-start;gap:8px;margin-bottom:10px}.card-head .glyph{width:24px;height:24px;background:#ffffff0d;border-radius:6px;color:#c6c7d1}.card-name{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:13px;font-weight:650;line-height:1.35;align-self:center;flex:1;min-width:0}.flag{align-self:center;display:flex;align-items:center;gap:5px;font-size:10px;color:#e8cba6;white-space:nowrap}.flag.error{color:#f0b0b8}
 .screen{height:204px;overflow:hidden;background:var(--terminal);color:#cdced7;padding:13px;font:11px/17px var(--mono);font-variant-ligatures:none;box-shadow:inset 0 0 0 1px #ffffff0c}.quick .screen{border-radius:7px}.safari .screen{border-radius:0;box-shadow:none}.line{overflow:hidden;white-space:pre;text-overflow:ellipsis;height:17px}.line.dim{color:#9396a5}.line.good{color:#a1cfaa}.line.warn{color:#f0c17e}.line.error{color:#f5a1aa}.line.cmd{color:#f0f0f5}.cursor{display:inline-block;width:6px;height:12px;vertical-align:-2px;background:#b7bad1;border-radius:1px}
-.foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:#b9bac4}.where{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}.foot-right{white-space:nowrap;flex:none}.foot kbd{font:10px var(--mono);border-radius:4px;background:#ffffff0d;padding:3px 5px;color:#dbdce4}.caption{padding:9px 12px;border-top:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:#b9bac4}.where{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}.foot-right{white-space:nowrap;flex:none}.foot kbd{font:10px var(--mono);border-radius:4px;background:#ffffff0d;padding:3px 5px;color:#dbdce4}.caption{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-top:1px solid var(--line);background:#ffffff0b}.cap-text{flex:1;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:12px;font-weight:600;line-height:1.45}.caption .flag{margin-left:auto;padding-top:1px}
 .verdict{margin-top:26px;border-top:1px solid var(--line);padding-top:14px;font-size:12px;color:var(--muted)}.verdict strong{color:var(--ink)}
 #float{position:fixed;z-index:2;width:min(368px,calc(100vw - 24px));transform-origin:var(--origin,left center);pointer-events:none}#float[data-open]{pointer-events:auto}#float .card{box-shadow:0 20px 48px -12px #000c,inset 0 1px #ffffff14}
 @media(max-width:1050px){.app{grid-template-columns:200px minmax(0,1fr)}}
@@ -50,10 +50,10 @@ main{min-width:0;width:100%;max-width:1032px;margin:0 auto;padding:42px clamp(18
     </div>
     <div class="context"><span>对比会话：<strong id="sample-title" aria-live="polite"></strong></span><span>演示数据 · 只读快照</span></div>
     <div class="compare">
-      <section class="variant"><h2><span class="index">A</span> Quick Look 式</h2><div id="quick"></div><p>标题放在顶部，允许两行。只有等待确认或出错时才加状态提示；路径、分支和快捷键退到底部。</p></section>
-      <section class="variant"><h2><span class="index">B</span> Safari 标签页式</h2><div id="safari"></div><p>画面铺满卡片，底边只留一行标题。更适合通过屏幕内容快速认出标签页。</p></section>
+      <section class="variant"><h2><span class="index">A</span> Quick Look 式</h2><div id="quick"></div><p>标题放在顶部，允许两行。路径、分支、最近活动和快捷键都在卡里；异常时才多一个状态提示。</p></section>
+      <section class="variant"><h2><span class="index">B</span> Safari 标签页式</h2><div id="safari"></div><p>画面铺满卡片，底边只留标题（最多两行）。异常时标题右侧多一颗状态点——这是最终采用的版本，已经带着这两处补强。</p></section>
     </div>
-    <p class="verdict"><strong>默认推荐 A。</strong>多个终端长得很像时，路径和分支能帮你分辨；如果主要靠画面找标签页，B 更轻。</p>
+    <p class="verdict"><strong>最终采用 B。</strong>画面是主体，标题在底边；长标题给两行，等待确认/出错时才多一颗状态点。A 的内容更齐全，但每多一行，画面就少一行。</p>
   </main>
 </div>
 <div id="float" role="tooltip" hidden></div>
@@ -75,8 +75,8 @@ const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&
 function card(sample, layout, index){
   const title = esc(sample.title);
   const screen = `<div class="screen" aria-label="终端画面">${sample.lines.map(([tone,line,cursor]) => `<div class="line ${tone}">${esc(line)}${cursor?'<span class="cursor" aria-hidden="true"></span>':''}</div>`).join('')}</div>`;
-  if(layout === 'safari') return `<article class="card safari">${screen}<div class="caption">${title}</div></article>`;
   const flag = sample.flag ? `<span class="flag ${sample.state}"><i class="dot ${sample.state}" aria-hidden="true"></i>${esc(sample.flag)}</span>` : '';
+  if(layout === 'safari') return `<article class="card safari">${screen}<div class="caption"><span class="cap-text">${title}</span>${flag}</div></article>`;
   return `<article class="card quick"><div class="card-head"><span class="glyph" aria-hidden="true">${esc(sample.mark)}</span><span class="card-name">${title}</span>${flag}</div>${screen}<div class="foot"><span class="where">${esc(sample.cwd)} · ${esc(sample.branch)}</span><span class="foot-right">${esc(sample.age)} · <kbd>Ctrl ${index+1}</kbd></span></div></article>`;
 }
 rail.innerHTML = samples.map((s,i) => `<button type="button" class="session" data-index="${i}" aria-pressed="false"><span class="glyph" aria-hidden="true">${esc(s.mark)}</span><span class="row-name">${esc(s.title)}</span><i class="dot ${s.state}" aria-hidden="true"></i></button>`).join('');

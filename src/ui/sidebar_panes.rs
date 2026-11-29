@@ -1093,7 +1093,7 @@ impl Tty7App {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.activate(index, window, cx);
-                            this.show_subagent_run(leaf, run_id.clone(), cx);
+                            this.show_subagent_run(leaf, run_id.clone(), window, cx);
                         }))
                         .child(
                             div()
@@ -2160,6 +2160,7 @@ mod tests {
             started_at: 10,
             completed_at: None,
             mode: Mode::Live,
+            session: None,
             truncated: false,
             events: Vec::new(),
         };

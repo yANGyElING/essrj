@@ -49,6 +49,9 @@ export function installSubagentBridge(pi, send, opts = {}) {
     if (Number.isFinite(record.completedAt)) state.run.completed_at = Math.max(state.run.started_at, record.completedAt);
     state.run.name = subagentClip(record.type ?? state.run.name, 512);
     state.run.title = subagentClip(record.description ?? state.run.title, 2048);
+    // The run's own Pi session: the pane reopens the conversation from it once
+    // the run has settled.
+    if (typeof record.sessionFile === 'string' && record.sessionFile) state.run.session = subagentClip(record.sessionFile, 4096);
     if (state.run.status !== 'running') state.run.completed_at ??= Date.now();
   };
   // The task a subagent received is the first prompt of its generation. It
