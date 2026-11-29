@@ -6,8 +6,7 @@
     "npm:@narumitw/pi-goal",
     "npm:@narumitw/pi-btw",
     "npm:pi-compact-tools",
-    "npm:pi-mcp-adapter",
-    "npm:@tintinweb/pi-subagents"
+    "npm:pi-mcp-adapter"
   ],
   "compaction": {
     "enabled": true,
