@@ -2114,11 +2114,14 @@ impl Tty7App {
                                     if let Some(confirm) = close_confirm {
                                         return row.child(self.sidebar_row_confirm(i, confirm, cx));
                                     }
-                                    let backing: gpui::Hsla = if is_active {
-                                        gpui::rgb(sf.selected).into()
-                                    } else {
-                                        gpui::rgb(sf.hover).into()
-                                    };
+                                    // The plate under the close mark is the row's
+                                    // own surface as drawn this frame, press clock
+                                    // and all. Picking the rung by hand left the
+                                    // plate on the hover (or selected) colour while
+                                    // the row under it squished, so a pressing row
+                                    // showed a block of the old surface exactly where
+                                    // the status mark sits.
+                                    let backing: gpui::Hsla = gpui::rgb(stack_fill).into();
                                     let mut fade_from = backing;
                                     fade_from.a = 0.;
                                     // The close mark replaces the status mark on the
