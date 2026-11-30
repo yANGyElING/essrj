@@ -2020,6 +2020,21 @@ impl Tty7App {
                                     let close_size = 22.;
                                     let close_right = row_metrics::ROW_PAD
                                         + (row_metrics::STATUS - close_size) / 2.;
+                                    // How far the plate sits from the row's right
+                                    // edge this frame: it slides the last 4px out
+                                    // of the row as it arrives.
+                                    let close_inset = match motion_on {
+                                        true => close_right - 4. * (1. - close_reveal),
+                                        false => close_right,
+                                    };
+                                    // The plate's right corners take the radius the
+                                    // inset leaves over from the row's own, so they
+                                    // sit inside that corner instead of squaring off
+                                    // the part of it the row has rounded away.
+                                    let plate_radius = crate::ui::rounding::inner_radius(
+                                        crate::ui::rounding::SIDEBAR_ROW_RADIUS,
+                                        px(close_inset),
+                                    );
                                     row.child(
                                 // The row's full height, not the button's: on a
                                 // two-line row the diff count sits under the
@@ -2032,7 +2047,7 @@ impl Tty7App {
                                     .map(|d| match motion_on {
                                         // Fades in while sliding 4px leftward.
                                         true => d
-                                            .right(px(close_right - 4. * (1. - close_reveal)))
+                                            .right(px(close_inset))
                                             .opacity(close_reveal),
                                         false => d.right(px(close_right)).opacity(0.).group_hover(
                                             SharedString::from(format!("tab-row-{i}")),
@@ -2045,7 +2060,17 @@ impl Tty7App {
                                         linear_color_stop(backing, 1.),
                                     )))
                                     .child(
-                                        div().h_full().flex().items_center().bg(backing).child(
+                                        div()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .bg(backing)
+                                            // The corner goes on the layer that
+                                            // paints: a radius on the row above
+                                            // clips nothing, it only rounds that
+                                            // layer's own background.
+                                            .rounded_r(plate_radius)
+                                            .child(
                                             Button::new(("sidebar-close", i))
                                                 .icon(Icon::new(IconName::Close).size(px(9.)))
                                                 .ghost()
