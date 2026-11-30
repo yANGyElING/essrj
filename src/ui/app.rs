@@ -17294,10 +17294,11 @@ mod sidebar_width_gpui_tests {
     use crate::core::config::{Config, TabBarPosition};
     use crate::ui::sidebar_motion::{MOVE_MS, STATE_MS};
     use gpui::{TestAppContext, px};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[gpui::test]
     fn magnetic_drag_survives_repaint_and_saves_the_resting_width(cx: &mut TestAppContext) {
+        use crate::ui::sidebar_width::magnetized;
         use gpui::{Modifiers, MouseButton, point};
         let (app, mut vcx, _stream) = harness_with_pane(cx);
         vcx.update(|_, cx| {
@@ -17308,8 +17309,6 @@ mod sidebar_width_gpui_tests {
         });
         app.update_in(&mut vcx, |app, _, cx| {
             app.sidebar_width.set(300.);
-            // The follower only exists when the rail may animate; the magnet
-            // itself is still checked through the spring it eases toward.
             app.sidebar_motion_for_test.set(Some(true));
             cx.notify();
         });
@@ -17321,7 +17320,8 @@ mod sidebar_width_gpui_tests {
         vcx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
         vcx.run_until_parked();
         let ideal = app.update_in(&mut vcx, |app, _, _| app.sidebar_ideal.get());
-        // `raw` is the pointer's raw width; the magnet turns it into a target.
+        // `raw` is the pointer's raw width; the magnet damps it into a target
+        // and the width follows that target directly — no follower spring.
         let raw = ideal + 10.;
         let step = |vcx: &mut gpui::VisualTestContext, raw: f32| {
             vcx.simulate_mouse_move(
@@ -17333,56 +17333,40 @@ mod sidebar_width_gpui_tests {
         };
         step(&mut vcx, raw);
         app.update_in(&mut vcx, |app, _, _| {
-            let target = app
-                .sidebar_width_spring
-                .borrow()
-                .as_ref()
-                .map(|spring| spring.target())
-                .expect("nearby drag eases toward the magnet");
             assert!(
-                (target - ideal).abs() < 0.5,
-                "the magnet captures inside ±18px"
+                app.sidebar_width_spring.borrow().is_none(),
+                "a held drag runs on the pointer, not on a spring"
+            );
+            let drawn = app.sidebar_width.get();
+            assert!(
+                (drawn - magnetized(raw, ideal)).abs() < 0.5,
+                "the magnet's curve did not drive the width: {drawn} vs raw {raw}"
             );
             let gesture = app
                 .sidebar_width_drag
                 .get()
                 .expect("gesture survives redraw");
-            assert!(gesture.moved && gesture.captured);
+            assert!(gesture.moved);
             // The listener runs once per dispatch phase; the capture pass must
             // not resample the same pointer and zero the release speed.
             assert!(gesture.speed.abs() > 1., "velocity survived the dispatch");
         });
-        // Still held while the pointer stays inside the release radius.
+        // The field slows the divider but never pins it: the width keeps
+        // following the pointer to the other side of the centre.
         step(&mut vcx, ideal - 24.);
         app.update_in(&mut vcx, |app, _, _| {
-            let target = app
-                .sidebar_width_spring
-                .borrow()
-                .as_ref()
-                .map(|spring| spring.target())
-                .expect("the held drag still drives the spring");
-            assert!((target - ideal).abs() < 0.5);
-            assert!(app.sidebar_width_drag.get().unwrap().captured);
-        });
-        // Past RELEASE the magnet lets go.
-        step(&mut vcx, ideal - 34.);
-        app.update_in(&mut vcx, |app, _, _| {
-            let target = app
-                .sidebar_width_spring
-                .borrow()
-                .as_ref()
-                .map(|spring| spring.target())
-                .expect("the freed drag still drives the spring");
+            let drawn = app.sidebar_width.get();
             assert!(
-                (target - ideal).abs() > 20.,
-                "the magnet released past ±30px"
+                (drawn - magnetized(ideal - 24., ideal)).abs() < 0.5,
+                "a continuous drag stalled inside the field: {drawn}"
             );
-            assert!(!app.sidebar_width_drag.get().unwrap().captured);
+            assert!(drawn < ideal - 10., "the divider never reached the far side");
         });
-        // Coming back inside recaptures, so the release snaps to ideal.
-        step(&mut vcx, ideal - 12.);
+        // Released on the magnet, the width glides the last few pixels onto
+        // the fitted width.
+        step(&mut vcx, ideal + 3.);
         vcx.simulate_mouse_up(
-            point(grab.x + px(ideal - 12. - 300.), grab.y),
+            point(grab.x + px(ideal + 3. - 300.), grab.y),
             MouseButton::Left,
             Modifiers::none(),
         );

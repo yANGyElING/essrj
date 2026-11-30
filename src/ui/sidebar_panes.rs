@@ -279,6 +279,19 @@ const STACK_TILT: f32 = 4.;
 /// How long a promoted card takes to reach the front: the TRAVEL beat, shared
 /// with the selection pill's cross-row move.
 const STACK_MOVE_MS: f32 = TRAVEL_MS as f32;
+/// The ring that cuts a card out of the row: the plate's box grown by this
+/// much and painted in the row's own surface. One pixel is all the separation
+/// a stack needs from the row under it.
+const CARD_RING: f32 = 1.;
+/// The brand card's own border, drawn inside that ring. One and a half
+/// pixels: the plate is the loudest small mark in the rail, and the old
+/// hairline let it sink into the row's hover and selected surfaces.
+const CARD_BORDER: f32 = 1.5;
+/// The slot a subagent row's status dot sits in. Seven pixels — exactly the
+/// session row's state dot — so the two marks fill the same width, end on the
+/// same 15px inset (this slot carries a 3px trailing margin), and share a
+/// centre line. The old 14px slot pushed it 3px right of that column.
+const SUB_DOT_SLOT: f32 = 7.;
 
 /// The row colours a stack is cut out of. Every card wears a 1px ring of the
 /// row's own surface, which is what separates it from the card behind — so
@@ -584,10 +597,10 @@ fn stack_card(
             move |d| d.debug_selector(move || id.to_string())
         })
         .absolute()
-        .left(px(left - 1.))
-        .top(px(((STACK_HEIGHT - tall) / 2.).round() - 1.))
-        .w(px(size + 2.))
-        .h(px(tall + 2.))
+        .left(px(left - CARD_RING))
+        .top(px(((STACK_HEIGHT - tall) / 2.).round() - CARD_RING))
+        .w(px(size + 2. * CARD_RING))
+        .h(px(tall + 2. * CARD_RING))
         .opacity(opacity)
         .child(
             canvas(
@@ -595,21 +608,22 @@ fn stack_card(
                 move |bounds, _, window, _| {
                     // The ring: the plate's box grown by one pixel, so it is
                     // cut out of the row. The plate covers all but that pixel.
-                    if let Some(path) = rounded_rect(bounds, px(plate_radius + 1.), turn) {
+                    if let Some(path) = rounded_rect(bounds, px(plate_radius + CARD_RING), turn) {
                         window.paint_path(path, gpui::rgb(fill));
                     }
-                    let plate = bounds.inset(px(1.));
+                    let plate = bounds.inset(px(CARD_RING));
                     if let Some(path) = rounded_rect(plate, px(plate_radius), turn) {
                         window.paint_path(path, gpui::rgb(paint.field));
                     }
-                    // Half a pixel inside the plate, one pixel wide: the
-                    // hairline sits on the card, not around it.
+                    // The border sits inside the plate, hugging its edge: one
+                    // pixel in for half the stroke, so its outer edge is the
+                    // plate's own edge rather than a ring drawn around it.
                     if let Some(edge) = edge
                         && let Some(path) = rounded_rect_stroke(
-                            bounds.inset(px(1.5)),
-                            px((plate_radius - 0.5).max(0.)),
+                            bounds.inset(px(CARD_RING + CARD_BORDER / 2.)),
+                            px((plate_radius - CARD_BORDER / 2.).max(0.)),
                             turn,
-                            px(1.),
+                            px(CARD_BORDER),
                         )
                     {
                         window.paint_path(path, gpui::rgb(edge));
@@ -1129,11 +1143,26 @@ impl Tty7App {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .w(px(14.))
+                                .w(px(SUB_DOT_SLOT))
                                 .flex()
                                 .items_center()
-                                .justify_center()
-                                .child(div().size(px(6.)).rounded_full().bg(gpui::rgb(dot))),
+                                // The session's mark sits 3px further in than
+                                // the row's content edge; the subagent's does
+                                // too. Both are 7px, so the same slot gives
+                                // them one right edge and one centre line.
+                                .justify_end()
+                                .mr(px(3.))
+                                .child(
+                                    div()
+                                        .size(px(SUB_DOT_SLOT))
+                                        .rounded_full()
+                                        .bg(gpui::rgb(dot))
+                                        .when(cfg!(test), |mark| {
+                                            mark.debug_selector(move || {
+                                                format!("sub-row-dot-{tab}-{n}").into()
+                                            })
+                                        }),
+                                ),
                         ),
                 )
         });

@@ -76,7 +76,9 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/panel-right.svg" => include_bytes!("../../assets/icons/panel-right.svg"),
         "icons/sun.svg" => include_bytes!("../../assets/icons/sun.svg"),
         "icons/moon.svg" => include_bytes!("../../assets/icons/moon.svg"),
-        "icons/sun-moon.svg" => include_bytes!("../../assets/icons/sun-moon.svg"),
+        // Follow the system: a display. The old sun-and-moon pair said
+        // "both modes" where the state is "neither of mine".
+        "icons/system.svg" => include_bytes!("../../assets/icons/system.svg"),
         "icons/split-right.svg" => include_bytes!("../../assets/icons/split-right.svg"),
         "icons/split-down.svg" => include_bytes!("../../assets/icons/split-down.svg"),
         "icons/plus.svg" => include_bytes!("../../assets/icons/plus.svg"),
@@ -209,7 +211,7 @@ mod tests {
             "icons/settings.svg",
             "icons/sun.svg",
             "icons/moon.svg",
-            "icons/sun-moon.svg",
+            "icons/system.svg",
             "icons/split-right.svg",
             "icons/split-down.svg",
             "icons/folder-open.svg",

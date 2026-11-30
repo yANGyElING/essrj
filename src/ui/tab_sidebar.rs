@@ -29,8 +29,8 @@ use crate::ui::sidebar_motion::{
     MOVE, MOVE_MS, SELECTION_TRAVEL, STATE, STATE_MS, StickyValue, sticky, sticky_animation,
 };
 use crate::ui::sidebar_width::{
-    ATTRACT, CAPTURE, FIT_SPRING, FitKey, MAGNET_SPRING, SNAP_RADIUS, SNAP_SPRING, WidthDrag,
-    WidthSpring, icon_only, icon_rest, ideal_px, magnet_strength, rail_max_px, should_collapse,
+    FIT_SPRING, FitKey, SNAP_RADIUS, SNAP_SPRING, WidthDrag, WidthSpring, icon_only, icon_rest,
+    ideal_px, magnet_strength, rail_max_px, should_collapse,
 };
 use crate::ui::tab_strip::{
     DragCard, DragTab, attention_badge_rgb, badge_motion_enabled, elide_keep_edges, elide_label,
@@ -1278,6 +1278,9 @@ impl Tty7App {
                         dot_scale,
                         false,
                         true,
+                        // The rail's rows end every trailing mark on the same
+                        // 12px inset its brand cards start from.
+                        true,
                         cx,
                     ),
                 }
@@ -1298,11 +1301,27 @@ impl Tty7App {
                         .w(px(row_metrics::STATUS))
                         .flex()
                         .items_center()
-                        .justify_center()
+                        // The mark sits 15px in from the rail's inner edge:
+                        // the 20px column ends at 12px, and three pixels of
+                        // trailing padding give the small dot more air than
+                        // the 22px brand card needs on the other side.
+                        .pr(px(3.))
+                        .justify_end()
                         .when(cfg!(test), |slot| {
                             slot.debug_selector(move || format!("sidebar-status-{i}").into())
                         })
-                        .child(dot);
+                        .child(
+                            // The mark itself, so a test can compare the row's
+                            // two insets without knowing the mark's width.
+                            div()
+                                .flex_shrink_0()
+                                .when(cfg!(test), |mark| {
+                                    mark.debug_selector(move || {
+                                        format!("sidebar-status-dot-{i}").into()
+                                    })
+                                })
+                                .child(dot),
+                        );
                     match (arriving, fade) {
                         (None, None) => dot.into_any_element(),
                         _ => div()
@@ -1986,7 +2005,11 @@ impl Tty7App {
                                             .flex_shrink_0()
                                             .flex()
                                             .items_center()
-                                            .justify_center()
+                                            // The ⌘ badge stands in for the
+                                            // status mark, so it keeps the
+                                            // same 15px trailing inset.
+                                            .pr(px(3.))
+                                            .justify_end()
                                             .size(px(20.))
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
@@ -3092,7 +3115,6 @@ impl Tty7App {
                         let width_cell = width_cell.clone();
                         let dragging = dragging.clone();
                         let ideal_cell = ideal_cell.clone();
-                        let spring = spring.clone();
                         let sample = sample.clone();
                         let app = app.clone();
                         move |ev: &MouseMoveEvent, phase, window, cx| {
@@ -3120,20 +3142,22 @@ impl Tty7App {
                                 return;
                             }
                             let ideal = ideal_cell.get();
-                            // Entering the capture radius latches the rail on
-                            // the magnet; it only lets go past the wider
-                            // release radius, so pulling away costs more travel.
+                            // The magnet compresses the pointer's travel as it
+                            // comes near the fitted width — strongest under the
+                            // centre, none at the edge of the field. The curve
+                            // is continuous, so the width follows it directly:
+                            // no follower, no latch, nothing to catch up with
+                            // while the hand keeps moving.
                             let target = gesture.magnet_target(ideal);
                             sample.set(Some(gesture));
                             let max = rail_ceiling(window, others_floor);
                             // The pointer's own travel sets the width and the
-                            // magnet pulls it toward the ideal; the rails are
-                            // this layout's own, so the drag stops where the
-                            // window would refuse to paint it anyway.
+                            // magnet damps it; the rails are this layout's own,
+                            // so the drag stops where the window would refuse to
+                            // paint it anyway.
                             if should_collapse(raw, row_metrics::AVATAR) {
                                 dragging.set(false);
                                 sample.set(None);
-                                spring.borrow_mut().take();
                                 // Use the existing panel-close motion from the
                                 // width currently on screen, without waiting for release.
                                 let _ = app.update(cx, |this, cx| {
@@ -3142,39 +3166,10 @@ impl Tty7App {
                                 return;
                             }
                             let target = target.clamp(row_metrics::AVATAR * 1.2, max);
-                            let now = Instant::now();
-                            // Only the local ideal-width field has a follower.
-                            // Outside it (including the icon stage), drag is 1:1.
-                            let mut following = spring.borrow_mut();
-                            let in_field = (raw - ideal).abs() < ATTRACT;
-                            // The field follower belongs to the magnet, not to
-                            // the animation setting: it runs even when the rail
-                            // may not animate, so the capture edge stays a
-                            // short pull instead of a jump under the pointer.
-                            // Outside the field the drag is 1:1.
-                            if in_field {
-                                match following.as_mut() {
-                                    Some(spring) => spring.retarget(now, target),
-                                    None => {
-                                        *following = Some(WidthSpring::new(
-                                            now,
-                                            // The cell can hold a width this
-                                            // window is too narrow to paint; a
-                                            // follower seeded there would spend
-                                            // its first frames travelling down
-                                            // to the rail the user grabbed.
-                                            width_cell.get().clamp(row_metrics::AVATAR * 1.2, max),
-                                            target,
-                                            0.,
-                                            MAGNET_SPRING,
-                                        ));
-                                    }
-                                }
-                            } else {
-                                following.take();
-                                width_cell.set(target);
-                            }
-                            drop(following);
+                            // A held width is dragged, not animated: the magnet
+                            // belongs to the gesture, so it runs with motion off
+                            // too and never leaves a restore spring behind.
+                            width_cell.set(target);
                             window.refresh();
                         }
                     });
@@ -3194,18 +3189,15 @@ impl Tty7App {
                                 return;
                             };
                             let now = Instant::now();
-                            // The drag follower may still be a frame behind
-                            // the pointer. Take its live value before the
-                            // release spring is built, or the rail would jump
-                            // to the last painted width first.
-                            let (w, intended) = spring
+                            // Nothing follows a drag any more, but a release
+                            // spring from an earlier gesture could still be in
+                            // the cell. Take its live value so the rail does
+                            // not jump to an older width first.
+                            let w = spring
                                 .borrow_mut()
                                 .take()
-                                .map(|spring| (spring.value(now), spring.target()))
-                                .unwrap_or_else(|| {
-                                    let w = width_cell.get();
-                                    (w, w)
-                                });
+                                .map(|spring| spring.value(now))
+                                .unwrap_or_else(|| width_cell.get());
                             width_cell.set(w);
                             if !gesture.moved {
                                 window.refresh();
@@ -3214,32 +3206,30 @@ impl Tty7App {
                             let speed = gesture.release_speed(now);
                             let max = rail_ceiling(window, others_floor);
                             let ideal = ideal_cell.get();
-                            // Decide from the target the pointer asked for,
-                            // not the follower's lagging value: a fast fling
-                            // through the field should not be caught by the
-                            // magnet just because the rail is still behind.
+                            // The pointer's last width is where the divider is:
+                            // the magnet's curve is continuous and stateless,
+                            // so there is no lagging follower to consult.
+                            let intended = w;
                             let target = if icon_only(gesture.last, row_metrics::AVATAR) {
                                 Some(icon_rest(row_metrics::AVATAR))
-                            } else if gesture.captured
-                                || (gesture.last - ideal).abs() <= SNAP_RADIUS
-                            {
+                            } else if (intended - ideal).abs() <= SNAP_RADIUS {
+                                // Let go on the magnet: the width glides the
+                                // last few pixels onto the fitted width. The
+                                // field is what slowed the hand down; it does
+                                // not take a width chosen further away.
                                 Some(ideal.clamp(row_metrics::AVATAR * 1.2, max))
                             } else if intended < row_metrics::AVATAR * 1.2 || intended > max {
                                 Some(intended.clamp(row_metrics::AVATAR * 1.2, max))
                             } else {
                                 None
                             };
-                            // A release outside the field still lets the
-                            // follower finish catching up to the pointer; no
-                            // target means the rail was already at the width
-                            // the gesture asked for.
-                            let settle =
-                                target.or_else(|| ((intended - w).abs() > 0.5).then_some(intended));
-                            // What the rail will actually rest at, so the next
-                            // launch opens where the gesture left it rather
-                            // than where the magnet caught it.
-                            let resting = settle.unwrap_or(w).clamp(row_metrics::AVATAR * 1.2, max);
-                            if let Some(target) = settle {
+                            // A release with no target leaves the rail exactly
+                            // where the gesture left it; the width is still
+                            // recorded below.
+                            let resting = target
+                                .unwrap_or(intended)
+                                .clamp(row_metrics::AVATAR * 1.2, max);
+                            if let Some(target) = target {
                                 if rail_motion {
                                     *spring.borrow_mut() =
                                         Some(WidthSpring::new(now, w, target, speed, SNAP_SPRING));
@@ -3312,7 +3302,6 @@ impl Tty7App {
                 let spring = self.sidebar_width_spring.clone();
                 let sample = drag_sample.clone();
                 let width_cell = self.sidebar_width.clone();
-                let ideal_cell = self.sidebar_ideal.clone();
                 let container = container.clone();
                 move |ev, window, _cx| {
                     // A fresh grab owns the width from this pixel, even if a
@@ -3331,14 +3320,11 @@ impl Tty7App {
                         row_metrics::AVATAR * 1.2,
                         rail_ceiling(window, others_floor),
                     );
-                    let mut gesture = WidthDrag::new(
+                    let gesture = WidthDrag::new(
                         (ev.position.x - bounds.origin.x).as_f32(),
                         drawn,
                         Instant::now(),
                     );
-                    // A grab that starts on the magnet is already held; one
-                    // that starts outside it must enter the capture radius.
-                    gesture.captured = (drawn - ideal_cell.get()).abs() <= CAPTURE;
                     sample.set(Some(gesture));
                     dragging.set(true);
                     window.refresh();
@@ -6980,6 +6966,198 @@ mod nav_alignment_tests {
             group_box.center().x,
             nav_icon.left() + px(17. / 2.),
             "their centers share one vertical axis: group={group_box:?}, nav={nav_icon:?}"
+        );
+    }
+
+    /// The brand card starts 12px in from the rail's inner edge; the small
+    /// state mark gets three pixels more air and ends at 15px. The dot used
+    /// to be centred in its 20px column, which left it 18.5px in.
+    #[gpui::test]
+    fn the_small_status_mark_gets_more_air_than_the_brand_card(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
+        let (tab, leaf) = app.update_in(&mut vcx, |app, window, cx| {
+            (
+                app.tabs[0].tree_id.get(),
+                app.tab_pane_faces(0, window, cx)
+                    .first()
+                    .map(|face| face.leaf.as_u64()),
+            )
+        });
+        vcx.run_until_parked();
+        let surface = vcx
+            .debug_bounds("tab-sidebar-surface")
+            .expect("the rail is drawn");
+        // The card's own box carries one pixel of ring around its plate.
+        let card = vcx
+            .debug_bounds(format!("stack-card-{tab}-{}", leaf.unwrap()).leak())
+            .expect("the session's front card is drawn");
+        let mark = vcx
+            .debug_bounds("sidebar-status-dot-0")
+            .expect("the row's shell ring is drawn");
+        let leading = card.left() + px(1.) - surface.left();
+        let trailing = surface.right() - mark.right();
+        assert_eq!(leading, px(12.), "the card starts 12px in: {card:?}");
+        assert_eq!(trailing, px(15.), "the mark ends 15px in: {mark:?}");
+        assert_eq!(
+            trailing - leading,
+            px(3.),
+            "the small dot should keep 3px more air than the card"
+        );
+    }
+
+    /// A state change must not move the mark sideways. The 7px dot, the
+    /// 15px working spinner and the 14px unread pill have different widths;
+    /// they share one anchor so the eye follows a fixed axis.
+    #[gpui::test]
+    fn every_status_state_shares_the_mark_axis(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::{AgentSessionState, AgentStatus, CLIAgent};
+        use crate::daemon::protocol::DaemonMsg;
+
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 1);
+        let mark = |vcx: &mut gpui::VisualTestContext| {
+            vcx.debug_bounds("sidebar-status-mark")
+                .expect("the row's state mark is drawn")
+        };
+        // A shell row draws the hollow ring; it sits on the same anchor.
+        let shell = vcx
+            .debug_bounds("sidebar-shell-ring")
+            .expect("the shell ring is drawn");
+        let axis = shell.center().x;
+
+        DaemonMsg::Agent(Some(CLIAgent::Claude))
+            .encode(&mut streams[0])
+            .unwrap();
+        let mut send_status = |vcx: &mut gpui::VisualTestContext, status: AgentStatus| {
+            DaemonMsg::AgentStatus(Some(AgentSessionState {
+                status,
+                session_id: Some("sid-axis".into()),
+                launch_argv: Some(vec!["claude".into()]),
+                rich: true,
+                ..Default::default()
+            }))
+            .encode(&mut streams[0])
+            .unwrap();
+            vcx.run_until_parked();
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        for status in [AgentStatus::Working, AgentStatus::Done] {
+            send_status(&mut vcx, status);
+            while vcx.debug_bounds("sidebar-status-mark").is_none() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the {status:?} status never reached the row"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                vcx.run_until_parked();
+            }
+            let got = mark(&mut vcx);
+            assert_eq!(
+                got.center().x,
+                axis,
+                "{status:?} moved the mark off its axis: {got:?}"
+            );
+        }
+        // The unread pill is wider still; it grows around the same centre.
+        app.update_in(&mut vcx, |app, _, cx| app.mark_tab_unread(0, cx));
+        vcx.run_until_parked();
+        let pill = mark(&mut vcx);
+        assert_eq!(
+            pill.center().x,
+            axis,
+            "the unread pill moved the mark off its axis: {pill:?}"
+        );
+    }
+
+    /// A subagent row hangs under its session row, and its state dot is the
+    /// same 7px mark: both end 15px in from the rail's inner edge and share
+    /// one centre line.
+    #[gpui::test]
+    fn a_subagent_row_dot_shares_the_session_dot_axis(cx: &mut TestAppContext) {
+        use crate::core::subagents::{Event, EventKind, Mode, Run, Snapshot, Status};
+        use crate::daemon::protocol::DaemonMsg;
+
+        let (app, mut vcx, mut streams) = harness_with_tabs(cx, 1);
+        DaemonMsg::Subagents(Some(Snapshot {
+            v: 1,
+            session_id: "root".into(),
+            epoch: "epoch".into(),
+            seq: 1,
+            runs: vec![Run {
+                id: "run-1".into(),
+                name: "Explore".into(),
+                title: "task".into(),
+                status: Status::Running,
+                started_at: 1,
+                completed_at: None,
+                mode: Mode::Live,
+                session: None,
+                truncated: false,
+                events: vec![Event {
+                    id: "e1".into(),
+                    kind: EventKind::Tool,
+                    text: "{}".into(),
+                    name: Some("Read".into()),
+                    status: Some(Status::Completed),
+                }],
+            }],
+            partial: false,
+        }))
+        .encode(&mut streams[0])
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if app.update_in(&mut vcx, |app, _, cx| {
+                app.tabs[0].pane.terminals()[0].read(cx).has_subagents()
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the pane never took the subagent snapshot"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let tab = app.read_with(&vcx, |app, _| app.tabs[0].tree_id.get());
+        // Double-clicking the row's name opens the subagent rows under it.
+        let at = vcx
+            .debug_bounds("sidebar-label-0")
+            .expect("the session's name is drawn")
+            .center();
+        vcx.simulate_event(MouseDownEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_event(MouseUpEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        vcx.run_until_parked();
+        let sub = vcx
+            .debug_bounds(format!("sub-row-dot-{tab}-0").leak())
+            .expect("the subagent row is drawn");
+        let session = vcx
+            .debug_bounds("sidebar-status-dot-0")
+            .expect("the session's mark is drawn");
+        assert_eq!(
+            sub.size,
+            gpui::size(px(7.), px(7.)),
+            "the subagent dot must be the same 7px mark: {sub:?}"
+        );
+        assert_eq!(
+            sub.right(),
+            session.right(),
+            "both dots should end at the same 15px inset: {sub:?} vs {session:?}"
+        );
+        assert_eq!(
+            sub.center().x,
+            session.center().x,
+            "the subagent dot left the session's column: {sub:?} vs {session:?}"
         );
     }
 

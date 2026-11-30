@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tty7 · 左侧 sidebar 五项修改前后对比</title>
+<style>
+/* 所有像素数字都取自本次修改的实际常量：
+   行内缩 6+6 / 品牌卡 22×20（左缘 12px）/ 尾列 20 / 状态圆点 7（右缘 15px）
+   子行圆点 7 / 子尾槽 14→7 + 3px 外边距 / 磁吸 ATTRACT 44 / RESIST .32 / SNAP 10 */
+html[data-theme="dark"]{
+  --bg:#191b20; --panel:#1e2025; --rail:#191b20; --line:#33363c; --hair:#2a2d33;
+  --fg:#e2e5eb; --title:#e6e8ec; --muted:#8b8e94; --dim:#6a6d73;
+  --sel:#34373c; --plate:#f7f7f5; --plate-ink:#2a2a2e; --plate-edge:#d9d9d7;
+  --old:#ff9aa2; --new:#79c79a; --accent:#78a8f5; --amber:#d6b36a;
+}
+html[data-theme="light"]{
+  --bg:#ffffff; --panel:#fafafa; --rail:#ffffff; --line:#d9d9da; --hair:#e6e7e8;
+  --fg:#0f1419; --title:#1b1f24; --muted:#6c6f72; --dim:#9a9da0;
+  --sel:#e1e1e2; --plate:#f7f7f5; --plate-ink:#2a2a2e; --plate-edge:#d9d9d7;
+  --old:#d94458; --new:#16885c; --accent:#1f6bf0; --amber:#a87c00;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg); color:var(--fg);
+  font:13px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.mono{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
+
+header{
+  position:sticky; top:0; z-index:50; display:flex; align-items:center; gap:14px;
+  padding:13px 28px; background:color-mix(in srgb,var(--bg) 90%,transparent);
+  backdrop-filter:blur(12px); border-bottom:1px solid var(--hair);
+}
+header h1{font-size:14px; font-weight:600; margin:0}
+header .sub{font-size:11.5px; color:var(--muted)}
+header .grow{flex:1}
+.seg{display:inline-flex; gap:2px; padding:2px; border:1px solid var(--line); border-radius:9px}
+.seg button{
+  appearance:none; border:0; background:transparent; color:var(--muted); cursor:pointer;
+  font:500 12px/1 inherit; padding:5px 11px; border-radius:7px;
+}
+.seg button[aria-pressed="true"]{background:var(--sel); color:var(--title)}
+
+main{max-width:1160px; margin:0 auto; padding:26px 28px 70px}
+section{margin:0 0 40px}
+.sec-head{display:flex; align-items:baseline; gap:10px; margin:0 0 4px}
+.sec-head h2{font-size:14px; font-weight:600; margin:0}
+.sec-head .n{
+  font-size:11px; color:var(--muted); border:1px solid var(--line);
+  border-radius:6px; padding:1px 6px; font-variant-numeric:tabular-nums;
+}
+.sec-note{font-size:12px; color:var(--muted); margin:0 0 15px; max-width:82ch}
+.sec-note code{
+  font:11.5px/1.4 ui-monospace,Consolas,monospace; color:var(--title);
+  background:color-mix(in srgb,var(--fg) 7%,transparent); padding:1px 4px; border-radius:4px;
+}
+.cols{display:grid; grid-template-columns:1fr 1fr; gap:18px}
+@media (max-width:860px){.cols{grid-template-columns:1fr}}
+.panel{border:1px solid var(--hair); border-radius:12px; overflow:hidden; background:var(--panel)}
+.panel-head{
+  display:flex; align-items:center; gap:8px; padding:9px 12px; font-size:12px;
+  border-bottom:1px solid var(--hair); color:var(--muted);
+}
+.panel-head .name{font-weight:600; color:var(--title)}
+.panel-head .grow{flex:1}
+.badge{font-size:10.5px; padding:1px 7px; border-radius:5px; border:1px solid var(--line)}
+.badge.bad{color:var(--old); border-color:color-mix(in srgb,var(--old) 42%,transparent)}
+.badge.good{color:var(--new); border-color:color-mix(in srgb,var(--new) 42%,transparent)}
+.metric{font-size:11px; color:var(--accent); font-variant-numeric:tabular-nums}
+.panel-body{padding:16px 14px; min-height:118px; display:flex; flex-direction:column; align-items:center; gap:12px}
+.cap{font-size:10.5px; color:var(--dim); text-align:center}
+
+/* ── 行 mock：尺寸与侧栏代码一致 ──────────────────────────────────── */
+.rail{width:268px; height:64px; padding:6px 0; background:var(--rail); border-radius:8px; flex:none}
+.row{
+  height:46px; margin:0 6px; padding:0 6px; display:flex; align-items:center; gap:6px;
+  border-radius:7px; background:var(--sel); position:relative;
+}
+.slot{width:30px; height:24px; flex:none; position:relative}
+.plate{
+  position:absolute; left:0; top:2px; width:22px; height:20px; border-radius:7px;
+  background:var(--plate); box-shadow:0 0 0 1px var(--sel);
+  display:flex; align-items:center; justify-content:center; color:var(--plate-ink);
+}
+.plate::after{content:"›"; font-size:16px; font-weight:700; line-height:1; transform:scaleX(1.1)}
+.label{font-size:12px; font-weight:600; color:var(--title); flex:1; min-width:0}
+.dot-slot{width:20px; height:20px; flex:none; display:flex; align-items:center; justify-content:center}
+.dot-slot.end{justify-content:flex-end}
+.ring{width:7px; height:7px; border-radius:50%; border:1px solid var(--muted); flex:none}
+.fill-dot{width:6px; height:6px; border-radius:50%; background:var(--new); flex:none}
+
+/* 标尺 */
+.ruler{width:268px; height:30px; position:relative; flex:none; font:9.5px/1.2 ui-monospace,Consolas,monospace}
+.ruler .seg-line{position:absolute; top:5px; height:7px; border-top:1px solid var(--muted)}
+.ruler .tick{position:absolute; top:2px; width:1px; height:13px; background:var(--muted)}
+.ruler .val{position:absolute; top:15px; color:var(--accent); white-space:nowrap}
+.ruler .val.left{left:0}
+.ruler .val.right{right:0; text-align:right}
+.ruler .val.before{color:var(--old)}
+
+/* ── 边框放大 ─────────────────────────────────────────────────────── */
+.zoom-card{
+  width:132px; height:120px; border-radius:42px; background:var(--plate);
+  display:flex; align-items:center; justify-content:center; color:var(--plate-ink);
+  font-size:70px; line-height:1; font-weight:700;
+}
+.zoom-card.b1{box-shadow:inset 0 0 0 6px var(--plate-edge)}
+.zoom-card.b2{box-shadow:inset 0 0 0 9px var(--plate-edge)}
+.card-row{display:flex; align-items:flex-end; gap:16px}
+.card-row .plate{position:relative; left:auto; top:auto}
+.card-row .plate.b1{border:1px solid var(--plate-edge)}
+.card-row .plate.b2{border:1.5px solid var(--plate-edge)}
+
+/* ── 子行 ─────────────────────────────────────────────────────────── */
+.rail.tall{height:98px}
+.subrow{
+  height:28px; margin:2px 6px 0; padding-left:28px; padding-right:6px;
+  display:flex; align-items:center; gap:6px; position:relative;
+}
+.subrow::before{
+  content:""; position:absolute; left:16px; top:0; width:9px; height:21px;
+  border-left:1px solid var(--line); border-bottom:1px solid var(--line);
+  border-bottom-left-radius:6px;
+}
+.sub-plate{width:16px; height:15px; border-radius:5px; background:var(--plate); border:1px solid var(--plate-edge); flex:none}
+.sub-title{font-size:11.5px; color:var(--fg); flex:1; min-width:0}
+.elapsed{font-size:10.5px; color:var(--muted); flex:none}
+.sub-slot{width:14px; height:14px; flex:none; display:flex; align-items:center; justify-content:center}
+.sub-slot.fixed{width:7px}
+.axis{
+  position:absolute; top:0; bottom:0; width:1px; border-left:1px dashed var(--accent);
+  pointer-events:none;
+}
+.axis.before{color:var(--old)}
+.axis-wrap{width:268px; height:30px; position:relative; font:9.5px/1.2 ui-monospace,Consolas,monospace}
+.axis-wrap .key{position:absolute; top:10px; color:var(--muted); white-space:nowrap}
+.axis-wrap .key.a{right:16px; color:var(--old)}
+.axis-wrap .key.b{right:16px; color:var(--new)}
+
+/* ── 图标 ─────────────────────────────────────────────────────────── */
+.icons{display:flex; align-items:center; gap:26px}
+.icon-box{
+  width:64px; height:64px; border:1px solid var(--hair); border-radius:12px;
+  display:flex; align-items:center; justify-content:center; background:var(--bg);
+}
+.icon-box svg{width:42px; height:42px; color:var(--title)}
+.tile{
+  width:28px; height:28px; border-radius:7px; border:1px solid var(--hair);
+  display:flex; align-items:center; justify-content:center; background:var(--bg);
+}
+.tile svg{width:16px; height:16px; color:var(--title)}
+
+/* ── 磁吸 ─────────────────────────────────────────────────────────── */
+.drag-wrap{width:100%}
+.drag-row{display:flex; align-items:center; gap:10px; font:11px/1.3 ui-monospace,Consolas,monospace; color:var(--muted)}
+.drag-row .k{width:56px; flex:none}
+.drag-bar{height:14px; border-radius:4px; background:var(--sel); position:relative; flex:1; min-width:0}
+.drag-bar i{position:absolute; left:50%; top:0; bottom:0; width:2px; background:var(--accent); opacity:.75}
+.drag-bar b{position:absolute; top:1px; height:12px; border-radius:3px; background:var(--accent); opacity:.85; transform:translateX(-50%)}
+.drag-bar.old b{background:var(--amber)}
+.drag-bar.new b{background:var(--new)}
+input[type=range]{width:100%; margin:14px 0 4px; accent-color:var(--accent)}
+.curve{width:100%; height:186px; border:1px solid var(--hair); border-radius:10px; background:var(--bg); display:block}
+.legend{display:flex; gap:16px; font-size:10.5px; color:var(--muted); margin-top:6px}
+.legend i{display:inline-block; width:14px; height:2px; vertical-align:middle; margin-right:5px}
+.state{font:11px/1.4 ui-monospace,Consolas,monospace; color:var(--muted); margin-top:8px}
+.state b{color:var(--title); font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <h1>左侧 sidebar · 五项修改前后对比</h1>
+  <span class="sub">数字取自本次改动的实际常量 · 可用右上角切换明暗</span>
+  <span class="grow"></span>
+  <div class="seg" role="group" aria-label="主题">
+    <button id="dark" aria-pressed="true">深色</button>
+    <button id="light" aria-pressed="false">浅色</button>
+  </div>
+</header>
+
+<main>
+<!-- 1 ─────────────────────────────────────────────────────────────── -->
+<section>
+  <div class="sec-head"><span class="n">01</span><h2>品牌图标与状态圆点的左右边距</h2></div>
+  <p class="sec-note">旧版圆点在 <code>20px</code> 尾列里居中，右缘离 rail 内侧 <code>18.5px</code>，品牌卡左缘 <code>12px</code>。新版圆点右对齐并再留 3px，落在 <code>15px</code>；品牌卡保持 <code>12px</code> —— 小圆点需要更多留白。</p>
+  <div class="cols">
+    <div class="panel">
+      <div class="panel-head"><span class="name">修改前</span><span class="grow"></span><span class="badge bad">12 px ≠ 18.5 px</span></div>
+      <div class="panel-body">
+        <div class="rail">
+          <div class="row">
+            <div class="slot"><div class="plate"></div></div>
+            <div class="label">essrj</div>
+            <div class="dot-slot"><div class="ring"></div></div>
+          </div>
+        </div>
+        <div class="ruler">
+          <span class="tick" style="left:0"></span><span class="tick" style="left:12px"></span>
+          <span class="seg-line" style="left:0;width:12px"></span>
+          <span class="tick" style="right:0"></span><span class="tick" style="right:18.5px"></span>
+          <span class="seg-line" style="right:0;width:18.5px"></span>
+          <span class="val left">12 px</span><span class="val right before">18.5 px</span>
+        </div>
+        <div class="cap">尾列居中：圆点比品牌卡多缩进 6.5px</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="name">修改后</span><span class="grow"></span><span class="badge good">12 px / 15 px</span></div>
+      <div class="panel-body">
+        <div class="rail">
+          <div class="row">
+            <div class="slot"><div class="plate"></div></div>
+            <div class="label">essrj</div>
+            <div class="dot-slot end" style="padding-right:3px"><div class="ring"></div></div>
+          </div>
+        </div>
+        <div class="ruler">
+          <span class="tick" style="left:0"></span><span class="tick" style="left:12px"></span>
+          <span class="seg-line" style="left:0;width:12px"></span>
+          <span class="tick" style="right:0"></span><span class="tick" style="right:15px"></span>
+          <span class="seg-line" style="right:0;width:15px"></span>
+          <span class="val left">12 px</span><span class="val right">15 px</span>
+        </div>
+        <div class="cap">圆点右缘 15px；品牌卡左缘仍是 12px</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 2 ─────────────────────────────────────────────────────────────── -->
+<section>
+  <div class="sec-head"><span class="n">02</span><h2>品牌卡外边框 1px → 1.5px</h2></div>
+  <p class="sec-note">描边画在卡片内缘，随圆角一起收；外面的 1px 同色环负责把卡片从行表面里"切"出来，没有变。下面是 3× 放大，下面一行是 1:1 实际尺寸。</p>
+  <div class="cols">
+    <div class="panel">
+      <div class="panel-head"><span class="name">修改前</span><span class="grow"></span><span class="badge bad">1 px</span></div>
+      <div class="panel-body">
+        <div class="zoom-card b1">›</div>
+        <div class="card-row"><div class="plate b1"></div><span class="cap mono">border-width: 1px</span></div>
+        <div class="cap">浅色卡在浅灰行上容易糊成一团</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="name">修改后</span><span class="grow"></span><span class="badge good">1.5 px</span></div>
+      <div class="panel-body">
+        <div class="zoom-card b2">›</div>
+        <div class="card-row"><div class="plate b2"></div><span class="cap mono">border-width: 1.5px</span></div>
+        <div class="cap">三层叠卡一致；8px 的子代理小卡仍留 1px</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3 ─────────────────────────────────────────────────────────────── -->
+<section>
+  <div class="sec-head"><span class="n">03</span><h2>子标签页圆点中心对齐</h2></div>
+  <p class="sec-note">旧版子行尾槽 <code>14px</code>：圆点中心距右 <code>19px</code>，会话行圆点中心 <code>22px</code>，差 3px。新版两处圆点都是 <code>7px</code>，右缘都在 <code>15px</code>，中心都落在 <code>18.5px</code>。</p>
+  <div class="cols">
+    <div class="panel">
+      <div class="panel-head"><span class="name">修改前</span><span class="grow"></span><span class="badge bad">22 px / 19 px</span></div>
+      <div class="panel-body">
+        <div class="rail tall" style="position:relative">
+          <div class="row">
+            <div class="slot"><div class="plate"></div></div>
+            <div class="label">essrj</div>
+            <div class="dot-slot"><div class="ring"></div></div>
+          </div>
+          <div class="subrow">
+            <div class="sub-plate"></div><div class="sub-title">Explore</div><div class="elapsed">12s</div>
+            <div class="sub-slot"><div class="fill-dot"></div></div>
+          </div>
+          <span class="axis" style="right:22px"></span>
+          <span class="axis" style="right:19px"></span>
+        </div>
+        <div class="axis-wrap"><span class="key a">两条轴差 3 px</span></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="name">修改后</span><span class="grow"></span><span class="badge good">18.5 px / 18.5 px</span></div>
+      <div class="panel-body">
+        <div class="rail tall" style="position:relative">
+          <div class="row">
+            <div class="slot"><div class="plate"></div></div>
+            <div class="label">essrj</div>
+            <div class="dot-slot end" style="padding-right:3px"><div class="ring"></div></div>
+          </div>
+          <div class="subrow">
+            <div class="sub-plate"></div><div class="sub-title">Explore</div><div class="elapsed">12s</div>
+            <div class="sub-slot fixed" style="margin-right:3px"><div class="fill-dot" style="width:7px;height:7px"></div></div>
+          </div>
+          <span class="axis" style="right:18.5px"></span>
+        </div>
+        <div class="axis-wrap"><span class="key b">右缘 15px · 中心 18.5px · 同一条轴</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4 ─────────────────────────────────────────────────────────────── -->
+<section>
+  <div class="sec-head"><span class="n">04</span><h2>System 自适应图标</h2></div>
+  <p class="sec-note">旧图标把太阳和月亮叠在一起，想说"两者都要"，读起来却像"两者都不是"。跟随系统时 neither light nor dark，改用显示器直接说明外观由系统决定。</p>
+  <div class="cols">
+    <div class="panel">
+      <div class="panel-head"><span class="name">修改前</span><span class="grow"></span><span class="badge bad">sun-moon.svg</span></div>
+      <div class="panel-body">
+        <div class="icons">
+          <div class="tile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8a4 4 0 1 0 4 4M12 2v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M12 20v2M6.35 17.65l-1.42 1.42"/><path d="M20.9 7.1a5.5 5.5 0 0 1-4-4 5.5 5.5 0 1 0 4 4Z"/></svg></div>
+          <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8a4 4 0 1 0 4 4M12 2v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M12 20v2M6.35 17.65l-1.42 1.42"/><path d="M20.9 7.1a5.5 5.5 0 0 1-4-4 5.5 5.5 0 1 0 4 4Z"/></svg></div>
+        </div>
+        <div class="cap">16px 实际尺寸 / 42px 放大</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><span class="name">修改后</span><span class="grow"></span><span class="badge good">system.svg</span></div>
+      <div class="panel-body">
+        <div class="icons">
+          <div class="tile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2.75" y="4.5" width="18.5" height="11.5" rx="2" fill="currentColor" fill-opacity="0.16"/><path d="M8.5 20h7M12 16v4"/></svg></div>
+          <div class="icon-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2.75" y="4.5" width="18.5" height="11.5" rx="2" fill="currentColor" fill-opacity="0.16"/><path d="M8.5 20h7M12 16v4"/></svg></div>
+        </div>
+        <div class="cap">sun / moon 图标保持不动，只换 System 态</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 5 ─────────────────────────────────────────────────────────────── -->
+<section>
+  <div class="sec-head"><span class="n">05</span><h2>拖宽手感：锁存 → 连续阻尼</h2></div>
+  <p class="sec-note">拖动下面的滑块模拟指针偏移。旧版进入 ±18px 就被钉在最佳宽度上，拉到 ±30px 才放开，且宽度由跟随弹簧追；新版从 ±44px 起逐渐变重，中心只传 32% 行程，宽度直接跟手。</p>
+  <div class="panel">
+    <div class="panel-head"><span class="name">指针偏移 → rail 宽度</span><span class="grow"></span><span class="metric" id="readout">raw +50 px</span></div>
+    <div class="panel-body" style="align-items:stretch">
+      <div class="drag-wrap">
+        <div class="drag-row"><span class="k">修改前</span><span class="drag-bar old"><i></i><b id="bar-old" style="left:85.7%"></b></span><span class="metric mono" id="val-old">310.0 px</span></div>
+        <div class="drag-row"><span class="k">修改后</span><span class="drag-bar new"><i></i><b id="bar-new" style="left:85.7%"></b></span><span class="metric mono" id="val-new">310.0 px</span></div>
+        <input id="pointer" type="range" min="-70" max="70" step="1" value="50" aria-label="指针偏移">
+        <svg class="curve" id="curve" viewBox="0 0 560 186" preserveAspectRatio="none" aria-label="磁吸曲线对比"></svg>
+        <div class="legend">
+          <span><i style="background:var(--amber)"></i>修改前：锁存 + PULL 曲线</span>
+          <span><i style="background:var(--new)"></i>修改后：smoothstep 阻尼</span>
+          <span><i style="background:var(--accent)"></i>当前指针位置</span>
+        </div>
+        <div class="state" id="state">旧版状态：<b>未锁存</b> · 新版：连续跟随，无状态</div>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<script>
+// ── 主题 ────────────────────────────────────────────────────────────
+const dark = document.getElementById('dark'), light = document.getElementById('light');
+function theme(name){
+  document.documentElement.dataset.theme = name;
+  dark.setAttribute('aria-pressed', name === 'dark');
+  light.setAttribute('aria-pressed', name === 'light');
+  drawCurve();
+}
+dark.onclick = () => theme('dark');
+light.onclick = () => theme('light');
+
+// ── 磁吸曲线：常量与 src/ui/sidebar_width.rs 一致 ────────────────────
+const IDEAL = 260, ATTRACT = 44, CAPTURE = 18, RELEASE = 30, PULL = 10, RESIST = 0.32;
+function after(raw){                       // 新版：连续阻尼
+  const d = raw - IDEAL, ad = Math.abs(d);
+  if (ad >= ATTRACT) return raw;
+  const t = ad / ATTRACT, ease = t * t * (3 - 2 * t);
+  return IDEAL + d * (RESIST + (1 - RESIST) * ease);
+}
+function pullCurve(raw){                   // 旧版未锁存时的 PULL 段
+  const d = raw - IDEAL, ad = Math.abs(d);
+  if (ad >= ATTRACT) return raw;
+  if (ad <= CAPTURE) return IDEAL;
+  const u = (ad - CAPTURE) / (ATTRACT - CAPTURE);
+  return raw - Math.sign(d) * PULL * (1 - u) * (1 - u);
+}
+let captured = false;                      // 旧版有滞后状态
+function before(raw){
+  const ad = Math.abs(raw - IDEAL);
+  if (captured && ad > RELEASE) captured = false;
+  if (!captured && ad <= CAPTURE) captured = true;
+  return captured ? IDEAL : pullCurve(raw);
+}
+
+// ── 视图 ────────────────────────────────────────────────────────────
+const svg = document.getElementById('curve');
+const X0 = 24, X1 = 536, Y0 = 16, Y1 = 170, SPAN = 70;
+const px = d => X0 + (d + SPAN) / (2 * SPAN) * (X1 - X0);
+const py = w => (Y0 + Y1) / 2 - (w - IDEAL) / SPAN * ((Y1 - Y0) / 2);
+function pathFor(fn){
+  let d = '';
+  for (let off = -SPAN; off <= SPAN; off += 0.5) {
+    const x = px(off).toFixed(2), y = py(fn(IDEAL + off)).toFixed(2);
+    d += (d ? 'L' : 'M') + x + ' ' + y;
+  }
+  return d;
+}
+function css(name){ return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function txt(x, y, s, fill, anchor){
+  return `<text x="${x}" y="${y}" fill="${fill}" font-size="10" font-family="ui-monospace,Consolas,monospace" text-anchor="${anchor || 'start'}">${s}</text>`;
+}
+let cursor = 0;
+function drawCurve(){
+  const oldC = css('--amber'), newC = css('--new'), muted = css('--muted'),
+        grid = css('--hair'), accent = css('--accent'), title = css('--title');
+  const gridLines = [-70, -44, -30, -18, 0, 18, 30, 44, 70].map(v =>
+    `<line x1="${px(v)}" y1="${Y0}" x2="${px(v)}" y2="${Y1}" stroke="${grid}"/>`).join('');
+  const band = `<rect x="${px(-CAPTURE)}" y="${Y0}" width="${px(CAPTURE) - px(-CAPTURE)}" height="${Y1 - Y0}" fill="${oldC}" opacity=".08"/>`;
+  const attract = `<line x1="${px(-ATTRACT)}" y1="${Y0}" x2="${px(-ATTRACT)}" y2="${Y1}" stroke="${accent}" stroke-dasharray="3 3" opacity=".6"/>` +
+                  `<line x1="${px(ATTRACT)}" y1="${Y0}" x2="${px(ATTRACT)}" y2="${Y1}" stroke="${accent}" stroke-dasharray="3 3" opacity=".6"/>`;
+  const cursorLine = `<line x1="${px(cursor)}" y1="${Y0}" x2="${px(cursor)}" y2="${Y1}" stroke="${accent}" opacity=".8"/>`;
+  const marks = `<line x1="${X0}" y1="${py(IDEAL)}" x2="${X1}" y2="${py(IDEAL)}" stroke="${muted}" opacity=".5"/>`;
+  const dotOld = `<circle cx="${px(cursor)}" cy="${py(before(IDEAL + cursor))}" r="4" fill="${oldC}"/>`;
+  const dotNew = `<circle cx="${px(cursor)}" cy="${py(after(IDEAL + cursor))}" r="4" fill="${newC}"/>`;
+  const labels = txt(X0, 11, '宽度偏移 +70', muted) + txt(X1, 11, '指针偏移 →', muted, 'end') +
+    txt(px(-CAPTURE) + 2, Y1 + 13, '−18 锁存', oldC) +
+    txt(px(CAPTURE) + 2, Y1 + 13, '+18', oldC) +
+    txt(px(-ATTRACT) + 2, Y1 + 13, '−44 场边界', accent) +
+    txt(px(ATTRACT) + 2, Y1 + 13, '+44', accent);
+  svg.innerHTML = gridLines + band + attract + marks + cursorLine +
+    `<path d="${pathFor(pullCurve)}" fill="none" stroke="${oldC}" stroke-width="2"/>` +
+    `<path d="${pathFor(after)}" fill="none" stroke="${newC}" stroke-width="2"/>` +
+    dotOld + dotNew + labels;
+}
+function update(){
+  cursor = Number(document.getElementById('pointer').value);
+  const raw = IDEAL + cursor;
+  const wOld = before(raw), wNew = after(raw);
+  document.getElementById('readout').textContent = 'raw ' + (cursor >= 0 ? '+' : '') + cursor + ' px';
+  document.getElementById('val-old').textContent = wOld.toFixed(1) + ' px';
+  document.getElementById('val-new').textContent = wNew.toFixed(1) + ' px';
+  document.getElementById('bar-old').style.left = (50 + (wOld - IDEAL) / SPAN * 50) + '%';
+  document.getElementById('bar-new').style.left = (50 + (wNew - IDEAL) / SPAN * 50) + '%';
+  document.getElementById('state').innerHTML = '旧版状态：<b>' + (captured ? '锁住，宽度不动' : '未锁存') +
+    '</b> · 新版：连续跟随，无状态（中心只传 32% 行程）';
+  drawCurve();
+}
+document.getElementById('pointer').addEventListener('input', update);
+update();
+</script>
+</body>
+</html>

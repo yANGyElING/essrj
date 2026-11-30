@@ -332,8 +332,16 @@ impl Tty7App {
                         _ => AgentStatus::Idle,
                     };
                     let live = matches!(status, AgentStatus::Working | AgentStatus::Waiting);
-                    let dot =
-                        self.row_status_dot(Some(status), 0, cx.theme().sidebar, 1., true, false, cx);
+                    let dot = self.row_status_dot(
+                        Some(status),
+                        0,
+                        cx.theme().sidebar,
+                        1.,
+                        true,
+                        false,
+                        false,
+                        cx,
+                    );
                     let kind = conversation.kind;
                     let kind_ink = kind.map(|kind| kind_ink(kind, cx));
                     let project = conversation.project_name();

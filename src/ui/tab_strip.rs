@@ -1440,18 +1440,20 @@ pub(crate) fn confirmation_glyph(
 }
 
 impl Tty7App {
-    /// The appearance tile: the sun, the moon, or both glyphs together for
-    /// whichever of the three modes is live, and the menu that moves between
-    /// them. Lives here rather than in the sidebar rail because a theme is
-    /// app-global and this corner is the app-global cluster — and because the
-    /// rail disappears behind the tab-strip layout while this chrome never
-    /// does.
+    /// The appearance tile: the sun, the moon, or a display for the mode that
+    /// follows the system, and the menu that moves between them. Lives here
+    /// rather than in the sidebar rail because a theme is app-global and this
+    /// corner is the app-global cluster — and because the rail disappears
+    /// behind the tab-strip layout while this chrome never does.
     pub(crate) fn theme_mode_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mode = AppearanceMode::current(cx);
         let (icon, next) = match mode {
             AppearanceMode::Light => ("icons/sun.svg", AppearanceMode::Dark),
             AppearanceMode::Dark => ("icons/moon.svg", AppearanceMode::System),
-            AppearanceMode::System => ("icons/sun-moon.svg", AppearanceMode::Light),
+            // The system's own appearance is the display's, not a second
+            // half-drawn sun: the pair said "both modes" where the state is
+            // "neither of mine".
+            AppearanceMode::System => ("icons/system.svg", AppearanceMode::Light),
         };
         div()
             .flex()
@@ -2048,6 +2050,12 @@ impl Tty7App {
     /// login, a pane still connecting: the same slot, holding a hollow ring in
     /// the muted ink, so the row's trailing end says "nothing running here"
     /// instead of looking like it forgot to draw something.
+    /// `flush_end` puts the mark on a fixed 7px anchor that ends 15px in from
+    /// the rail's inner edge (the 20px column ends at 12px, plus 3px of
+    /// padding). Every state is centred on that anchor — a 7px dot fills it,
+    /// a 15px spinner and a 14px count pill overflow symmetrically — so the
+    /// mark's centre never moves when the agent's state changes. A centred
+    /// 14px slot (the Recent page's column) keeps its old behaviour.
     pub(crate) fn row_status_dot(
         &self,
         status: Option<crate::core::cli_agent::AgentStatus>,
@@ -2056,15 +2064,25 @@ impl Tty7App {
         scale: f32,
         working_dot: bool,
         shell_ring: bool,
+        flush_end: bool,
         cx: &App,
     ) -> Option<gpui::AnyElement> {
-        let slot = || {
-            div()
+        let slot = || match flush_end {
+            // A fixed 7px anchor, centred: the state's own width can grow on
+            // either side without shifting the axis the eye follows.
+            true => div()
+                .flex_shrink_0()
+                .w(px(ROW_STATUS_DOT))
+                .h(px(ROW_STATUS_DOT))
+                .flex()
+                .items_center()
+                .justify_center(),
+            false => div()
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .min_w(px(ROW_STATUS_SLOT))
+                .min_w(px(ROW_STATUS_SLOT)),
         };
         let Some(status) = status else {
             return shell_ring.then(|| {
@@ -2110,6 +2128,9 @@ impl Tty7App {
                     slot()
                         .child(
                             div()
+                                .when(cfg!(test), |cell| {
+                                    cell.debug_selector(|| "sidebar-status-mark".into())
+                                })
                                 .h(px(h))
                                 .min_w(px(h))
                                 .px(px((3. * scale).round()))
@@ -2204,7 +2225,15 @@ impl Tty7App {
                             dot.into_any_element()
                         }
                     };
-                    slot().child(content).into_any_element()
+                    slot()
+                        .child(
+                            div()
+                                .when(cfg!(test), |cell| {
+                                    cell.debug_selector(|| "sidebar-status-mark".into())
+                                })
+                                .child(content),
+                        )
+                        .into_any_element()
                 }
             }
             .into_any_element(),
