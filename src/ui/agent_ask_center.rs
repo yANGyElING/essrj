@@ -7,8 +7,9 @@
 //! An ask is a question an agent is blocked on, so it is shown where the
 //! person already is and nowhere else:
 //!
-//! * the pane in front owns its ask — its sheet opens over the window and
-//!   stays until it is answered or put aside;
+//! * the pane in front owns its ask — its sheet opens over the window, its
+//!   bottom edge just above the line the person types into, and stays until
+//!   it is answered or put aside;
 //! * an ask from any other pane never takes the screen. It lands in the
 //!   centre behind the bell, which opens by itself for a few seconds to say
 //!   so and then folds back;
@@ -49,6 +50,11 @@ const LEASE: Duration = Duration::from_secs(4);
 const SHEET_WIDTH: f32 = 560.;
 const GATE_WIDTH: f32 = 720.;
 const PANEL_WIDTH: f32 = 320.;
+/// How far the sheet's own bottom edge floats above the pane's bottom.
+/// That edge is the one thing the app does not draw: the agent's input line
+/// is the terminal's, so the card keeps clear of a text box a few rows tall
+/// plus the gap above it.
+const SHEET_BOTTOM_GAP: f32 = 96.;
 
 static SENDER: Mutex<Option<smol::channel::Sender<Notification>>> = Mutex::new(None);
 
@@ -836,6 +842,28 @@ fn arrive(
         .into_any_element()
 }
 
+/// The same arrival for a surface that hangs off the bottom of its box: it
+/// settles the last few pixels up, not down. The offset is painted, not laid
+/// out, so the card's resting place is never in question.
+fn arrive_from_below(
+    surface: gpui::Stateful<gpui::Div>,
+    key: (SharedString, usize),
+    length: Duration,
+    lift: f32,
+) -> AnyElement {
+    if !crate::ui::tab_strip::badge_motion_enabled() {
+        return surface.into_any_element();
+    }
+    surface
+        .with_animation(key, sticky_animation(length), move |surface, delta| {
+            surface
+                .opacity(delta)
+                .relative()
+                .top(px(lift * (1. - delta)))
+        })
+        .into_any_element()
+}
+
 pub(crate) fn render(
     app: &Tty7App,
     active_pane: Option<u64>,
@@ -1007,9 +1035,27 @@ fn render_sheet(
     let done = ask.phase == Phase::Done;
     let draft = live(ask, cx);
     let viewport = window.viewport_size();
+    // The sheet hangs from the bottom of the visible pane, just above the
+    // line the person types into, rather than from the top of the window.
+    // Inbox, Recent and the home page draw no panes, so their asks take the
+    // window's own bottom.
+    let area = if app.todo_open || app.tabs.is_empty() {
+        None
+    } else {
+        app.pane_viewport.get().or_else(|| app.pane_area.get())
+    };
+    let (left, top, area_width, area_height) = match area {
+        Some(area) => (
+            area.left().as_f32(),
+            area.top().as_f32(),
+            area.size.width.as_f32(),
+            area.size.height.as_f32(),
+        ),
+        None => (0., 0., viewport.width.as_f32(), viewport.height.as_f32()),
+    };
     let width = if gate { GATE_WIDTH } else { SHEET_WIDTH }
-        .min((viewport.width.as_f32() - 48.).max(240.));
-    let max_height = (viewport.height.as_f32() - 96.).max(240.);
+        .min((area_width - 48.).max(240.));
+    let max_height = (area_height - SHEET_BOTTOM_GAP - 16.).max(240.);
     let (agent, tab) = source(app, ask.pane, window, cx);
 
     let header = h_flex()
@@ -1185,16 +1231,25 @@ fn render_sheet(
             }
             cx.stop_propagation();
         })
-        .flex()
-        .flex_col()
-        .items_center()
-        .pt(px(48.))
-        .child(arrive(
-            card,
-            (SharedString::from("ask-sheet-in"), generation),
-            MOVE,
-            10.,
-        ))
+        .child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(area_width))
+                .h(px(area_height))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_end()
+                .pb(px(SHEET_BOTTOM_GAP))
+                .child(arrive_from_below(
+                    card,
+                    (SharedString::from("ask-sheet-in"), generation),
+                    MOVE,
+                    10.,
+                )),
+        )
         .into_any_element()
 }
 
@@ -1805,6 +1860,21 @@ mod tests {
         assert!(vcx.debug_bounds("sidebar-preview").is_some());
         push(&mut vcx, "near", front);
         assert!(vcx.debug_bounds("ask-sheet").is_some());
+        // The sheet hangs off the bottom of the visible pane, not the top of
+        // the window: its own bottom edge floats above the line the person
+        // types into, and it stays centred on what the screen shows.
+        let sheet = vcx.debug_bounds("ask-sheet").expect("a sheet");
+        let area = app
+            .update_in(&mut vcx, |app, _, _| app.pane_viewport.get())
+            .expect("the panes were painted");
+        assert!(
+            (area.bottom() - sheet.bottom() - px(SHEET_BOTTOM_GAP)).abs() <= px(1.),
+            "the sheet floats above the input line: {sheet:?} vs {area:?}"
+        );
+        assert!(
+            (sheet.center().x - area.center().x).abs() <= px(1.),
+            "the sheet is centred on the panes: {sheet:?} vs {area:?}"
+        );
         assert!(vcx.debug_bounds("sidebar-preview").is_none());
         assert!(!app.update_in(&mut vcx, |app, _, _| app.sidebar_preview.active()));
         assert_eq!(pending(&mut vcx), 2);

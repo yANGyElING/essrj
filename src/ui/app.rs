@@ -1373,7 +1373,7 @@ pub struct Tty7App {
     /// reference a drag's landing is worked out in.
     pub(crate) pane_area: Rc<Cell<Option<Bounds<Pixels>>>>,
     pane_edges: Rc<Cell<Option<(f32, f32)>>>,
-    pane_viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) pane_viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The footer's model dropdown and thinking-strength ladder: which is
     /// open, what the running Pi in each pane last reported, and where the
     /// two triggers last painted (their cards hang off those bounds).
