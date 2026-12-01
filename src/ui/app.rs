@@ -609,6 +609,8 @@ pub struct Tab {
 /// the panes as they went to sleep (or off the tree's records, after a
 /// restart), since there is no terminal left to ask.
 pub(crate) struct Asleep {
+    // Candidates stay outside the live layout until every leaf is ready.
+    candidates: Vec<Option<PaneSlot>>,
     pub(crate) layout: SessionPane,
     pub(crate) view: tty7_core::core::tab_view::TabView,
     pub(crate) home: Option<std::path::PathBuf>,
@@ -5047,11 +5049,14 @@ impl Tty7App {
                 return;
             }
         };
+        let staged = self.tabs.iter().enumerate().find_map(|(i, t)| {
+            t.asleep.as_ref()?.candidates.iter().position(|c| c.as_ref().is_some_and(|c| c.entity_id() == slot_id)).map(|j| (i,j))
+        });
         let still_there = self
             .tabs
             .iter()
             .any(|tab| tab.pane.leaves().iter().any(|l| l.entity_id() == slot_id));
-        if !still_there {
+        if !still_there && staged.is_none() {
             self.pending_pane_commands.remove(&slot_id);
             log::info!(
                 "pane {} arrived after its slot closed; killing it",
@@ -5074,6 +5079,15 @@ impl Tty7App {
             ) {
                 view.read(cx).run_command_line(&command);
             }
+        }
+        if let Some((i,j)) = staged {
+            let asleep = self.tabs[i].asleep.as_mut().unwrap();
+            asleep.candidates[j] = Some(PaneSlot::Ready(view));
+            if asleep.candidates.iter().all(|c| matches!(c, Some(PaneSlot::Ready(_)))) {
+                self.wake_tab(i, window, cx);
+            }
+            cx.notify();
+            return;
         }
         self.complete_pane_landing(slot_id, view, was_focused, window, cx);
     }
@@ -6159,6 +6173,13 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         let id = view.entity_id();
+        for asleep in self.tabs.iter_mut().filter_map(|t| t.asleep.as_mut()) {
+            if let Some(slot) = asleep.candidates.iter_mut().find(|s| s.as_ref().is_some_and(|s| s.entity_id() == id)) {
+                *slot = None;
+                cx.notify();
+                return;
+            }
+        }
         let Some(index) = self
             .tabs
             .iter()
@@ -6928,7 +6949,7 @@ impl Tty7App {
         tab.zoomed = None;
         tab.last_focused = None;
         tab.focus_origin.clear();
-        tab.asleep = Some(Asleep { layout, view, home });
+        tab.asleep = Some(Asleep { layout, view, home, candidates: Vec::new() });
         drop(panes);
         self.save_session(cx);
         cx.notify();
@@ -6951,28 +6972,32 @@ impl Tty7App {
         }) {
             return false;
         }
-        let Some(asleep) = self.tabs.get_mut(index).and_then(|t| t.asleep.take()) else {
+        let Some(mut asleep) = self.tabs.get_mut(index).and_then(|t| t.asleep.take()) else {
             return true;
         };
         let pane_ws = self.window_workspace(cx);
         let layout = redial_native_ssh(&asleep.layout);
-        // No listing: every pane in here was stopped on purpose, so the attach
-        // each one tries first fails and falls through to the fresh spawn —
-        // unless the stop never landed, in which case attaching to the pane
-        // that is still running is exactly right.
-        let pane = session_to_pane(
-            pane_ws.as_ref(),
-            self.workspace,
-            &layout,
-            None,
-            self.font_size,
-            window,
-            cx,
-        );
+        let pane = stage_wake(&layout, &mut asleep.candidates, |leaf, previous| {
+            match previous {
+                Some(PaneSlot::Connecting(p)) => {
+                    if matches!(p.read(cx).state, crate::ui::pending_pane::PendingState::Failed(_)) {
+                        p.update(cx, |p, cx| p.retrying(cx));
+                        start_pane_spawn(p.clone(), window, cx);
+                    }
+                    previous.cloned()
+                }
+                Some(slot) => Some(slot.clone()),
+                None => match session_to_pane(pane_ws.as_ref(), self.workspace, leaf, None, self.font_size, window, cx) {
+                    Some(Pane::Leaf(slot)) => Some(slot),
+                    _ => None,
+                },
+            }
+        });
         let tab = &mut self.tabs[index];
         let Some(pane) = pane else {
+            let failed = asleep.candidates.iter().any(Option::is_none);
             tab.asleep = Some(asleep);
-            window.push_notification(t(L10nKey::TabWakeFailed), cx);
+            if failed { window.push_notification(t(L10nKey::TabWakeFailed), cx); }
             return false;
         };
         tab.pane = pane;
@@ -7571,6 +7596,11 @@ impl Tty7App {
         }
         for leaf in self.tabs[index].pane.terminals() {
             kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
+        }
+        if let Some(asleep) = &self.tabs[index].asleep {
+            for view in asleep.candidates.iter().flatten().filter_map(PaneSlot::terminal) {
+                kill_pane_off_thread(view.read(cx).pane_route(), view.read(cx).pane_id, cx);
+            }
         }
         let leaving = self.tabs[index].pane.terminals();
         self.forget_pane_titles(cx, &leaving);
@@ -13324,6 +13354,26 @@ fn tabs_from_session(
     (tabs, active, dropped)
 }
 
+/// A failed leaf keeps its slot number. No one-sided split is ever published.
+fn stage_wake(layout: &SessionPane, candidates: &mut Vec<Option<PaneSlot>>, mut dial: impl FnMut(&SessionPane, Option<&PaneSlot>) -> Option<PaneSlot>) -> Option<Pane> {
+    fn walk(layout: &SessionPane, leaf: &mut impl FnMut(&SessionPane) -> Option<Pane>) -> Option<Pane> {
+        match layout {
+            SessionPane::Leaf { .. } => leaf(layout),
+            SessionPane::Split {axis,ratio,a,b} => {
+                let (a,b) = (walk(a, leaf), walk(b, leaf));
+                Some(Pane::split_node(match axis { SessionAxis::Vertical => Axis::Vertical, SessionAxis::Horizontal => Axis::Horizontal }, *ratio, a?, b?))
+            }
+        }
+    }
+    let mut index = 0;
+    walk(layout, &mut |leaf| {
+        if candidates.len() == index { candidates.push(None); }
+        let entry = &mut candidates[index]; index += 1;
+        *entry = dial(leaf, entry.as_ref());
+        entry.as_ref().filter(|slot| matches!(slot, PaneSlot::Ready(_))).cloned().map(Pane::leaf)
+    })
+}
+
 fn fill_sleep_shells(layout: &mut SessionPane, records: &[tty7_core::core::machine::PaneRecord]) {
     match layout {
         SessionPane::Leaf {
@@ -13355,6 +13405,7 @@ fn asleep_tab(st: &SessionTab, home: Option<std::path::PathBuf>) -> Tab {
         tab.tree_id.set(id);
     }
     tab.asleep = Some(Asleep {
+        candidates: Vec::new(),
         layout: st.pane.clone(),
         view: st
             .asleep_view
@@ -18787,6 +18838,24 @@ mod hibernate_gpui_tests {
                 crate::ui::tree_sync::DesiredNode::Leaf { pane, .. } => assert_eq!(*pane, pane_id),
                 other => panic!("expected the one leaf, got {other:?}"),
             }
+        });
+    }
+
+    #[gpui::test]
+    fn a_split_wake_retries_only_the_missing_candidate(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, _, cx| {
+            let a = app.tabs[0].pane.first_leaf().unwrap().clone();
+            let b = app.tabs[1].pane.first_leaf().unwrap().clone();
+            let layout = SessionPane::Split { axis: super::SessionAxis::Horizontal, ratio: 0.4,
+                a: Box::new(super::pane_to_session(&app.tabs[0].pane,cx)), b: Box::new(super::pane_to_session(&app.tabs[1].pane,cx)) };
+            let mut slots = Vec::new();
+            let mut attempt = 0;
+            assert!(super::stage_wake(&layout,&mut slots,|_,_| { attempt+=1; (attempt==1).then(||a.clone()) }).is_none());
+            let mut retries=0;
+            let complete=super::stage_wake(&layout,&mut slots,|_,previous| previous.cloned().or_else(|| { retries+=1; Some(b.clone()) })).unwrap();
+            assert_eq!(retries,1);
+            assert_eq!(complete.leaves().len(),2);
         });
     }
 

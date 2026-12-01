@@ -733,6 +733,26 @@ fn reconcile_tab(
     want: &DesiredTab,
     ops: &mut Vec<ControlRequest>,
 ) {
+    let waking = mirror.tabs[at].hibernated && !want.hibernated;
+    if waking {
+        // A wake is a positional substitution within the same tree, not a
+        // close/recreate. Refuse to publish a partial or reshaped wake.
+        let mut predicted = mirror.tabs[at].root.clone();
+        let old = predicted.pane_ids();
+        let desired = want.root.to_pane_node();
+        let new = desired.pane_ids();
+        if old.len() != new.len() { return; }
+        let mut replacements = Vec::new();
+        for (old, new) in old.iter().zip(new) {
+            if *old == new { continue; }
+            if mirror.tabs.iter().any(|t| t.root.contains(new)) { return; }
+            predicted.replace_leaf(*old, new);
+            replacements.push(ControlRequest::PaneReplace { workspace, old: *old, new: want.root.seed_of(new).unwrap().clone() });
+        }
+        if !same_shape_and_panes(&predicted, &desired) { return; }
+        mirror.tabs[at].root = predicted;
+        ops.extend(replacements);
+    }
     {
         let tab = &mut mirror.tabs[at];
         if tab.name != want.name {
@@ -756,10 +776,7 @@ fn reconcile_tab(
                 last_auto: want.last_auto.clone(),
             });
         }
-        // Ahead of anything structural. Going to sleep changes nothing else
-        // about the tab; waking swaps every pane for its successor, which may
-        // take a close-and-recreate below — and the mark has to come off the
-        // tab that exists now, before that one is gone.
+        // The tab remains marked asleep until all successors are installed.
         if tab.hibernated != want.hibernated {
             tab.hibernated = want.hibernated;
             ops.push(ControlRequest::TabSetHibernated {
@@ -5801,7 +5818,7 @@ mod tests {
     /// first, while the tab it belongs to is certainly still the one the
     /// machine has.
     #[test]
-    fn a_waking_tab_clears_its_mark_before_its_panes_are_replaced() {
+    fn a_waking_tab_clears_its_mark_after_its_panes_are_replaced() {
         let ws = WorkspaceId::new();
         let id = TabId::new();
         let mut mirror = WsMirror::default();
@@ -5819,20 +5836,32 @@ mod tests {
         assert_eq!(
             ops,
             vec![
-                ControlRequest::TabSetHibernated {
-                    workspace: ws,
-                    tab: id,
-                    hibernated: false,
-                },
                 ControlRequest::PaneReplace {
                     workspace: ws,
                     old: 1,
                     new: seed(9),
                 },
+                ControlRequest::TabSetHibernated {
+                    workspace: ws,
+                    tab: id,
+                    hibernated: false,
+                },
             ]
         );
         assert!(!mirror.tabs[0].hibernated);
         assert_converged(&mirror, &want);
+    }
+
+    #[test]
+    fn waking_two_leaves_never_closes_the_tab() {
+        let ws = WorkspaceId::new();
+        let (id, other) = (TabId::new(), TabId::new());
+        let root = |a,b| split(TreeAxis::Horizontal, 0.4, leaf(a), leaf(b));
+        let mut mirror = WsMirror::default();
+        diff(ws, &mut mirror, &[asleep(id, root(1,2)), tab(other,leaf(3))], Some(other), SyncScope::Full, &[]);
+        let ops = diff(ws, &mut mirror, &[tab(id, root(4,5)), tab(other,leaf(3))], Some(other), SyncScope::Full, &[]);
+        assert!(matches!(&ops[..], [ControlRequest::PaneReplace {old:1,..}, ControlRequest::PaneReplace {old:2,..}, ControlRequest::TabSetHibernated {hibernated:false,..}]));
+        assert_eq!(mirror.tabs[0].id,id);
     }
 
     /// A window writing a sleeping tab onto a machine that lost it — a store
