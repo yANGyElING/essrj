@@ -18989,20 +18989,7 @@ mod hibernate_gpui_tests {
     ) -> (Entity<Tty7App>, VisualTestContext, Vec<Stream>, Entity<PendingPane>, TabId, TabId) {
         let (app, mut vcx, mut streams) = harness_with_tabs(cx, count);
         let target = RemoteTarget::Alias { alias: "f04-regression-test".into() };
-        let (peer, mut server) = test_stream_pair();
-        let hello = ControlHello::gui("f04-test", "f04-test");
-        ControlServerMsg::HelloOk(ControlHelloOk {
-            control_version: hello.control_version,
-            protocol_version: 0,
-            build: "f04-test".into(),
-            separator: '/',
-            home: "/tmp".into(),
-            features: vec![feature::MACHINE_TREE.into(), feature::TAB_HIBERNATE.into()],
-            instance: "f04-test".into(),
-        }).encode(&mut server).unwrap();
-        let host = tty7_core::host::remote::RemoteHost::connect(
-            peer.try_clone().unwrap(), peer, &target.connection_key(), &hello,
-        ).unwrap();
+        let (host, server) = fake_wake_peer(&target, true);
         streams.push(server);
         let (pending, a, b) = app.update_in(&mut vcx, |app, window, cx| {
             let remote = WindowView::on_remote(RemoteRef::new(target, WorkspaceId::new()));
@@ -19038,6 +19025,31 @@ mod hibernate_gpui_tests {
         });
         vcx.run_until_parked();
         (app, vcx, streams, pending, a, b)
+    }
+
+    fn fake_wake_peer(
+        target: &RemoteTarget,
+        serves_tree: bool,
+    ) -> (std::sync::Arc<tty7_core::host::remote::RemoteHost>, Stream) {
+        let (peer, mut server) = test_stream_pair();
+        let hello = ControlHello::gui("f04-test", "f04-test");
+        let mut features = vec![feature::TAB_HIBERNATE.into()];
+        if serves_tree {
+            features.push(feature::MACHINE_TREE.into());
+        }
+        ControlServerMsg::HelloOk(ControlHelloOk {
+            control_version: hello.control_version,
+            protocol_version: 0,
+            build: "f04-test".into(),
+            separator: '/',
+            home: "/tmp".into(),
+            features,
+            instance: "f04-test".into(),
+        }).encode(&mut server).unwrap();
+        let host = tty7_core::host::remote::RemoteHost::connect(
+            peer.try_clone().unwrap(), peer, &target.connection_key(), &hello,
+        ).unwrap();
+        (host, server)
     }
 
     fn serve_tree(
@@ -19343,6 +19355,83 @@ mod hibernate_gpui_tests {
             assert!(app.tabs.iter().any(|tab| tab.tree_id.get() == b && !tab.is_asleep()));
             stream
         });
+    }
+
+    #[gpui::test]
+    fn opening_recent_keeps_home_focus_when_a_tab_finishes_waking(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams, pending, a, b) = remote_with_sleeping_b(cx, 2);
+        click_sidebar(&mut vcx, "sidebar-row-1");
+        let _b_stream = app.update_in(&mut vcx, |app, window, cx| {
+            assert_eq!(app.activate_after_wake, Some((b, a)));
+            app.open_recent(window, cx);
+            assert!(app.home_focus.is_focused(window));
+            let stream = land_test_pane(app, window, cx, &pending, 22, true);
+            assert!(app.todo_open && app.recent_open);
+            assert!(app.home_focus.is_focused(window));
+            assert_eq!(app.tabs[app.active].tree_id.get(), a);
+            assert!(app.tabs.iter().any(|tab| tab.tree_id.get() == b && !tab.is_asleep()));
+            stream
+        });
+    }
+
+    #[gpui::test]
+    fn wake_landing_before_send_recovers_on_same_instance_reconnect(cx: &mut TestAppContext) {
+        use crate::ui::remote_workspace::finish_same_instance_reconnect_for_test;
+        use tty7_core::core::machine::{Machine, Workspace};
+        for unserved in [false, true] {
+            let (app, mut vcx, mut streams, pending, a, b) = remote_with_sleeping_b(cx, 2);
+            let ws = register_window(&app, &mut vcx);
+            let remote = vcx.update(|_, cx| WorkspaceStore::remote_ref(cx, ws).unwrap());
+            let (host, server) = fake_wake_peer(&remote.target, true);
+            let machine = Machine { workspaces: vec![Workspace {
+                id: remote.workspace,
+                active_tab: Some(a),
+                tabs: vec![tree_tab(a, PaneNode::Leaf { pane: 1 }, false)],
+                ..Default::default()
+            }], panes: Vec::new() };
+            let requests = serve_tree(server, machine, 0);
+            click_sidebar(&mut vcx, "sidebar-row-1");
+            // EOF on the connected fake peer, or a peer that no longer serves
+            // the tree. The already-dialed candidate can still arrive.
+            if unserved {
+                let (peer, server) = fake_wake_peer(&remote.target, false);
+                streams.push(server);
+                vcx.update(|_, cx| HostLinks::insert(cx, peer, "/tmp".into()));
+            } else {
+                drop(streams.pop().unwrap());
+                run_until(&mut vcx, |vcx| vcx.update(|_, cx| {
+                    matches!(tree_sync::tree_control_for(cx, remote.host_id()), tree_sync::TreeLink::Down)
+                }));
+            }
+            let _b_stream = app.update_in(&mut vcx, |app, window, cx| {
+                cx.set_global(super::HeldPaneSpawns::default());
+                tree_sync::allow_pump_for_test(cx, ws);
+                let stream = land_test_pane(app, window, cx, &pending, 22, true);
+                assert!(app.tabs.iter().any(|t| t.tree_id.get() == b && !t.is_asleep()));
+                assert!(tree_sync::queued_for_test(cx, ws).is_empty());
+                stream
+            });
+            vcx.run_until_parked();
+            // Unserved goes straight to an owed retry; Down is still waiting
+            // for the link. Reconnect must preserve both forms of recovery.
+            assert_eq!(vcx.update(|_, cx| tree_sync::wake_recovery_is_owed_for_test(cx, ws)), unserved);
+            vcx.update(|_, cx| finish_same_instance_reconnect_for_test(cx, &remote.target,
+                crate::ui::remote_connect::Connected { host, home: "/tmp".into() },
+            ));
+            run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+                app.tabs.len() == 1 && app.tabs[0].tree_id.get() == a
+            }));
+            app.update(&mut vcx, |app, cx| {
+                app.save_session(cx);
+                assert!(tree_sync::queued_for_test(cx, ws).is_empty());
+                assert!(tree_sync::close_intent_for_test(cx, ws, b).is_none());
+            });
+            let requests = requests.lock().unwrap();
+            assert!(requests.contains(&ControlRequest::MachineGet));
+            assert!(!requests.iter().any(|op| matches!(op,
+                ControlRequest::PaneReplace { .. } | ControlRequest::TabCreate { .. } | ControlRequest::TabClose { .. }
+            )), "stale layout must not be sent: {requests:?}");
+        }
     }
 
     #[gpui::test]

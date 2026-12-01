@@ -1887,6 +1887,19 @@ fn launch_attempt(cx: &mut gpui::App, host: HostId, target: RemoteTarget) {
     .detach();
 }
 
+#[cfg(test)]
+pub(super) fn finish_same_instance_reconnect_for_test(
+    cx: &mut gpui::App,
+    target: &RemoteTarget,
+    connected: remote_connect::Connected,
+) {
+    let host = target.host_id();
+    let old = remote_connect::HostLinks::get(cx, host).unwrap();
+    assert_eq!(old.peer().instance, connected.host.peer().instance);
+    assert!(!server_restarted(cx, host, &old));
+    finish_attempt(cx, host, target, Ok((connected, Vec::new())));
+}
+
 fn finish_attempt(
     cx: &mut gpui::App,
     host: HostId,
@@ -1914,7 +1927,7 @@ fn finish_attempt(
                 }
                 if restarted || reclaimed {
                     crate::ui::tree_sync::resync_window_from_tree(cx, id);
-                } else {
+                } else if !crate::ui::tree_sync::resume_wake_recovery(cx, id) {
                     relink_panes(cx, id);
                     crate::ui::tree_sync::hydrate_window_from_tree(cx, id);
                 }

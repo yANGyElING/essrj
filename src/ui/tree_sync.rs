@@ -1126,6 +1126,8 @@ struct WsState {
     /// window diffs into "close every tab" and would wipe the layout off the
     /// machine, and a window full of dead tabs pushes those back up as truth.
     rehydrate: Option<Adopt>,
+    /// Wake recovery owns both the pending pull and any retry it owes.
+    recovering_wake: bool,
     /// The tabs the window held when the pull that is owed was ordered.
     ///
     /// A `Replace` retry is dropped once the user has filled the window in
@@ -1222,6 +1224,7 @@ impl Default for WsState {
             informed: false,
             epoch: 0,
             rehydrate: None,
+            recovering_wake: false,
             owed_over: Vec::new(),
             not_rebuilt: Vec::new(),
             rehydrate_attempts: 0,
@@ -1324,7 +1327,7 @@ pub(crate) fn sync_window(app: &Tty7App, cx: &mut App) {
                     host,
                     seeded_records(&desired, |pane| open.contains(&pane)),
                 );
-                pump(cx, client_ws);
+                pump_with_tabs(cx, client_ws, Some(showing));
             }
         }
     }
@@ -1449,6 +1452,7 @@ pub(crate) fn on_preempted(cx: &mut App, client_ws: WorkspaceId) {
     };
     state.queue.clear();
     state.wake_replacements.clear();
+    state.recovering_wake = false;
     state.informed = false;
     state.epoch += 1;
 }
@@ -1525,8 +1529,18 @@ pub(crate) fn prime_for_test(cx: &mut App, client_ws: WorkspaceId, tabs: Vec<Tre
 }
 
 #[cfg(test)]
-pub(crate) fn start_queued_for_test(cx: &mut App, ws: WorkspaceId) {
+pub(crate) fn allow_pump_for_test(cx: &mut App, ws: WorkspaceId) {
     cx.global_mut::<TreeSync>().windows.get_mut(&ws).unwrap().inflight = false;
+}
+
+#[cfg(test)]
+pub(crate) fn wake_recovery_is_owed_for_test(cx: &App, ws: WorkspaceId) -> bool {
+    cx.global::<TreeSync>().windows[&ws].rehydrate == Some(Adopt::RecoverWake)
+}
+
+#[cfg(test)]
+pub(crate) fn start_queued_for_test(cx: &mut App, ws: WorkspaceId) {
+    allow_pump_for_test(cx, ws);
     pump(cx, ws);
 }
 
@@ -1845,6 +1859,10 @@ pub(crate) fn push_groups(cx: &mut App, client_ws: WorkspaceId, groups: Workspac
 }
 
 fn pump(cx: &mut App, client_ws: WorkspaceId) {
+    pump_with_tabs(cx, client_ws, None);
+}
+
+fn pump_with_tabs(cx: &mut App, client_ws: WorkspaceId, showing: Option<Vec<TabId>>) {
     let host = WorkspaceStore::host_of(cx, client_ws);
     let client = tree_control_for(cx, host);
     let state = cx
@@ -1858,10 +1876,18 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
     let client = match client {
         TreeLink::Ready(client) => client,
         TreeLink::Unserved | TreeLink::Down => {
-            if !state.wake_replacements.is_empty() {
-                hydrate(cx, client_ws, Adopt::RecoverWake);
+            let adopt = if !state.wake_replacements.is_empty() {
+                Some(Adopt::RecoverWake)
             } else if state.queue.iter().any(|op| matches!(op, ControlRequest::TabSetHibernated { .. })) {
-                resync_window_from_tree(cx, client_ws);
+                Some(Adopt::Replace)
+            } else {
+                None
+            };
+            if let Some(adopt) = adopt {
+                // sync_window can be called from the window's own update, so
+                // use the tabs it already supplied instead of reading it back.
+                let showing = showing.unwrap_or_else(|| tabs_on_screen(cx, client_ws));
+                hydrate_with(cx, client_ws, adopt, showing);
             } else {
                 desync(cx, client_ws, "the control link cannot serve the tree");
             }
@@ -2014,6 +2040,18 @@ fn session_pane_from_node(node: &PaneNode, panes: &[PaneRecord]) -> SessionPane 
 
 const HYDRATE_LINK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 const HYDRATE_LINK_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A same-instance relink must not replace wake recovery with an IfEmpty
+/// pull: the still-visible window may show a tab the authority has closed.
+pub(crate) fn resume_wake_recovery(cx: &mut App, client_ws: WorkspaceId) -> bool {
+    let recovering = cx.try_global::<TreeSync>()
+        .and_then(|sync| sync.windows.get(&client_ws))
+        .is_some_and(|state| state.recovering_wake);
+    if recovering {
+        hydrate(cx, client_ws, Adopt::RecoverWake);
+    }
+    recovering
+}
 
 pub(crate) fn hydrate_window_from_tree(cx: &mut App, client_ws: WorkspaceId) {
     hydrate(cx, client_ws, Adopt::IfEmpty);
@@ -2226,6 +2264,7 @@ fn hydrate_with(cx: &mut App, client_ws: WorkspaceId, adopt: Adopt, showing: Vec
         state.epoch += 1;
         // This attempt takes over the debt; it re-records it if it fails too.
         state.rehydrate = None;
+        state.recovering_wake = adopt == Adopt::RecoverWake;
         // What the window is showing as this attempt is ordered, so a debt it
         // has to record can tell that layout apart from one the user builds
         // while the pull is out.
@@ -2660,6 +2699,7 @@ fn settle_hydration(
         };
         let dirty = matches!(state.sync, SyncPhase::Unprimed { dirty: true, .. });
         state.informed |= machine_was_empty;
+        state.recovering_wake = false;
         if adopt == Adopt::RecoverWake {
             state.closing.retain(|intent| mirror.tabs.iter().any(|tab| tab.id == intent.tab));
         }
