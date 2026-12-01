@@ -105,6 +105,10 @@ impl crate::host::server::PaneDirectory for Registry {
         self.get(pane_id).map(|p| p.procs()).unwrap_or_default()
     }
 
+    fn hibernate_pane(&self, pane_id: u64) {
+        hibernate_pane(self, pane_id);
+    }
+
     fn agent_states(&self) -> Vec<crate::daemon::control::PaneAgentState> {
         let panes: Vec<Arc<DaemonPane>> = self.panes.lock().unwrap().values().cloned().collect();
         let mut states: Vec<_> = panes.iter().filter_map(|p| p.agent_state()).collect();
@@ -274,6 +278,22 @@ fn kill_pane(registry: &Registry, pane_id: u64) {
         pane.kill();
     }
     crate::daemon::scrollback::forget(pane_id);
+}
+
+/// Stop a pane whose tab is going to sleep, keeping its screen.
+///
+/// [`kill_pane`] with the other half of the bargain: the screen is written one
+/// last time, exactly, and left on disk rather than dropped, so the pane that
+/// wakes in this one's place opens showing it — the same restore a daemon that
+/// died unannounced gets, asked for the same way. The tree still names this
+/// pane, which is what keeps the sweeps off the file until then.
+fn hibernate_pane(registry: &Registry, pane_id: u64) {
+    let Some(pane) = registry.remove(pane_id) else {
+        return;
+    };
+    let (segments, title, _) = pane.scrollback_snapshot();
+    crate::daemon::scrollback::save(pane_id, &segments, title.as_deref());
+    pane.kill();
 }
 
 fn ssh_connection_for(
@@ -1412,6 +1432,81 @@ mod tests {
             panes: vec![PaneRecord::new(u64::MAX)],
         });
         assert_eq!(reg.alloc_id(), u64::MAX);
+    }
+
+    /// Exercise the real PTY without starting a daemon or binding a user endpoint.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run alone with a disposable TTY7_CONFIG_DIR"]
+    fn isolated_hibernate_replays_a_stopped_shell_into_a_new_pty() {
+        use crate::daemon::protocol::{RestoreFrom, ShellSpec, WinSize};
+        let root =
+            std::path::PathBuf::from(std::env::var_os("TTY7_CONFIG_DIR").expect("isolated root"));
+        let dir = tempfile::tempdir_in(root).unwrap();
+        crate::core::config::set_config_dir(dir.path().to_owned());
+        assert_eq!(
+            crate::core::config::config_path("scrollback").unwrap(),
+            dir.path().join("scrollback")
+        );
+        let size = WinSize {
+            cols: 120,
+            rows: 30,
+            cell_w: 8,
+            cell_h: 16,
+        };
+        let spawn = |id, restore| {
+            DaemonPane::spawn(
+                id,
+                Some(dir.path().into()),
+                size,
+                Some(ShellSpec {
+                    program: "cmd.exe".into(),
+                    args: vec!["/d".into(), "/q".into()],
+                    args_are_tty7_defaults: false,
+                }),
+                None,
+                None,
+                restore,
+                false,
+                || {},
+            )
+            .unwrap()
+        };
+        let marker = b"F04-stored-output";
+        let contains = |pane: &DaemonPane| {
+            pane.scrollback_snapshot()
+                .0
+                .iter()
+                .any(|s| s.bytes.windows(marker.len()).any(|w| w == marker))
+        };
+        let wait = |predicate: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !predicate() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "PTY transition timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        };
+        let registry = Registry::new();
+        let old = spawn(1, None);
+        registry.insert(old.clone());
+        old.write_input(b"echo F04-stored-output\r");
+        wait(&|| contains(&old));
+        hibernate_pane(&registry, 1);
+        wait(&|| !old.alive());
+        assert!(registry.get(1).is_none());
+        let restore = restored_screen(RestoreFrom {
+            pane_id: 1,
+            banner: None,
+        })
+        .expect("screen on disk");
+        let fresh = spawn(2, Some(restore));
+        assert!(fresh.alive() && contains(&fresh));
+        assert_eq!(fresh.info().cwd.as_deref(), Some(dir.path()));
+        fresh.kill();
+        wait(&|| !fresh.alive());
     }
 
     #[test]

@@ -1241,6 +1241,7 @@ impl Tty7App {
                 let badge_pos = badge_pos[i];
                 let tab = &self.tabs[i];
                 reveal_drawn |= reveal == Some(tab.tree_id.get());
+                let asleep = tab.is_asleep();
                 let agent_status = tab.agent_status(cx);
                 let agent_unread = tab.agent_unread_count(cx);
                 // The inline close confirmation belongs to this row only, so it
@@ -1270,6 +1271,13 @@ impl Tty7App {
                     row_metrics::ZOOM + row_metrics::GAP
                 } else {
                     0.
+                };
+                // The sleep mark takes the zoom mark's size; a sleeping tab
+                // has no panes on screen to zoom, so the two never share a row.
+                let zoom_extra = if asleep {
+                    zoom_extra + row_metrics::ZOOM + row_metrics::GAP
+                } else {
+                    zoom_extra
                 };
                 // Status rides at the row's trailing end, where the badge
                 // would be; the badge wins while the modifier is held.
@@ -1836,6 +1844,7 @@ impl Tty7App {
                                 .opacity(a),
                         )
                     })
+                    .when(asleep, |s| s.opacity(0.6))
                     // The press answers on the cards alone (the stack fill a
                     // few lines up), not with a surface over the row: a wash
                     // under the finger looked like the row had already been
@@ -2002,6 +2011,9 @@ impl Tty7App {
                             // the badge's, and the close button fades in over it.
                             .when(zoomed, |row| {
                                 row.child(self.zoom_mark(("sidebar-zoom", i), cx))
+                            })
+                            .when(asleep, |row| {
+                                row.child(self.sleep_mark(("sidebar-asleep", i), cx))
                             })
                             .child(label_region)
                             // The trailing end holds only the status mark; the panes
@@ -6159,6 +6171,7 @@ mod fold_tests {
             for i in 0..2 {
                 let pane = std::mem::replace(&mut app.tabs[i].pane, crate::ui::pane::Pane::Empty);
                 let tree = tty7_core::core::machine::Tab {
+                    hibernated: false,
                     id: app.tabs[i].tree_id.get(),
                     name: None,
                     group: None,
