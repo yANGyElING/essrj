@@ -366,8 +366,7 @@ impl FileTreeState {
     ) {
         let id = host.id();
         let key: DirKey = (id, dir.clone());
-        let current = self.children.get(id, &dir).is_some() && !self.stale.contains(&key);
-        if current || !self.loads.begin(key.clone()) {
+        if !begin_listing(&mut self.loads, &self.children, &self.stale, &key) {
             return;
         }
         self.spawn_load(host, dir, root, cx);
@@ -2263,6 +2262,16 @@ impl gpui::Render for DragGhost {
     }
 }
 
+fn begin_listing(
+    loads: &mut InFlight<DirKey>,
+    children: &ByHost<PathBuf, Vec<TreeEntry>>,
+    stale: &HashSet<DirKey>,
+    key: &DirKey,
+) -> bool {
+    let current = children.get(key.0, &key.1).is_some() && !stale.contains(key);
+    !current && loads.begin(key.clone())
+}
+
 fn land_listing(
     loads: &mut InFlight<DirKey>,
     children: &mut ByHost<PathBuf, Vec<TreeEntry>>,
@@ -2274,7 +2283,13 @@ fn land_listing(
 ) -> bool {
     let superseded = !loads.finish(key);
     children.insert(id, dir, entries);
-    stale.remove(key);
+    if superseded {
+        // Keep the snapshot drawable, but retry when its host returns if the
+        // callback cannot re-list now. A first listing had no cached key to mark.
+        stale.insert(key.clone());
+    } else {
+        stale.remove(key);
+    }
     superseded
 }
 
@@ -2496,6 +2511,66 @@ mod tests {
             vec![entry("src", true)],
         );
         assert!(!again, "nothing superseded it, so one listing is enough");
+    }
+
+    #[test]
+    fn superseded_listing_retries_once_when_its_host_returns() {
+        let id = HostId::LOCAL;
+        let dir = PathBuf::from("/x");
+        let key = (id, dir.clone());
+        for cached in [true, false] {
+            let mut loads = InFlight::default();
+            let mut children = ByHost::default();
+            let mut stale = HashSet::new();
+            if cached {
+                children.insert(id, dir.clone(), vec![entry("src", true)]);
+            }
+            assert!(loads.begin(key.clone()));
+            // Turning on dotfiles invalidates cached and in-flight listings.
+            stale.extend(children.keys().map(|(id, dir)| (id, dir.clone())));
+            loads.invalidate_all();
+            assert!(land_listing(
+                &mut loads,
+                &mut children,
+                &mut stale,
+                &key,
+                id,
+                dir.clone(),
+                vec![entry("main.rs", false)],
+            ));
+            // No matching active host: the callback cannot schedule its retry.
+            assert!(loads.is_empty());
+            assert_eq!(children.get(id, &dir).unwrap()[0].name, "main.rs");
+            assert!(
+                begin_listing(&mut loads, &children, &stale, &key),
+                "the returning host must re-list"
+            );
+            assert!(
+                !begin_listing(&mut loads, &children, &stale, &key),
+                "one pending retry is enough"
+            );
+
+            assert!(!land_listing(
+                &mut loads,
+                &mut children,
+                &mut stale,
+                &key,
+                id,
+                dir.clone(),
+                vec![entry("main.rs", false), entry(".env", false)],
+            ));
+            assert!(
+                children
+                    .get(id, &dir)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.name == ".env")
+            );
+            assert!(
+                !begin_listing(&mut loads, &children, &stale, &key),
+                "fresh listings stay quiet"
+            );
+        }
     }
 
     #[test]
