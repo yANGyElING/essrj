@@ -1682,6 +1682,101 @@ mod gpui_tests {
     use super::*;
     use gpui::TestAppContext;
 
+    fn open_from_pane(
+        app: &Entity<crate::ui::app::Tty7App>,
+        vcx: &mut gpui::VisualTestContext,
+    ) -> (gpui::FocusHandle, Entity<PaletteView>) {
+        crate::ui::i18n::set_locale("en");
+        let pane = app.update_in(vcx, |app, window, cx| {
+            app.focus_active(window, cx);
+            let pane = app.tabs[app.active]
+                .focus_target()
+                .unwrap()
+                .focus_handle(cx);
+            assert!(pane.is_focused(window));
+            pane
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-p"
+        } else {
+            "ctrl-shift-p"
+        });
+        let view = app.read_with(vcx, |app, _| app.palette.clone().expect("palette shortcut"));
+        (pane, view)
+    }
+
+    #[gpui::test]
+    fn keyboard_palette_runs_named_command_once(cx: &mut TestAppContext) {
+        // With three tabs, running Next Tab twice would land on the third.
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 3);
+        let (_, view) = open_from_pane(&app, &mut vcx);
+        vcx.simulate_keystrokes("n e x t space t a b");
+        view.read_with(&vcx, |view, cx| {
+            assert!(
+                view.list.read(cx).delegate().selected_command()
+                    == Some(CommandKind::SelectNextTab)
+            );
+        });
+        assert_eq!(app.read_with(&vcx, |app, _| app.active), 0);
+        vcx.simulate_keystrokes("enter");
+        app.read_with(&vcx, |app, _| {
+            assert!(app.palette.is_none());
+            assert_eq!(app.active, 1);
+        });
+    }
+
+    #[gpui::test]
+    fn keyboard_palette_subtitle_keeps_input_until_escape(cx: &mut TestAppContext) {
+        use crate::daemon::protocol::ClientMsg;
+        use gpui::Focusable as _;
+        let (app, mut vcx, mut stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        // Observe raw input on the fixture stream, not the local prompt editor.
+        app.update(&mut vcx, |app, cx| {
+            app.tabs[0].pane.terminals()[0]
+                .update(cx, |pane, cx| pane.set_prompt_editor(false, cx));
+        });
+        let (pane, view) = open_from_pane(&app, &mut vcx);
+        // "isolated" is in the real worktree subtitle, not the title.
+        vcx.simulate_keystrokes("i s o");
+        for (key, letters) in [("tab", "l a"), ("shift-tab", "t e d")] {
+            vcx.simulate_keystrokes(key);
+            view.update_in(&mut vcx, |view, window, cx| {
+                assert!(view.list.focus_handle(cx).is_focused(window));
+                assert!(!pane.is_focused(window));
+            });
+            vcx.simulate_keystrokes(letters);
+        }
+        view.read_with(&vcx, |view, cx| {
+            assert!(
+                view.list.read(cx).delegate().selected_command()
+                    == Some(CommandKind::NewWorktreeTab)
+            );
+        });
+        vcx.simulate_keystrokes("escape");
+        app.update_in(&mut vcx, |app, window, _| {
+            assert!(app.palette.is_none());
+            assert!(pane.is_focused(window));
+        });
+        // Fence the fake daemon stream: ignore resize etc., but the first
+        // Input must be our marker, not a key dispatched while the list owned focus.
+        app.read_with(&vcx, |app, cx| {
+            app.tabs[0].pane.terminals()[0]
+                .read(cx)
+                .terminal
+                .write(b"marker".to_vec());
+        });
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        loop {
+            if let ClientMsg::Input(bytes) = ClientMsg::read(&mut stream).expect("pane marker") {
+                assert_eq!(bytes, b"marker", "palette keystroke leaked to the pane");
+                break;
+            }
+        }
+    }
+
     #[gpui::test]
     fn every_palette_command_has_a_stable_id(cx: &mut TestAppContext) {
         crate::core::config::pin_test_config_dir();
