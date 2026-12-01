@@ -810,12 +810,16 @@ impl MachineStore {
         hibernated: bool,
         origin: Option<SubscriberId>,
     ) -> io::Result<Vec<u64>> {
-        self.tab_set_hibernated_after(workspace, tab, hibernated, origin, |_| Ok(()))
+        self.tab_set_hibernated_checked(workspace, tab, hibernated, origin, None)
     }
 
-    pub(crate) fn tab_set_hibernated_after(
-        &self, workspace: WorkspaceId, tab: TabId, hibernated: bool, origin: Option<SubscriberId>,
-        prepare: impl FnOnce(&[u64]) -> io::Result<()>,
+    pub(crate) fn tab_set_hibernated_checked(
+        &self,
+        workspace: WorkspaceId,
+        tab: TabId,
+        hibernated: bool,
+        origin: Option<SubscriberId>,
+        prepared: Option<&PaneNode>,
     ) -> io::Result<Vec<u64>> {
         self.mutate(origin, |m| {
             let ws = find_workspace(m, workspace)?;
@@ -827,8 +831,10 @@ impl MachineStore {
                 return Err(refuse("cannot hibernate the active or last awake tab"));
             }
             let t = find_tab(m, workspace, tab)?;
+            if prepared.is_some_and(|root| *root != t.root) {
+                return Err(refuse("tab layout changed while preparing hibernation"));
+            }
             let panes = t.root.pane_ids();
-            if hibernated { prepare(&panes)?; }
             if t.hibernated == hibernated {
                 return Ok((panes, Vec::new()));
             }
