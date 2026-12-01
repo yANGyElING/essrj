@@ -1766,13 +1766,7 @@ pub(crate) fn drain_events(cx: &mut gpui::App) {
                     );
                     continue;
                 };
-                log::info!("workspace {id} was taken over by {by}");
-                cx.default_global::<RemoteLinks>()
-                    .preempted
-                    .insert(id, by.clone());
-                release_panes(cx, id);
-                crate::ui::tree_sync::on_preempted(cx, id);
-                cx.refresh_windows();
+                apply_preempted(cx, id, by);
             }
             ControlEvent::Layout { workspace, delta } => {
                 crate::ui::tree_sync::on_layout_delta(cx, host, &workspace, delta);
@@ -2215,6 +2209,19 @@ fn refresh_window_shells(cx: &mut gpui::App, workspace: WorkspaceId) {
         return;
     };
     app.update(cx, |app, cx| app.refresh_shells(cx));
+}
+
+pub(crate) fn apply_preempted(cx: &mut gpui::App, workspace: WorkspaceId, by: String) {
+    log::info!("workspace {workspace} was taken over by {by}");
+    cx.default_global::<RemoteLinks>().preempted.insert(workspace, by);
+    release_panes(cx, workspace);
+    if let Some(app) = crate::ui::windows::WindowRegistry::app_for(cx, workspace)
+        .and_then(|app| app.upgrade())
+    {
+        app.update(cx, |app, cx| app.discard_staged_wakes(cx));
+    }
+    crate::ui::tree_sync::on_preempted(cx, workspace);
+    cx.refresh_windows();
 }
 
 fn release_panes(cx: &mut gpui::App, workspace: WorkspaceId) {

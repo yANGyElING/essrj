@@ -2812,7 +2812,8 @@ impl Tty7App {
         self.tabs = tabs;
         self.active = active;
         self.maximized = None;
-        self.wake_active_if_asleep(window, cx);
+        self.cancel_wake_activation();
+        self.close_after_wake = None;
         self.save_session(cx);
         crate::ui::windows::refresh_menu(cx);
         self.focus_active(window, cx);
@@ -5053,6 +5054,19 @@ impl Tty7App {
                 .position(|candidate| candidate.as_ref().is_some_and(|slot| slot.entity_id() == slot_id))
                 .map(|j| (i, j))
         });
+        let wake = staged.is_some() || pending.read(cx).staged_wake;
+        if wake && (staged.is_none()
+            || crate::ui::remote_workspace::workspace_is_preempted(cx, self.workspace))
+        {
+            // A connecting wake slot has never been published to the tree.
+            // Only its new spawn belongs to this attempt, not an attached PTY.
+            if let Ok(parts) = parts && !parts.restored {
+                let route = crate::terminal::PaneRoute::for_workspace(parts.workspace.as_ref());
+                let host = parts.workspace.as_ref().map_or(HostId::LOCAL, |ws| ws.target.host_id());
+                crate::ui::tree_sync::dispose_unpublished_wake_pane(cx, host, route, parts.pane_id);
+            }
+            return;
+        }
         let parts = match parts {
             Ok(parts) => parts,
             Err(reason) => {
@@ -6821,6 +6835,9 @@ impl Tty7App {
                 }
                 return;
             }
+            if index == self.active {
+                self.focus_active(window, cx);
+            }
         }
         // Any tab switch leaves a subagent feed page behind: it covered the
         // outgoing pane, and coming back to a session must show its terminal.
@@ -7011,7 +7028,9 @@ impl Tty7App {
     ) -> bool {
         if self.tabs.get(index).is_some_and(|t| {
             t.is_asleep()
-                && (!crate::ui::tree_sync::can_hibernate_on(cx, self.workspace) || crate::ui::tree_sync::sleep_pending(cx, self.workspace, t.tree_id.get()))
+                && (crate::ui::remote_workspace::workspace_is_preempted(cx, self.workspace)
+                    || !crate::ui::tree_sync::can_hibernate_on(cx, self.workspace)
+                    || crate::ui::tree_sync::sleep_pending(cx, self.workspace, t.tree_id.get()))
         }) {
             return false;
         }
@@ -7031,7 +7050,12 @@ impl Tty7App {
                 }
                 Some(slot) => Some(slot.clone()),
                 None => match session_to_pane(pane_ws.as_ref(), self.workspace, leaf, None, self.font_size, window, cx) {
-                    Some(Pane::Leaf(slot)) => Some(slot),
+                    Some(Pane::Leaf(slot)) => {
+                        if let PaneSlot::Connecting(pending) = &slot {
+                            pending.update(cx, |p, _| p.staged_wake = true);
+                        }
+                        Some(slot)
+                    }
                     _ => None,
                 },
             }
@@ -7050,6 +7074,26 @@ impl Tty7App {
         true
     }
 
+    pub(crate) fn discard_staged_wakes(&mut self, cx: &mut Context<Self>) {
+        self.cancel_wake_activation();
+        self.close_after_wake = None;
+        for tab in &mut self.tabs {
+            let Some(asleep) = &mut tab.asleep else { continue };
+            for view in std::mem::take(&mut asleep.candidates).into_iter().flatten()
+                .filter_map(|slot| slot.terminal().cloned())
+            {
+                let view = view.read(cx);
+                // Ready but still staged: no layout operation has named this
+                // candidate. Detach from restored panes, never kill them.
+                if !view.restored() {
+                    let (host, route, pane) = (view.host_id(), view.pane_route(), view.pane_id);
+                    crate::ui::tree_sync::dispose_unpublished_wake_pane(cx, host, route, pane);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn finish_wake_interaction(
         &mut self,
         id: tty7_core::core::machine::TabId,
@@ -7063,7 +7107,11 @@ impl Tty7App {
             if self.tabs.get(self.active).is_some_and(|tab| tab.tree_id.get() == origin)
                 && let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == target)
             {
+                let already_selected = index == self.active;
                 self.activate(index, window, cx);
+                if already_selected {
+                    self.focus_active(window, cx);
+                }
             }
         }
         if let Some((target, closing)) = self.close_after_wake
@@ -7087,12 +7135,10 @@ impl Tty7App {
         })
     }
 
-    /// Wake the tab on screen if it is asleep — for the paths that land on a
-    /// tab without going through [`Self::activate`]: a neighbour taking over
-    /// from a closed tab, a window restored onto a sleeping one.
+    // Layout deltas can select a sleeping tab without going through the sidebar.
     pub(crate) fn wake_active_if_asleep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.get(self.active).is_some_and(Tab::is_asleep) {
-            self.wake_tab(self.active, window, cx);
+            self.activate(self.active, window, cx);
         }
     }
 
@@ -11752,6 +11798,20 @@ impl Render for Tty7App {
             _ if self.todo_open && self.recent_open => self.render_recent(window, cx).into_any_element(),
             _ if self.todo_open => self.render_todo(window, cx).into_any_element(),
             None => self.render_home(cx).into_any_element(),
+            Some(tab) if tab.is_asleep() => {
+                // All tabs can be asleep in a persisted tree. Keep the row
+                // and its intact layout available to the same Wake action.
+                let id = tab.tree_id.get();
+                div().size_full().flex().items_center().justify_center()
+                    .child(gpui_component::button::Button::new("wake-restored-tab")
+                        .label(t(L10nKey::TabContextWake))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(index) = this.hibernate_menu_target(id, true) {
+                                this.activate(index, window, cx);
+                            }
+                        })))
+                    .into_any_element()
+            }
             Some(active_tab) => {
                 let maximized = self.maximized.as_ref().filter(|leaf| {
                     active_tab
@@ -13414,11 +13474,9 @@ fn tabs_from_session(
         if index <= session.active {
             active = tabs.len();
         }
-        // Asleep stays asleep: nothing is spawned or attached for it, which is
-        // the point. The one exception is the tab the window opens onto — a
-        // tab on screen is awake, so that one is woken here, by the same
-        // restore every other tab is getting.
-        if st.hibernated && index != session.active {
+        // Even the saved active tab needs its entire sleeping layout. The
+        // ordinary restore below may collapse a split when one leaf fails.
+        if st.hibernated {
             tabs.push(asleep_tab(st, home.clone()));
             continue;
         }
@@ -13462,7 +13520,14 @@ fn tabs_from_session(
             asleep: None,
         });
     }
-    let active = active.min(tabs.len().saturating_sub(1));
+    let mut active = active.min(tabs.len().saturating_sub(1));
+    if tabs.get(active).is_some_and(Tab::is_asleep)
+        && let Some(neighbor) = (0..tabs.len())
+            .filter(|&i| !tabs[i].is_asleep())
+            .min_by_key(|&i| i.abs_diff(active))
+    {
+        active = neighbor;
+    }
     (tabs, active, dropped)
 }
 
@@ -13816,11 +13881,22 @@ pub(crate) fn new_terminal(
     Ok(PaneSlot::Connecting(pending))
 }
 
+#[cfg(test)]
+#[derive(Default)]
+struct HeldPaneSpawns(Vec<Entity<crate::ui::pending_pane::PendingPane>>);
+#[cfg(test)]
+impl gpui::Global for HeldPaneSpawns {}
+
 fn start_pane_spawn(
     pending: Entity<crate::ui::pending_pane::PendingPane>,
     window: &mut Window,
     cx: &mut Context<Tty7App>,
 ) {
+    #[cfg(test)]
+    if cx.has_global::<HeldPaneSpawns>() {
+        cx.global_mut::<HeldPaneSpawns>().0.push(pending);
+        return;
+    }
     let spawn = pending.read(cx).spawn.clone();
     let slot_id = pending.entity_id();
     let font_size = spawn.font_size;
@@ -18892,7 +18968,7 @@ mod sidebar_width_gpui_tests {
 
 #[cfg(test)]
 mod hibernate_gpui_tests {
-    use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualContext as _, VisualTestContext};
     use tty7_core::core::machine::{PaneNode, Tab as TreeTab, TabId};
     use tty7_core::daemon::control::{ControlHello, ControlHelloOk, ControlRequest, ControlServerMsg, feature};
 
@@ -18964,6 +19040,213 @@ mod hibernate_gpui_tests {
         (app, vcx, streams, pending, a, b)
     }
 
+    fn serve_tree(
+        mut peer: Stream,
+        machine: tty7_core::core::machine::Machine,
+        fail_after: usize,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<ControlRequest>>> {
+        use tty7_core::daemon::control::{ControlClientMsg, ControlReply, ReplyOk, WireError};
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            assert!(matches!(ControlClientMsg::read(&mut peer), Ok(ControlClientMsg::Hello(_))));
+            let mut replacements = 0;
+            while let Ok(ControlClientMsg::Request { req_id, req }) = ControlClientMsg::read(&mut peer) {
+                seen.lock().unwrap().push(req.clone());
+                let reply = match req {
+                    ControlRequest::MachineGet => ControlReply::Ok(ReplyOk::MachineTree(Box::new(machine.clone()))),
+                    ControlRequest::Shells => ControlReply::Ok(ReplyOk::Shells(Default::default())),
+                    ControlRequest::PaneReplace { .. } => {
+                        replacements += 1;
+                        if replacements > fail_after {
+                            ControlReply::Err(WireError::from_io(&std::io::Error::other("wake replacement refused")))
+                        } else { ControlReply::Ok(ReplyOk::Unit) }
+                    }
+                    ControlRequest::Ping => ControlReply::Ok(ReplyOk::Pong),
+                    _ => ControlReply::Ok(ReplyOk::Unit),
+                };
+                if (ControlServerMsg::Response { req_id, reply }).encode(&mut peer).is_err() { break; }
+            }
+        });
+        requests
+    }
+
+    fn register_window(app: &Entity<Tty7App>, vcx: &mut VisualTestContext) -> WorkspaceId {
+        let handle = vcx.window_handle();
+        app.update(vcx, |this, cx| {
+            use crate::ui::windows::WindowRegistry;
+            WindowRegistry::init(cx);
+            WindowRegistry::register(cx, this.workspace, handle, app.downgrade());
+            this.workspace
+        })
+    }
+
+    fn run_until(vcx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        loop {
+            vcx.run_until_parked();
+            if done(vcx) { return; }
+            assert!(std::time::Instant::now() < deadline, "fake control exchange did not settle");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn tree_tab(id: TabId, root: PaneNode, hibernated: bool) -> TreeTab {
+        TreeTab { id, root, hibernated, name: None, group: None, last_auto: None }
+    }
+
+    fn split_root(a: u64, b: u64) -> PaneNode {
+        PaneNode::Split {
+            axis: tty7_core::core::machine::Axis::Horizontal, ratio: 0.4,
+            a: Box::new(PaneNode::Leaf { pane: a }), b: Box::new(PaneNode::Leaf { pane: b }),
+        }
+    }
+
+    fn land_test_pane(app: &mut Tty7App, window: &mut gpui::Window, cx: &mut gpui::Context<Tty7App>,
+        pending: &Entity<PendingPane>, id: u64, attached: bool,
+    ) -> Stream {
+        let (parts, stream) = quiet_test_shell_parts(id, app.window_workspace(cx), app.workspace, attached);
+        app.land_pane(pending.entity_id(), pending, Ok(parts), app.font_size, window, cx);
+        stream
+    }
+
+    #[gpui::test]
+    fn persisted_active_sleeping_split_keeps_both_leaves_until_retry_succeeds(cx: &mut TestAppContext) {
+        use tty7_core::core::machine::{Machine, Workspace};
+        let (app, mut vcx, mut streams, _, a, b) = remote_with_sleeping_b(cx, 2);
+        let ws = register_window(&app, &mut vcx);
+        let (first, second, _neighbor) = app.update_in(&mut vcx, |app, window, cx| {
+            cx.set_global(super::HeldPaneSpawns::default());
+            let machine_ws = WorkspaceStore::remote_ref(cx, ws).unwrap().workspace;
+            let tree = Workspace { id: machine_ws, active_tab: Some(b), tabs: vec![
+                tree_tab(a, PaneNode::Leaf { pane: 1 }, false), tree_tab(b, split_root(2, 3), true),
+            ], ..Default::default() };
+            // Round-trip the persisted tree shape before normal session adoption.
+            let machine: Machine = serde_json::from_str(&serde_json::to_string(&Machine {
+                workspaces: vec![tree], panes: vec![],
+            }).unwrap()).unwrap();
+            tree_sync::prime_for_test(cx, ws, machine.workspaces[0].tabs.clone());
+            app.adopt_workspace(ws, tree_sync::session_from_tree(&machine.workspaces[0], &[]), window, cx);
+            assert_eq!(app.tabs[app.active].tree_id.get(), a);
+            assert!(app.tabs[1].is_asleep() && matches!(app.tabs[1].pane, Pane::Empty));
+            assert!(app.tabs[1].asleep.as_ref().unwrap().candidates.is_empty());
+            let neighbor = cx.global_mut::<super::HeldPaneSpawns>().0.pop().unwrap();
+            let stream = land_test_pane(app, window, cx, &neighbor, 1, true);
+            app.activate(1, window, cx);
+            let held = &mut cx.global_mut::<super::HeldPaneSpawns>().0;
+            assert_eq!(held.len(), 2);
+            (held.remove(0), held.remove(0), stream)
+        });
+        let server = streams.pop().unwrap();
+        let _requests = serve_tree(server, Machine::default(), 0);
+        let (_left, _right) = app.update_in(&mut vcx, |app, window, cx| {
+            let left = land_test_pane(app, window, cx, &first, 22, true);
+            app.land_pane(second.entity_id(), &second, Err("one leaf refused".into()), app.font_size, window, cx);
+            assert_eq!(app.tabs[app.active].tree_id.get(), a);
+            let (_, _, held) = tree_sync::desired_tabs(app, cx);
+            assert!(held.is_empty());
+            let desired = tree_sync::desired_tabs(app, cx).0;
+            let crate::ui::tree_sync::DesiredNode::Split { ratio, .. } = &desired[1].root else { panic!("sleep layout collapsed") };
+            assert_eq!(*ratio, 0.4);
+            assert!(desired[1].hibernated);
+            app.activate(1, window, cx);
+            assert_eq!(cx.global::<super::HeldPaneSpawns>().0.as_slice(), &[second.clone()]);
+            let right = land_test_pane(app, window, cx, &second, 33, true);
+            assert_eq!(app.tabs[app.active].tree_id.get(), b);
+            assert_eq!(app.tabs[app.active].pane.leaves().len(), 2);
+            assert!(!app.tabs[app.active].is_asleep());
+            (left, right)
+        });
+    }
+
+    #[gpui::test]
+    fn preempted_window_rejects_wakes_and_checks_fresh_candidates_against_the_tree(cx: &mut TestAppContext) {
+        use tty7_core::core::machine::{Machine, Workspace};
+        let (app, mut vcx, mut streams, pending, a, b) = remote_with_sleeping_b(cx, 2);
+        let ws = register_window(&app, &mut vcx);
+        let machine_ws = app.update(&mut vcx, |_, cx| WorkspaceStore::remote_ref(cx, ws).unwrap().workspace);
+        let requests = serve_tree(streams.pop().unwrap(), Machine { workspaces: vec![Workspace {
+            id: machine_ws, tabs: vec![tree_tab(b, PaneNode::Leaf { pane: 31 }, true)], ..Default::default()
+        }], panes: vec![] }, 0);
+        click_sidebar(&mut vcx, "sidebar-row-1");
+        vcx.update(|_, cx| {
+            cx.set_global(super::HeldPaneSpawns::default());
+            cx.set_global(tree_sync::WakeCleanupForTest::default());
+            crate::ui::remote_workspace::apply_preempted(cx, ws, "new holder".into());
+        });
+        let _candidates = app.update_in(&mut vcx, |app, window, cx| {
+            pending.update(cx, |p, _| p.staged_wake = true);
+            app.activate(1, window, cx);
+            assert!(cx.global::<super::HeldPaneSpawns>().0.is_empty(), "no new dials");
+            let candidates = [(31, false), (32, false), (33, true)].map(|(id, attach)| {
+                land_test_pane(app, window, cx, &pending, id, attach)
+            });
+            assert_eq!(app.tabs[app.active].tree_id.get(), a);
+            assert!(app.tabs[1].asleep.as_ref().unwrap().candidates.is_empty());
+            assert!(matches!(app.tabs[1].pane, Pane::Empty));
+            candidates
+        });
+        run_until(&mut vcx, |vcx| vcx.update(|_, cx| cx.global::<tree_sync::WakeCleanupForTest>().0 == vec![32]));
+        assert_eq!(requests.lock().unwrap().iter().filter(|op| matches!(op, ControlRequest::MachineGet)).count(), 2);
+    }
+
+    #[gpui::test]
+    fn failed_wake_replace_adopts_cli_close_or_partially_committed_tree(cx: &mut TestAppContext) {
+        use tty7_core::core::machine::{Machine, Workspace};
+        for cli_closed in [true, false] {
+            let (app, mut vcx, mut streams, first, a, b) = remote_with_sleeping_b(cx, 2);
+            let ws = register_window(&app, &mut vcx);
+            let machine_ws = app.update(&mut vcx, |_, cx| WorkspaceStore::remote_ref(cx, ws).unwrap().workspace);
+            // In the second case the first replacement is acknowledged and
+            // the second reports an error even though its change committed.
+            let mut tabs = vec![tree_tab(a, PaneNode::Leaf { pane: 1 }, false)];
+            if !cli_closed { tabs.push(tree_tab(b, split_root(22, 33), true)); }
+            let requests = serve_tree(streams.pop().unwrap(), Machine { workspaces: vec![Workspace {
+                id: machine_ws, active_tab: Some(a), tabs, ..Default::default()
+            }], panes: vec![] }, usize::from(!cli_closed));
+            let _woken = app.update_in(&mut vcx, |app, window, cx| {
+                let tree = Workspace { tabs: vec![tree_tab(a, PaneNode::Leaf { pane: 1 }, false),
+                    tree_tab(b, split_root(2, 3), true)], ..Default::default() };
+                let session = tree_sync::session_from_tree(&tree, &[]);
+                tree_sync::prime_for_test(cx, ws, tree.tabs);
+                let asleep = app.tabs[1].asleep.as_mut().unwrap();
+                asleep.layout = session.tabs[1].pane.clone();
+                let spawn = first.read(cx).spawn.clone();
+                let second = cx.new(|cx| PendingPane::new("test peer", spawn, cx));
+                asleep.candidates.push(Some(PaneSlot::Connecting(second.clone())));
+                cx.set_global(super::HeldPaneSpawns::default());
+                let left = land_test_pane(app, window, cx, &first, 22, true);
+                let right = land_test_pane(app, window, cx, &second, 33, true);
+                assert!(!app.tabs[1].is_asleep());
+                (left, right)
+            });
+            vcx.update(|_, cx| tree_sync::start_queued_for_test(cx, ws));
+            run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+                if cli_closed { app.tabs.iter().all(|t| t.tree_id.get() != b) }
+                else { app.tabs.iter().any(|t| t.tree_id.get() == b && t.is_asleep()) }
+            }));
+            app.update(&mut vcx, |app, cx| {
+                assert!(app.closed.is_empty());
+                assert!(tree_sync::close_intent_for_test(cx, ws, b).is_none());
+                if !cli_closed {
+                    let desired = tree_sync::desired_tabs(app, cx).0;
+                    let crate::ui::tree_sync::DesiredNode::Split { a, b, ratio, .. } = &desired[1].root else { panic!("split lost") };
+                    assert_eq!(*ratio, 0.4);
+                    assert!(matches!(**a, crate::ui::tree_sync::DesiredNode::Leaf { pane: 22, .. }));
+                    assert!(matches!(**b, crate::ui::tree_sync::DesiredNode::Leaf { pane: 33, .. }));
+                }
+            });
+            let requests = requests.lock().unwrap();
+            assert!(!requests.iter().any(|op| matches!(op, ControlRequest::TabClose { .. } | ControlRequest::TabCreate { .. })), "unexpected close or recreate: {requests:?}");
+            let recovery_ops: Vec<_> = requests.iter().filter(|op| matches!(op, ControlRequest::PaneReplace { .. } | ControlRequest::MachineGet)).collect();
+            if cli_closed {
+                assert!(matches!(&recovery_ops[..], [ControlRequest::PaneReplace { old: 2, .. }, ControlRequest::MachineGet]), "{requests:?}");
+            } else {
+                assert!(matches!(&recovery_ops[..], [ControlRequest::PaneReplace { old: 2, .. }, ControlRequest::PaneReplace { old: 3, .. }, ControlRequest::MachineGet]), "{requests:?}");
+            }
+        }
+    }
+
     fn click_sidebar(vcx: &mut VisualTestContext, selector: &'static str) {
         let position = vcx.debug_bounds(selector).unwrap_or_else(|| panic!("missing {selector}")).center();
         vcx.simulate_click(position, Modifiers::none());
@@ -18972,7 +19255,7 @@ mod hibernate_gpui_tests {
 
     fn land_b(app: &Entity<Tty7App>, vcx: &mut VisualTestContext, pending: &Entity<PendingPane>) -> Stream {
         app.update_in(vcx, |app, window, cx| {
-            let (parts, stream) = quiet_test_shell_parts(22, app.window_workspace(cx), app.workspace);
+            let (parts, stream) = quiet_test_shell_parts(22, app.window_workspace(cx), app.workspace, true);
             app.land_pane(pending.entity_id(), pending, Ok(parts), app.font_size, window, cx);
             stream
         })
@@ -19052,7 +19335,7 @@ mod hibernate_gpui_tests {
         vcx.run_until_parked();
         let _b_stream = app.update_in(&mut vcx, |app, window, cx| {
             let before = window.focused(cx);
-            let (parts, stream) = quiet_test_shell_parts(22, app.window_workspace(cx), app.workspace);
+            let (parts, stream) = quiet_test_shell_parts(22, app.window_workspace(cx), app.workspace, true);
             app.land_pane(pending.entity_id(), &pending, Ok(parts), app.font_size, window, cx);
             assert!(app.todo_open && !app.recent_open);
             assert!(window.focused(cx) == before, "landing must not move focus");

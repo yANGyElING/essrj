@@ -14648,11 +14648,12 @@ pub(crate) fn quiet_test_shell_parts(
     pane_id: u64,
     workspace: Option<crate::terminal::PaneWorkspace>,
     owner: crate::core::session::WorkspaceId,
+    restored: bool,
 ) -> (ShellParts, crate::daemon::transport::Stream) {
     let (client_side, daemon_side) = test_stream_pair();
     let terminal = RemoteTerminal::from_stream_reattached(client_side, TermSize::new(80, 24))
         .expect("quiet test terminal");
-    (ShellParts { terminal, pane_id, shell_spec: None, workspace, restored: true, owner: Some(owner) }, daemon_side)
+    (ShellParts { terminal, pane_id, shell_spec: None, workspace, restored, owner: Some(owner) }, daemon_side)
 }
 
 /// The same pane, but reattached rather than spawned — what restoring last

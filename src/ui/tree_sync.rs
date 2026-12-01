@@ -430,13 +430,26 @@ pub(crate) enum SyncScope {
     Additive,
 }
 
-pub(crate) fn diff(
+#[cfg(test)]
+fn diff(
     workspace: WorkspaceId,
     mirror: &mut WsMirror,
     desired: &[DesiredTab],
     desired_active: Option<TabId>,
     scope: SyncScope,
     held: &[TabId],
+) -> Vec<ControlRequest> {
+    diff_with_wakes(workspace, mirror, desired, desired_active, scope, held, &mut Vec::new())
+}
+
+fn diff_with_wakes(
+    workspace: WorkspaceId,
+    mirror: &mut WsMirror,
+    desired: &[DesiredTab],
+    desired_active: Option<TabId>,
+    scope: SyncScope,
+    held: &[TabId],
+    wake_replacements: &mut Vec<ControlRequest>,
 ) -> Vec<ControlRequest> {
     let mut ops = Vec::new();
 
@@ -465,7 +478,7 @@ pub(crate) fn diff(
     // becoming can ask for it.
     for want in desired {
         if let Some(at) = mirror.tabs.iter().position(|t| t.id == want.id) {
-            reconcile_tab(workspace, mirror, at, want, &mut ops);
+            reconcile_tab(workspace, mirror, at, want, &mut ops, wake_replacements);
         }
     }
     for (index, want) in desired.iter().enumerate() {
@@ -732,6 +745,7 @@ fn reconcile_tab(
     at: usize,
     want: &DesiredTab,
     ops: &mut Vec<ControlRequest>,
+    wake_replacements: &mut Vec<ControlRequest>,
 ) {
     let waking = mirror.tabs[at].hibernated && !want.hibernated;
     if waking {
@@ -751,6 +765,7 @@ fn reconcile_tab(
         }
         if !same_shape_and_panes(&predicted, &desired) { return; }
         mirror.tabs[at].root = predicted;
+        wake_replacements.extend(replacements.iter().cloned());
         ops.extend(replacements);
     }
     {
@@ -1098,6 +1113,8 @@ enum Arrival {
 struct WsState {
     sync: SyncPhase,
     queue: VecDeque<ControlRequest>,
+    /// Only the positional replacements emitted by a wake, never an ordinary reshape.
+    wake_replacements: Vec<ControlRequest>,
     inflight: bool,
     stopping: Vec<TabId>,
     informed: bool,
@@ -1199,6 +1216,7 @@ impl Default for WsState {
                 priming: false,
             },
             queue: VecDeque::new(),
+            wake_replacements: Vec::new(),
             inflight: false,
             stopping: Vec::new(),
             informed: false,
@@ -1284,7 +1302,10 @@ pub(crate) fn sync_window(app: &Tty7App, cx: &mut App) {
                 );
             }
             held.extend(missing);
-            let ops = diff(machine_ws, mirror, &desired, desired_active, scope, &held);
+            let ops = diff_with_wakes(
+                machine_ws, mirror, &desired, desired_active, scope, &held,
+                &mut state.wake_replacements,
+            );
             if !ops.is_empty() {
                 let (tabs, active) = (mirror.tabs.clone(), mirror.active);
                 state.queue.extend(ops);
@@ -1427,6 +1448,7 @@ pub(crate) fn on_preempted(cx: &mut App, client_ws: WorkspaceId) {
         priming: false,
     };
     state.queue.clear();
+    state.wake_replacements.clear();
     state.informed = false;
     state.epoch += 1;
 }
@@ -1500,6 +1522,12 @@ pub(crate) fn prime_for_test(cx: &mut App, client_ws: WorkspaceId, tabs: Vec<Tre
     });
     state.informed = true;
     state.inflight = true;
+}
+
+#[cfg(test)]
+pub(crate) fn start_queued_for_test(cx: &mut App, ws: WorkspaceId) {
+    cx.global_mut::<TreeSync>().windows.get_mut(&ws).unwrap().inflight = false;
+    pump(cx, ws);
 }
 
 #[cfg(test)]
@@ -1830,7 +1858,9 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
     let client = match client {
         TreeLink::Ready(client) => client,
         TreeLink::Unserved | TreeLink::Down => {
-            if state.queue.iter().any(|op| matches!(op, ControlRequest::TabSetHibernated { .. })) {
+            if !state.wake_replacements.is_empty() {
+                hydrate(cx, client_ws, Adopt::RecoverWake);
+            } else if state.queue.iter().any(|op| matches!(op, ControlRequest::TabSetHibernated { .. })) {
                 resync_window_from_tree(cx, client_ws);
             } else {
                 desync(cx, client_ws, "the control link cannot serve the tree");
@@ -1839,6 +1869,7 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
         }
     };
     let batch: Vec<ControlRequest> = state.queue.drain(..).collect();
+    let wake_replacements = std::mem::take(&mut state.wake_replacements);
     state.stopping = batch.iter().filter_map(sleeping_tab).collect();
     let intents = state.closing.clone();
     state.inflight = true;
@@ -1849,10 +1880,11 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
                 let mut closed = Vec::new();
                 for op in batch {
                     if !supported_by_peer(&op, client.hello()) {
-                        return (closed, Err((op, io::Error::new(io::ErrorKind::Unsupported, "peer cannot change tab sleep state"))));
+                        return (closed, Err((op, io::Error::new(io::ErrorKind::Unsupported, "peer cannot change tab sleep state"), false)));
                     }
                     if let Err(e) = client.call(op.clone()) {
-                        return (closed, Err((op, e)));
+                        let wake = wake_replacements.contains(&op);
+                        return (closed, Err((op, e, wake)));
                     }
                     if let ControlRequest::TabClose { tab, .. } = op
                         && let Some(intent) = intents.iter().find(|intent| intent.tab == tab)
@@ -1872,9 +1904,11 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
             }
             match result {
                 Ok(()) => pump(cx, client_ws),
-                Err((op, e)) => {
+                Err((op, e, wake)) => {
                     log::warn!("tree operation {op:?} failed: {e}; re-pulling the tree");
-                    if matches!(op, ControlRequest::TabSetHibernated { .. }) {
+                    if wake {
+                        hydrate(cx, client_ws, Adopt::RecoverWake);
+                    } else if matches!(op, ControlRequest::TabSetHibernated { .. }) {
                         resync_window_from_tree(cx, client_ws);
                     } else {
                         desync(cx, client_ws, "an operation was refused");
@@ -1892,6 +1926,7 @@ fn desync(cx: &mut App, client_ws: WorkspaceId, why: &str) {
         return;
     };
     state.queue.clear();
+    state.wake_replacements.clear();
     state.inflight = false;
     state.stopping.clear();
     state.sync = SyncPhase::Unprimed {
@@ -2142,6 +2177,9 @@ enum ParkedOpen {
 enum Adopt {
     IfEmpty,
     Replace,
+    /// A wake may have landed in part or already been closed on the machine.
+    /// Even on retry, do not let the speculative layout go back up.
+    RecoverWake,
 }
 
 /// The tree ids of the tabs `client_ws`'s window is showing.
@@ -2184,6 +2222,7 @@ fn hydrate_with(cx: &mut App, client_ws: WorkspaceId, adopt: Adopt, showing: Vec
             priming: true,
         };
         state.queue.clear();
+        state.wake_replacements.clear();
         state.epoch += 1;
         // This attempt takes over the debt; it re-records it if it fails too.
         state.rehydrate = None;
@@ -2191,7 +2230,7 @@ fn hydrate_with(cx: &mut App, client_ws: WorkspaceId, adopt: Adopt, showing: Vec
         // has to record can tell that layout apart from one the user builds
         // while the pull is out.
         state.owed_over = showing;
-        if adopt == Adopt::Replace {
+        if adopt != Adopt::IfEmpty {
             // A `Replace` is the statement that this window no longer speaks
             // for its workspace, so the licence to prune goes with it — the
             // same move `on_preempted` makes, for the same reason. Only a pull
@@ -2489,6 +2528,41 @@ fn pull_workspace(
     }
 }
 
+/// A staged candidate has not been published by this client. Check the
+/// authority as well before killing it; no answer is not proof of absence.
+pub(crate) fn dispose_unpublished_wake_pane(
+    cx: &mut App,
+    host: HostId,
+    route: crate::terminal::PaneRoute,
+    pane: u64,
+) {
+    let TreeLink::Ready(client) = tree_control_for(cx, host) else { return };
+    cx.spawn(async move |cx| {
+        let absent = cx.background_executor().spawn(async move {
+            machine_get(&client).is_ok_and(|machine| {
+                !machine.workspaces.iter().flat_map(|ws| &ws.tabs).any(|tab| tab.root.contains(pane))
+            })
+        }).await;
+        if absent {
+            #[cfg(test)]
+            if cx.update(|cx| {
+                if !cx.has_global::<WakeCleanupForTest>() { return false; }
+                cx.global_mut::<WakeCleanupForTest>().0.push(pane);
+                true
+            }) { return; }
+            cx.background_executor().spawn(async move {
+                crate::terminal::RemoteTerminal::kill_pane_on(&route, pane);
+            }).await;
+        }
+    }).detach();
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct WakeCleanupForTest(pub Vec<u64>);
+#[cfg(test)]
+impl Global for WakeCleanupForTest {}
+
 fn machine_get(client: &ControlClient) -> io::Result<Machine> {
     match client.call(ControlRequest::MachineGet)? {
         ReplyOk::MachineTree(m) => Ok(*m),
@@ -2586,6 +2660,9 @@ fn settle_hydration(
         };
         let dirty = matches!(state.sync, SyncPhase::Unprimed { dirty: true, .. });
         state.informed |= machine_was_empty;
+        if adopt == Adopt::RecoverWake {
+            state.closing.retain(|intent| mirror.tabs.iter().any(|tab| tab.id == intent.tab));
+        }
         state.sync = SyncPhase::Primed(mirror);
         // The machine answered, so the next failure starts its backoff over.
         state.rehydrate_attempts = 0;
