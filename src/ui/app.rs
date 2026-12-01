@@ -5086,7 +5086,16 @@ impl Tty7App {
         }
         let was_focused = pending.read(cx).focus_handle.contains_focused(window, cx);
         let restored = parts.restored;
+        let previous_focus = staged.is_some().then(|| window.focused(cx));
         let view = build_terminal_view(parts, font_size, window, cx);
+        // Constructing a terminal focuses it. A staged candidate is not on
+        // screen; only the completed interaction below may move focus to it.
+        if let Some(previous_focus) = previous_focus {
+            match previous_focus {
+                Some(handle) => window.focus(&handle, cx),
+                None => window.blur(),
+            }
+        }
         if !restored {
             let spawn = pending.read(cx).spawn.clone();
             if let Some(command) = agent_resume_command(
@@ -5696,14 +5705,20 @@ impl Tty7App {
                 return;
             }
         };
+        let new_tab = Tab::new(Pane::leaf(tab));
+        group.seat(&new_tab);
+        self.show_new_tab(new_tab, window, cx);
+    }
+
+    fn show_new_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         // Something opened, so whatever the last failure was is stale.
         self.startup_error = None;
+        self.cancel_wake_activation();
+        self.close_after_wake = None;
         self.remember_active_pane(window, cx);
         self.maximized = None;
         let insert_at = self.new_tab_insert_at(cx);
-        let new_tab = Tab::new(Pane::leaf(tab));
-        group.seat(&new_tab);
-        self.tabs.insert(insert_at, new_tab);
+        self.tabs.insert(insert_at, tab);
         self.active = insert_at;
         self.todo_open = false;
         self.focus_active(window, cx);
@@ -6786,15 +6801,20 @@ impl Tty7App {
         }
     }
 
+    pub(crate) fn cancel_wake_activation(&mut self) {
+        self.activate_after_wake = None;
+    }
+
     pub(crate) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // A tab is woken by being looked at, the way a browser reloads a
         // discarded tab when it is selected: a tab on screen is always a
         // running one, so there is no third state to draw. A wake that fails
         // leaves the tab asleep and the window where it was.
         let Some(tab) = self.tabs.get(index) else { return };
-        self.activate_after_wake = None;
-        if tab.is_asleep() {
-            let id = tab.tree_id.get();
+        let asleep = tab.is_asleep();
+        let id = tab.tree_id.get();
+        self.cancel_wake_activation();
+        if asleep {
             if !self.wake_tab(index, window, cx) {
                 if self.wake_is_connecting(index, cx) && let Some(active) = self.tabs.get(self.active) {
                     self.activate_after_wake = Some((id, active.tree_id.get()));
@@ -7050,8 +7070,8 @@ impl Tty7App {
             && target == id
         {
             self.close_after_wake = None;
-            if let Some(index) = self.tabs.iter().position(|tab| tab.tree_id.get() == closing) {
-                self.close_tab_inner(index, true, window, cx);
+            if self.tabs.get(self.active).is_some_and(|tab| tab.tree_id.get() == closing) {
+                self.close_tab_inner(self.active, true, window, cx);
             }
         }
     }
@@ -18994,6 +19014,51 @@ mod hibernate_gpui_tests {
                 match op { ControlRequest::TabClose { tab, .. } => Some(tab), _ => None }
             }).collect();
             assert_eq!(closes, vec![a]);
+        });
+    }
+
+    #[gpui::test]
+    fn opening_a_new_tab_cancels_the_deferred_close_handoff(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams, pending, a, b) = remote_with_sleeping_b(cx, 2);
+        click_sidebar(&mut vcx, "sidebar-close-0");
+        click_sidebar(&mut vcx, "sidebar-close-confirm-0");
+        let (c, _c_stream) = app.update_in(&mut vcx, |app, window, cx| {
+            assert_eq!(app.close_after_wake, Some((b, a)));
+            let (view, stream) = crate::terminal::view::quiet_test_pane(33, window, cx);
+            let tab = super::Tab::new(Pane::leaf(PaneSlot::Ready(view)));
+            let id = tab.tree_id.get();
+            app.show_new_tab(tab, window, cx);
+            (id, stream)
+        });
+        let _b_stream = land_b(&app, &mut vcx, &pending);
+        app.update(&mut vcx, |app, cx| {
+            assert_eq!(app.tabs[app.active].tree_id.get(), c);
+            assert!(app.tabs.iter().any(|tab| tab.tree_id.get() == a));
+            assert!(app.tabs.iter().any(|tab| tab.tree_id.get() == b && !tab.is_asleep()));
+            assert!(app.closed.is_empty());
+            assert!(tree_sync::close_intent_for_test(cx, app.workspace, a).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn opening_inbox_cancels_foreground_wake_without_cancelling_the_spawn(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams, pending, a, b) = remote_with_sleeping_b(cx, 2);
+        click_sidebar(&mut vcx, "sidebar-row-1");
+        app.update_in(&mut vcx, |app, window, cx| {
+            assert_eq!(app.activate_after_wake, Some((b, a)));
+            app.open_todo(window, cx);
+            assert!(app.todo_focus.is_focused(window));
+        });
+        vcx.run_until_parked();
+        let _b_stream = app.update_in(&mut vcx, |app, window, cx| {
+            let before = window.focused(cx);
+            let (parts, stream) = quiet_test_shell_parts(22, app.window_workspace(cx), app.workspace);
+            app.land_pane(pending.entity_id(), &pending, Ok(parts), app.font_size, window, cx);
+            assert!(app.todo_open && !app.recent_open);
+            assert!(window.focused(cx) == before, "landing must not move focus");
+            assert_eq!(app.tabs[app.active].tree_id.get(), a);
+            assert!(app.tabs.iter().any(|tab| tab.tree_id.get() == b && !tab.is_asleep()));
+            stream
         });
     }
 
