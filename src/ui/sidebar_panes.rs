@@ -207,7 +207,7 @@ const SUB_ROW_HEIGHT: f32 = 28.;
 const SUB_ROW_GAP: f32 = 2.;
 /// Subagent rows drawn at most: the newest ones. The pane's own panel keeps
 /// the whole list; the rail is for the runs still worth a glance.
-const SUB_ROWS_MAX: usize = 8;
+pub(crate) const SUB_ROWS_MAX: usize = 8;
 
 /// Whether a session row's subagents are open, and how far along the travel
 /// is. Kept per row; a row that leaves the rail comes back closed.
@@ -1106,8 +1106,7 @@ impl Tty7App {
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.activate(index, window, cx);
-                            this.show_subagent_run(leaf, run_id.clone(), window, cx);
+                            this.activate_subagent_run(index, leaf, &run_id, window, cx);
                         }))
                         .child(
                             div()

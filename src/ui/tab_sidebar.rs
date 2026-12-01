@@ -580,7 +580,6 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let active = self.active;
         let mut titles = self.sidebar_titles(window, cx);
         // Read once, up here: the rows below fold and fade against the same
         // keys, and a row filed under its project has nothing left to say on
@@ -614,7 +613,7 @@ impl Tty7App {
         // coordinates. The row canvases below write this map every frame;
         // reading it before they clear and rewrite it gives the pill its
         // target without asking where anything is halfway through a layout.
-        let active_row = self.tabs.get(active).map(|tab| (active, tab.tree_id.get()));
+        let active_row = self.active_session_row();
         let query = self.sidebar_search.read(cx).value().trim().to_lowercase();
         // One predicate for the search: the rows it keeps, and whether the
         // selected row is one of them.
@@ -939,6 +938,7 @@ impl Tty7App {
                 s.tabs
                     .iter()
                     .copied()
+                    .filter(|&i| self.tabs[i].subagent_of.is_none())
                     .filter(|&i| matches_query(i))
                     .collect()
             })
@@ -1229,7 +1229,6 @@ impl Tty7App {
                 let badge_pos = badge_pos[i];
                 let tab = &self.tabs[i];
                 reveal_drawn |= reveal == Some(tab.tree_id.get());
-                let is_active = i == active;
                 let agent_status = tab.agent_status(cx);
                 let agent_unread = tab.agent_unread_count(cx);
                 // The inline close confirmation belongs to this row only, so it
@@ -1263,6 +1262,10 @@ impl Tty7App {
                 // Status rides at the row's trailing end, where the badge
                 // would be; the badge wins while the modifier is held.
                 let row_id = tab.tree_id.get();
+                // Viewing a child terminal keeps the parent's row lit: the
+                // child has no row of its own, and an unlit parent would read
+                // as though nothing in the session were selected.
+                let is_active = active_row.is_some_and(|(owner, _)| owner == i);
                 let motion = self.sidebar_row_motion.clone();
                 // The mark's arrival rides the rail's one spring: it slides the
                 // last few pixels out of the row and grows from 0.55 to full on
@@ -4204,11 +4207,22 @@ impl Tty7App {
     /// Where each tab is drawn, in `self.tabs` order: its pinned group, its
     /// auto group, or `None` for Ungrouped (or for the flat list below the
     /// pinned groups, with auto grouping off).
+    ///
+    /// A subagent's child tab has no row of its own — it is drawn as a sub-row
+    /// under its parent — so it gets no group here. `sidebar_group_keys` and
+    /// every consumer must keep returning one slot per `self.tabs` entry;
+    /// hiding a child is done where those indices are turned into rows.
     pub(crate) fn sidebar_group_keys(&self, cx: &gpui::App) -> Vec<Option<GroupKey>> {
         let auto_grouping = cx.global::<Config>().sidebar_auto_grouping;
         self.tabs
             .iter()
             .map(|tab| {
+                // A child draws no row and must not join a section: grouping
+                // it would let a drag or a fold treat it as a session, and it
+                // would spend a probe every frame for a row nobody sees.
+                if tab.subagent_of.is_some() {
+                    return None;
+                }
                 // Resolved even with auto grouping off, so the remembered
                 // answer is warm the moment it is turned back on.
                 let auto = self.tab_auto_group(tab, cx);
@@ -4217,14 +4231,38 @@ impl Tty7App {
             .collect()
     }
 
+    /// Tabs that get a row of their own on the tab bar. Subagent child tabs
+    /// are drawn as sub-rows under their parent, never as session rows or top
+    /// chips; they stay in `self.tabs` so their terminals keep running.
+    pub(crate) fn visible_tab_indices(&self) -> Vec<usize> {
+        (0..self.tabs.len())
+            .filter(|&i| self.tabs[i].subagent_of.is_none())
+            .collect()
+    }
+
+    /// The session row that owns whatever is on screen. A subagent's child
+    /// terminal has no row of its own, so the parent's row carries the
+    /// selection pill while the child is being viewed.
+    pub(crate) fn active_session_row(&self) -> Option<(usize, tty7_core::core::machine::TabId)> {
+        let tab = self.tabs.get(self.active)?;
+        let index = match tab.subagent_of.as_ref() {
+            Some((owner, _)) => self.tabs.iter().position(|t| t.born == owner.tab)?,
+            None => self.active,
+        };
+        self.tabs
+            .get(index)
+            .map(|t| (index, t.tree_id.get()))
+    }
+
     pub(crate) fn visual_tab_order(&self, cx: &gpui::App) -> Vec<usize> {
         if cx.global::<Config>().tab_bar_position != crate::core::config::TabBarPosition::Left {
-            return (0..self.tabs.len()).collect();
+            return self.visible_tab_indices();
         }
         let keys = self.sidebar_group_keys(cx);
         sidebar_sections(&keys, &self.sidebar_groups)
             .into_iter()
             .flat_map(|s| s.tabs)
+            .filter(|&i| self.tabs[i].subagent_of.is_none())
             .collect()
     }
 
@@ -4233,7 +4271,7 @@ impl Tty7App {
     /// no run holds `index`.
     pub(crate) fn tab_run(&self, index: usize, cx: &gpui::App) -> Vec<usize> {
         if cx.global::<Config>().tab_bar_position != crate::core::config::TabBarPosition::Left {
-            return (0..self.tabs.len()).collect();
+            return self.visible_tab_indices();
         }
         let keys = self.sidebar_group_keys(cx);
         sidebar_sections(&keys, &self.sidebar_groups)
@@ -4241,6 +4279,9 @@ impl Tty7App {
             .map(|s| s.tabs)
             .find(|tabs| tabs.contains(&index))
             .unwrap_or_default()
+            .into_iter()
+            .filter(|&i| self.tabs[i].subagent_of.is_none())
+            .collect()
     }
 
     pub(crate) fn activate_visual(
@@ -4271,9 +4312,15 @@ impl Tty7App {
     /// tab spawned from one already in a repo inherits a warm cache, so this
     /// lands it in its group on the first frame.
     pub(crate) fn spawn_group(&self, cwd: Option<&Path>, cx: &gpui::App) -> SpawnPlace {
+        // A child terminal draws no row: a tab opened while it is on screen
+        // inherits the group of the session it hangs under.
+        let anchor = self
+            .active_session_row()
+            .map(|(index, _)| index)
+            .unwrap_or(self.active);
         let kept = self
             .tabs
-            .get(self.active)
+            .get(anchor)
             .and_then(|t| t.group.get())
             .filter(|g| self.sidebar_groups.contains(*g));
         let known = cwd.and_then(|cwd| {
@@ -7244,6 +7291,135 @@ mod nav_alignment_tests {
             fold.left(),
             "the add action sits immediately before the fold arrow"
         );
+    }
+}
+
+#[cfg(test)]
+mod subagent_child_tab_tests {
+    use super::*;
+    use crate::ui::app::test_window::harness_with_tabs;
+    use gpui::TestAppContext;
+
+    /// A subagent's child terminal is a real tab in `app.tabs` so its PTY
+    /// keeps running, but it has no session row: it is drawn as a sub-row
+    /// under its parent. The selection and the ⌘N order follow the rows the
+    /// user can actually see.
+    #[gpui::test]
+    fn a_child_tab_has_no_row_and_keeps_its_parent_selected(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        let parent = app.update_in(&mut vcx, |app, _, cx| {
+            let leaf = app.tabs[0].pane.leaves()[0].entity_id();
+            let owner = crate::ui::app::SubagentParent {
+                tab: app.tabs[0].born,
+                pane: leaf,
+            };
+            // Stand in for the auto-opened terminal: a child tab carries the
+            // parent's identity and the run id, without a real PTY in the
+            // harness.
+            app.tabs[1].subagent_of = Some((owner, "run-1".into()));
+            app.active = 1;
+            cx.notify();
+            app.tabs[0].tree_id.get()
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, cx| {
+            assert_eq!(
+                app.visible_tab_indices(),
+                vec![0],
+                "only the session gets a row"
+            );
+            assert_eq!(
+                app.visual_tab_order(cx),
+                vec![0],
+                "the child is not a ⌘N target"
+            );
+            assert_eq!(
+                app.active_session_row(),
+                Some((0, parent)),
+                "viewing the child keeps the parent row lit"
+            );
+        });
+        vcx.run_until_parked();
+        let child = vcx.debug_bounds("sidebar-row-1");
+        assert!(child.is_none(), "the child tab drew no sidebar row");
+        assert!(
+            vcx.debug_bounds("sidebar-row-0").is_some(),
+            "the parent row is still drawn"
+        );
+    }
+
+    /// Closing a session takes its child terminals with it: a `pi --session`
+    /// PTY must not outlive the row it hangs under.
+    #[gpui::test]
+    fn closing_a_session_removes_its_child_tabs(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, _, cx| {
+            let owner = crate::ui::app::SubagentParent {
+                tab: app.tabs[0].born,
+                pane: app.tabs[0].pane.leaves()[0].entity_id(),
+            };
+            app.tabs[1].subagent_of = Some((owner, "run-1".into()));
+            cx.notify();
+            assert_eq!(app.tabs.len(), 2);
+        });
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.close_tab(0, window, cx);
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, _| {
+            assert!(app.tabs.is_empty(), "the child went with its parent");
+        });
+    }
+
+    /// Clicking a subagent sub-row with a child terminal goes straight to
+    /// that terminal, which is why clicking back to the session row returns
+    /// to its own terminal with no feed page covering it.
+    #[gpui::test]
+    fn a_sub_row_activates_its_child_terminal(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        app.update_in(&mut vcx, |app, window, cx| {
+            let leaf = app.tabs[0].pane.leaves()[0].entity_id();
+            let owner = crate::ui::app::SubagentParent {
+                tab: app.tabs[0].born,
+                pane: leaf,
+            };
+            app.tabs[1].subagent_of = Some((owner, "run-1".into()));
+            app.activate_subagent_run(0, leaf, "run-1", window, cx);
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |app, _, cx| {
+            assert_eq!(app.active, 1, "the child terminal came to the front");
+            assert!(app.subagent_page.is_none(), "no feed overlay was opened");
+            let _ = cx;
+        });
+    }
+
+    /// A child inserted before the tab on screen must not steal the selection.
+    /// Two concurrent delegations are what surfaced this: the app silently
+    /// looked at a background terminal and the next `activate` stored the
+    /// zoom state against the wrong tab.
+    #[gpui::test]
+    fn inserting_a_child_before_the_active_tab_keeps_the_selection(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 3);
+        app.update_in(&mut vcx, |app, _, _| {
+            // The user is on tab 2 while tab 0 does the delegating.
+            let leaf = app.tabs[0].pane.leaves()[0].entity_id();
+            let owner = crate::ui::app::SubagentParent {
+                tab: app.tabs[0].born,
+                pane: leaf,
+            };
+            app.active = 2;
+            let watched = app.tabs[2].born;
+            let mut child = super::Tab::new(crate::ui::pane::Pane::Empty);
+            child.subagent_of = Some((owner, "run-1".into()));
+            // The same path a real delegation takes.
+            app.insert_subagent_child_tab(child, owner.tab);
+            assert_eq!(
+                app.tabs[app.active].born, watched,
+                "the tab on screen changed under the insert"
+            );
+            assert_eq!(app.tabs[1].subagent_of, Some((owner, "run-1".into())));
+        });
     }
 }
 

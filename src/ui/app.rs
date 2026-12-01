@@ -575,6 +575,19 @@ pub struct Tab {
     /// (`subagent_view.rs`). Transient like `code`/`diff_overlay`: it is not
     /// persisted and does not follow tab switches.
     pub(crate) subagent_view: Option<crate::ui::subagent_view::SubagentViewState>,
+    /// When this tab is the real terminal auto-opened for a subagent run, the
+    /// pane that delegated it — `(parent tab's [`Tab::born`], parent pane
+    /// entity)` — and the run id. Such a tab is hidden from the flat sidebar
+    /// rows and the tab strip and is drawn as a sub-row under its parent
+    /// instead. `None` for an ordinary session tab. Transient like
+    /// `subagent_view`: never persisted, so a restart leaves no orphan tabs.
+    ///
+    /// The tab is named by `born`, not `tree_id`: `tree_sync`'s
+    /// `adopt_tab_ids` may rewrite a tab's `tree_id`, and a child pointing at
+    /// the old id would go permanently invisible. The pane is named too
+    /// because one split tab can hold two agents, each with its own snapshot;
+    /// matching on the tab alone would let one pane's runs close the other's.
+    pub(crate) subagent_of: Option<(SubagentParent, String)>,
     /// Fixed when the tab is built and never written again: the chip's entry
     /// animation is keyed by it. `tree_id` cannot serve — sync adopts the
     /// tree's id under a tab that is already on screen, and the chip would
@@ -587,6 +600,14 @@ pub(crate) enum OverlayTop {
     #[default]
     Code,
     Diff,
+}
+
+/// The pane a subagent terminal belongs to: its tab, and the pane entity
+/// inside it that delegated the run.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct SubagentParent {
+    pub(crate) tab: u64,
+    pub(crate) pane: gpui::EntityId,
 }
 
 /// The one thing about a tab that never changes, which the chip's entry
@@ -614,6 +635,7 @@ impl Tab {
             tree_id: std::cell::Cell::new(tty7_core::core::machine::TabId::new()),
             focus_origin: Default::default(),
             subagent_view: None,
+            subagent_of: None,
         }
     }
 
@@ -637,6 +659,7 @@ impl Tab {
             folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::fresh()),
             tree_id: std::cell::Cell::new(tree.id),
             focus_origin: Default::default(),
+            subagent_of: None,
             subagent_view: None,
         }
     }
@@ -1143,6 +1166,10 @@ pub struct Tty7App {
     /// disk, and closing the palette without confirming puts this one back.
     theme_preview_restore: Option<String>,
     pub(crate) closed: Vec<SessionTab>,
+    /// Pairs the user closed by hand. Auto-open skips these so a running
+    /// subagent the user dismissed does not come back on the next snapshot; a
+    /// new run id still opens.
+    pub(crate) dismissed_subagent_runs: std::collections::HashSet<(SubagentParent, String)>,
     /// Every conversation Pi and Claude Code left on this machine, newest
     /// first. User-level, not workspace-level: another checkout's history is
     /// still history.
@@ -1997,6 +2024,7 @@ impl Tty7App {
             palette_sub: None,
             theme_preview_restore: None,
             closed: Vec::new(),
+            dismissed_subagent_runs: Default::default(),
             recent_sessions: Vec::new(),
             recent_selected: None,
             recent_project_filter: None,
@@ -2560,6 +2588,13 @@ impl Tty7App {
     }
 
     pub(crate) fn detach_workspace(&self, cx: &mut App) {
+        // A subagent child is not in the machine tree, so nothing else will
+        // ever reclaim its PTY once this window is gone. Kill them here.
+        for tab in self.tabs.iter().filter(|tab| tab.subagent_of.is_some()) {
+            for leaf in tab.pane.terminals() {
+                kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
+            }
+        }
         self.save_session(cx);
         let answered = WorkspaceStore::machine_is_connected(cx, self.workspace);
         if self.tabs.is_empty()
@@ -2676,6 +2711,20 @@ impl Tty7App {
         if dropped > 0 {
             window.push_notification(t_plural(L10nKey::AppTabsNotRestored, dropped, &[]), cx);
         }
+        // A subagent child is not in the machine tree, so it cannot be rebuilt
+        // by the new session: carrying the old tabs over would leave its PTY
+        // running with no row, and the fresh session would open another Pi on
+        // the same file. Kill the children before the list is replaced.
+        let orphaned: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| tab.subagent_of.is_some().then_some(i))
+            .rev()
+            .collect();
+        for child in orphaned {
+            self.discard_subagent_child(child, cx);
+        }
         self.tabs = tabs;
         self.active = active;
         self.maximized = None;
@@ -2725,6 +2774,7 @@ impl Tty7App {
                 // a pinned folder files it there like any other.
                 folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::fresh()),
                 subagent_view: None,
+                subagent_of: None,
                 tree_id: std::cell::Cell::new(tty7_core::core::machine::TabId::new()),
                 focus_origin: Default::default(),
             },
@@ -5003,8 +5053,15 @@ impl Tty7App {
     }
 
     fn new_tab_insert_at(&self, cx: &App) -> usize {
+        // A child terminal has no row, so a tab opened while it is on screen
+        // lands beside the parent row the user can see, not after the hidden
+        // child at the end of the list.
+        let here = self
+            .active_session_row()
+            .map(|(index, _)| index)
+            .unwrap_or(self.active);
         match cx.global::<Config>().new_tab_position {
-            NewTabPosition::AfterCurrent => (self.active + 1).min(self.tabs.len()),
+            NewTabPosition::AfterCurrent => (here + 1).min(self.tabs.len()),
             NewTabPosition::End => self.tabs.len(),
         }
     }
@@ -5171,6 +5228,286 @@ impl Tty7App {
         if let Some(terminal) = self.focused_leaf(window, cx) {
             terminal.read(cx).run_command_line(&command);
         }
+    }
+
+    /// Opens the real terminal for one subagent run as a child tab. The tab is
+    /// marked with its parent so the sidebar draws it as a sub-row instead of
+    /// a session row, and the tab the user was looking at keeps focus.
+    pub(crate) fn open_subagent_terminal(
+        &mut self,
+        parent: SubagentParent,
+        run_id: &str,
+        run_name: &str,
+        session: &str,
+        cwd: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // One terminal per run: a later batch carrying the same run must not
+        // open a second Pi against the same session file.
+        if self.tabs.iter().any(|tab| {
+            tab.subagent_of
+                .as_ref()
+                .is_some_and(|(known, run)| *known == parent && run == run_id)
+        }) {
+            return;
+        }
+        // Only a local spawn lands as a ready shell immediately. A remote
+        // pane would come back `Connecting`, and the command typed into it
+        // would be lost; a subagent on a remote machine keeps the feed page
+        // instead of a silently-empty terminal. A pane that ssh'd out of a
+        // local window is remote too — its `cwd` names another machine, so
+        // checking the workspace alone is not enough.
+        if !self.can_spawn_locally(cx) {
+            return;
+        }
+        // The shell is pinned, the way managed Pi pins one: a default-shell
+        // spawn reports no `ShellSpec` back, so the session path could only be
+        // quoted from a platform guess. Naming the shell is what tells
+        // `quote_for_shell` which dialect this pane really speaks.
+        let shell = managed_pi_default_shell(cx);
+        let slot = match new_terminal(
+            self.window_workspace(cx),
+            Some(self.workspace),
+            self.font_size,
+            cwd,
+            None,
+            Some(shell),
+            window,
+            cx,
+        ) {
+            Ok(slot) => slot,
+            Err(error) => {
+                log::warn!("subagent terminal spawn failed: {error}");
+                return;
+            }
+        };
+        if let PaneSlot::Ready(view) = &slot {
+            // The session file is a path the shell must read as one argument.
+            // Quoted by the pane's own shell rules, not wrapped in bare double
+            // quotes, which a `$` or a backtick would escape out of.
+            let shell = view.read(cx).shell_spec().map(|spec| spec.program);
+            let command = format!(
+                "pi --session {}",
+                crate::core::shell_quote::quote_for_shell(session, shell.as_deref())
+            );
+            view.read(cx).run_command_line(&command);
+            view.update(cx, |view, cx| {
+                view.set_custom_title(Some(run_name.to_string()), cx)
+            });
+        }
+        let mut tab = Tab::new(Pane::leaf(slot));
+        tab.subagent_of = Some((parent, run_id.to_string()));
+        self.insert_subagent_child_tab(tab, parent.tab);
+        cx.notify();
+    }
+
+    /// Puts a subagent child right after its parent so the session rows' order
+    /// is unchanged; the child draws no row, so it needs no group of its own.
+    ///
+    /// The tab on screen keeps the selection — a delegation opens this in the
+    /// background — but an insert at or before the active index shifts it, so
+    /// the active index moves up with the list. Two concurrent delegations
+    /// from earlier tabs are what this guards: without it the app silently
+    /// looked at a background terminal and the next `activate` recorded the
+    /// zoom against the wrong tab.
+    pub(crate) fn insert_subagent_child_tab(&mut self, tab: Tab, parent_tab: u64) {
+        let index = self.new_tab_insert_at_after_parent(parent_tab);
+        self.tabs.insert(index, tab);
+        if index <= self.active {
+            self.active += 1;
+        }
+    }
+
+    /// Where a subagent child tab goes: right after its parent, so the order
+    /// of the session rows is unaffected and a child never pads the list's
+    /// tail. Falls back to the end when the parent is not on screen.
+    fn new_tab_insert_at_after_parent(&self, parent_born: u64) -> usize {
+        self.tabs
+            .iter()
+            .position(|tab| tab.born == parent_born)
+            .map(|at| at + 1)
+            .unwrap_or(self.tabs.len())
+    }
+
+    /// The subagent runs of `source`'s snapshot that have no child terminal
+    /// yet get one, as soon as their session file is known. Called after the
+    /// snapshot changes, deferred out of the terminal's render path.
+    pub(crate) fn auto_open_subagent_terminals(
+        &mut self,
+        source: &gpui::Entity<crate::terminal::view::TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source_id = source.entity_id();
+        let Some(parent) = self.tabs.iter().find(|tab| {
+            tab.pane
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.terminal().is_some_and(|t| t.entity_id() == source_id))
+        }) else {
+            return;
+        };
+        // A child terminal replaying a Pi session can carry its own subagent
+        // snapshots. Those are grandchildren, not sessions to open again.
+        if parent.subagent_of.is_some() {
+            return;
+        }
+        let parent = SubagentParent {
+            tab: parent.born,
+            pane: source_id,
+        };
+        let snapshot = source.read(cx).subagents();
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        // The sidebar draws only the newest `SUB_ROWS_MAX` runs. A child for a
+        // run outside that window has no row, so it is unreachable and its PTY
+        // is pure waste. Read the same window here so opening, reclaiming and
+        // the budget all agree on what is on screen.
+        let skip = snapshot
+            .runs
+            .len()
+            .saturating_sub(crate::ui::sidebar_panes::SUB_ROWS_MAX);
+        let visible = &snapshot.runs[skip..];
+        let in_window = |run_id: &str| visible.iter().any(|run| run.id == run_id);
+        // A child whose run a fresh snapshot no longer carries, or which has
+        // fallen out of the visible window, has nothing to hang under. Close
+        // it rather than unmark it: an unmarked tab becomes an ordinary
+        // session, is written into the machine tree, and comes back as an
+        // orphan `pi --session` after a restart.
+        let orphans: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| {
+                let (owner, run_id) = tab.subagent_of.as_ref()?;
+                (*owner == parent && !in_window(run_id)).then_some(i)
+            })
+            .rev()
+            .collect();
+        let before_active = self.active;
+        for index in orphans {
+            self.discard_subagent_child(index, cx);
+        }
+        if self.active != before_active {
+            // The tab that was on screen is gone; move the keyboard with the
+            // picture rather than leaving focus on a dropped view.
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+        // Dismissals for a tab that no longer exists can never match again.
+        self.dismissed_subagent_runs
+            .retain(|(owner, _)| self.tabs.iter().any(|tab| tab.born == owner.tab));
+        // A lost channel still claims its runs are running; the rows are drawn
+        // interrupted for exactly this reason. Opening a terminal for one of
+        // those would launch a Pi against a session nothing is writing.
+        if source.read(cx).subagents_stale_cutoff_for(&snapshot).is_some() {
+            return;
+        }
+        // A pane that ssh'd out of a local window is remote: its cwd names
+        // another machine, so opening a local terminal here would either fail
+        // or run a remote path locally. Such a pane keeps the feed page.
+        {
+            let view = source.read(cx);
+            if view.remote_context().is_some() || view.ssh_spec().is_some() {
+                return;
+            }
+        }
+        // A cwd the pane cannot name is not the workspace root: passing an
+        // empty path would make every spawn fail and retry on the next batch.
+        let cwd = source.read(cx).spawnable_cwd();
+        // Only runs that are *running now*, still on screen, and do not yet
+        // have a child get one. A window opening onto a session with a long
+        // history of finished runs must not launch a Pi for each of them.
+        let already = self
+            .tabs
+            .iter()
+            .filter(|tab| {
+                tab.subagent_of
+                    .as_ref()
+                    .is_some_and(|(owner, _)| *owner == parent)
+            })
+            .count();
+        let mut budget =
+            crate::ui::sidebar_panes::SUB_ROWS_MAX.saturating_sub(already);
+        // Newest first: with more running runs than rows, the ones the sidebar
+        // actually shows are the ones that get a terminal.
+        let pending: Vec<_> = snapshot
+            .runs
+            .iter()
+            .rev()
+            .filter(|run| run.status.running())
+            .filter(|run| in_window(&run.id))
+            .filter(|run| {
+                // A run the user closed by hand stays closed for that run id.
+                if self
+                    .dismissed_subagent_runs
+                    .contains(&(parent, run.id.clone()))
+                {
+                    return false;
+                }
+                !self.tabs.iter().any(|tab| {
+                    tab.subagent_of
+                        .as_ref()
+                        .is_some_and(|(owner, known)| *owner == parent && known == &run.id)
+                })
+            })
+            .cloned()
+            .collect();
+        for run in pending {
+            if budget == 0 {
+                break;
+            }
+            let Some(session) = run.session.clone() else {
+                // No session file yet. The next snapshot that carries one
+                // will try again; opening a shell with no command would only
+                // leave a stray tab behind.
+                continue;
+            };
+            self.open_subagent_terminal(
+                parent,
+                &run.id,
+                &run.name,
+                &session,
+                cwd.clone(),
+                window,
+                cx,
+            );
+            budget = budget.saturating_sub(1);
+        }
+    }
+
+    /// Closes one subagent child tab: kills its PTY, forgets its title and
+    /// removes the row without the ordinary close path's confirm, undo entry
+    /// or machine-tree close intent — a child was never in the tree. `active`
+    /// falls back to the parent when the child was on screen.
+    fn discard_subagent_child(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let parent = tab.subagent_of.as_ref().map(|(parent, _)| *parent);
+        let terminals = tab.pane.terminals();
+        for leaf in &terminals {
+            kill_pane_off_thread(leaf.read(cx).pane_route(), leaf.read(cx).pane_id, cx);
+        }
+        // A zoom parked on a pane of this child must not follow its leaf into
+        // whatever tab becomes active next.
+        if self.maximized.as_ref().is_some_and(|zoom| {
+            terminals.iter().any(|leaf| leaf.entity_id() == zoom.entity_id())
+        }) {
+            self.maximized = None;
+        }
+        self.forget_pane_titles(cx, &terminals);
+        self.tabs.remove(index);
+        if self.active == index {
+            self.active = parent
+                .and_then(|parent| self.tabs.iter().position(|t| t.born == parent.tab))
+                .unwrap_or_else(|| self.active.min(self.tabs.len().saturating_sub(1)));
+        } else if index < self.active {
+            self.active -= 1;
+        }
+        self.drop_dead_rename();
     }
 
     /// Uses the terminal that a newly-created window already opened. This keeps
@@ -6286,8 +6623,46 @@ impl Tty7App {
     /// sidebar grouping tabs: the next row is not always the next index.
     fn cycle_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.visual_tab_order(cx);
-        if let Some(next) = step_in_order(&order, self.active, forward) {
+        // A child terminal is not a row, so cycling from it starts at the
+        // parent's place in the list, not at its own index.
+        let here = self
+            .active_session_row()
+            .map(|(index, _)| index)
+            .unwrap_or(self.active);
+        if let Some(next) = step_in_order(&order, here, forward) {
             self.activate(next, window, cx);
+        }
+    }
+
+    /// A subagent sub-row was clicked. When the run has a real child terminal
+    /// (auto-opened at delegation), activate that tab: it renders with the
+    /// terminal's own grid and needs no feed overlay. Until a child exists —
+    /// the run has no session file yet — fall back to the feed page.
+    pub(crate) fn activate_subagent_run(
+        &mut self,
+        index: usize,
+        leaf: gpui::EntityId,
+        run_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(parent_tab) = self.tabs.get(index).map(|tab| tab.born) else {
+            return;
+        };
+        let parent = SubagentParent {
+            tab: parent_tab,
+            pane: leaf,
+        };
+        let child = self.tabs.iter().position(|tab| {
+            tab.subagent_of
+                .as_ref()
+                .is_some_and(|(owner, run)| *owner == parent && run == run_id)
+        });
+        if let Some(child) = child {
+            self.activate(child, window, cx);
+        } else {
+            self.activate(index, window, cx);
+            self.show_subagent_run(leaf, run_id.to_string(), window, cx);
         }
     }
 
@@ -6295,6 +6670,9 @@ impl Tty7App {
         if index >= self.tabs.len() {
             return;
         }
+        // Any tab switch leaves a subagent feed page behind: it covered the
+        // outgoing pane, and coming back to a session must show its terminal.
+        self.close_subagent_page(cx);
         if self.mark_tab_attention_read(index, true, cx) {
             cx.notify();
         }
@@ -6874,15 +7252,58 @@ impl Tty7App {
         if index >= self.tabs.len() {
             return;
         }
+        // A subagent child terminal is not a session: closing it must not
+        // enter the undo history (which would reopen it as an ordinary tab)
+        // nor send a close intent for a tree id the machine never saw.
+        if self.tabs[index].subagent_of.is_some() {
+            if let Some(closed) = self.tabs[index].subagent_of.clone() {
+                // Remember the run so a still-live subagent does not reopen.
+                self.dismissed_subagent_runs.insert(closed);
+            }
+            self.discard_subagent_child(index, cx);
+            self.focus_active(window, cx);
+            self.save_session(cx);
+            cx.notify();
+            return;
+        }
         if !confirmed && let Some(reason) = self.tab_close_reason(index, cx) {
             let id = self.tabs[index].tree_id.get();
             self.ask_before_closing(CloseTarget::Tab(id), reason, window, cx);
             return;
         }
         let closing_id = self.tabs[index].tree_id.get();
+        let closing_born = self.tabs[index].born;
+        // The parent is going, so nothing can reopen under it: forget the
+        // dismissals that named it rather than keep a growing set.
+        self.dismissed_subagent_runs
+            .retain(|(owner, _)| owner.tab != closing_born);
         if self.top_tab_close_confirm == Some(closing_id) {
             self.top_tab_close_confirm = None;
         }
+        // A session's subagent terminals are its children, not independent
+        // sessions. Closing the parent takes their PTYs with it so no
+        // `pi --session` is left running with no row to return to.
+        let children: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| {
+                tab.subagent_of
+                    .as_ref()
+                    .is_some_and(|(owner, _)| owner.tab == closing_born)
+                    .then_some(i)
+            })
+            .rev()
+            .collect();
+        for child in children {
+            self.discard_subagent_child(child, cx);
+        }
+        // Removing children before the parent can shift the parent's index.
+        let index = self
+            .tabs
+            .iter()
+            .position(|tab| tab.tree_id.get() == closing_id)
+            .unwrap_or(index.min(self.tabs.len().saturating_sub(1)));
         crate::ui::tree_sync::intend_close(cx, self.workspace, closing_id);
         self.maximized = None;
         let worktree_cwd = self.tab_host_cwd(index, window, cx);
@@ -7704,6 +8125,12 @@ impl Tty7App {
         }
 
         for (i, tab) in self.tabs.iter().enumerate() {
+            // A subagent child is reached from its parent's sub-row, not by
+            // name from the palette; listing it would offer a jump to a tab
+            // with no row to come back from.
+            if tab.subagent_of.is_some() {
+                continue;
+            }
             if i == self.active {
                 continue;
             }
@@ -7928,7 +8355,15 @@ impl Tty7App {
                 }
             }
             ReopenClosedTab => self.reopen_closed_tab(window, cx),
-            RenameTab => self.start_rename(self.active, window, cx),
+            // A child terminal has no row to put the box on; renaming from it
+            // names the session it hangs under.
+            RenameTab => {
+                let index = self
+                    .active_session_row()
+                    .map(|(index, _)| index)
+                    .unwrap_or(self.active);
+                self.start_rename(index, window, cx)
+            }
             NewWorktreeTab => self.new_worktree_tab(self.active, window, cx),
             CloseOtherTabs => self.close_other_tabs(self.active, window, cx),
             CloseTabsToTheRight => self.close_tabs_right_of(self.active, window, cx),
@@ -12533,6 +12968,7 @@ fn tabs_from_session(
             auto_group: std::cell::RefCell::new(st.last_auto.clone()),
             folder_watch: std::cell::Cell::new(crate::core::group_key::EntryWatch::baseline()),
             subagent_view: None,
+            subagent_of: None,
             tree_id: std::cell::Cell::new(
                 st.tree_id
                     .unwrap_or_else(tty7_core::core::machine::TabId::new),
@@ -12859,11 +13295,33 @@ fn watch_subagent_updates(
     window: &mut Window,
     cx: &mut Context<Tty7App>,
 ) {
+    let weak_app = cx.weak_entity();
+    // The emitting view is taken from the handler parameter, never captured
+    // from outside: a strong `Entity` held by a callback that is itself stored
+    // on that entity is a reference cycle, and the terminal (and its polling
+    // task) would never be dropped.
+    let source = view.downgrade();
     cx.subscribe_in(
         view,
         window,
-        |app, _view, _: &crate::terminal::view::SubagentsChanged, _window, cx| {
+        move |app, _view, _: &crate::terminal::view::SubagentsChanged, window, cx| {
             app.refresh_subagents(cx);
+            // `SubagentsChanged` is emitted from the terminal's frame prep,
+            // inside render. Spawning a PTY there would re-enter drawing, so
+            // let the frame finish before opening child terminals.
+            let source = source.clone();
+            let weak_app = weak_app.clone();
+            window.defer(cx, move |window, cx| {
+                let Some(app) = weak_app.upgrade() else {
+                    return;
+                };
+                let Some(source) = source.upgrade() else {
+                    return;
+                };
+                app.update(cx, |app, cx| {
+                    app.auto_open_subagent_terminals(&source, window, cx);
+                });
+            });
             cx.notify();
         },
     )

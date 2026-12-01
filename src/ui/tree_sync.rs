@@ -165,6 +165,12 @@ pub(crate) fn desired_tabs(
     let mut active = None;
     let mut held = Vec::new();
     for (index, tab) in app.tabs.iter().enumerate() {
+        // A subagent's child terminal is transient: it is not a machine tab
+        // and must not be written into the tree, or a restart would bring
+        // back an orphan `pi --session` beside its parent.
+        if tab.subagent_of.is_some() {
+            continue;
+        }
         let Some(root) = desired_node(&tab.pane, remote, cx) else {
             if !(remote && every_leaf_is_native_ssh(&tab.pane, cx)) {
                 held.push(tab.tree_id.get());
@@ -172,7 +178,11 @@ pub(crate) fn desired_tabs(
             continue;
         };
         let id = tab.tree_id.get();
-        if index == app.active {
+        let active_index = app
+            .active_session_row()
+            .map(|(owner, _)| owner)
+            .unwrap_or(app.active);
+        if index == active_index {
             active = Some(id);
         }
         out.push(DesiredTab {
@@ -1065,7 +1075,12 @@ pub(crate) fn sync_window(app: &Tty7App, cx: &mut App) {
     if crate::ui::remote_workspace::workspace_is_preempted(cx, client_ws) {
         return;
     }
-    let showing: Vec<TabId> = app.tabs.iter().map(|t| t.tree_id.get()).collect();
+    let showing: Vec<TabId> = app
+        .tabs
+        .iter()
+        .filter(|t| t.subagent_of.is_none())
+        .map(|t| t.tree_id.get())
+        .collect();
     if let Some(adopt) = take_rehydrate(cx, client_ws, &showing) {
         // The app is mid-update here, so the tabs it knows it is showing come
         // from `app` itself, not from reading the entity back.
@@ -1221,7 +1236,7 @@ fn adopt_tab_ids(app: &Tty7App, cx: &App) {
         return;
     };
     let known: Vec<TabId> = app.tabs.iter().map(|t| t.tree_id.get()).collect();
-    for tab in &app.tabs {
+    for tab in app.tabs.iter().filter(|t| t.subagent_of.is_none()) {
         let id = tab.tree_id.get();
         if mirror.tabs.iter().any(|m| m.id == id) {
             continue;
@@ -1952,7 +1967,14 @@ fn tabs_on_screen(cx: &mut App, client_ws: WorkspaceId) -> Vec<TabId> {
     }
     crate::ui::windows::WindowRegistry::app_for(cx, client_ws)
         .and_then(|app| app.upgrade())
-        .map(|app| app.read(cx).tabs.iter().map(|t| t.tree_id.get()).collect())
+        .map(|app| {
+            app.read(cx)
+                .tabs
+                .iter()
+                .filter(|t| t.subagent_of.is_none())
+                .map(|t| t.tree_id.get())
+                .collect()
+        })
         .unwrap_or_default()
 }
 

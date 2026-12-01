@@ -2853,8 +2853,26 @@ impl Tty7App {
         // strip is drawn whatever the sidebar is doing — so this is where the
         // phase is asked for, too. The call is a no-op once the timer is armed.
         self.ensure_sidebar_activity_timer(cx);
-        let active = self.active;
+        // A subagent child terminal has no chip, so when it is on screen the
+        // parent session's chip carries the highlight, and "every chip shown"
+        // is measured against the visible tabs, not `self.tabs` (which still
+        // holds the hidden children).
+        let active = self
+            .active_session_row()
+            .map(|(index, _)| index)
+            .unwrap_or(self.active);
         let show_badges = self.mod_hint_badges;
+        // ⌘N activates the Nth *visible* tab, so the badge printed on a chip
+        // must be its position among visible tabs, not its index in `self.tabs`
+        // (which counts the hidden subagent children too).
+        let visible_ordinals: Vec<Option<usize>> = {
+            let mut ordinals = vec![None; self.tabs.len()];
+            for (n, i) in self.visible_tab_indices().into_iter().enumerate() {
+                ordinals[i] = Some(n);
+            }
+            ordinals
+        };
+        let visible_total = visible_ordinals.iter().flatten().count();
         // On macOS an open detail panel draws its own chrome in the title bar,
         // so the strip stops at the panel's edge rather than running the width
         // of the window. Sizing it to the whole viewport made it overrun that
@@ -2934,6 +2952,13 @@ impl Tty7App {
             }
             None => (0..self.tabs.len()).collect(),
         };
+        // A subagent's child terminal is not a session chip: with a top tab
+        // bar it is reached from its parent row the same way the left rail
+        // reaches it, as a sub-row under the session.
+        let display: Vec<usize> = display
+            .into_iter()
+            .filter(|&i| self.tabs[i].subagent_of.is_none())
+            .collect();
         let display = visible_chips(&display, active, f32::from(chips_avail));
         // Whether the row is drawn as it is. A strip too full to show every
         // chip slides its run to hold the active chip, and a drag preview hands
@@ -2941,7 +2966,7 @@ impl Tty7App {
         // chip's index names a different place either way: the ghost would
         // stand in a slot the chip never held, and push the chips beside it
         // past the clipped edge. There the chip just goes.
-        let whole_row = preview.is_none() && display.len() == self.tabs.len();
+        let whole_row = preview.is_none() && display.len() == visible_total;
 
         for i in display {
             if !show_chips {
@@ -3099,10 +3124,22 @@ impl Tty7App {
                     chip.child(self.zoom_mark(("tab-zoom", i), cx))
                 })
                 .child(label_region)
-                .when(show_badges && i < 9, |chip| {
-                    chip.child(self.chip_badge(i, is_active, cx))
-                })
-                .when(!(show_badges && i < 9) || confirming_close, |chip| {
+                .when_some(
+                    show_badges
+                        .then(|| visible_ordinals.get(i).copied().flatten())
+                        .flatten()
+                        .filter(|n| *n < 9),
+                    |chip, ordinal| chip.child(self.chip_badge(ordinal, is_active, cx)),
+                )
+                .when(
+                    !(show_badges
+                        && visible_ordinals
+                            .get(i)
+                            .copied()
+                            .flatten()
+                            .is_some_and(|n| n < 9))
+                        || confirming_close,
+                    |chip| {
                     let backing = if is_active {
                         cx.theme().secondary
                     } else {
