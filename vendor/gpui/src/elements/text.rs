@@ -800,6 +800,16 @@ impl TextLayout {
                 cx,
             )
             .log_err();
+            #[cfg(any(test, feature = "test-support"))]
+            if window.captured_text.is_some()
+                && window.content_mask().bounds.intersects(&Bounds {
+                    origin: line_origin,
+                    size: line.size(line_height),
+                })
+                && let Some(lines) = &mut window.captured_text
+            {
+                lines.push(line.text.clone());
+            }
             line_origin.y += line.size(line_height).height;
         }
     }

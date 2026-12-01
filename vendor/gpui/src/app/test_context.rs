@@ -862,6 +862,16 @@ impl VisualTestContext {
         self.update(|window, _| window.rendered_frame.debug_bounds.get(selector).copied())
     }
 
+    /// Redraw the window and collect shaped text lines painted within the content mask.
+    pub fn painted_text(&mut self) -> Vec<crate::SharedString> {
+        self.update(|window, cx| {
+            window.refresh();
+            window.captured_text = Some(Vec::new());
+            let _ = window.draw(cx);
+            window.captured_text.take().unwrap()
+        })
+    }
+
     /// Draw an element to the window. Useful for simulating events or actions
     pub fn draw<E>(
         &mut self,

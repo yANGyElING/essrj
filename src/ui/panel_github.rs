@@ -1008,8 +1008,21 @@ mod gpui_tests {
     use crate::ui::app::{Tty7App, test_window};
     use crate::ui::github::Connection;
 
+    fn assert_painted_title(vcx: &mut VisualTestContext, present: &str, absent: &str) {
+        let lines = vcx.painted_text();
+        assert!(
+            lines.iter().any(|line| line.as_ref() == present),
+            "missing painted title: {present}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.as_ref() == absent),
+            "unexpected painted title: {absent}"
+        );
+    }
+
     struct Fake {
         fail_list: AtomicBool,
+        recovered: AtomicBool,
         asked: Mutex<Vec<String>>,
     }
 
@@ -1020,7 +1033,7 @@ mod gpui_tests {
                 if self.fail_list.load(Ordering::SeqCst) {
                     return Err(ApiError::Http(503));
                 }
-                r#"[{"number": 7, "title": "Widgets wobble", "state": "open",
+                r#"[{"number": 7, "title": "List v1", "state": "open",
                      "user": {"login": "ada"}, "labels": [{"name": "bug", "color": "d73a4a"}],
                      "comments": 1, "created_at": "2026-09-01T10:00:00Z",
                      "updated_at": "2026-09-02T10:00:00Z",
@@ -1041,8 +1054,13 @@ mod gpui_tests {
             } else {
                 return Err(ApiError::NotFound);
             };
+            let body = if self.recovered.load(Ordering::SeqCst) {
+                body.replace("List v1", "List v2").into_bytes()
+            } else {
+                body.as_bytes().to_vec()
+            };
             Ok(Reply {
-                body: body.as_bytes().to_vec(),
+                body,
                 has_next: false,
             })
         }
@@ -1114,6 +1132,7 @@ mod gpui_tests {
 
         let fake = Arc::new(Fake {
             fail_list: false.into(),
+            recovered: false.into(),
             asked: Mutex::new(Vec::new()),
         });
         let (app, mut vcx, mut pane) = test_window::harness_with_pane(cx);
@@ -1147,6 +1166,7 @@ mod gpui_tests {
         let query = app.update_in(&mut vcx, |app, _, _| {
             app.github.lists.keys().next().unwrap().clone()
         });
+        assert_painted_title(&mut vcx, "List v1", "List v2");
         fake.fail_list.store(true, Ordering::SeqCst);
         app.update_in(&mut vcx, |app, _, cx| {
             app.github_fetch_list(query.clone(), 1, cx)
@@ -1174,6 +1194,8 @@ mod gpui_tests {
         };
         let before = attempts();
         assert_eq!(before, 2);
+        assert_painted_title(&mut vcx, "List v1", "List v2");
+        fake.recovered.store(true, Ordering::SeqCst);
         fake.fail_list.store(false, Ordering::SeqCst);
         click_retry(&mut vcx);
         settle(&app, &mut vcx, "recovered issue list", |app| {
@@ -1181,6 +1203,7 @@ mod gpui_tests {
             entry.fetched.is_some() && entry.error.is_none() && entry.items[0].number == 7
         });
         assert_eq!(attempts(), before + 1);
+        assert_painted_title(&mut vcx, "List v2", "List v1");
         assert_retry_hidden(&mut vcx);
 
         let slug = app.update_in(&mut vcx, |app, _, cx| {
@@ -1244,6 +1267,7 @@ mod gpui_tests {
     /// check is running until `done` is set.
     struct PullFake {
         fail_detail: AtomicBool,
+        recovered: AtomicBool,
         asked: Mutex<Vec<String>>,
         done: AtomicBool,
     }
@@ -1259,7 +1283,7 @@ mod gpui_tests {
                 } else if path.starts_with("/repos/acme/widgets/issues?") {
                     "[]"
                 } else if path == "/repos/acme/widgets/issues/31" {
-                    r#"{"number": 31, "title": "Handle empty summaries", "state": "open",
+                    r#"{"number": 31, "title": "PR v1", "state": "open",
                     "user": {"login": "ada"}, "pull_request": {"merged_at": null}}"#
                 } else if path.starts_with("/repos/acme/widgets/issues/31/comments")
                     || path.starts_with("/repos/acme/widgets/pulls/31/files")
@@ -1288,8 +1312,13 @@ mod gpui_tests {
                 } else {
                     return Err(ApiError::NotFound);
                 };
+            let body = if self.recovered.load(Ordering::SeqCst) {
+                body.replace("PR v1", "PR v2").into_bytes()
+            } else {
+                body.as_bytes().to_vec()
+            };
             Ok(Reply {
-                body: body.as_bytes().to_vec(),
+                body,
                 has_next: false,
             })
         }
@@ -1312,6 +1341,7 @@ mod gpui_tests {
 
         let fake = Arc::new(PullFake {
             fail_detail: true.into(),
+            recovered: false.into(),
             asked: Mutex::new(Vec::new()),
             done: AtomicBool::new(false),
         });
@@ -1375,6 +1405,8 @@ mod gpui_tests {
         }));
         assert_retry_hidden(&mut vcx);
 
+        assert_painted_title(&mut vcx, "PR v1", "PR v2");
+
         // A failed refresh must leave the already displayed PR intact.
         let cached = app.update_in(&mut vcx, |app, _, cx| {
             let cached = app.github.details[&key].detail.clone().unwrap();
@@ -1390,12 +1422,15 @@ mod gpui_tests {
             Arc::ptr_eq(app.github.details[&key].detail.as_ref().unwrap(), &cached)
         }));
         assert_eq!(attempts(), 3);
+        assert_painted_title(&mut vcx, "PR v1", "PR v2");
+        fake.recovered.store(true, Ordering::SeqCst);
         click_retry(&mut vcx);
         settle(&app, &mut vcx, "recovered PR detail", |app| {
             let entry = &app.github.details[&key];
             entry.error.is_none() && entry.fetched.is_some() && checks(app).is_some()
         });
         assert_eq!(attempts(), 4);
+        assert_painted_title(&mut vcx, "PR v2", "PR v1");
         assert_retry_hidden(&mut vcx);
 
         let reviewers = app.update_in(&mut vcx, |app, _, _| {
