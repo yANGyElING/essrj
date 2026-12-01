@@ -1525,6 +1525,30 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
         };
+        use crate::core::machine::{AgentFacts, Axis, MACHINE_FILE, MachineStore, PaneSeed};
+        let machine_file = dir.path().join(MACHINE_FILE);
+        let machine = MachineStore::open(&machine_file);
+        let ws = machine.workspace_create(None, None, None).unwrap().id;
+        let shell = ShellSpec {
+            program: "cmd.exe".into(),
+            args: vec!["/d".into(), "/q".into()],
+            args_are_tty7_defaults: false,
+        };
+        let seed = |id| PaneSeed {
+            shell: Some(shell.clone()),
+            cwd: Some(dir.path().display().to_string()),
+            agent: Some(AgentFacts {
+                agent: crate::core::cli_agent::CLIAgent::Claude,
+                session_id: Some("f04-fixture-session".into()),
+                launch_argv: None,
+                status: None,
+                title: None,
+            }),
+            ..PaneSeed::bare(id)
+        };
+        let tab = machine.tab_create(ws, None, seed(1), None, None).unwrap().id;
+        machine.pane_split(ws, 1, Axis::Horizontal, 0.4, seed(2), false, None).unwrap();
+        let awake = machine.tab_create(ws, None, seed(9), None, None).unwrap().id;
         let registry = Registry::new();
         let old = spawn(1, None);
         registry.insert(old.clone());
@@ -1540,10 +1564,22 @@ mod tests {
         assert!(old.alive() && sibling.alive());
         std::fs::remove_dir(obstruction).unwrap();
         registry.prepare_sleep(&[1, 2]).unwrap();
+        machine.tab_set_hibernated(ws, tab, true, None).unwrap();
         hibernate_pane(&registry, 1).unwrap();
         hibernate_pane(&registry, 2).unwrap();
-        wait(&|| !old.alive());
+        assert!(!old.alive() && !sibling.alive());
         assert!(registry.get(1).is_none());
+        drop(machine);
+        let machine = MachineStore::open(machine_file);
+        let workspace = machine.workspace(ws).unwrap();
+        assert_eq!(workspace.active_tab, Some(awake));
+        assert_eq!(workspace.tabs[0].id, tab);
+        assert!(workspace.tabs[0].hibernated);
+        assert_eq!(workspace.tabs[0].root.pane_ids(), vec![1, 2]);
+        let saved = machine.machine();
+        let leaf = saved.panes.iter().find(|p| p.id == 1).unwrap();
+        assert_eq!(leaf.shell.as_ref(), Some(&shell));
+        assert_eq!(leaf.agent.as_ref().unwrap().session_id.as_deref(), Some("f04-fixture-session"));
         let restore = restored_screen(RestoreFrom {
             pane_id: 1,
             banner: None,
@@ -1555,8 +1591,18 @@ mod tests {
         let fresh = spawn(4, Some(retry));
         assert!(fresh.alive() && contains(&fresh));
         assert_eq!(fresh.info().cwd.as_deref(), Some(dir.path()));
+        let second = spawn(5, restored_screen(RestoreFrom { pane_id: 2, banner: None }));
+        for (old, new) in [(1, 4), (2, 5)] {
+            machine.pane_replace(ws, old, seed(new), None).unwrap();
+        }
+        machine.tab_set_hibernated(ws, tab, false, None).unwrap();
+        let workspace = machine.workspace(ws).unwrap();
+        assert_eq!(workspace.tabs[0].id, tab);
+        assert_eq!(workspace.tabs[0].root.pane_ids(), vec![4, 5]);
+        assert!(!workspace.tabs[0].hibernated);
         fresh.kill();
-        wait(&|| !fresh.alive());
+        second.kill();
+        wait(&|| !fresh.alive() && !second.alive());
     }
 
     #[test]
