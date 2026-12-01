@@ -6718,6 +6718,7 @@ impl Tty7App {
             }
             return;
         }
+        self.cancel_editor_definition();
         let returning_from_todo = std::mem::take(&mut self.todo_open);
         self.remember_active_pane(window, cx);
         self.invalidate_zoom_motion();
@@ -7302,6 +7303,9 @@ impl Tty7App {
             let id = self.tabs[index].tree_id.get();
             self.ask_before_closing(CloseTarget::Tab(id), reason, window, cx);
             return;
+        }
+        if index == self.active {
+            self.cancel_editor_definition();
         }
         let closing_id = self.tabs[index].tree_id.get();
         let closing_born = self.tabs[index].born;
@@ -11177,6 +11181,7 @@ impl Render for Tty7App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         render_probe::record();
+        self.cancel_inactive_definition(window, cx);
         let prof = crate::ui::perf::enabled().then(std::time::Instant::now);
         // Registered during this draw, so the callback runs only after this
         // selection has painted. An intervening switch gets its own frame.

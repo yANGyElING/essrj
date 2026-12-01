@@ -24,6 +24,7 @@ pub mod ideas;
 pub mod inbox_tasks;
 pub mod keymap;
 pub mod local_link;
+mod lsp;
 pub mod machine_mirror;
 pub mod menu_fade;
 pub mod model_bar;

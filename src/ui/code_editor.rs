@@ -95,6 +95,8 @@ impl TabCode {
 }
 
 pub(crate) struct EditorPanelState {
+    definition: Option<definition::Request>,
+    definition_serial: u64,
     /// File and generation of the latest successful save.
     saved: Option<(gpui::EntityId, u64)>,
     saved_gen: u64,
@@ -137,6 +139,8 @@ impl EditorPanelState {
         })
         .detach();
         Self {
+            definition: None,
+            definition_serial: 0,
             saved: None,
             saved_gen: 0,
             pending_cursor: None,
@@ -706,6 +710,7 @@ impl Tty7App {
         code.files.insert(0, f);
         code.active = 0;
         self.focus_editor(window, cx);
+        self.cancel_inactive_definition(window, cx);
         self.apply_pending_cursor(host, path, path, window, cx);
         cx.notify();
         true
@@ -750,23 +755,13 @@ impl Tty7App {
                 .soft_wrap(wrap)
                 .default_value(text)
         });
-        let sub = cx.subscribe_in(&input, window, {
-            let path = path.clone();
-            move |this: &mut Tty7App, _input, ev, _window, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let Some(f) = this
-                        .tabs
-                        .iter_mut()
-                        .filter_map(|t| t.code.as_deref_mut())
-                        .flat_map(|c| c.files.iter_mut())
-                        .find(|f| f.host.id() == host_id && f.path == path)
-                    else {
-                        return;
-                    };
-                    f.dirty = true;
-                    f.edit_seq = f.edit_seq.wrapping_add(1);
-                    cx.notify();
-                }
+        let sub = cx.subscribe_in(&input, window, |this, input, ev, _window, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(f) = this.editor_file_mut(input.entity_id())
+            {
+                f.dirty = true;
+                f.edit_seq = f.edit_seq.wrapping_add(1);
+                cx.notify();
             }
         });
         let tab = self
@@ -800,6 +795,7 @@ impl Tty7App {
         code.visible = true;
         self.editor_rebuild_watcher(cx);
         self.focus_editor(window, cx);
+        self.cancel_inactive_definition(window, cx);
         cx.notify();
     }
 
@@ -822,6 +818,7 @@ impl Tty7App {
         let code = tab.code.get_or_insert_with(|| Box::new(TabCode::new()));
         if code.visible {
             code.visible = false;
+            self.cancel_editor_definition();
             self.file_tree.editing = None;
             self.focus_active(window, cx);
             cx.notify();
@@ -1139,9 +1136,17 @@ impl Tty7App {
         if ix >= code.files.len() {
             return;
         }
-        code.files.remove(ix);
+        let removed = code.files.remove(ix);
         if code.active >= ix && code.active > 0 {
             code.active -= 1;
+        }
+        if self
+            .editor
+            .definition
+            .as_ref()
+            .is_some_and(|r| r.source == removed.input.entity_id())
+        {
+            self.cancel_editor_definition();
         }
         self.editor_rebuild_watcher(cx);
         cx.notify();
@@ -1354,7 +1359,12 @@ impl Tty7App {
         Some(
             shell
                 .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "escape" {
+                    if ev.keystroke.key == "f12"
+                        && ev.keystroke.modifiers == Default::default()
+                        && this.editor_definition(window, cx)
+                    {
+                        cx.stop_propagation();
+                    } else if ev.keystroke.key == "escape" {
                         this.toggle_code_panel(window, cx);
                     }
                 }))
@@ -1746,3 +1756,5 @@ mod tests {
         );
     }
 }
+
+mod definition;

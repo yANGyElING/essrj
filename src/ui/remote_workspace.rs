@@ -443,6 +443,7 @@ impl Tty7App {
 
     pub(crate) fn rebind_host(&mut self, previous: HostId, cx: &gpui::App) {
         if crate::core::session::crosses_machines(previous, self.spawn_host(cx)) {
+            self.cancel_editor_definition();
             self.closed.clear();
         }
     }
