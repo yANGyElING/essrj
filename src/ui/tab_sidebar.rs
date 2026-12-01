@@ -668,6 +668,11 @@ impl Tty7App {
         if selection_pill.moving() {
             window.request_animation_frame();
         }
+        // Whether the pill has finished crossing. A row's ink and its card
+        // wait for this: while the block is in flight nothing on the rail is
+        // lit, so the only thing that reads as selected is the block itself.
+        // Landing is the moment the selection appears.
+        let pill_settled = !selection_pill.moving();
         self.sidebar_selection.set(selection_pill);
         if motion_on {
             let ids: Vec<_> = self.tabs.iter().map(|t| t.tree_id.get()).collect();
@@ -1273,6 +1278,10 @@ impl Tty7App {
                 // child has no row of its own, and an unlit parent would read
                 // as though nothing in the session were selected.
                 let is_active = active_row.is_some_and(|(owner, _)| owner == i);
+                // Wearing the selected ink is a separate thing from being the
+                // selected tab: a row only puts it on once the pill has come
+                // to rest on it.
+                let row_selected = is_active && pill_settled;
                 let motion = self.sidebar_row_motion.clone();
                 // The mark's arrival rides the rail's one spring: it slides the
                 // last few pixels out of the row and grows from 0.55 to full on
@@ -1386,7 +1395,7 @@ impl Tty7App {
                 } else {
                     sf.base
                 };
-                let stack_fill = if is_active {
+                let stack_fill = if row_selected {
                     crate::ui::presets::mix(sf.base, sf.selected, 0.92)
                 } else {
                     // With motion on, the wash is a solid hover colour laid
@@ -1447,7 +1456,7 @@ impl Tty7App {
                         .max(48.);
                 let title_size = 0.78125 * rem;
                 let meta_size = META_REM * rem;
-                let title_font = if is_active { &title_font_active } else { &font };
+                let title_font = if row_selected { &title_font_active } else { &font };
                 let (row_title, second, _) = &titles[i];
                 let title_text = SharedString::from(row_title.clone());
                 let _ = match shared_git.is_some() {
@@ -1627,7 +1636,7 @@ impl Tty7App {
                                             .truncate()
                                             .text_sm()
                                             .line_height(px(17.))
-                                            .when(is_active, |d| d.font_weight(FontWeight::MEDIUM))
+                                            .when(row_selected, |d| d.font_weight(FontWeight::MEDIUM))
                                             .child(shown_title),
                                     ),
                                 )
@@ -1806,8 +1815,8 @@ impl Tty7App {
                     })
                     // The selected surface is drawn once for the whole list,
                     // above; a row only wears its selected ink.
-                    .when(is_active, |s| s.text_color(gpui::rgb(sf.text_selected)))
-                    .when(!is_active, |s| {
+                    .when(row_selected, |s| s.text_color(gpui::rgb(sf.text_selected)))
+                    .when(!row_selected, |s| {
                         s.text_color(gpui::rgb(sf.text_resting))
                             // With motion on the wash fades in and out (below);
                             // without it the plain hover style stands in.
@@ -1827,20 +1836,11 @@ impl Tty7App {
                                 .opacity(a),
                         )
                     })
-                    // The press: a surface inset by a pixel at full press, so
-                    // the row answers under the finger instead of waiting for
-                    // the release. A layout element cannot be scaled, so the
-                    // squish is the inset; the fade is the press clock.
-                    .when_some(press, |s, p| {
-                        s.child(
-                            div()
-                                .absolute()
-                                .inset(px(p))
-                                .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
-                                .bg(gpui::rgb(pressed_ink))
-                                .opacity(p),
-                        )
-                    })
+                    // The press answers on the cards alone (the stack fill a
+                    // few lines up), not with a surface over the row: a wash
+                    // under the finger looked like the row had already been
+                    // selected, and the pill only caught up afterwards.
+                    //
                     // The waiting accent: a short bar on the leading edge, above
                     // the pill so a selected waiting row still shows it.
                     .when(waiting, |s| {
@@ -2023,7 +2023,7 @@ impl Tty7App {
                                             .size(px(20.))
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if is_active {
+                                            .text_color(if row_selected {
                                                 gpui::rgb(sf.text_selected).into()
                                             } else {
                                                 cx.theme().muted_foreground

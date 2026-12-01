@@ -12,7 +12,8 @@
 //! only then read a bounded head of the newest rows to recover the workspace
 //! and the first real prompt.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -45,6 +46,19 @@ const TAIL_WINDOW_BYTES: u64 = 64 << 10;
 const MAX_TAIL_BYTES: u64 = 2 << 20;
 
 const MAX_TITLE_CHARS: usize = 120;
+
+/// How much prose the preview card takes from a reply. Three lines are shown;
+/// the rest of a long answer is cut here so one reply cannot pull a whole
+/// transcript through the UI thread.
+const MAX_REPLY_CHARS: usize = 600;
+
+/// Replies already read, keyed by agent and session, stamped with the log's
+/// mtime. Hovering the same row twice must not read the file twice; a running
+/// session appends, so the stamp is what invalidates the entry.
+thread_local! {
+    static REPLIES: RefCell<HashMap<(String, String), (u64, Option<String>)>> =
+        RefCell::new(HashMap::new());
+}
 
 pub(crate) fn cache_is_fresh(cached_at: Instant, now: Instant) -> bool {
     now.checked_duration_since(cached_at)
@@ -280,6 +294,197 @@ fn last_text_at(path: &Path, agent: CLIAgent, complete: Option<&Vec<u8>>) -> Opt
         }
         window = (window * 2).min(MAX_TAIL_BYTES);
     }
+}
+
+/// The agent's last reply, read from the end of its session log.
+///
+/// The preview card's body is what the agent just said, so it takes the newest
+/// assistant text rather than the newest prompt: same file, same backward
+/// window, the other role.
+///
+/// The log is found by session id rather than by a remembered path, because a
+/// tab that outlived a restart has no path to remember. The read happens on
+/// the UI thread, so it is bounded (a reply, not a transcript) and cached
+/// against the log's mtime.
+pub(crate) fn last_reply(agent: CLIAgent, session_id: &str) -> Option<String> {
+    let path = session_log_path(agent, session_id)?;
+    let stamp = fs::metadata(&path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos() as u64;
+    let key = (agent.slug().to_owned(), session_id.to_owned());
+    if let Some(hit) = REPLIES.with(|cache| {
+        cache
+            .borrow()
+            .get(&key)
+            .filter(|(at, _)| *at == stamp)
+            .map(|(_, text)| text.clone())
+    }) {
+        return hit;
+    }
+    let mut window = TAIL_WINDOW_BYTES;
+    let reply = loop {
+        let (bytes, truncated) = read_suffix(&path, window).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some(reply) = last_reply_in(agent, &text) {
+            break Some(reply);
+        }
+        if !truncated || window >= MAX_TAIL_BYTES {
+            break None;
+        }
+        window = (window * 2).min(MAX_TAIL_BYTES);
+    };
+    REPLIES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, (stamp, reply.clone()));
+    });
+    reply
+}
+
+/// The one log belonging to `session_id`, under either store's root. Both
+/// stores put logs one directory below the root, so this walks a level rather
+/// than recursing: the stores hold hundreds of sessions and this runs while a
+/// preview is opening.
+fn session_log_path(agent: CLIAgent, session_id: &str) -> Option<PathBuf> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    let home = home_dir()?;
+    let (root, name) = match agent {
+        CLIAgent::Pi => (
+            home.join(".pi").join("agent").join("sessions"),
+            format!("_{session_id}.jsonl"),
+        ),
+        CLIAgent::Claude => (
+            home.join(".claude").join("projects"),
+            format!("{session_id}.jsonl"),
+        ),
+        _ => return None,
+    };
+    for project in fs::read_dir(root).ok()?.flatten() {
+        let Ok(files) = fs::read_dir(project.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let Ok(candidate) = file.file_name().into_string() else {
+                continue;
+            };
+            let found = match agent {
+                CLIAgent::Pi => candidate.ends_with(&name),
+                _ => candidate == name,
+            };
+            if found {
+                return Some(file.path());
+            }
+        }
+    }
+    None
+}
+
+/// The last thing the agent said inside one window of a log. Records without
+/// text — a tool call, a bookkeeping entry — are skipped the same way the
+/// prompt reader skips them.
+fn last_reply_in(agent: CLIAgent, text: &str) -> Option<String> {
+    for line in text.lines().rev() {
+        let line = line.trim();
+        if !line.starts_with('{') {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(reply) = reply_from(agent, &record) {
+            return Some(reply);
+        }
+    }
+    None
+}
+
+fn reply_from(agent: CLIAgent, record: &Value) -> Option<String> {
+    let message = match agent {
+        CLIAgent::Pi => {
+            if record.get("type")?.as_str()? != "message" {
+                return None;
+            }
+            record.get("message")?
+        }
+        CLIAgent::Claude => {
+            if record.get("type")?.as_str()? != "assistant" {
+                return None;
+            }
+            // A subagent's monologue belongs to that subagent, not to the
+            // conversation the card stands for.
+            if record.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            record.get("message")?
+        }
+        _ => return None,
+    };
+    if message.get("role")?.as_str()? != "assistant" {
+        return None;
+    }
+    let raw = match message.get("content")? {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    reply_prose(&raw)
+}
+
+/// A reply as the card shows it: one paragraph of plain text. Markdown markers
+/// are stripped and code blocks dropped — three lines cannot read a listing,
+/// and markers only eat the width a sentence needs.
+fn reply_prose(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut in_fence = false;
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || line.is_empty() {
+            continue;
+        }
+        let line = strip_markup(line);
+        if line.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&line);
+    }
+    let text = out.trim();
+    (!text.is_empty()).then(|| text.chars().take(MAX_REPLY_CHARS).collect())
+}
+
+fn strip_markup(line: &str) -> String {
+    let mut text = line.trim();
+    for marker in ["#", ">", "|"] {
+        if let Some(rest) = text.strip_prefix(marker) {
+            text = rest.trim_start();
+        }
+    }
+    for marker in ["- ", "* ", "+ ", "> "] {
+        if let Some(rest) = text.strip_prefix(marker) {
+            text = rest.trim_start();
+            break;
+        }
+    }
+    text.replace("**", "").replace('`', "").trim().to_owned()
 }
 
 /// The two things the head of a log can tell: where the conversation was held,
@@ -1059,5 +1264,49 @@ mod tests {
         let time = UNIX_EPOCH + Duration::from_secs(seconds);
         let file = fs::OpenOptions::new().write(true).open(path).unwrap();
         file.set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn a_reply_is_the_last_assistant_text_in_the_log() {
+        let log = [
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"看一下侧栏"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"读完了。"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read"}]}}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            last_reply_in(CLIAgent::Pi, &log).as_deref(),
+            Some("读完了。")
+        );
+    }
+
+    #[test]
+    fn a_subagents_monologue_is_not_the_conversations_reply() {
+        let log = [
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"圆点是状态灯。"}]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"子代理的独白"}]}}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            last_reply_in(CLIAgent::Claude, &log).as_deref(),
+            Some("圆点是状态灯。")
+        );
+    }
+
+    #[test]
+    fn a_reply_loses_its_markers_and_its_code_blocks() {
+        let raw = "改好了。\n\n**看这行**\n\n```rust\nlet x = 1;\n```\n\n- 第一点\n- 第二点";
+        assert_eq!(
+            reply_prose(raw).as_deref(),
+            Some("改好了。 看这行 第一点 第二点")
+        );
+    }
+
+    #[test]
+    fn a_log_without_an_answer_reads_as_nothing() {
+        let log =
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"在吗"}]}}"#;
+        assert!(last_reply_in(CLIAgent::Pi, log).is_none());
+        assert!(reply_prose("```\ncode only\n```").is_none());
     }
 }

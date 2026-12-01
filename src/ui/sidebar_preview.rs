@@ -26,39 +26,62 @@ const ENTER: Duration = Duration::from_millis(240);
 const EXIT: Duration = Duration::from_millis(140);
 const TRAVEL: Duration = Duration::from_millis(230);
 
-/// The card's width. The title along the bottom is allowed two lines, and this
-/// is the width where a real session title — a sentence, not a word — fits.
+/// The card's width. The title is allowed two lines, and this is the width
+/// where a real session title — a sentence, not a word — fits.
 const CARD_W: f32 = 380.;
-/// The terminal's share: nine lines at the body's line height.
-const SHOT_H: f32 = 172.;
-/// The title strip, fixed even when the title takes one line, so moving down
-/// the rail slides the card instead of resizing it under the pointer.
-const CAPTION_H: f32 = 52.;
+/// The card's three bands. Each is fixed even when its content is shorter, so
+/// moving down the rail slides the card instead of resizing it under the
+/// pointer.
+const HEAD_H: f32 = 82.;
+const BODY_H: f32 = 76.;
+const FOOT_H: f32 = 34.;
+const CARD_H: f32 = HEAD_H + BODY_H + FOOT_H + 2.;
 /// Air between the rail's edge and the card.
 const GAP: f32 = 10.;
 /// Keep the card off the window's edge.
 const MARGIN: f32 = 8.;
-/// How much of a session's tail the card shows.
-const TAIL_LINES: usize = 9;
-/// Body size and line height of the snapshot: one step down from the terminal,
-/// so the card reads as a picture of the screen and not a second terminal.
-const BODY_SIZE: f32 = 10.5;
-const BODY_LINE: f32 = 16.;
-const SHOT_PAD: f32 = 12.;
-/// Title size and line height.
-const CAP_SIZE: f32 = 12.5;
-const CAP_LINE: f32 = 17.;
+/// How many lines of a plain shell's screen the card shows in place of a reply.
+const TAIL_LINES: usize = 3;
+/// The card's inner margin.
+const PAD_X: f32 = 14.;
+/// Title: two lines of a sentence.
+const TITLE_SIZE: f32 = 13.5;
+const TITLE_LINE: f32 = 18.;
+/// The agent, its model and its branch, on one muted line.
+const META_SIZE: f32 = 11.5;
+const META_LINE: f32 = 18.;
+/// The reply: three lines, a step down from the title.
+const PROSE_SIZE: f32 = 12.;
+const PROSE_LINE: f32 = 21.;
 
-/// What a card shows. Built off the terminal once, when the second runs out.
+/// What the card's state line says, and the colour of its dot.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum State {
+    /// Nothing to report: a plain shell, or an agent that never opened a session.
+    #[default]
+    Quiet,
+    Working,
+    Waiting,
+    Done,
+    Error,
+}
+
+/// What a card shows. Built off the terminal and the agent's session once, when
+/// the second runs out.
 pub(crate) struct CardContent {
     pub title: SharedString,
-    /// The agent's state, when it is one the person has to act on. `None` for
-    /// a session that is simply running: a preview does not narrate normality.
-    pub alert: Option<SharedString>,
-    /// Whether `alert` is a failure, which turns the dot red instead of amber.
-    pub failed: bool,
-    /// The tail of the screen, newest last, already trimmed.
+    /// Who answered, already joined: "Claude Code · claude-sonnet-4-5".
+    pub meta: Option<SharedString>,
+    /// The branch the session is on, read off the rail's row.
+    pub branch: Option<SharedString>,
+    /// The agent's last reply, flattened to one paragraph of plain text.
+    pub answer: Option<SharedString>,
+    /// The tail of the screen, newest last, already trimmed. Shown when the tab
+    /// has no agent session to quote — a plain shell still deserves a preview.
     pub lines: Vec<String>,
+    /// What the session is doing now, and when it started: "运行中 · 2 分钟前".
+    pub status: Option<SharedString>,
+    pub state: State,
 }
 
 #[derive(Clone, Copy)]
@@ -518,38 +541,56 @@ impl SidebarPreview {
         ))
         .into();
         let ink: Hsla = gpui::rgb(popover.text_resting).into();
+        // The reply sits a step below the title: still readable as body, not
+        // competing with the sentence that names the session.
+        let prose_ink: Hsla =
+            gpui::rgb(crate::ui::presets::mix(popover.base, popover.text_resting, 0.84)).into();
         let dim = cx.theme().muted_foreground;
-        let screen: Hsla = cx.theme().background;
-        let alert_ink: Hsla = match card.content.failed {
-            true => cx.theme().danger,
-            false => cx.theme().warning,
-        };
-        // The title strip sits a step above the card's own fill, so the screen
-        // and the title read as two surfaces rather than one.
-        let caption_fill: Hsla = gpui::rgb(crate::ui::presets::mix(
+        let foot_fill: Hsla = gpui::rgb(crate::ui::presets::mix(
             popover.base,
             popover.text_resting,
             0.04,
         ))
         .into();
+        let fills = *cx.global::<crate::ui::presets::ActiveFills>();
+        let state_ink: Hsla = gpui::rgb(match card.content.state {
+            State::Working => fills.working,
+            State::Waiting => fills.sidebar_waiting,
+            State::Done => fills.success,
+            State::Error => fills.danger,
+            State::Quiet => popover.text_resting,
+        })
+        .into();
 
-        let body = gpui::Font {
-            family: "Hack".into(),
-            ..Default::default()
+        // The body is the agent's reply; a tab with no session to quote falls
+        // back to the last lines of its screen, kept monospaced.
+        let body: AnyElement = match card.content.answer.clone() {
+            Some(answer) => div()
+                .line_clamp(3)
+                .text_ellipsis()
+                .text_size(px(PROSE_SIZE))
+                .line_height(px(PROSE_LINE))
+                .text_color(prose_ink)
+                .child(answer)
+                .into_any_element(),
+            None => div()
+                .font(gpui::Font {
+                    family: "Hack".into(),
+                    ..Default::default()
+                })
+                .text_size(px(PROSE_SIZE))
+                .line_height(px(PROSE_LINE))
+                .text_color(dim)
+                .children(card.content.lines.iter().map(|line| {
+                    div()
+                        .h(px(PROSE_LINE))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(SharedString::from(line.clone()))
+                        .into_any_element()
+                }))
+                .into_any_element(),
         };
-        let lines: Vec<AnyElement> = card
-            .content
-            .lines
-            .iter()
-            .map(|line| {
-                div()
-                    .h(px(BODY_LINE))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(SharedString::from(line.clone()))
-                    .into_any_element()
-            })
-            .collect();
 
         let left = (left - 5. * (1. - p)).max(MARGIN);
         let preview = self.clone();
@@ -596,58 +637,87 @@ impl SidebarPreview {
                 })
                 .child(
                     div()
-                        .id("sidebar-preview-screen")
-                        .h(px(placement.height - CAPTION_H - 2.))
+                        .id("sidebar-preview-head")
+                        .when(cfg!(test), |head| {
+                            head.debug_selector(|| "sidebar-preview-head".into())
+                        })
+                        .h(px(HEAD_H))
                         .w_full()
-                        .bg(screen)
-                        .px(px(SHOT_PAD + 2.))
-                        .py(px(SHOT_PAD))
+                        .px(px(PAD_X))
+                        .pt(px(13.))
                         .overflow_hidden()
-                        .font(body)
-                        .text_size(px(BODY_SIZE))
-                        .line_height(px(BODY_LINE))
-                        .text_color(dim)
-                        .children(lines),
-                )
-                .child(
-                    div()
-                        .h(px(CAPTION_H))
-                        .w_full()
-                        .border_t_1()
-                        .border_color(hairline)
-                        .bg(caption_fill)
-                        .px(px(12.))
-                        .py(px(8.))
                         .flex()
-                        .items_start()
-                        .gap(px(10.))
+                        .flex_col()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
                                 .line_clamp(2)
                                 .text_ellipsis()
-                                .text_size(px(CAP_SIZE))
-                                .line_height(px(CAP_LINE))
+                                .text_size(px(TITLE_SIZE))
+                                .line_height(px(TITLE_LINE))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(ink)
                                 .child(card.content.title.clone()),
                         )
-                        .when_some(card.content.alert.clone(), |caption, alert| {
-                            caption.child(
+                        .when_some(card.content.meta.clone(), |head, meta| {
+                            head.child(
                                 div()
-                                    .flex_none()
+                                    .mt(px(5.))
+                                    .h(px(META_LINE))
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.))
-                                    .pt(px(2.))
-                                    .child(div().size(px(6.)).rounded_full().bg(alert_ink))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(dim)
-                                            .whitespace_nowrap()
-                                            .child(alert),
-                                    ),
+                                    .gap(px(6.))
+                                    .min_w_0()
+                                    .text_size(px(META_SIZE))
+                                    .text_color(dim)
+                                    .child(div().min_w_0().truncate().child(meta))
+                                    .when_some(card.content.branch.clone(), |row, branch| {
+                                        row.child(
+                                            div().flex_none().whitespace_nowrap().child(branch),
+                                        )
+                                    }),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("sidebar-preview-body")
+                        .when(cfg!(test), |body| {
+                            body.debug_selector(|| "sidebar-preview-body".into())
+                        })
+                        .h(px(BODY_H))
+                        .w_full()
+                        .px(px(PAD_X))
+                        .pb(px(13.))
+                        .overflow_hidden()
+                        .child(body),
+                )
+                .child(
+                    div()
+                        .id("sidebar-preview-foot")
+                        .when(cfg!(test), |foot| {
+                            foot.debug_selector(|| "sidebar-preview-foot".into())
+                        })
+                        .h(px(FOOT_H))
+                        .w_full()
+                        .border_t_1()
+                        .border_color(hairline)
+                        .bg(foot_fill)
+                        .px(px(PAD_X))
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .overflow_hidden()
+                        .when(card.content.state != State::Quiet, |foot| {
+                            foot.child(div().size(px(6.)).flex_none().rounded_full().bg(state_ink))
+                        })
+                        .when_some(card.content.status.clone(), |foot, status| {
+                            foot.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(META_SIZE))
+                                    .text_color(dim)
+                                    .child(status),
                             )
                         }),
                 )
@@ -670,11 +740,10 @@ struct Placement {
 
 fn layout_size(viewport: Size<Pixels>, sidebar_edge: Pixels) -> Option<(f32, f32)> {
     let available = viewport.width.as_f32() - sidebar_edge.as_f32() - GAP - MARGIN;
-    let height = (SHOT_H + CAPTION_H + 2.).min(viewport.height.as_f32() - 2. * MARGIN);
-    // In a very narrow window, leave the source row usable. On short windows
-    // keep at least one full line of text and the caption.
-    (available >= 160. && height >= CAPTION_H + 2. + 2. * SHOT_PAD + BODY_LINE)
-        .then_some((CARD_W.min(available), height))
+    let height = CARD_H.min(viewport.height.as_f32() - 2. * MARGIN);
+    // In a very narrow window, leave the source row usable. In a short one,
+    // a whole card is the only card worth showing: its three bands are fixed.
+    (available >= 160. && height >= CARD_H).then_some((CARD_W.min(available), height))
 }
 
 fn place(
@@ -695,8 +764,7 @@ fn place(
 }
 
 pub(crate) fn line_count(viewport: Size<Pixels>, sidebar_edge: Pixels) -> Option<usize> {
-    let (_, height) = layout_size(viewport, sidebar_edge)?;
-    Some((((height - CAPTION_H - 2. - 2. * SHOT_PAD) / BODY_LINE) as usize).min(TAIL_LINES))
+    layout_size(viewport, sidebar_edge).map(|_| TAIL_LINES)
 }
 
 /// Keep the newest visible content and the visible cursor's row. A new shell
@@ -788,9 +856,12 @@ mod tests {
     fn content(title: &'static str) -> CardContent {
         CardContent {
             title: title.into(),
-            alert: None,
-            failed: false,
+            meta: None,
+            branch: None,
+            answer: None,
             lines: vec![],
+            status: None,
+            state: State::Quiet,
         }
     }
 
@@ -835,11 +906,14 @@ mod tests {
     #[test]
     fn placement_fits_beside_the_rail_even_when_narrow_or_short() {
         let anchor = row(580.).bounds;
-        let viewport = size(px(540.), px(180.));
+        let viewport = size(px(540.), px(240.));
         let p = place(anchor, viewport, px(260.)).unwrap();
         assert_eq!(p.x, 270.);
-        assert!(p.x + p.width <= 540. - MARGIN && p.y + p.height <= 180. - MARGIN);
+        assert!(p.x + p.width <= 540. - MARGIN && p.y + p.height <= 240. - MARGIN);
         assert!(place(anchor, size(px(300.), px(600.)), px(260.)).is_none());
+        // The three bands are fixed, so a window too short for the whole card
+        // opens nothing rather than a card with its footer cut off.
+        assert!(place(anchor, size(px(540.), px(180.)), px(260.)).is_none());
     }
 
     #[test]
@@ -960,8 +1034,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_card_moving_past_a_still_pointer_starts_its_exit(cx: &mut gpui::TestAppContext) {
-        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 1);
+    fn a_card_moving_past_a_still_pointer_starts_its_exit(cx: &mut gpui::TestAppContext) {        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 1);
         vcx.run_until_parked();
         let source = vcx.debug_bounds("sidebar-row-0").unwrap().center();
         vcx.simulate_mouse_move(source, None, gpui::Modifiers::none());
@@ -985,5 +1058,26 @@ mod tests {
         vcx.executor().advance_clock(LEAVE_GRACE);
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("sidebar-preview").is_none());
+    }
+
+    #[gpui::test]
+    fn the_card_stacks_a_head_a_body_and_a_state_line(cx: &mut gpui::TestAppContext) {
+        let (_app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 1);
+        vcx.run_until_parked();
+        let source = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+        vcx.simulate_mouse_move(source, None, gpui::Modifiers::none());
+        vcx.executor().advance_clock(PREVIEW_DELAY);
+        vcx.run_until_parked();
+        let card = vcx.debug_bounds("sidebar-preview").expect("the card is open");
+        let head = vcx.debug_bounds("sidebar-preview-head").unwrap();
+        let body = vcx.debug_bounds("sidebar-preview-body").unwrap();
+        let foot = vcx.debug_bounds("sidebar-preview-foot").unwrap();
+        // Three fixed bands: a card that slides down the rail must not resize
+        // under the pointer.
+        assert_eq!(head.size.height, px(HEAD_H));
+        assert_eq!(body.size.height, px(BODY_H));
+        assert_eq!(foot.size.height, px(FOOT_H));
+        assert!(head.bottom() <= body.top() && body.bottom() <= foot.top());
+        assert!(card.size.height >= px(HEAD_H + BODY_H + FOOT_H));
     }
 }

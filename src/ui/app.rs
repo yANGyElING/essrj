@@ -832,6 +832,38 @@ impl Tab {
             .find_map(|l| l.read(cx).agent())
     }
 
+    /// The tab's most urgent agent and the session that agent reported. Both
+    /// halves come from one leaf, so a preview cannot name one pane's agent
+    /// beside another pane's conversation.
+    pub(crate) fn agent_with_session(
+        &self,
+        cx: &App,
+    ) -> Option<(
+        crate::core::cli_agent::CLIAgent,
+        Option<crate::core::cli_agent::AgentSessionState>,
+    )> {
+        use crate::core::cli_agent::AgentStatus;
+        let urgency = |s: AgentStatus| match s {
+            AgentStatus::Waiting => 4,
+            AgentStatus::Error => 3,
+            AgentStatus::Working => 2,
+            AgentStatus::Done => 1,
+            AgentStatus::Idle => 0,
+        };
+        self.pane
+            .terminals()
+            .into_iter()
+            .filter_map(|leaf| {
+                let view = leaf.read(cx);
+                let agent = view.status_agent()?;
+                let session = view.agent_session();
+                let rank = urgency(session.as_ref().map_or(AgentStatus::Idle, |s| s.status));
+                Some((agent, session, rank))
+            })
+            .max_by_key(|(_, _, rank)| *rank)
+            .map(|(agent, session, _)| (agent, session))
+    }
+
     /// The tab's most urgent agent leaf, named and reported by that one leaf.
     ///
     /// `agent` and `agent_status` answer independently — the *first* leaf
@@ -12353,27 +12385,87 @@ impl Tty7App {
         cx: &App,
     ) -> Option<crate::ui::sidebar_preview::CardContent> {
         use crate::core::cli_agent::AgentStatus;
+        use crate::ui::i18n::{t, L10nKey};
+        use crate::ui::sidebar_preview::{CardContent, State};
 
         let index = self.tabs.iter().position(|tab| tab.tree_id.get() == tab_id)?;
         let tab = &self.tabs[index];
-        let status = tab.agent_status(cx);
-        let alert = match status {
-            Some(AgentStatus::Waiting) => Some(gpui::SharedString::from(t(
-                crate::ui::i18n::L10nKey::AgentStatusWaiting,
-            ))),
-            Some(AgentStatus::Error) => Some(gpui::SharedString::from(t(
-                crate::ui::i18n::L10nKey::AgentStatusError,
-            ))),
-            _ => None,
-        };
         let view = tab.title_leaf(Some(window), cx)?;
         let snapshot = view.read(cx).terminal.published.snapshot();
         let (label, home) = tab.label_view_for_leaf(Some(&view), cx);
-        Some(crate::ui::sidebar_preview::CardContent {
+
+        let branch = tab
+            .git_status(Some(window), cx)
+            .map(|status| status.branch)
+            .filter(|branch| !branch.is_empty())
+            .map(gpui::SharedString::from);
+        let agent = tab.agent_with_session(cx);
+        let (agent, session) = match agent {
+            Some((agent, session)) => (Some(agent), session),
+            None => (None, None),
+        };
+        // Who is answering: the agent's own name, and the model the session
+        // reported when it named one.
+        let meta = agent.map(|agent| {
+            let mut parts = vec![agent.display_name().to_string()];
+            if let Some(model) = session.as_ref().and_then(|session| session.model.as_ref()) {
+                parts.push(model.clone());
+            }
+            gpui::SharedString::from(parts.join(" · "))
+        });
+        // What it last said. Read from the session log, not the screen: by the
+        // time a reply is painted into a TUI it is no longer a paragraph.
+        let answer = session
+            .as_ref()
+            .and_then(|session| Some((agent?, session.session_id.as_deref()?)))
+            .and_then(|(agent, id)| crate::ui::recent_sessions::last_reply(agent, id))
+            .map(gpui::SharedString::from);
+        let status = session.as_ref().and_then(|session| {
+            let label = match session.status {
+                AgentStatus::Idle => return None,
+                AgentStatus::Working => t(L10nKey::AgentStatusWorking),
+                AgentStatus::Waiting => t(L10nKey::AgentStatusWaiting),
+                AgentStatus::Done => t(L10nKey::AgentStatusDone),
+                AgentStatus::Error => t(L10nKey::AgentStatusError),
+            };
+            let age = session.since_ms.map(|since| {
+                crate::ui::scm::path::relative_time(
+                    crate::ui::todo::unix_now() as i64,
+                    (since / 1000) as i64,
+                )
+            });
+            Some(gpui::SharedString::from(match age {
+                Some(age) => format!("{label} · {age}"),
+                None => label.to_string(),
+            }))
+        });
+        let state = match session.as_ref().map(|session| session.status) {
+            Some(AgentStatus::Working) => State::Working,
+            Some(AgentStatus::Waiting) => State::Waiting,
+            Some(AgentStatus::Done) => State::Done,
+            Some(AgentStatus::Error) => State::Error,
+            _ => State::Quiet,
+        };
+        // A tab with no agent conversation still gets a footer: the workspace
+        // it is sitting in, which is what the row above it is too narrow to say.
+        let status = status.or_else(|| {
+            let cwd = view.read(cx).effective_cwd()?;
+            Some(gpui::SharedString::from(
+                cwd.file_name()?.to_string_lossy().into_owned(),
+            ))
+        });
+        let lines = match &answer {
+            Some(_) => Vec::new(),
+            None => crate::ui::sidebar_preview::tail_lines(&snapshot, line_count),
+        };
+        Some(CardContent {
             title: crate::ui::tab_strip::full_label_of(&label, index, home.as_deref()).into(),
-            alert,
-            failed: matches!(status, Some(AgentStatus::Error)),
-            lines: crate::ui::sidebar_preview::tail_lines(&snapshot, line_count),
+            meta,
+            branch,
+            answer,
+            lines,
+            status,
+            state,
         })
     }
 

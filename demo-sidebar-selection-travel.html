@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tty7 · 侧栏选中：现状 vs 期望</title>
+<style>
+/* 色值取自 src/ui/presets.rs 的 sidebar 步进 */
+html[data-theme="dark"]{
+  --page:#14161a; --bg:#191b20; --border:#2a2d33;
+  --rest-ink:#a9adb5; --sel-ink:#e6e8ec; --muted:#81848a;
+  --stack-rest:#1d1f24; --stack-sel:#2a2d32; --stack-line:#3a3f47;
+  --pill:#2d3035; --press:#26292e; --dot:#43e6a0; --accent:#78a8f5;
+}
+html[data-theme="light"]{
+  --page:#fafafa; --bg:#ffffff; --border:#e6e7e8;
+  --rest-ink:#3d4147; --sel-ink:#11151a; --muted:#737678;
+  --stack-rest:#f2f2f3; --stack-sel:#dcdde0; --stack-line:#d2d4d7;
+  --pill:#e2e3e4; --press:#e6e6e7; --dot:#16a36b; --accent:#1f6bf0;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--page); color:var(--rest-ink);
+  font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+header{
+  position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:14px;
+  padding:12px 24px; border-bottom:1px solid var(--border);
+  background:color-mix(in srgb,var(--page) 90%,transparent); backdrop-filter:blur(12px);
+  flex-wrap:wrap;
+}
+header h1{margin:0; font-size:13.5px; font-weight:600; color:var(--sel-ink)}
+header .sub{font-size:12px; color:var(--muted)}
+header .grow{flex:1}
+.seg{display:inline-flex; gap:2px; padding:2px; border:1px solid var(--border); border-radius:9px}
+.seg button{
+  appearance:none; border:0; background:transparent; color:var(--muted);
+  font:inherit; font-size:12px; padding:4px 10px; border-radius:7px; cursor:pointer;
+}
+.seg button[aria-pressed="true"]{background:var(--pill); color:var(--sel-ink); font-weight:600}
+.freeze{
+  display:inline-flex; align-items:center; gap:8px; font-size:12px; color:var(--muted);
+  border:1px solid var(--border); border-radius:9px; padding:3px 10px;
+}
+.freeze input[type=range]{width:150px; accent-color:var(--accent)}
+.freeze b{color:var(--sel-ink); font-weight:600; min-width:62px; display:inline-block}
+
+main{
+  display:grid; grid-template-columns:1fr 1fr; gap:20px;
+  padding:22px 24px 8px; align-items:start; max-width:1080px;
+}
+.stage{min-width:0}
+.cap{display:flex; gap:8px; align-items:baseline; margin-bottom:10px; font-size:12px}
+.cap b{font-size:12px; color:var(--sel-ink); font-weight:600; letter-spacing:.01em; white-space:nowrap; flex:none}
+.cap span{color:var(--muted); line-height:1.45}
+
+.rail{
+  width:268px; background:var(--bg); border:1px solid var(--border);
+  border-radius:10px; padding:6px; position:relative;
+}
+.list{position:relative}
+.pill{
+  position:absolute; left:0; right:0; height:46px;
+  border-radius:6px; background:var(--pill); will-change:transform;
+}
+.row{
+  position:relative; display:flex; align-items:center; gap:6px;
+  height:46px; padding:0 6px; border-radius:6px; cursor:pointer;
+  user-select:none;
+}
+.row + .row{margin-top:2px}
+.press{position:absolute; inset:0; border-radius:6px; background:var(--press); opacity:0; pointer-events:none; z-index:0}
+.stack{position:relative; z-index:1; width:30px; height:24px; flex:none}
+.stack i{
+  position:absolute; display:block; border-radius:4px;
+  border:1px solid var(--stack-line);
+  width:22px; height:22px;
+}
+.stack i:nth-child(1){left:0; top:1px}
+.stack i:nth-child(2){left:2px; top:1px}
+.stack i:nth-child(3){left:4px; top:1px}
+.txt{min-width:0; flex:1; position:relative; z-index:1}
+.t{font-size:12.5px; font-weight:500; line-height:1.3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.d{font-size:11px; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.dot{width:6px; height:6px; border-radius:50%; flex:none; position:relative; z-index:1}
+
+footer{
+  max-width:1080px; padding:10px 24px 40px; font-size:12px; color:var(--muted);
+  display:grid; grid-template-columns:1fr 300px; gap:24px;
+}
+footer h2{font-size:12px; font-weight:600; color:var(--sel-ink); margin:0 0 6px}
+footer ul{margin:0; padding-left:16px}
+footer li{margin:3px 0; line-height:1.5}
+code{
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px;
+  color:var(--sel-ink); background:var(--pill); padding:1px 4px; border-radius:4px;
+}
+.curve{border:1px solid var(--border); border-radius:10px; padding:10px 12px; background:var(--bg)}
+.curve svg{display:block; width:100%; height:auto}
+.curve .legend{display:flex; justify-content:space-between; font-size:10.5px; margin-top:4px}
+</style>
+</head>
+<body>
+<header>
+  <h1>侧栏选中效果的移动</h1>
+  <span class="sub">点任意一行</span>
+  <span class="grow"></span>
+  <div class="seg" id="speed">
+    <button data-speed="1" aria-pressed="true">1×</button>
+    <button data-speed="0.25" aria-pressed="false">0.25×</button>
+  </div>
+  <label class="freeze">定格 <input id="freeze" type="range" min="-100" max="240" step="10" value="240"><b id="freezeLabel">自动</b></label>
+  <div class="seg" id="theme">
+    <button data-theme="dark" aria-pressed="true">深色</button>
+    <button data-theme="light" aria-pressed="false">浅色</button>
+  </div>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="cap"><b>现状</b><span>点击那一刻目标行就变样：按下先出现一块整行按压面，释放后图标卡面与文字立刻换成选中色 —— 选中块随后才从旧行滑过去。</span></div>
+    <div class="rail" id="rail-now"></div>
+  </section>
+  <section class="stage">
+    <div class="cap"><b>期望</b><span>按下不再铺整行底色，只留图标卡面的一点回应；松手后目标行保持未选中，旧行也立刻熄掉 —— 滑行途中只有那块背景在动，落定才点亮。</span></div>
+    <div class="rail" id="rail-want"></div>
+  </section>
+</main>
+
+<footer>
+  <div>
+    <h2>现状从哪来（src/ui/tab_sidebar.rs）</h2>
+    <ul>
+      <li>按下时整行盖一块按压面（<code>pressed_ink</code>，90ms 淡出）—— 松手前目标行就先亮了一次。定格滑杆拖到负值看这一段（按下按 70ms 模拟）。</li>
+      <li>图标卡面的填充绑 <code>is_active</code>，切换那一帧就是 <code>mix(base, selected, .92)</code>，几乎与 pill 同色。</li>
+      <li>行的文字色同样绑 <code>is_active</code>，同一帧变 <code>text_selected</code>。</li>
+      <li><code>tab_sidebar.rs:664</code> 的 pill 用 <code>SELECTION_TRAVEL</code>（240ms）从旧行出发 —— 它到得比这些都晚。</li>
+    </ul>
+    <h2 style="margin-top:12px">期望怎么落</h2>
+    <ul>
+      <li>按下时的整行色面去掉，按压只回应在图标卡面上，不铺行底。</li>
+      <li>行的墨色与卡面改看 <code>is_active &amp;&amp; pill 已落定</code>（<code>:668</code> / <code>:1277</code>）；pill 在途时一行都不亮。</li>
+      <li>于是滑行途中画面里唯一的选中就是那块背景本身，没有「先出现」可言。</li>
+    </ul>
+  </div>
+  <div class="curve">
+    <h2>sticky(t)：240ms，临界阻尼</h2>
+    <svg viewBox="0 0 260 96" preserveAspectRatio="none" aria-hidden="true">
+      <line x1="0" y1="86" x2="260" y2="86" stroke="currentColor" stroke-opacity=".18"/>
+      <line x1="0" y1="10" x2="260" y2="10" stroke="currentColor" stroke-opacity=".10"/>
+      <polyline id="curve-line" fill="none" stroke="currentColor" stroke-width="1.6"
+                stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="legend"><span>0ms</span><span>120ms ≈ 87%</span><span>240ms</span></div>
+  </div>
+</footer>
+
+<script>
+const ROW_H = 46, GAP = 2, STEP = ROW_H + GAP;
+const OMEGA = 7, BASE_MS = 240, PRESS_MS = 90;   // sidebar_motion.rs
+const raw = t => 1 - Math.exp(-OMEGA * t) * (1 + OMEGA * t);
+const END = raw(1);
+const sticky = t => raw(Math.max(0, Math.min(1, t))) / END;
+
+const ROWS = [
+  ["pi · emma",  "~/essrj",            true ],
+  ["npm run dev","~/essrj/web",        false],
+  ["vim machine.rs","~/essrj/src",     false],
+  ["ssh prod",   "root@10.0.0.4",      false],
+  ["Logs",       "~/.cargo-test-logs", false],
+  ["zsh",        "~",                  false],
+];
+
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let PAL = {};
+function readPalette(){
+  PAL = {
+    restInk: cssVar('--rest-ink'), selInk: cssVar('--sel-ink'), muted: cssVar('--muted'),
+    stackRest: cssVar('--stack-rest'), stackSel: cssVar('--stack-sel'),
+    dot: cssVar('--dot'), press: cssVar('--press'),
+  };
+}
+function rgbOf(str){
+  const c = document.createElement('canvas').getContext('2d');
+  c.fillStyle = str; const v = c.fillStyle;
+  if (v.startsWith('#')) return [1,3,5].map(i => parseInt(v.slice(i, i+2), 16));
+  return v.slice(v.indexOf('(')+1, -1).split(',').slice(0,3).map(Number);
+}
+const cache = new Map();
+function rgb(str){
+  if (!cache.has(str)) cache.set(str, rgbOf(str));
+  return cache.get(str);
+}
+function mix(a, b, t){
+  const A = rgb(a), B = rgb(b);
+  const k = Math.max(0, Math.min(1, t));
+  return `rgb(${Math.round(A[0]+(B[0]-A[0])*k)},${Math.round(A[1]+(B[1]-A[1])*k)},${Math.round(A[2]+(B[2]-A[2])*k)})`;
+}
+
+let speed = 1, freeze = null, t0 = performance.now();
+const clock = () => freeze === null ? performance.now() : t0 + freeze;
+
+class Rail {
+  constructor(el, mode, active){
+    this.el = el;
+    this.mode = mode;                 // 'now' | 'want'
+    this.active = active;
+    this.prevActive = active;
+    this.from = this.to = active * STEP;
+    this.at = null;
+    this.pressedAt = new Array(ROWS.length).fill(null);
+
+    this.list = document.createElement('div');
+    this.list.className = 'list';
+    this.pill = document.createElement('div');
+    this.pill.className = 'pill';
+    this.list.appendChild(this.pill);
+
+    this.rows = ROWS.map(([title, dir, dot], i) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML =
+        '<div class="press"></div>' +
+        '<div class="stack"><i></i><i></i><i></i></div>' +
+        '<div class="txt"><div class="t"></div><div class="d"></div></div>' +
+        '<span class="dot"></span>';
+      row.querySelector('.t').textContent = title;
+      row.querySelector('.d').textContent = dir;
+      row.dataset.dot = dot ? '1' : '0';
+      row.addEventListener('pointerdown', () => { this.pressedAt[i] = performance.now(); });
+      row.addEventListener('click', () => selectRow(i));
+      this.list.appendChild(row);
+      return row;
+    });
+    el.appendChild(this.list);
+  }
+
+  duration(){ return freeze === null ? BASE_MS / speed : BASE_MS; }
+
+  // 切换：pill 从“此刻画在哪”出发
+  selectAt(i, now){
+    if (i === this.active) return;
+    this.prevActive = this.active;
+    this.active = i;
+    this.from = this.current(now);
+    this.to = i * STEP;
+    this.at = now;
+  }
+
+  current(now){
+    if (freeze !== null) {
+      // 定格：固定走 240ms 的时间轴，与播放速度无关；负值即松手之前
+      const from = this.prevActive * STEP, to = this.active * STEP;
+      const e = freeze / BASE_MS;
+      return e >= 1 ? to : from + (to - from) * sticky(e);
+    }
+    if (this.at === null) return this.to;
+    const e = (now - this.at) / this.duration();
+    if (e >= 1) return this.to;
+    return this.from + (this.to - this.from) * sticky(e);
+  }
+
+  travelling(now){
+    if (freeze !== null) return freeze < BASE_MS;
+    return this.at !== null && (now - this.at) < this.duration();
+  }
+
+  paint(now){
+    const y = this.current(now);
+    this.pill.style.transform = `translateY(${y.toFixed(2)}px)`;
+    this.list.dataset.active = String(this.active);
+    this.list.dataset.prev = String(this.prevActive);
+    // 现状：选中身份一变就满格。期望：等 pill 落定。
+    const settled = !this.travelling(now);
+    this.rows.forEach((row, i) => {
+      const share = this.mode === 'now'
+        ? (i === this.active ? 1 : 0)
+        : (settled && i === this.active ? 1 : 0);
+      row.dataset.share = share.toFixed(3);
+
+      const press = row.querySelector('.press');
+      const at = this.pressedAt[i];
+      const p = at === null ? 0 : Math.max(0, 1 - (now - at) / PRESS_MS);
+      // 现状：整行铺一块按压面。期望：不铺行底，按压只回应在卡面上。
+      press.style.opacity = (this.mode === 'now' ? p : 0).toFixed(3);
+
+      row.querySelector('.t').style.color = mix(PAL.restInk, PAL.selInk, share);
+      row.querySelector('.d').style.color = mix(PAL.muted, PAL.selInk, share * 0.75);
+      const card = mix(mix(PAL.stackRest, PAL.stackSel, share), PAL.press, 0.55 * p);
+      const cardLine = mix(mix(PAL.stackRest, PAL.stackLine, 0.5), PAL.stackSel, share);
+      row.querySelectorAll('.stack i').forEach(el => {
+        el.style.background = card;
+        el.style.borderColor = cardLine;
+      });
+      const dot = row.querySelector('.dot');
+      dot.style.background = row.dataset.dot === '1' ? PAL.dot : 'transparent';
+      dot.style.opacity = (0.55 + 0.45 * share).toFixed(3);
+    });
+  }
+}
+
+readPalette();
+const rails = [
+  new Rail(document.getElementById('rail-now'),  'now',  0),
+  new Rail(document.getElementById('rail-want'), 'want', 0),
+];
+
+// 一次点击同时切换两栏，定格时才好在同一时刻对比
+function selectRow(i){
+  const now = performance.now();
+  t0 = now;
+  // 一次点击视为在目标行上按下 70ms 后释放，按压面因此落在点击之前的窗口里
+  rails.forEach(r => { r.pressedAt[i] = now - 70; });
+  rails.forEach(r => r.selectAt(i, now));
+  rails.forEach(r => r.paint(clock()));
+}
+
+function loop(){
+  const now = clock();
+  rails.forEach(r => r.paint(now));
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+(function drawCurve(){
+  const line = document.getElementById('curve-line');
+  const pts = [];
+  for (let k = 0; k <= 60; k++){
+    const t = k / 60;
+    pts.push(`${(t * 260).toFixed(1)},${(86 - sticky(t) * 76).toFixed(1)}`);
+  }
+  line.setAttribute('points', pts.join(' '));
+  line.style.color = cssVar('--accent');
+})();
+
+document.getElementById('speed').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  speed = Number(b.dataset.speed);
+  [...e.currentTarget.children].forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+});
+
+document.getElementById('theme').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  document.documentElement.dataset.theme = b.dataset.theme;
+  [...e.currentTarget.children].forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  readPalette();
+  rails.forEach(r => r.paint(clock()));
+  document.getElementById('curve-line').style.color = cssVar('--accent');
+});
+
+// 定格：把两栏都停在「点击后第 N 毫秒」这一帧
+const freezeInput = document.getElementById('freeze');
+const freezeLabel = document.getElementById('freezeLabel');
+freezeInput.addEventListener('input', () => {
+  const v = Number(freezeInput.value);
+  freeze = v >= BASE_MS ? null : v;
+  freezeLabel.textContent = freeze === null ? '自动' : (v < 0 ? `${v}ms` : `+${v}ms`);
+  rails.forEach(r => r.paint(clock()));
+});
+</script>
+</body>
+</html>
