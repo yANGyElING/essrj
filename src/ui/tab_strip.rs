@@ -2615,7 +2615,7 @@ impl Tty7App {
 
     pub(crate) fn tab_context_menu(
         menu: PopupMenu,
-        index: usize,
+        target: tty7_core::core::machine::TabId,
         below_wording: bool,
         app: &gpui::WeakEntity<Self>,
         window: &Window,
@@ -2625,6 +2625,9 @@ impl Tty7App {
             return menu;
         };
         let this = entity.read(cx);
+        let Some(index) = this.tabs.iter().position(|tab| tab.tree_id.get() == target) else {
+            return menu;
+        };
         let tab_count = this.tabs.len();
         let cwd = this.tab_cwd_text(index, window, cx);
         let has_cwd = cwd.is_some();
@@ -2687,7 +2690,6 @@ impl Tty7App {
         // out for a tab it cannot be done to right now — the last one awake,
         // or one still connecting — rather than vanishing from under the
         // pointer that came looking for it.
-        let Some(target) = tab.map(|t| t.tree_id.get()) else { return menu; };
         if tab.is_some_and(|t| t.is_asleep()) {
             menu = menu.item(PopupMenuItem::new(t(L10nKey::TabContextWake)).on_click({
                 let app = app.clone();
@@ -3288,8 +3290,9 @@ impl Tty7App {
                 });
 
             let menu_app = cx.entity().downgrade();
+            let menu_tab = tab.tree_id.get();
             let chip = chip.context_menu(move |menu, window, cx| {
-                Self::tab_context_menu(menu, i, false, &menu_app, window, cx)
+                Self::tab_context_menu(menu, menu_tab, false, &menu_app, window, cx)
             });
             // The chip that just closed is still in the row, at the index it
             // held, so the chip taking its place is pushed along by layout

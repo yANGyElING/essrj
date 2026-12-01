@@ -2157,7 +2157,7 @@ impl Tty7App {
 
                 let menu_app = cx.entity().downgrade();
                 rows.push(row.context_menu(move |menu, window, cx| {
-                    Tty7App::tab_context_menu(menu, i, true, &menu_app, window, cx)
+                    Tty7App::tab_context_menu(menu, row_id, true, &menu_app, window, cx)
                 }));
                 let block = match icons_only {
                     true => None,

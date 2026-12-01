@@ -1813,12 +1813,12 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
     }
     let client = match client {
         TreeLink::Ready(client) => client,
-        TreeLink::Unserved => {
-            desync(cx, client_ws, "the server does not serve the machine tree");
-            return;
-        }
-        TreeLink::Down => {
-            desync(cx, client_ws, "the control link is down");
+        TreeLink::Unserved | TreeLink::Down => {
+            if state.queue.iter().any(|op| matches!(op, ControlRequest::TabSetHibernated { .. })) {
+                resync_window_from_tree(cx, client_ws);
+            } else {
+                desync(cx, client_ws, "the control link cannot serve the tree");
+            }
             return;
         }
     };

@@ -6875,13 +6875,10 @@ impl Tty7App {
         {
             return false;
         }
-        let remote = WorkspaceStore::all(cx)
-            .get(self.workspace)
-            .is_some_and(|w| w.is_remote());
         let leaves = tab.pane.leaves();
         let all_hibernatable = !leaves.is_empty()
             && leaves.iter().all(|leaf| match leaf {
-                PaneSlot::Ready(view) => !(remote && view.read(cx).ssh_spec().is_some()),
+                PaneSlot::Ready(view) => view.read(cx).ssh_spec().is_none(),
                 PaneSlot::Connecting(_) => false,
             });
         all_hibernatable && self.awake_tab_besides(index).is_some()
@@ -7550,7 +7547,12 @@ impl Tty7App {
             self.ask_before_closing(CloseTarget::Tab(id), reason, window, cx);
             return;
         }
-        if index == self.active && self.awake_tab_besides(index).is_none() && self.tabs.iter().any(|t| crate::ui::tree_sync::sleep_pending(cx, self.workspace, t.tree_id.get())) {
+        if index == self.active
+            && self.awake_tab_besides(index).is_none()
+            && self.tabs.iter().any(|t| t.is_asleep())
+        {
+            // A click on a sleeping row may need a retry. Don't leave it as
+            // the only page on screen by closing its last awake neighbour.
             return;
         }
         let closing_id = self.tabs[index].tree_id.get();
@@ -7632,7 +7634,11 @@ impl Tty7App {
         } else if index < self.active {
             self.active -= 1;
         }
-        self.wake_active_if_asleep(window, cx);
+        if self.tabs.get(self.active).is_some_and(Tab::is_asleep)
+            && let Some(awake) = self.awake_tab_besides(self.active)
+        {
+            self.active = awake;
+        }
         self.focus_active(window, cx);
         self.refresh_recent_sessions(cx);
         self.save_session(cx);
