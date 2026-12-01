@@ -1816,7 +1816,7 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
                 let mut closed = Vec::new();
                 for op in batch {
                     if !supported_by_peer(&op, client.hello()) {
-                        continue;
+                        return (closed, Err((op, io::Error::new(io::ErrorKind::Unsupported, "peer cannot change tab sleep state"))));
                     }
                     if let Err(e) = client.call(op.clone()) {
                         return (closed, Err((op, e)));
@@ -1841,7 +1841,11 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
                 Ok(()) => pump(cx, client_ws),
                 Err((op, e)) => {
                     log::warn!("tree operation {op:?} failed: {e}; re-pulling the tree");
-                    desync(cx, client_ws, "an operation was refused");
+                    if matches!(op, ControlRequest::TabSetHibernated { .. }) {
+                        resync_window_from_tree(cx, client_ws);
+                    } else {
+                        desync(cx, client_ws, "an operation was refused");
+                    }
                 }
             }
         });

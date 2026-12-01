@@ -2687,11 +2687,16 @@ impl Tty7App {
         // out for a tab it cannot be done to right now — the last one awake,
         // or one still connecting — rather than vanishing from under the
         // pointer that came looking for it.
+        let Some(target) = tab.map(|t| t.tree_id.get()) else { return menu; };
         if tab.is_some_and(|t| t.is_asleep()) {
             menu = menu.item(PopupMenuItem::new(t(L10nKey::TabContextWake)).on_click({
                 let app = app.clone();
                 move |_, window, cx| {
-                    let _ = app.update(cx, |this, cx| this.wake_tab(index, window, cx));
+                    let _ = app.update(cx, |this, cx| {
+                        if let Some(index) = this.hibernate_menu_target(target, true) {
+                            this.wake_tab(index, window, cx);
+                        }
+                    });
                 }
             }));
         } else if crate::ui::tree_sync::can_hibernate_on(cx, this.workspace) {
@@ -2702,8 +2707,11 @@ impl Tty7App {
                     .on_click({
                         let app = app.clone();
                         move |_, window, cx| {
-                            let _ =
-                                app.update(cx, |this, cx| this.hibernate_tab(index, window, cx));
+                            let _ = app.update(cx, |this, cx| {
+                                if let Some(index) = this.hibernate_menu_target(target, false) {
+                                    this.hibernate_tab(index, window, cx);
+                                }
+                            });
                         }
                     }),
             );

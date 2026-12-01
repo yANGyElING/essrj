@@ -6822,6 +6822,10 @@ impl Tty7App {
         cx.notify();
     }
 
+    pub(crate) fn hibernate_menu_target(&self, id: tty7_core::core::machine::TabId, asleep: bool) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.tree_id.get() == id && tab.is_asleep() == asleep)
+    }
+
     /// Whether tab `index` can be put to sleep right now (#762).
     ///
     /// Not while it is connecting: a pane still on its way has no id the
@@ -6842,6 +6846,10 @@ impl Tty7App {
                 .is_some_and(|(parent, _)| parent.tab == tab.born)
         }) || tab.subagent_of.is_some()
             || tab.is_asleep()
+            // Attention belongs to the live pane, not the tab. Do not discard
+            // an unread result (or its group count) to save memory.
+            || tab.agent_unread_count(cx) != 0
+            || tab.pane.terminals().iter().any(|v| v.read(cx).has_subagents() || v.read(cx).agent_session().is_some_and(|s| s.status == crate::core::cli_agent::AgentStatus::Waiting))
             || !crate::ui::tree_sync::can_hibernate_on(cx, self.workspace)
         {
             return false;
@@ -6883,6 +6891,8 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "windows")]
+        if crate::ui::agent_ask_center::pending_count(window.window_handle(), cx) != 0 { return; }
         if !self.can_hibernate_tab(index, cx) {
             return;
         }
@@ -6937,7 +6947,7 @@ impl Tty7App {
     ) -> bool {
         if self.tabs.get(index).is_some_and(|t| {
             t.is_asleep()
-                && crate::ui::tree_sync::sleep_pending(cx, self.workspace, t.tree_id.get())
+                && (!crate::ui::tree_sync::can_hibernate_on(cx, self.workspace) || crate::ui::tree_sync::sleep_pending(cx, self.workspace, t.tree_id.get()))
         }) {
             return false;
         }
@@ -7513,6 +7523,9 @@ impl Tty7App {
         if !confirmed && let Some(reason) = self.tab_close_reason(index, cx) {
             let id = self.tabs[index].tree_id.get();
             self.ask_before_closing(CloseTarget::Tab(id), reason, window, cx);
+            return;
+        }
+        if index == self.active && self.awake_tab_besides(index).is_none() && self.tabs.iter().any(|t| crate::ui::tree_sync::sleep_pending(cx, self.workspace, t.tree_id.get())) {
             return;
         }
         let closing_id = self.tabs[index].tree_id.get();
@@ -8336,6 +8349,10 @@ impl Tty7App {
                     .map(|remote| crate::ui::remote_connect::route_label(cx, &remote)),
             },
         );
+
+        if !crate::ui::tree_sync::can_hibernate_on(cx, self.workspace) {
+            commands.retain(|c| !matches!(c.kind, CommandKind::HibernateTab));
+        }
 
         // Offered only where it would do something. A connection opened from a
         // saved host has nothing to save, and a pane that is not an SSH one has
@@ -18770,6 +18787,19 @@ mod hibernate_gpui_tests {
                 crate::ui::tree_sync::DesiredNode::Leaf { pane, .. } => assert_eq!(*pane, pane_id),
                 other => panic!("expected the one leaf, got {other:?}"),
             }
+        });
+    }
+
+    #[gpui::test]
+    fn a_menu_opened_before_reorder_or_removal_cannot_stop_the_replacement(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 3);
+        app.update_in(&mut vcx, |app, _, _| {
+            let target = app.tabs[1].tree_id.get();
+            app.tabs.swap(1, 2);
+            assert_eq!(app.hibernate_menu_target(target, false), Some(2));
+            assert_eq!(app.hibernate_menu_target(target, true), None);
+            app.tabs.remove(2);
+            assert_eq!(app.hibernate_menu_target(target, false), None);
         });
     }
 
