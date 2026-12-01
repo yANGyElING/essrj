@@ -27,14 +27,24 @@ impl Source {
     }
 }
 
-/// The private-file coordinates of an Emma stage gate. `pane_key` is the
-/// daemon pane id the bridge was launched with; `request_id` is that gate's
-/// one-shot id. Both are re-checked when the card reads the full prompt and
-/// when it writes an answer.
+/// Which on-disk protocol a claimed ask speaks. The two share the card UI but
+/// differ in file names and field encoding: `Legacy` is Emma's JSON gate file,
+/// `V1` is the `tty7-ask/v1` key=value file a Claude/agent hook writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AskProtocol {
+    Legacy,
+    V1,
+}
+
+/// The private-file coordinates of a claimed ask. `pane_key` is the daemon
+/// pane id the ask was launched with; `request_id` is that ask's one-shot id.
+/// Both are re-checked when the card reads the full prompt and when it writes
+/// an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AgentAskGate {
     pub pane_key: String,
     pub request_id: String,
+    pub protocol: AskProtocol,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

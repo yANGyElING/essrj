@@ -7656,7 +7656,12 @@ impl TerminalView {
             self.record_agent_read_mark(turns, cx);
         }
         let new_result = turns != self.last_agent_turns || identity_changed;
-        if status == self.last_agent_status && (!new_result || adopted_baseline) {
+        // A second ask in the same turn changes the message but not the turn
+        // count. Waiting on a different question is a new interruption, so it
+        // must not be short-circuited by the unchanged-status early return.
+        let new_ask = status == Some(AgentStatus::Waiting)
+            && self.last_agent_question.as_ref() != Some(&(turns, question.clone()));
+        if status == self.last_agent_status && !new_ask && (!new_result || adopted_baseline) {
             return false;
         }
         self.last_agent_turns = turns;
@@ -7722,7 +7727,20 @@ impl TerminalView {
             Some(AgentStatus::Working) => {
                 self.agent_turn_started = Some(std::time::Instant::now());
             }
-            Some(AgentStatus::Waiting) if rich && notify_allowed => {
+            Some(AgentStatus::Waiting) if rich => {
+                // A claimed ask (a `tty7-ask/v1` or Emma gate notice in the
+                // message) must surface even when the window is focused: its
+                // agent is blocked on this popup, so hiding it would deadlock
+                // the turn. A bare `Waiting` still honours the notification
+                // policy.
+                // Only Windows routes a claimed ask straight to the card; on
+                // other platforms there is no card to open, so the normal
+                // notification policy stays in charge there.
+                let claimed = cfg!(target_os = "windows")
+                    && question.as_deref().is_some_and(|q| {
+                        q.starts_with(tty7_core::core::ask_protocol::ASK_NOTICE_PREFIX)
+                            || q.starts_with(tty7_core::core::managed_pi::EMMA_GATE_NOTICE_PREFIX)
+                    });
                 // The same question in the same turn must not re-toast: a pane
                 // re-asking, or its status stuttering Waiting⇄Working between
                 // polls, is one interruption of the user, not one per
@@ -7730,7 +7748,9 @@ impl TerminalView {
                 // interruption. Skipped rather than returned early, because
                 // arriving at `Waiting` still owes the frame its repaint.
                 let question_key = (turns, question.clone());
-                if self.last_agent_question.as_ref() != Some(&question_key) {
+                if (notify_allowed || claimed)
+                    && self.last_agent_question.as_ref() != Some(&question_key)
+                {
                     self.last_agent_question = Some(question_key);
                     let body =
                         question.unwrap_or_else(|| t(L10nKey::NotifyAgentWaiting).to_string());
@@ -18119,6 +18139,7 @@ mod gpui_tests {
                 since_ms: None,
                 status_owner: None,
                 status_generation: None,
+                ask_tool_call_id: None,
             }))
             .encode(daemon)
             .unwrap();
@@ -18182,6 +18203,7 @@ mod gpui_tests {
             since_ms: None,
             status_owner: None,
             status_generation: None,
+            ask_tool_call_id: None,
         }))
         .encode(&mut daemon)
         .unwrap();
@@ -18281,6 +18303,7 @@ mod gpui_tests {
             since_ms: None,
             status_owner: None,
             status_generation: None,
+            ask_tool_call_id: None,
         };
         DaemonMsg::AgentStatus(Some(state.clone()))
             .encode(daemon)
@@ -18324,6 +18347,7 @@ mod gpui_tests {
             since_ms: None,
             status_owner: None,
             status_generation: None,
+            ask_tool_call_id: None,
         };
         DaemonMsg::AgentStatus(Some(state.clone()))
             .encode(daemon)
@@ -19073,6 +19097,7 @@ mod gpui_tests {
             since_ms: None,
             status_owner: None,
             status_generation: None,
+            ask_tool_call_id: None,
         }))
         .encode(&mut daemon)
         .unwrap();

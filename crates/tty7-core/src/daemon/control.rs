@@ -1658,6 +1658,7 @@ mod tests {
                     since_ms: None,
                     status_owner: None,
                     status_generation: None,
+                    ask_tool_call_id: None,
                 },
             }])),
             ControlReply::Ok(ReplyOk::AgentStates(Vec::new())),

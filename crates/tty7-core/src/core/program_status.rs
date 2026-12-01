@@ -226,6 +226,19 @@ impl Store {
         }
         self.records.push(report);
     }
+    /// Pending tty7 ask records are independent children of the program root.
+    ///
+    /// Only Pi's own reports own the pane: `app=pi` is required, so another
+    /// program in the pane cannot forge a `waiting` state with a bare
+    /// `id=ask-*` record.
+    pub fn pending_ask(&self) -> Option<&Report> {
+        self.records.iter().rev().find(|r| {
+            r.state == State::Blocked
+                && r.id.starts_with("ask-")
+                && r.app.as_deref() == Some("pi")
+        })
+    }
+
     pub fn root(&self) -> Option<&Report> {
         self.records.iter().find(|r| r.id.is_empty())
     }

@@ -208,7 +208,8 @@ pub fn touch_gate_request(request: &EmmaGateRequest) -> Result<()> {
         .with_context(|| format!("touching Emma gate request {}", path.display()))
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AskAnswerEntry {
     pub question_index: usize,
     pub option_indexes: Vec<usize>,

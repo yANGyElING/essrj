@@ -846,6 +846,10 @@ pub struct AgentSessionState {
     /// Identifies a native runtime even when it has no hook session id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_generation: Option<u64>,
+    /// The tool call whose question this session is waiting on, on the legacy
+    /// (hook-only) path. A `ToolComplete` for another call must not end it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_tool_call_id: Option<String>,
 }
 
 impl AgentStatus {
@@ -929,10 +933,12 @@ impl AgentSessionState {
             AgentEventKind::PromptSubmit => {
                 self.status = AgentStatus::Working;
                 self.message = None;
+                self.ask_tool_call_id = None;
             }
             AgentEventKind::PermissionRequest | AgentEventKind::QuestionAsked => {
                 self.status = AgentStatus::Waiting;
                 self.message = ev.message.clone();
+                self.ask_tool_call_id = ev.tool_call_id.clone();
             }
             AgentEventKind::Notification => {
                 if self.status == AgentStatus::Working {
@@ -941,9 +947,19 @@ impl AgentSessionState {
                 }
             }
             AgentEventKind::ToolComplete => {
-                if self.status == AgentStatus::Waiting {
-                    self.status = AgentStatus::Working;
-                    self.message = None;
+                // Only the question's own tool call answers it; a completion
+                // for another tool leaves the wait standing.
+                let other_tool = self
+                    .ask_tool_call_id
+                    .as_ref()
+                    .zip(ev.tool_call_id.as_ref())
+                    .is_some_and(|(asked, done)| asked != done);
+                if !other_tool {
+                    if self.status == AgentStatus::Waiting {
+                        self.status = AgentStatus::Working;
+                        self.message = None;
+                    }
+                    self.ask_tool_call_id = None;
                 }
             }
             AgentEventKind::Stop => {
@@ -952,6 +968,7 @@ impl AgentSessionState {
                 }
                 self.status = AgentStatus::Done;
                 self.message = ev.message.clone();
+                self.ask_tool_call_id = None;
             }
             AgentEventKind::StopFailure => {
                 if !matches!(self.status, AgentStatus::Done | AgentStatus::Error) {
@@ -959,11 +976,13 @@ impl AgentSessionState {
                 }
                 self.status = AgentStatus::Error;
                 self.message = ev.message.clone();
+                self.ask_tool_call_id = None;
             }
             AgentEventKind::TaskTitle | AgentEventKind::StateChanged => {}
             AgentEventKind::SessionEnd => {
                 self.status = AgentStatus::Idle;
                 self.message = None;
+                self.ask_tool_call_id = None;
                 self.title = None;
                 self.cwd = None;
                 self.model = None;
@@ -995,6 +1014,11 @@ pub struct AgentEvent {
     pub agent: Option<CLIAgent>,
     pub kind: AgentEventKind,
     pub session_id: Option<String>,
+    /// Correlates a `ToolComplete` with the `QuestionAsked` / `PermissionRequest`
+    /// it closes. When both carry an id, a completion for a different tool must
+    /// not end the wait — otherwise an unrelated tool call paints over a
+    /// questionnaire still open on screen.
+    pub tool_call_id: Option<String>,
     pub message: Option<String>,
     pub cwd: Option<std::path::PathBuf>,
     /// What the user typed, on a `PromptSubmit` — already clamped to a label's
@@ -1056,6 +1080,8 @@ pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
         #[serde(default)]
         session_id: Option<String>,
         #[serde(default)]
+        tool_call_id: Option<String>,
+        #[serde(default)]
         message: Option<String>,
         #[serde(default)]
         cwd: Option<String>,
@@ -1089,6 +1115,7 @@ pub fn parse_agent_event(payload: &[u8]) -> Option<AgentEvent> {
         agent: w.agent.as_deref().and_then(CLIAgent::from_slug),
         kind,
         session_id: nonempty(w.session_id),
+        tool_call_id: nonempty(w.tool_call_id),
         message: nonempty(w.message),
         cwd: nonempty(w.cwd).map(std::path::PathBuf::from),
         prompt: nonempty(w.prompt),
@@ -1702,6 +1729,7 @@ mod tests {
             agent: Some(CLIAgent::Claude),
             kind,
             session_id: id.map(String::from),
+            tool_call_id: None,
             message: msg.map(String::from),
             cwd: None,
             prompt: None,
@@ -1757,11 +1785,53 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_tool_complete_only_ends_its_own_question() {
+        let mut s = AgentSessionState::default();
+        let ask = |tool: Option<&str>| AgentEvent {
+            agent: Some(CLIAgent::Claude),
+            kind: AgentEventKind::QuestionAsked,
+            session_id: None,
+            tool_call_id: tool.map(String::from),
+            message: Some("Which?".into()),
+            cwd: None,
+            prompt: None,
+            title_prompt: None,
+            model: None,
+            provider: None,
+            thinking_level: None,
+        };
+        let done = |tool: Option<&str>| AgentEvent {
+            agent: Some(CLIAgent::Claude),
+            kind: AgentEventKind::ToolComplete,
+            session_id: None,
+            tool_call_id: tool.map(String::from),
+            message: None,
+            cwd: None,
+            prompt: None,
+            title_prompt: None,
+            model: None,
+            provider: None,
+            thinking_level: None,
+        };
+        s.apply_event(&ask(Some("ask-1")));
+        assert_eq!(s.status, AgentStatus::Waiting);
+        s.apply_event(&done(Some("bash-2")));
+        assert_eq!(
+            s.status,
+            AgentStatus::Waiting,
+            "another tool finishing is not this question's answer"
+        );
+        s.apply_event(&done(Some("ask-1")));
+        assert_eq!(s.status, AgentStatus::Working);
+    }
+
+    #[test]
     fn tool_completions_count_even_when_the_status_holds_still() {
         let ev = |kind| AgentEvent {
             agent: Some(CLIAgent::Claude),
             kind,
             session_id: None,
+            tool_call_id: None,
             message: None,
             cwd: None,
             prompt: None,
@@ -1800,6 +1870,7 @@ mod tests {
             agent: Some(CLIAgent::Claude),
             kind,
             session_id: None,
+            tool_call_id: None,
             message: None,
             cwd: None,
             prompt: None,
@@ -1836,6 +1907,7 @@ mod tests {
             agent: Some(CLIAgent::Claude),
             kind,
             session_id: None,
+            tool_call_id: None,
             message: None,
             cwd: cwd.map(PathBuf::from),
             prompt: None,

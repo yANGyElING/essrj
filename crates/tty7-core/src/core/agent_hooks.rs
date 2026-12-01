@@ -12,6 +12,10 @@ const GROK_HOOK_ENV: &str = "GROK_HOOK_EVENT";
 const MAX_STDIN: u64 = 64 * 1024;
 
 pub fn run_agent_hook(agent: &str, event: &str) {
+    // Resolve the stdout handle while the console is still attached. A Windows
+    // hook writes its decision to the pipe Claude gave it; caching the handle
+    // first keeps that write valid after `FreeConsole`.
+    prime_stdout();
     detach_console();
     if std::env::var_os(TTY7_ENV_MARKER).is_none() {
         return;
@@ -32,10 +36,376 @@ pub fn run_agent_hook(agent: &str, event: &str) {
         }
         return;
     }
+    // A blocking ask: write the request, light the amber wait, and answer the
+    // agent from the popup instead of the terminal. Handled before the event
+    // table because it blocks and prints a hook decision on stdout.
+    if event == "ask-block" {
+        run_ask_block(agent, &input);
+        return;
+    }
     let Some(event) = effective_event(agent, event, &input) else {
         return;
     };
     write_to_controlling_tty(&build_hook_sequence(agent, event, &input));
+}
+
+/// How long a blocking ask waits for the popup before handing back to the
+/// agent's own terminal prompt. Sits under Claude's 600 s default hook timeout
+/// so the hook returns before Claude kills it and drops the output.
+const ASK_BLOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(590);
+const ASK_BLOCK_POLL: std::time::Duration = std::time::Duration::from_millis(150);
+/// How long a blocking ask waits for the UI to claim it before giving up.
+const ASK_BLOCK_CLAIM: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Emit one hook event as OSC 777 without touching the status pipeline's
+/// stdin handling.
+fn emit_hook_event(agent: &str, event: &str, session_id: &str, tool_call_id: &str, message: &str) {
+    let payload = serde_json::json!({
+        "v": 1,
+        "agent": agent,
+        "event": event,
+        "session_id": session_id,
+        "tool_call_id": tool_call_id,
+        "message": message,
+    })
+    .to_string();
+    write_to_controlling_tty(&build_hook_sequence(agent, event, &payload));
+}
+
+/// Print a hook decision to stdout and flush it. Claude reads this as the
+/// hook's verdict; without the flush a piped stdout can sit in the buffer past
+/// the process exit.
+/// The plain `question-asked` report, so a setup that cannot run the blocking
+/// ask still lights the amber wait exactly as the old non-blocking hook did.
+fn fallback_status(agent: &str, input: &str) {
+    let sequence = build_hook_sequence(agent, "question-asked", input);
+    if !sequence.is_empty() {
+        write_to_controlling_tty(&sequence);
+    }
+}
+
+/// A pending request whose lease the UI stopped refreshing means the window is
+/// gone. Bail rather than block the hook timeout on a dead card.
+fn request_touched_recently(request_id: &str) -> bool {
+    let Ok(path) = crate::core::ask_protocol::request_path(request_id) else {
+        return false;
+    };
+    let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    modified.elapsed().map(|age| age.as_secs() < 15).unwrap_or(true)
+}
+
+fn prime_stdout() {
+    use std::io::Write as _;
+    let mut out = std::io::stdout();
+    let _ = out.flush();
+}
+
+/// Write the hook decision and report whether it landed. A failed write is
+/// recorded next to the ask files so a person can see why the agent fell back
+/// to its own prompt; the caller also re-lights the wait for that fallback.
+fn emit_decision(decision: &serde_json::Value, request_id: &str) -> bool {
+    use std::io::Write as _;
+    let mut out = std::io::stdout();
+    if writeln!(out, "{decision}").and_then(|()| out.flush()).is_ok() {
+        return true;
+    }
+    if let Ok(dir) = crate::core::managed_pi::control_dir() {
+        let _ = std::fs::write(
+            dir.join(format!("ask-decision-failed-{request_id}.txt")),
+            decision.to_string(),
+        );
+    }
+    false
+}
+
+/// Translate Claude's `AskUserQuestion` input into the v1 request shape.
+fn claude_questions(tool_input: &serde_json::Value) -> Vec<crate::core::managed_pi::EmmaAskQuestion> {
+    use crate::core::managed_pi::{EmmaAskOption, EmmaAskQuestion};
+    tool_input
+        .get("questions")
+        .and_then(|q| q.as_array())
+        .map(|questions| {
+            questions
+                .iter()
+                .enumerate()
+                .map(|(index, q)| EmmaAskQuestion {
+                    index,
+                    header: q.get("header").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    title: String::new(),
+                    question: q.get("question").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    preview: String::new(),
+                    multi_select: q.get("multiSelect").and_then(|v| v.as_bool()).unwrap_or(false),
+                    options: q
+                        .get("options")
+                        .and_then(|o| o.as_array())
+                        .map(|options| {
+                            options
+                                .iter()
+                                .enumerate()
+                                .map(|(index, o)| EmmaAskOption {
+                                    index,
+                                    label: o.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    description: o
+                                        .get("description")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    preview: String::new(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Build Claude's `updatedInput.answers` object: keyed by the exact question
+/// text, valued by the chosen label(s) or the typed text.
+fn claude_answers(
+    request: &crate::core::ask_protocol::AskRequest,
+    answer: &crate::core::ask_protocol::AskAnswer,
+) -> Option<serde_json::Value> {
+    let mut answers = serde_json::Map::new();
+    for entry in &answer.answers {
+        let Some(question) = request
+            .questions
+            .iter()
+            .find(|q| q.index == entry.question_index)
+        else {
+            continue;
+        };
+        let key = if !question.question.is_empty() {
+            question.question.clone()
+        } else if !question.header.is_empty() {
+            question.header.clone()
+        } else {
+            question.title.clone()
+        };
+        if key.is_empty() {
+            continue;
+        }
+        let labels = entry
+            .option_indexes
+            .iter()
+            .filter_map(|i| {
+                question
+                    .options
+                    .iter()
+                    .find(|o| o.index == *i)
+                    .map(|o| o.label.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let typed = entry.text.as_ref().filter(|t| !t.trim().is_empty());
+        // A multi-select may carry both picked labels and a typed "other"; the
+        // model must see both, not have one silently dropped.
+        let value = match (labels.is_empty(), typed) {
+            (false, Some(text)) => format!("{labels}, {text}"),
+            (false, None) => labels,
+            (true, Some(text)) => text.clone(),
+            (true, None) => String::new(),
+        };
+        // Claude keys answers by the question text. Two questions that read
+        // the same would collide and silently drop one, so refuse rather than
+        // send an answer the model would misread.
+        if answers.contains_key(&key) {
+            return None;
+        }
+        answers.insert(key, serde_json::Value::String(value));
+    }
+    Some(serde_json::Value::Object(answers))
+}
+
+/// The blocking half of `tty7-ask/v1` for Claude: read the tool input, publish
+/// the ask, wait for the popup's answer, and hand back a hook decision.
+fn run_ask_block(agent: &str, input: &str) {
+    use crate::core::ask_protocol::{AskAnswer, AskRequest};
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(input) else {
+        // The hook still owes the pane a status report, even when its input is
+        // too large to parse in full.
+        fallback_status(agent, input);
+        return;
+    };
+    // The installed entry is already matched to AskUserQuestion, but a hand-
+    // edited matcher must not turn every tool call into a question.
+    if let Some(name) = payload.get("tool_name").and_then(|v| v.as_str())
+        && name != "AskUserQuestion"
+    {
+        return;
+    }
+    let pane = std::env::var("TTY7_PANE")
+        .ok()
+        .map(|p| p.trim_start_matches('%').to_string())
+        .filter(|p| !p.is_empty());
+    let Some(pane) = pane else {
+        fallback_status(agent, input);
+        return;
+    };
+    let session_id = payload
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let tool_call_id = payload
+        .get("tool_use_id")
+        .or_else(|| payload.get("tool_call_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let tool_input = payload.get("tool_input").cloned().unwrap_or_default();
+    let questions = claude_questions(&tool_input);
+    if questions.is_empty() {
+        fallback_status(agent, input);
+        return;
+    }
+    let request_id = crate::core::ask_protocol::short_id();
+    let request = AskRequest {
+        pane_id: pane.clone(),
+        request_id: request_id.clone(),
+        tool_call_id: tool_call_id.clone(),
+        title: questions
+            .first()
+            .map(|q| {
+                if !q.header.is_empty() {
+                    q.header.clone()
+                } else {
+                    q.question.clone()
+                }
+            })
+            .unwrap_or_default(),
+        questions: questions.clone(),
+        presentation: None,
+        expires_at: Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis() as u64)
+                .unwrap_or(0)
+                + ASK_BLOCK_TIMEOUT.as_millis() as u64,
+        ),
+    };
+    if request.write().is_err() {
+        fallback_status(agent, input);
+        return;
+    }
+    // Light the amber wait and point the pane at the request. If the notice
+    // cannot reach a terminal, no card can answer it: clean up and let the
+    // agent show its own prompt rather than block for nothing.
+    let note = crate::core::ask_protocol::notice(&pane, &request_id);
+    let notice_payload = serde_json::json!({
+        "v": 1, "agent": agent, "event": "question-asked",
+        "session_id": session_id, "tool_call_id": tool_call_id, "message": note,
+    })
+    .to_string();
+    let sequence = build_hook_sequence(agent, "question-asked", &notice_payload);
+    if sequence.is_empty() || !write_to_controlling_tty(&sequence) {
+        let _ = request.remove();
+        fallback_status(agent, input);
+        return;
+    }
+
+    // Claude's status rides the 777 question-asked / tool-complete pair, not
+    // OSC 7501: tty7 only adopts `app=pi` records, and an ask record that
+    // outlived a killed hook would otherwise pin the pane to `waiting`.
+    let deadline = std::time::Instant::now() + ASK_BLOCK_TIMEOUT;
+    // Wait briefly for a UI to claim the ask. No claim means no popup is
+    // showing it (the GUI is closed or never attached), so blocking would
+    // hang the agent for nothing; return and let the native prompt appear.
+    let claim_deadline = std::time::Instant::now() + ASK_BLOCK_CLAIM;
+    while std::time::Instant::now() < claim_deadline {
+        if AskRequest::is_claimed(&request_id) {
+            break;
+        }
+        std::thread::sleep(ASK_BLOCK_POLL);
+    }
+    if !AskRequest::is_claimed(&request_id) {
+        let _ = request.remove();
+        return;
+    }
+    let mut answered: Option<AskAnswer> = None;
+    let mut abandoned = false;
+    while std::time::Instant::now() < deadline {
+        match AskAnswer::read(&request_id) {
+            Ok(None) => {}
+            Ok(Some(answer)) => {
+                let identity = answer.pane_id == pane
+                    && answer.request_id == request_id
+                    && answer.tool_call_id == tool_call_id;
+                if identity && (answer.cancel || answer.validate(&request).is_ok()) {
+                    answered = Some(answer);
+                    break;
+                }
+                // A malformed or misrouted answer is a bug, not the user
+                // thinking longer: stop waiting and let the native prompt
+                // take over.
+                abandoned = true;
+                break;
+            }
+            Err(_) => {
+                // A file that exists but does not parse must not be retried
+                // every 150 ms until the deadline.
+                abandoned = true;
+                break;
+            }
+        }
+        // A UI that stopped refreshing the request lease is gone; stop waiting
+        // instead of blocking the whole hook timeout on a dead window.
+        if !request_touched_recently(&request_id) {
+            abandoned = true;
+            break;
+        }
+        std::thread::sleep(ASK_BLOCK_POLL);
+    }
+    if abandoned {
+        let _ = request.remove();
+        fallback_status(agent, input);
+        return;
+    }
+
+    let _ = request.remove();
+    match answered {
+        Some(answer) if answer.cancel => {
+            emit_hook_event(agent, "tool-complete", &session_id, &tool_call_id, "");
+            let decision = serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "The user dismissed the question in tty7.",
+                }
+            });
+            if !emit_decision(&decision, &request_id) {
+                fallback_status(agent, input);
+            }
+        }
+        Some(answer) => {
+            emit_hook_event(agent, "tool-complete", &session_id, &tool_call_id, "");
+            let Some(answers) = claude_answers(&request, &answer) else {
+                // Duplicate question text: no unambiguous answer to hand back.
+                return;
+            };
+            let mut updated = tool_input.clone();
+            if let Some(obj) = updated.as_object_mut() {
+                obj.insert("answers".into(), answers);
+            }
+            let decision = serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "updatedInput": updated,
+                }
+            });
+            if !emit_decision(&decision, &request_id) {
+                fallback_status(agent, input);
+            }
+        }
+        None => {
+            // Timed out: leave the wait for the agent's own PostToolUse to end
+            // once its native prompt is answered; returning nothing shows it.
+        }
+    }
 }
 
 #[cfg(not(unix))]
@@ -107,6 +477,10 @@ fn build_hook_sequence(agent: &str, event: &str, stdin_json: &str) -> Vec<u8> {
         // Cursor names it after the conversation; only its `sessionStart`
         // repeats the same id as `session_id`.
         ("session_id", "conversation_id"),
+        // Claude's tool hooks name the call `tool_use_id`; other agents use
+        // `tool_call_id`. Both travel to the daemon so it can tell which
+        // `ToolComplete` closes which `QuestionAsked`.
+        ("tool_call_id", "tool_use_id"),
         ("message", "message"),
         ("cwd", "cwd"),
         // Goose spells the working directory its own way.
@@ -1012,8 +1386,10 @@ const CLAUDE_HOOK_EVENTS: &[(&str, &str)] = &[
     ("UserPromptSubmit", "prompt-submit"),
     ("Notification", "notification"),
     // Matched, because Claude fires `PreToolUse` for every call and only this
-    // one tool waits on the user. See `CLAUDE_ASK_MATCHER`.
-    ("PreToolUse", "question-asked"),
+    // one tool waits on the user. See `CLAUDE_ASK_MATCHER`. The command blocks
+    // on the tty7 popup and prints the hook decision, so `ask-block` also
+    // lights the amber wait the plain `question-asked` report used to.
+    ("PreToolUse", "ask-block"),
     ("PostToolUse", "tool-complete"),
     ("Stop", "stop"),
     ("SessionEnd", "session-end"),
@@ -1284,10 +1660,14 @@ fn hook_map_install(
             if let Some(matcher) = agent.hook_event_matcher(hook_event) {
                 entry.insert("matcher".to_string(), serde_json::json!(matcher));
             }
-            entry.insert(
-                "hooks".to_string(),
-                serde_json::json!([{ "type": "command", "command": command }]),
-            );
+            // The blocking ask owns the hook for up to 590 s; give it room
+            // past that so Claude does not kill it and drop the decision.
+            let command_entry = if *tty7_event == "ask-block" {
+                serde_json::json!({ "type": "command", "command": command, "timeout": 660 })
+            } else {
+                serde_json::json!({ "type": "command", "command": command })
+            };
+            entry.insert("hooks".to_string(), serde_json::json!([command_entry]));
             list.push(serde_json::Value::Object(entry));
         }
     }
@@ -1980,6 +2360,10 @@ fn pi_extension_ts(target: &HookTarget, agent: HookAgent) -> Option<String> {
         "export function installSubagentBridge",
         "function installSubagentBridge",
     );
+    let ask_ui_bridge = include_str!("ask_ui_bridge.mjs").lines()
+        .filter(|line| !line.starts_with("import "))
+        .map(|line| line.strip_prefix("export ").unwrap_or(line))
+        .collect::<Vec<_>>().join("\n");
     let factory_async = if agent == HookAgent::Pi { "async " } else { "" };
     let legacy_watchers = agent != HookAgent::Pi;
     let no_session_guard = if legacy_watchers {
@@ -2037,7 +2421,7 @@ fn pi_extension_ts(target: &HookTarget, agent: HookAgent) -> Option<String> {
 import type {{ ExtensionAPI, InputEvent }} from "{package}";
 import {{ spawnSync }} from "node:child_process";
 import {{ readFileSync, existsSync, statSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync }} from "node:fs";
-import {{ randomUUID, createHash }} from "node:crypto";
+import {{ randomUUID, createHash, randomBytes }} from "node:crypto";
 import {{ fileURLToPath }} from "node:url";
 import {{ join }} from "node:path";
 import {{ randomUUID as nativeUUID }} from "node:crypto";
@@ -2049,6 +2433,10 @@ import {{ join as nativeJoin }} from "node:path";
 
 {subagent_sender}
 {subagent_bridge}
+const installAskUiBridge = (() => {{
+{ask_ui_bridge}
+return installAskUiBridge;
+}})();
 const EXE = {exe};
 const __DIR = fileURLToPath(new URL(".", import.meta.url));
 const PANE = process.env["TTY7_PANE"]?.trim() ?? "";
@@ -2058,7 +2446,7 @@ const MODEL_FILE = join(__DIR, PANE ? `model-${{PANE}}` : "model");
 /** The slice of Pi's handler context we read — structural, so this bridge does
  *  not depend on the context type staying exported. */
 type SessionCtx = {{ sessionManager?: {{ getSessionId?(): string | undefined }} }};
-type StateDetails = {{ model?: string; provider?: string; thinking_level?: string; message?: string; prompt?: string }};
+type StateDetails = {{ model?: string; provider?: string; thinking_level?: string; message?: string; prompt?: string; tool_call_id?: string }};
 
 function emitHost(event: string, ctx?: SessionCtx, details: StateDetails = {{}}): void {{
   try {{
@@ -2263,6 +2651,7 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   }};
   const sender = createSubagentSender(EXE, "{slug}");
   const observations = installSubagentBridge(pi, snapshot => sender.send(snapshot));
+  let disposeAskUi: (() => void) | undefined;
   let observedSession: string | undefined;
   let pluginReady = false;
   const bindObservations = () => {{
@@ -2402,16 +2791,22 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   type PendingGate = {{ toolCallId: string; requestId: string; file: string; sent?: string; timer?: ReturnType<typeof setTimeout> }};
   const gatePending = new Map<string, PendingGate>();
   let gatePoll: ReturnType<typeof setInterval> | undefined;
-  let richAskShown = false;
   const removeGateFile = (path: string) => {{ try {{ rmSync(path, {{ force: true }}); }} catch {{}} }};
   const finishGate = (pending: PendingGate) => {{
     if (pending.timer) clearTimeout(pending.timer);
     gatePending.delete(pending.requestId);
+    removeGateFile(join(__DIR, "ask-answer-" + pending.requestId + ".txt"));
+    removeGateFile(join(__DIR, "ask-claim-" + pending.requestId + ".txt"));
     removeGateFile(GATE_ANSWER_FILE);
     removeGateFile(pending.file);
-    // A claimed gate never reaches the generic `emma:user-input` wait, so this
-    // flag would otherwise stay set and swallow the next ordinary ask.
-    richAskShown = false;
+    try {{ process.stdout.write("\x1b]7501;state=clear:id=ask-" + pending.requestId + "\x1b\\"); }} catch {{}}
+    // A claimed gate never reaches the generic `emma:user-input` wait, so it
+    // never produced the `tool-complete` that would end the amber hook wait.
+    // Report it here, named with the same tool call, so the pane can release
+    // the wait on answer, cancel, stale lease, ack failure or shutdown alike.
+    if (sessionCtx && pending.toolCallId) {{
+      emit("tool-complete", sessionCtx, {{ tool_call_id: pending.toolCallId }});
+    }}
     if (!gatePending.size && gatePoll) {{ clearInterval(gatePoll); gatePoll = undefined; }}
   }};
   const gateAction = (label: string): string =>
@@ -2429,13 +2824,27 @@ export default {factory_async}function (pi: ExtensionAPI) {{
       finishGate(pending);
     }}
     if (!gatePending.size) return;
-    let raw: string;
-    try {{ raw = readFileSync(GATE_ANSWER_FILE, "utf8"); }} catch {{ return; }}
+    let raw = "";
     let command: any;
-    try {{ command = JSON.parse(raw); }} catch {{ removeGateFile(GATE_ANSWER_FILE); return; }}
+    let answerFile = "";
+    for (const item of gatePending.values()) {{
+      const candidate = join(__DIR, "ask-answer-" + item.requestId + ".txt");
+      try {{
+        raw = readFileSync(candidate, "utf8");
+        const fields = Object.fromEntries(raw.split(":").map(pair => {{ const at = pair.indexOf("="); return [pair.slice(0, at), pair.slice(at + 1)]; }}));
+        const decode = (value: string) => Buffer.from(value || "", "base64").toString("utf8");
+        if (fields.v !== "1") {{ removeGateFile(candidate); continue; }}
+        command = {{ paneId: fields.pane, requestId: fields.req, toolCallId: decode(fields.tool), cancel: fields.cancel === "1", answers: fields.cancel === "1" ? undefined : JSON.parse(decode(fields.ans)) }};
+        answerFile = candidate;
+        break;
+      }} catch {{ removeGateFile(candidate); continue; }}
+    }}
+    if (!command) return;
+    // One read consumes the answer: a malformed or forged one must not be
+    // re-read every poll until the ask times out.
+    removeGateFile(answerFile);
     const pending = [...gatePending.values()].find(item => item.requestId === command?.requestId);
     if (!pending || command?.paneId !== GATE_PANE || command?.toolCallId !== pending.toolCallId) {{
-      removeGateFile(GATE_ANSWER_FILE);
       return;
     }}
     if (pending.sent === raw) return;
@@ -2508,8 +2917,8 @@ export default {factory_async}function (pi: ExtensionAPI) {{
         preview: String(option?.preview ?? ""),
       }})),
     }}));
-    const requestId = randomUUID();
-    const file = join(__DIR, "gate-request-" + GATE_PANE + "-" + requestId + ".json");
+    const requestId = randomUUID().replace(/-/g, "").slice(0, 16);
+    const file = join(__DIR, "ask-request-" + requestId + ".txt");
     const request = {{
       paneId: GATE_PANE,
       requestId,
@@ -2530,7 +2939,9 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     }};
     try {{
       const temp = file + ".tmp";
-      writeFileSync(temp, JSON.stringify(request), {{ mode: 0o600 }});
+      const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");
+      const body = "v=1:pane=" + GATE_PANE + ":req=" + requestId + ":tool=" + encode(toolCallId) + ":q=" + encode(title) + ":opts=" + encode(JSON.stringify(mappedQuestions)) + ":view=" + encode(JSON.stringify(request)) + ":expires=" + (Date.now() + 1800000); // 30 min: a gate has no hard timeout, but a killed Pi must not pin the card forever.
+      writeFileSync(temp, body, {{ mode: 0o600 }});
       renameSync(temp, file);
     }} catch {{ return; }}
     const won = payload.claim(true);
@@ -2538,9 +2949,9 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     const pending = {{ toolCallId, requestId, file }};
     gatePending.set(requestId, pending);
     ensureGatePoller();
-    richAskShown = true;
     try {{
-      emit("question-asked", sessionCtx, {{ message: "TTY7_GATE_V1|" + GATE_PANE + "|" + requestId }});
+      emit("question-asked", sessionCtx, {{ message: "TTY7_ASK_V1|" + GATE_PANE + "|" + requestId, tool_call_id: toolCallId }});
+      process.stdout.write("\x1b]7501;state=blocked:kind=question:app=pi:id=ask-" + requestId + "\x1b\\");
     }} catch {{
       // No pane heard about this gate, so no card can ever answer it. Decline it
       // now instead of leaving Emma to wait out the lease.
@@ -2552,14 +2963,18 @@ export default {factory_async}function (pi: ExtensionAPI) {{
     if (!hostBridgeAllowed()) return;
     const waiting = event?.waiting === true;
     // The structured ask already drew the card; the generic "waiting for
-    // input" message would clobber its body. Reset either way.
-    if (waiting && richAskShown) {{ richAskShown = false; return; }}
-    richAskShown = false;
+    // input" message would clobber its body. `gatePending` is per request, so
+    // two gates open at once do not clear each other's flag.
+    if (waiting && gatePending.size) return;
     const message = typeof event?.message === "string" && event.message ? event.message : undefined;
     emit(waiting ? "question-asked" : "tool-complete", sessionCtx, message ? {{ message }} : {{}});
   }});
   // A UI prompt may interrupt either a live turn or an idle session.
   let turn = "session-start";
+  // The prompt that opened the current UI dialog, so its close can end the
+  // same wait. Mirrors the PreToolUse/PostToolUse pairing Claude gets for free.
+  let uiPromptToolCall = "";
+  let uiPromptSeq = 0;
   pi.on("input", (event: InputEvent, ctx) => {{
     // SDK sources are interactive, rpc, or extension. Extension-injected
     // follow-ups are not a new user task to summarize, and slash commands
@@ -2581,6 +2996,9 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   }});
   pi.on("session_shutdown", (_event, ctx) => {{
     stopNativeTitle();
+    // The UI wrapper owns in-flight promises: restore it before any guard can
+    // return, or a taken-over host bus leaves asks waiting forever.
+    disposeAskUi?.(); disposeAskUi = undefined;
     if (!hostBridgeAllowed()) return;
     stopEffort?.(); stopModel?.(); sessionCtx = undefined;
     if (gatePoll) clearInterval(gatePoll);
@@ -2608,6 +3026,15 @@ export default {factory_async}function (pi: ExtensionAPI) {{
       observedSession = nextSession;
       bindObservations();
       sessionCtx = ctx;
+      disposeAskUi?.();
+      disposeAskUi = installAskUiBridge(ctx.ui, {{ directory: __DIR, pane: PANE.replace(/^%/, ""), emit: (event: string, details: any) => {{
+        emit(event, ctx, details);
+        const id = details?.message?.startsWith("TTY7_ASK_V1|") ? details.message.split("|")[2] : details?.tool_call_id;
+        if (/^[a-f0-9]{{16}}$/.test(id || "")) {{
+          const report = event === "tool-complete" ? "state=clear" : "state=blocked:kind=" + (event === "permission-request" ? "permission" : "question");
+          process.stdout.write("\\x1b]7501;" + report + ":id=ask-" + id + ":app=pi\\x1b\\\\");
+        }}
+      }} }});
       watchNativeTitle(ctx);
       stopEffort?.(); stopModel?.();
       stopEffort = {legacy_watchers} ? watchEffort(pi) : undefined;
@@ -2631,11 +3058,19 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   // leave the sidebar claiming an agent is still working.
   try {{
     pi.on("ui_prompt_start", (event, ctx) => {{
-      emit(event.kind === "confirm" ? "permission-request" : "question-asked", ctx);
+      uiPromptToolCall = "ui-prompt:" + (++uiPromptSeq);
+      emit(event.kind === "confirm" ? "permission-request" : "question-asked", ctx, {{ tool_call_id: uiPromptToolCall }});
     }});
   }} catch {{}}
   try {{
-    pi.on("ui_prompt_end", (_event, ctx) => emit(turn, ctx));
+    pi.on("ui_prompt_end", (_event, ctx) => {{
+      // End the amber wait this dialog opened, then restore the turn status.
+      // Both are needed: the completion releases the wait, `turn` keeps the
+      // pre-prompt boundary (closing /model while idle must not read working).
+      if (uiPromptToolCall) emit("tool-complete", ctx, {{ tool_call_id: uiPromptToolCall }});
+      uiPromptToolCall = "";
+      emit(turn, ctx);
+    }});
   }} catch {{}}
   try {{
     pi.on("thinking_level_select", (event: any, ctx) => {{
@@ -2777,6 +3212,79 @@ mod tests {
             ev.kind,
             crate::core::cli_agent::AgentEventKind::QuestionAsked
         );
+    }
+
+    #[test]
+    fn claude_ask_input_maps_to_v1_questions() {
+        let input = serde_json::json!({
+            "questions": [{
+                "question": "Which database?",
+                "header": "DB",
+                "multiSelect": false,
+                "options": [
+                    {"label": "Postgres", "description": "relational"},
+                    {"label": "SQLite"}
+                ]
+            }]
+        });
+        let questions = claude_questions(&input);
+        assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0].index, 0);
+        assert_eq!(questions[0].header, "DB");
+        assert_eq!(questions[0].question, "Which database?");
+        assert!(!questions[0].multi_select);
+        assert_eq!(questions[0].options[0].label, "Postgres");
+        assert_eq!(questions[0].options[0].description, "relational");
+        assert_eq!(questions[0].options[1].label, "SQLite");
+    }
+
+    #[test]
+    fn claude_answers_key_by_question_text_and_join_multi_select() {
+        use crate::core::ask_protocol::{AskAnswer, AskRequest};
+        use crate::core::managed_pi::{AskAnswerEntry, EmmaAskOption, EmmaAskQuestion};
+        let request = AskRequest {
+            pane_id: "42".into(),
+            request_id: "abc".into(),
+            tool_call_id: "t".into(),
+            title: "DB".into(),
+            presentation: None,
+            expires_at: None,
+            questions: vec![EmmaAskQuestion {
+                index: 0,
+                question: "Which databases?".into(),
+                multi_select: true,
+                options: vec![
+                    EmmaAskOption {
+                        index: 0,
+                        label: "Postgres".into(),
+                        description: String::new(),
+                        preview: String::new(),
+                    },
+                    EmmaAskOption {
+                        index: 1,
+                        label: "SQLite".into(),
+                        description: String::new(),
+                        preview: String::new(),
+                    },
+                ],
+                ..Default::default()
+            }],
+        };
+        let answer = AskAnswer {
+            pane_id: "42".into(),
+            request_id: "abc".into(),
+            tool_call_id: "t".into(),
+            cancel: false,
+            answers: vec![AskAnswerEntry {
+                question_index: 0,
+                option_indexes: vec![0, 1],
+                text: None,
+                notes: None,
+            }],
+            global_note: None,
+        };
+        let answers = claude_answers(&request, &answer).unwrap();
+        assert_eq!(answers["Which databases?"], "Postgres, SQLite");
     }
 
     #[test]
@@ -2933,6 +3441,7 @@ mod tests {
             .chain(CURSOR_HOOK_EVENTS)
             .map(|(_, e)| *e)
             .chain(GROK_HOOK_EVENTS.iter().map(|(_, e, _)| *e))
+            .filter(|event| *event != "ask-block")
             .collect();
         events.extend([
             "prompt-submit",
@@ -4026,8 +4535,10 @@ mod tests {
                 );
             }
             assert!(
-                bridge.contains(r#"pi.on("ui_prompt_end", (_event, ctx) => emit(turn, ctx))"#),
-                "{slug} restores the pre-prompt status rather than forcing working"
+                bridge.contains(r#"pi.on("ui_prompt_end", (_event, ctx) => {"#)
+                    && bridge.contains(r#"emit("tool-complete", ctx, { tool_call_id: uiPromptToolCall });"#)
+                    && bridge.contains(r#"emit(turn, ctx);"#),
+                "{slug} closes the paired wait then restores the pre-prompt status"
             );
             // The questionnaire is an overlay, so Pi's own reporter cannot mark
             // it blocked; this bridge is the only report of that wait.
@@ -4056,16 +4567,17 @@ mod tests {
                 "{slug} bridge claims the ask before opening its card"
             );
             assert!(
-                bridge
-                    .contains(r#"writeFileSync(temp, JSON.stringify(request), { mode: 0o600 });"#),
-                "{slug} bridge writes the full ask prompt to a private request file"
+                bridge.contains("v=1:pane=")
+                    && bridge.contains(":opts=")
+                    && bridge.contains(":view="),
+                "{slug} bridge writes the full ask prompt as a tty7-ask/v1 file"
             );
             assert!(
                 bridge.contains("questions: mappedQuestions,"),
                 "{slug} bridge writes every question for a multi-question ask"
             );
             assert!(
-                bridge.contains(r#"message: "TTY7_GATE_V1|" + GATE_PANE + "|" + requestId"#),
+                bridge.contains(r#"message: "TTY7_ASK_V1|" + GATE_PANE + "|" + requestId"#),
                 "{slug} bridge folds only the request coordinates into the status message"
             );
             assert!(
@@ -4077,7 +4589,7 @@ mod tests {
                 "{slug} bridge cancels a gate whose tty7 card stopped refreshing its lease"
             );
             assert!(
-                bridge.contains("if (waiting && richAskShown) { richAskShown = false; return; }"),
+                bridge.contains("if (waiting && gatePending.size) return;"),
                 "{slug} bridge keeps the rich ask body over the generic wait message"
             );
             assert!(
@@ -4197,14 +4709,15 @@ assert.ok(prompt, 'bridge installs the structured ask handler');
 let claimed = 0;
 prompt({ claim: () => { claimed++; return true; }, questions: [{ question: 'Explain', options: [] }], toolCallId: 'tool-1' }, ctx);
 assert.equal(claimed, 1, 'single text-only ask is claimed');
-const files = readdirSync('.').filter(name => name.startsWith('gate-request-7-'));
+const files = readdirSync('.').filter(name => name.startsWith('ask-request-'));
 assert.equal(files.length, 1, 'claimed request is written');
-const request = JSON.parse(readFileSync(files[0], 'utf8'));
+const pairs = Object.fromEntries(readFileSync(files[0], 'utf8').split(':').map(pair => { const i = pair.indexOf('='); return [pair.slice(0,i), pair.slice(i+1)]; }));
+const request = JSON.parse(Buffer.from(pairs.view, 'base64').toString('utf8'));
 assert.equal(request.kind, 'ask');
 assert.deepEqual(request.questions[0].options, []);
 prompt({ claim: () => { claimed++; return true; }, questions: [{ question: 'A', options: [] }, { question: 'B', options: [] }], toolCallId: 'tool-2' }, ctx);
 assert.equal(claimed, 1, 'multi text-only asks stay in Emma');
-assert.equal(readdirSync('.').filter(name => name.startsWith('gate-request-7-')).length, 1);
+assert.equal(readdirSync('.').filter(name => name.startsWith('ask-request-')).length, 1);
 "#,
         )
         .unwrap();
@@ -4881,8 +5394,12 @@ handlers.get('session_shutdown')({}, {});
             .clone();
         assert_eq!(pre["matcher"], CLAUDE_ASK_MATCHER);
         assert!(
-            pre.to_string().contains("agent-hook claude question-asked"),
-            "the entry reports the question, not a tool completion: {pre}"
+            pre.to_string().contains("agent-hook claude ask-block"),
+            "the entry blocks on the popup and reports the question: {pre}"
+        );
+        assert!(
+            pre.to_string().contains("\"timeout\"") && pre.to_string().contains("660"),
+            "the blocking ask is given room past its 590 s wait: {pre}"
         );
 
         let healthy = std::fs::read_to_string(&settings).unwrap();

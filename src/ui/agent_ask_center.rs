@@ -17,8 +17,8 @@
 //!   The ask waits in the centre and greets the person again the next time
 //!   its pane comes to the front.
 //!
-//! Nothing here expires an ask. Only an answer, Emma withdrawing the request,
-//! or the window closing ends one.
+//! A card ends on an answer, a cancel, the producer withdrawing the request,
+//! the window closing, or its `expires` deadline passing.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -30,12 +30,13 @@ use gpui::{
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Icon, IconName, h_flex, v_flex};
+use tty7_core::core::ask_protocol::{AskAnswer, AskRequest};
 use tty7_core::core::managed_pi::{
     AskAnswerEntry, EmmaAskQuestion, EmmaGateRequest, write_ask_answer, write_gate_answer,
 };
 
 use crate::core::cli_agent::CLIAgent;
-use crate::terminal::notification::Notification;
+use crate::terminal::notification::{AskProtocol, Notification};
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
 use crate::ui::sidebar_motion::{MOVE, STATE, sticky_animation};
@@ -131,6 +132,12 @@ impl CenterState {
     }
 
     fn remove(&mut self, id: &str) {
+        if let Some(card) = self.asks.iter().find(|ask| ask.id == id)
+            && card.protocol == AskProtocol::V1
+            && let Some(ask) = &card.ask
+        {
+            ask.unclaim();
+        }
         self.asks.retain(|ask| ask.id != id);
         for desk in &mut self.desks {
             if desk.sheet.as_deref() == Some(id) {
@@ -151,6 +158,10 @@ enum Phase {
 struct AskCard {
     id: String,
     request: Arc<EmmaGateRequest>,
+    /// The v1 wire request, when this card speaks `tty7-ask/v1` rather than
+    /// Emma's legacy gate file. Answers go back through this shape.
+    ask: Option<Arc<AskRequest>>,
+    protocol: AskProtocol,
     owner: AnyWindowHandle,
     pane: Option<u64>,
     input: Entity<InputState>,
@@ -405,14 +416,45 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
         // terminal questionnaire remains responsible for it.
         return;
     };
-    let request =
-        match tty7_core::core::managed_pi::read_gate_request(&gate.pane_key, &gate.request_id) {
-            Ok(request) => request,
+    let (request, ask) = match gate.protocol {
+        AskProtocol::V1 => match AskRequest::read(&gate.request_id) {
+            Ok(request) => {
+                if request.pane_id != gate.pane_key { return; }
+                if request.questions.is_empty() {
+                    // A card with no question cannot be answered; the producer's
+                    // fallback is the only sane path.
+                    log::warn!("tty7 ask {} has no questions", request.request_id);
+                    request.expire();
+                    return;
+                }
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_millis() as u64)
+                    .unwrap_or(0);
+                if request.expires_at.is_some_and(|at| now_ms > at) {
+                    // A stale request from a dead producer: clean it up rather
+                    // than claim a card nobody is waiting for.
+                    request.expire();
+                    return;
+                }
+                let view = to_gate_view(&request);
+                (view, Some(Arc::new(request)))
+            }
             Err(error) => {
-                log::warn!("Emma ask request unavailable: {error:#}");
+                log::warn!("tty7-ask request unavailable: {error:#}");
                 return;
             }
-        };
+        },
+        AskProtocol::Legacy => {
+            match tty7_core::core::managed_pi::read_gate_request(&gate.pane_key, &gate.request_id) {
+                Ok(request) => (request, None),
+                Err(error) => {
+                    log::warn!("Emma ask request unavailable: {error:#}");
+                    return;
+                }
+            }
+        }
+    };
     // The bridge may repeat a notice; the request it names is one ask, and
     // the one already here may be half answered.
     let known = read_async(cx, |state| {
@@ -439,6 +481,8 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
         id: id.clone(),
         draft: Draft::new(&request),
         request: Arc::new(request),
+        ask,
+        protocol: gate.protocol,
         owner,
         pane: notification.pane,
         input,
@@ -446,8 +490,20 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
         snoozed: false,
         failed: false,
     };
-    let peeking = write_async(cx, |state| admit(state, card));
-    if peeking == Some(true) {
+    // Claim only when the card actually reaches the screen (its sheet or its
+    // list is up). A card queued behind another one must not claim: the
+    // producer's 5 s window then falls back to its own prompt, and the lease
+    // drops the queued card once the request file is gone.
+    let admitted = write_async(cx, |state| {
+        let (peeking, visible) = admit(state, card);
+        if visible && let Some(ask) = state.ask(&id).and_then(|card| card.ask.clone()) {
+            if let Err(error) = ask.claim() {
+                log::warn!("tty7 ask: could not claim {}: {error:#}", ask.request_id);
+            }
+        }
+        peeking
+    });
+    if admitted == Some(true) {
         schedule_peek(owner, cx);
     }
     schedule_lease(id, owner, cx);
@@ -456,22 +512,22 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
 
 /// Take an ask in and decide how it announces itself. Returns whether the
 /// list opened by itself for it.
-fn admit(state: &mut CenterState, card: AskCard) -> bool {
+fn admit(state: &mut CenterState, card: AskCard) -> (bool, bool) {
     let (id, owner, pane) = (card.id.clone(), card.owner, card.pane);
     state.asks.push(card);
     let desk = state.desk(owner);
     if desk.sheet.is_some() || desk.panel {
         // Something is already in hand; the badge is notice enough.
-        return false;
+        return (false, false);
     }
     if pane.is_some() && desk.front == pane {
         desk.show(&id);
-        return false;
+        return (false, true);
     }
     desk.panel = true;
     desk.peek = Some(Instant::now() + PEEK);
     desk.generation += 1;
-    true
+    (true, true)
 }
 
 /// Fold the list back once its peek has run out. A list the person touched
@@ -502,21 +558,46 @@ fn schedule_lease(id: String, owner: AnyWindowHandle, cx: &mut AsyncApp) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(LEASE).await;
-            let Some(request) = read_async(cx, |state| {
+            let Some((request, protocol)) = read_async(cx, |state| {
                 state
                     .asks
                     .iter()
                     .find(|ask| ask.id == id)
-                    .map(|ask| ask.request.clone())
+                    .map(|ask| (ask.request.clone(), ask.protocol))
             })
             .flatten() else {
                 break;
             };
             if owner.update(cx, |_, _, _| ()).is_err() {
                 // The window is gone and nobody can answer: hand the ask back.
-                let _ = write_ask_answer(&request, &[], true, None);
+                let _ = match protocol {
+                    AskProtocol::V1 => v1_answer(&request, &[], true).write(),
+                    AskProtocol::Legacy => write_ask_answer(&request, &[], true, None),
+                };
                 let _ = write_async(cx, |state| state.remove(&id));
                 break;
+            }
+            if protocol == AskProtocol::V1 {
+                let Ok(ask) = AskRequest::read(&request.request_id) else {
+                    // The producer withdrew or settled it.
+                    let _ = write_async(cx, |state| state.remove(&id));
+                    refresh(owner, cx);
+                    break;
+                };
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_millis() as u64)
+                    .unwrap_or(0);
+                if ask.expires_at.is_some_and(|at| now_ms > at) {
+                    // The producer is gone; drop the card and its request/claim,
+                    // but keep any answer written in the last tick.
+                    ask.expire();
+                    let _ = write_async(cx, |state| state.remove(&id));
+                    refresh(owner, cx);
+                    break;
+                }
+                let _ = ask.touch();
+                continue;
             }
             if tty7_core::core::managed_pi::read_gate_request(&request.pane_id, &request.request_id)
                 .is_err()
@@ -532,9 +613,60 @@ fn schedule_lease(id: String, owner: AnyWindowHandle, cx: &mut AsyncApp) {
     .detach();
 }
 
+/// A v1 request shown through the same card as an Emma ask: one question per
+/// slot, the first question's options fed into the flat fields the gate view
+/// reads. The card never needs to know which wire format it came from.
+fn to_gate_view(request: &AskRequest) -> EmmaGateRequest {
+    if let Some(view) = &request.presentation {
+        // The draft and the validator must read the same questions, so the
+        // wire questions win over a stale copy inside the presentation.
+        let mut view = view.clone();
+        view.questions = request.questions.clone();
+        return view;
+    }
+    let first = request.questions.first();
+    EmmaGateRequest {
+        pane_id: request.pane_id.clone(),
+        request_id: request.request_id.clone(),
+        tool_call_id: request.tool_call_id.clone(),
+        kind: "ask".into(),
+        stage: String::new(),
+        title: request.title.clone(),
+        question: first.map(|q| q.question.clone()).unwrap_or_default(),
+        preview: first.map(|q| q.preview.clone()).unwrap_or_default(),
+        options: first
+            .map(|q| {
+                q.options
+                    .iter()
+                    .map(|o| crate::core::managed_pi::EmmaGateOption {
+                        index: o.index,
+                        label: o.label.clone(),
+                        action: String::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        questions: request.questions.clone(),
+    }
+}
+
+/// The v1 answer for these choices, so the same draft that fills an Emma
+/// answer also fills a `tty7-ask/v1` one.
+fn v1_answer(request: &EmmaGateRequest, answers: &[AskAnswerEntry], cancel: bool) -> AskAnswer {
+    AskAnswer {
+        pane_id: request.pane_id.clone(),
+        request_id: request.request_id.clone(),
+        tool_call_id: request.tool_call_id.clone(),
+        cancel,
+        answers: answers.to_vec(),
+        global_note: None,
+    }
+}
+
 fn card(id: &str, cx: &App) -> Option<AskCard> {
     read(cx, |state| state.asks.iter().find(|ask| ask.id == id).cloned()).flatten()
 }
+
 
 fn typed(card: &AskCard, cx: &App) -> String {
     card.input.read(cx).value().to_string()
@@ -646,7 +778,28 @@ fn submit(id: &str, window: &mut Window, cx: &mut App) {
         return;
     }
     let request = card.request.clone();
-    let result = if is_gate(&request) {
+    let result = if let Some(ask) = &card.ask
+        && is_gate(&request)
+    {
+        match gate_primary(&request) {
+            Some(choice) => {
+                let answer = v1_gate_answer(&request, choice);
+                answer.validate(ask).and_then(|()| answer.write())
+            }
+            None => Err(anyhow::anyhow!("gate has no primary option")),
+        }
+    } else if let Some(ask) = &card.ask {
+        // tty7-ask/v1: same draft, written back in the v1 answer shape. The
+        // hook rejects an answer it cannot validate, so refuse here rather
+        // than have it silently ignored until the ask times out.
+        let draft = live(&card, cx);
+        if let Some(open) = first_open(&request, &draft) {
+            set_step(id, open, window, cx);
+            return;
+        }
+        let answer = v1_answer(&request, &answers(&request, &draft), false);
+        answer.validate(ask).and_then(|()| answer.write())
+    } else if is_gate(&request) {
         match gate_primary(&request) {
             Some(choice) => write_gate_answer(&request, Some(choice), false),
             None => Err(anyhow::anyhow!("gate has no primary option")),
@@ -668,6 +821,26 @@ fn gate_primary(request: &EmmaGateRequest) -> Option<usize> {
     gate_choice(request, false).or_else(|| request.options.first().map(|option| option.index))
 }
 
+/// A v1 gate choice, using the gate's real question index so it matches the
+/// request the hook validates against.
+fn v1_gate_answer(request: &EmmaGateRequest, choice: usize) -> AskAnswer {
+    let question_index = request
+        .questions
+        .first()
+        .map(|question| question.index)
+        .unwrap_or(0);
+    v1_answer(
+        request,
+        &[AskAnswerEntry {
+            question_index,
+            option_indexes: vec![choice],
+            text: None,
+            notes: None,
+        }],
+        false,
+    )
+}
+
 /// Answer a gate with one of its options.
 fn decide(id: &str, choice: usize, window: &mut Window, cx: &mut App) {
     let Some(card) = card(id, cx) else {
@@ -676,7 +849,12 @@ fn decide(id: &str, choice: usize, window: &mut Window, cx: &mut App) {
     if card.phase != Phase::Pending {
         return;
     }
-    let result = write_gate_answer(&card.request, Some(choice), false);
+    let result = if let Some(ask) = &card.ask {
+        let answer = v1_gate_answer(&card.request, choice);
+        answer.validate(ask).and_then(|()| answer.write())
+    } else {
+        write_gate_answer(&card.request, Some(choice), false)
+    };
     settle(&card, result, window, cx);
 }
 
@@ -1138,6 +1316,17 @@ fn render_sheet(
             .when(ask.failed, |note| note.child(t(L10nKey::AskFailed))),
     );
     if !done {
+        if ask.protocol == AskProtocol::V1 {
+            footer = footer.child(action("ask-cancel", t(L10nKey::Cancel), Weight::Quiet, true, ink).on_click({
+                let id = id.clone();
+                move |_, window, cx| {
+                    if let Some(card) = card(&id, cx) {
+                        let result = v1_answer(&card.request, &[], true).write();
+                        settle(&card, result, window, cx);
+                    }
+                }
+            }));
+        }
         footer = footer.child(
             action("ask-later", t(L10nKey::AskLater), Weight::Quiet, true, ink).on_click({
                 let id = id.clone();
@@ -1694,6 +1883,78 @@ fn render_panel(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_v1_request_renders_through_the_gate_view() {
+        let ask = AskRequest {
+            pane_id: "42".into(),
+            request_id: "abcd1234ef567890".into(),
+            tool_call_id: "toolu_1".into(),
+            title: "DB".into(),
+            presentation: None,
+            expires_at: None,
+            questions: vec![EmmaAskQuestion {
+                index: 0,
+                header: "DB".into(),
+                question: "Which database?".into(),
+                options: vec![crate::core::managed_pi::EmmaAskOption {
+                    index: 0,
+                    label: "Postgres".into(),
+                    description: String::new(),
+                    preview: String::new(),
+                }],
+                ..Default::default()
+            }],
+        };
+        let view = to_gate_view(&ask);
+        assert_eq!(view.request_id, "abcd1234ef567890");
+        assert_eq!(view.question, "Which database?");
+        assert_eq!(view.questions.len(), 1);
+        assert!(!is_gate(&view));
+
+        // The answer carries the tool call back, so the hook can match it.
+        let answer = v1_answer(
+            &view,
+            &[AskAnswerEntry {
+                question_index: 0,
+                option_indexes: vec![0],
+                text: None,
+                notes: None,
+            }],
+            false,
+        );
+        assert_eq!(answer.tool_call_id, "toolu_1");
+        assert_eq!(answer.request_id, "abcd1234ef567890");
+    }
+
+    #[test]
+    fn a_v1_presentation_is_rendered_verbatim() {
+        let mut presentation = questionnaire();
+        presentation.request_id = "abcd1234ef567890".into();
+        presentation.tool_call_id = "toolu_1".into();
+        let ask = AskRequest {
+            pane_id: presentation.pane_id.clone(),
+            request_id: presentation.request_id.clone(),
+            tool_call_id: presentation.tool_call_id.clone(),
+            title: presentation.title.clone(),
+            presentation: Some(presentation.clone()),
+            expires_at: None,
+            // The wire questions win over the presentation's copy, so the
+            // draft and the validator read the same list.
+            questions: presentation.questions.clone(),
+        };
+        let view = to_gate_view(&ask);
+        assert_eq!(view, presentation);
+
+        // A stale copy inside the presentation does not override the wire.
+        let mut stale = presentation.clone();
+        stale.questions.clear();
+        let ask = AskRequest {
+            presentation: Some(stale),
+            ..ask
+        };
+        assert_eq!(to_gate_view(&ask).questions, presentation.questions);
+    }
+
     fn request(json: &str) -> EmmaGateRequest {
         serde_json::from_str(json).expect("a request")
     }
@@ -1807,6 +2068,8 @@ mod tests {
                     id: id.into(),
                     draft: Draft::new(&request),
                     request: Arc::new(request),
+                    ask: None,
+                    protocol: AskProtocol::Legacy,
                     owner: window.window_handle(),
                     pane,
                     input,

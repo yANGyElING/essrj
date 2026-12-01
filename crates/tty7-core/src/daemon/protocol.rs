@@ -1869,6 +1869,7 @@ mod tests {
                 since_ms: Some(1_760_000_000_000),
                 status_owner: None,
                 status_generation: None,
+                ask_tool_call_id: None,
             })),
             DaemonMsg::AgentStatus(None),
             DaemonMsg::Subagents(None),

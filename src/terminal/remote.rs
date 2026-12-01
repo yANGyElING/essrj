@@ -3727,7 +3727,7 @@ pub(crate) fn notify_agent_ask_for_pane(
     // entity id, a different number, so the match happens here where both are
     // known: a notice that names another pane falls back to a plain ask.
     let gate = agent_ask_gate(body, daemon_pane);
-    submit_notification(
+    let notification = prepare_notification(
         source,
         title,
         body,
@@ -3739,17 +3739,53 @@ pub(crate) fn notify_agent_ask_for_pane(
             gate,
         },
     );
+    // A claimed ask blocks the agent until someone answers it, so it must not
+    // be dropped by the toast dispatcher's duplicate / rate gates. Open its
+    // card straight away; plain asks keep the normal policy.
+    #[cfg(all(target_os = "windows", not(test)))]
+    if matches!(
+        &notification.kind,
+        super::notification::Kind::AgentAsk { gate: Some(_), .. }
+    ) {
+        crate::ui::agent_ask_center::show(notification);
+        return;
+    }
+    // No card is wired on this platform, so a claimed ask must not surface as
+    // a toast whose body is the raw `TTY7_ASK_V1|...` notice. The producer
+    // falls back to its own prompt after the 5 s claim window instead.
+    #[cfg(all(not(target_os = "windows"), not(test)))]
+    if matches!(
+        &notification.kind,
+        super::notification::Kind::AgentAsk { gate: Some(_), .. }
+    ) {
+        return;
+    }
+    submit_prepared_notification(notification);
 }
 
 /// Bind a gate notice to the pane that received it. `daemon_pane` is the id the
 /// daemon assigned, which is what the bridge writes into the notice; comparing
 /// it here keeps the card from rendering or answering another pane's gate.
 fn agent_ask_gate(body: &str, daemon_pane: u64) -> Option<super::notification::AgentAskGate> {
+    use super::notification::AskProtocol;
+    // The v1 notice is what a Claude / generic agent hook writes. Emma's legacy
+    // gate notice still arrives for the stage gates.
+    if let Some(notice) = crate::core::ask_protocol::parse_notice(body) {
+        if notice.pane_key == daemon_pane.to_string() {
+            return Some(super::notification::AgentAskGate {
+                pane_key: notice.pane_key,
+                request_id: notice.request_id,
+                protocol: AskProtocol::V1,
+            });
+        }
+        return None;
+    }
     crate::core::managed_pi::parse_gate_notice(body)
         .filter(|notice| notice.pane_key == daemon_pane.to_string())
         .map(|notice| super::notification::AgentAskGate {
             pane_key: notice.pane_key,
             request_id: notice.request_id,
+            protocol: AskProtocol::Legacy,
         })
 }
 
@@ -3776,6 +3812,10 @@ fn submit_notification(
     pane: Option<u64>,
     kind: super::notification::Kind,
 ) {
+    submit_prepared_notification(prepare_notification(source, title, body, pane, kind));
+}
+
+fn submit_prepared_notification(notification: super::notification::Notification) {
     use super::notification::Dispatcher;
     #[cfg(test)]
     if notification_counter_for_test().is_some() {
@@ -3788,7 +3828,7 @@ fn submit_notification(
             .ok()
     });
     if let Some(dispatcher) = dispatcher {
-        dispatcher.submit(prepare_notification(source, title, body, pane, kind));
+        dispatcher.submit(notification);
     }
 }
 
@@ -4351,6 +4391,21 @@ mod notification_tests {
         // could answer the wrong pane's gate.
         assert!(agent_ask_gate("TTY7_GATE_V1|7|3f2a-11", 8).is_none());
         assert!(agent_ask_gate("Why two columns?", 7).is_none());
+    }
+
+    #[test]
+    fn a_v1_notice_binds_to_its_pane_and_marks_the_protocol() {
+        use crate::terminal::notification::AskProtocol;
+        let matching = agent_ask_gate("TTY7_ASK_V1|7|abcd1234ef567890", 7)
+            .expect("v1 notice bound to pane 7");
+        assert_eq!(matching.protocol, AskProtocol::V1);
+        assert_eq!(matching.request_id, "abcd1234ef567890");
+        // Cross-pane and malformed notices never open a card.
+        assert!(agent_ask_gate("TTY7_ASK_V1|7|abcd1234ef567890", 8).is_none());
+        assert!(agent_ask_gate("TTY7_ASK_V1|7|has space", 7).is_none());
+        // The legacy notice keeps its own protocol tag.
+        let legacy = agent_ask_gate("TTY7_GATE_V1|7|3f2a-11", 7).unwrap();
+        assert_eq!(legacy.protocol, AskProtocol::Legacy);
     }
 
     #[test]

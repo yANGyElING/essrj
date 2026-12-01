@@ -764,6 +764,11 @@ struct PaneState {
 /// safer thing to show.
 struct HookWait {
     message: Option<String>,
+    /// The tool call this wait belongs to, when the hook reported one. A
+    /// `ToolComplete` naming a different call is another tool finishing and
+    /// must not close this wait. An absent id on either side keeps the legacy
+    /// behaviour, so older hooks without an id still resolve waits.
+    tool_call_id: Option<String>,
 }
 
 fn notify(st: &mut PaneState, msg: DaemonMsg) {
@@ -3208,10 +3213,15 @@ fn apply_signals(st: &mut PaneState, signals: SniffSignals) {
                 // A runtime that wiped its own records is waiting on nobody. A
                 // hook wait that outlived it would paint an empty cell as a
                 // question until the next turn boundary.
-                if report.state == crate::core::program_status::State::Clear {
+                let before = effective_agent_session(st);
+                // A root clear ends every wait; an `ask-*` clear ends the ask
+                // it names. Any other child clear is a different record and
+                // must not wipe a wait it knows nothing about.
+                if report.state == crate::core::program_status::State::Clear
+                    && (report.id.is_empty() || report.id.starts_with("ask-"))
+                {
                     st.hook_wait = None;
                 }
-                let before = effective_agent_session(st);
                 let completed =
                     st.program_status
                         .apply(report, st.agent_session.as_ref(), unix_ms());
@@ -3264,6 +3274,20 @@ fn effective_agent_session(st: &PaneState) -> Option<crate::core::cli_agent::Age
         session.status = crate::core::cli_agent::AgentStatus::Waiting;
         session.message = wait.message.clone();
     }
+    // Only a pane whose runtime has taken over the status can carry an ask
+    // record. Without that, a bare `id=ask-*` report from any program in the
+    // pane would paint a `waiting` nobody can answer.
+    if (st.program_status.taken || st.program_status.records.root().is_some())
+        && let Some(ask) = st.program_status.records.pending_ask()
+    {
+        let session = session.get_or_insert_with(Default::default);
+        session.status = crate::core::cli_agent::AgentStatus::Waiting;
+        // A bounded status report carries only a summary. The request id names
+        // the private file; it is tied to this pane, never a path from the OSC.
+        if let Some(id) = ask.id.strip_prefix("ask-") {
+            session.message = Some(crate::core::ask_protocol::notice(&st.id.to_string(), id));
+        }
+    }
     session
 }
 
@@ -3280,10 +3304,27 @@ fn note_hook_wait(st: &mut PaneState, event: &crate::core::cli_agent::AgentEvent
         AgentEventKind::QuestionAsked | AgentEventKind::PermissionRequest => {
             st.hook_wait = Some(HookWait {
                 message: event.message.clone(),
+                tool_call_id: event.tool_call_id.clone(),
             });
         }
-        AgentEventKind::ToolComplete
-        | AgentEventKind::PromptSubmit
+        AgentEventKind::ToolComplete => {
+            // A completion for another tool is not this question's answer.
+            // Only clear when both sides name a call and they differ is ruled
+            // out; every other combination keeps the historical behaviour.
+            let other_tool = st
+                .hook_wait
+                .as_ref()
+                .zip(event.tool_call_id.as_ref())
+                .is_some_and(|(wait, done)| {
+                    wait.tool_call_id
+                        .as_ref()
+                        .is_some_and(|asked| asked != done)
+                });
+            if !other_tool {
+                st.hook_wait = None;
+            }
+        }
+        AgentEventKind::PromptSubmit
         | AgentEventKind::Stop
         | AgentEventKind::StopFailure
         | AgentEventKind::SessionEnd => st.hook_wait = None,
@@ -6176,6 +6217,94 @@ mod tests {
         );
     }
 
+    /// Only Pi's own `ask-*` record owns the wait. Another program in the
+    /// pane naming an ask must not paint the row amber.
+    #[test]
+    fn a_foreign_app_cannot_forge_an_ask_wait() {
+        use crate::core::cli_agent::AgentStatus;
+        let mut state = test_state(true);
+        let mut sniffer = OscSniffer::new();
+        apply_signals(&mut state, sniffer.feed(b"\x1b]7501;state=working:app=pi\x07"));
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]7501;state=blocked:kind=question:app=claude-code:id=ask-abc123\x07"),
+        );
+        assert!(
+            state.program_status.records.pending_ask().is_none(),
+            "a non-pi app's ask record is ignored"
+        );
+        assert_ne!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Waiting,
+            "the row is not painted as waiting by a forged record"
+        );
+
+        apply_signals(
+            &mut state,
+            sniffer.feed(b"\x1b]7501;state=blocked:kind=question:app=pi:id=ask-def456\x07"),
+        );
+        assert!(state.program_status.records.pending_ask().is_some());
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Waiting
+        );
+    }
+
+    /// A `ToolComplete` for a different tool is not the answer to this
+    /// question. Without the id on both events the wait is cleared by any
+    /// completion, which was the amber-row-stuck-on-a-finished-ask bug.
+    #[test]
+    fn a_tool_complete_for_another_call_does_not_close_the_wait() {
+        use crate::core::cli_agent::AgentStatus;
+        let mut state = test_state(true);
+        let mut sniffer = OscSniffer::new();
+        let ask = "\x1b]777;notify;tty7://cli-agent;{\"agent\":\"pi\",\"event\":\"session-start\",\"session_id\":\"s\"}\x07\
+                   \x1b]7501;state=working:app=pi\x07\
+                   \x1b]777;notify;tty7://cli-agent;{\"agent\":\"pi\",\"event\":\"question-asked\",\"session_id\":\"s\",\"tool_call_id\":\"ask-1\",\"message\":\"Which?\"}\x07";
+        apply_signals(&mut state, sniffer.feed(ask.as_bytes()));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Waiting
+        );
+
+        let other = "\x1b]777;notify;tty7://cli-agent;{\"agent\":\"pi\",\"event\":\"tool-complete\",\"session_id\":\"s\",\"tool_call_id\":\"bash-2\"}\x07";
+        apply_signals(&mut state, sniffer.feed(other.as_bytes()));
+        assert!(
+            state.hook_wait.is_some(),
+            "another tool finishing must not close the question"
+        );
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Waiting
+        );
+
+        let answered = "\x1b]777;notify;tty7://cli-agent;{\"agent\":\"pi\",\"event\":\"tool-complete\",\"session_id\":\"s\",\"tool_call_id\":\"ask-1\"}\x07";
+        apply_signals(&mut state, sniffer.feed(answered.as_bytes()));
+        assert!(state.hook_wait.is_none(), "the matching call closes it");
+    }
+
+    #[test]
+    fn a_tool_complete_without_ids_still_closes_the_wait() {
+        use crate::core::cli_agent::AgentStatus;
+        let mut state = test_state(true);
+        let mut sniffer = OscSniffer::new();
+        let ask = "\x1b]777;notify;tty7://cli-agent;{\"agent\":\"pi\",\"event\":\"session-start\",\"session_id\":\"s\"}\x07\
+                   \x1b]7501;state=working:app=pi\x07\
+                   \x1b]777;notify;tty7://cli-agent;{\"agent\":\"pi\",\"event\":\"question-asked\",\"session_id\":\"s\",\"message\":\"Which?\"}\x07";
+        apply_signals(&mut state, sniffer.feed(ask.as_bytes()));
+        assert_eq!(
+            effective_agent_session(&state).unwrap().status,
+            AgentStatus::Waiting
+        );
+
+        let done = "\x1b]777;notify;tty7://cli-agent;{\"agent\":\"pi\",\"event\":\"tool-complete\",\"session_id\":\"s\"}\x07";
+        apply_signals(&mut state, sniffer.feed(done.as_bytes()));
+        assert!(
+            state.hook_wait.is_none(),
+            "hooks without ids keep the legacy behaviour"
+        );
+    }
+
     #[test]
     fn program_status_runtime_boundary_distinguishes_same_agent_restart() {
         use crate::core::cli_agent::AgentStatus;
@@ -6865,6 +6994,7 @@ mod tests {
             turns: 0,
             since_ms: None,
             status_owner: None,
+            ask_tool_call_id: None,
             status_generation: None,
         });
         apply_signals(&mut st, sniffer.feed(b"\x1b]9;noise\x07"));
@@ -8774,6 +8904,7 @@ mod tests {
             agent: None,
             kind,
             session_id: session_id.map(str::to_owned),
+            tool_call_id: None,
             message: message.map(str::to_owned),
             cwd: None,
             prompt: None,
@@ -8991,6 +9122,7 @@ mod tests {
             agent: None,
             kind,
             session_id: None,
+            tool_call_id: None,
             message: None,
             cwd: None,
             prompt: None,
