@@ -95,6 +95,7 @@ impl TabCode {
 }
 
 pub(crate) struct EditorPanelState {
+    definition_busy: bool,
     /// File and generation of the latest successful save.
     saved: Option<(gpui::EntityId, u64)>,
     saved_gen: u64,
@@ -137,6 +138,7 @@ impl EditorPanelState {
         })
         .detach();
         Self {
+            definition_busy: false,
             saved: None,
             saved_gen: 0,
             pending_cursor: None,
@@ -750,23 +752,13 @@ impl Tty7App {
                 .soft_wrap(wrap)
                 .default_value(text)
         });
-        let sub = cx.subscribe_in(&input, window, {
-            let path = path.clone();
-            move |this: &mut Tty7App, _input, ev, _window, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let Some(f) = this
-                        .tabs
-                        .iter_mut()
-                        .filter_map(|t| t.code.as_deref_mut())
-                        .flat_map(|c| c.files.iter_mut())
-                        .find(|f| f.host.id() == host_id && f.path == path)
-                    else {
-                        return;
-                    };
-                    f.dirty = true;
-                    f.edit_seq = f.edit_seq.wrapping_add(1);
-                    cx.notify();
-                }
+        let sub = cx.subscribe_in(&input, window, |this, input, ev, _window, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(f) = this.editor_file_mut(input.entity_id())
+            {
+                f.dirty = true;
+                f.edit_seq = f.edit_seq.wrapping_add(1);
+                cx.notify();
             }
         });
         let tab = self
@@ -1354,7 +1346,12 @@ impl Tty7App {
         Some(
             shell
                 .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "escape" {
+                    if ev.keystroke.key == "f12"
+                        && ev.keystroke.modifiers == Default::default()
+                        && this.editor_definition(window, cx)
+                    {
+                        cx.stop_propagation();
+                    } else if ev.keystroke.key == "escape" {
                         this.toggle_code_panel(window, cx);
                     }
                 }))
@@ -1746,3 +1743,5 @@ mod tests {
         );
     }
 }
+
+mod definition;

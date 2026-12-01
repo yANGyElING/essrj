@@ -74,6 +74,7 @@ arc-swap = "1"
 # and `percent-encoding` — already in the tree under `url` — spells the
 # userinfo and man-page names back out.
 url = "2"
+lsp-types = "0.97.0"
 percent-encoding = "2"
 
 # SSH profile ids in the connection manager UI (`ui::ssh_connect`,
