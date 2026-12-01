@@ -2319,6 +2319,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::TabContextWake => "Wake",
         L10nKey::TabTooltipAsleep => "Hibernated — select to wake",
         L10nKey::TabWakeFailed => "Could not wake the tab: none of its panes could be started",
+        L10nKey::TabCloseWakeRetry => "Could not wake the next tab. Try closing this tab again in a moment.",
     }
 }
 

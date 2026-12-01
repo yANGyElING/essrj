@@ -2406,6 +2406,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabContextWake => "復帰",
         L10nKey::TabTooltipAsleep => "休止中 — 選択すると復帰",
         L10nKey::TabWakeFailed => "タブを復帰できませんでした：どのペインも起動できません",
+        L10nKey::TabCloseWakeRetry => "次のタブを復帰できません。しばらくしてから閉じ直してください。",
     })
 }
 

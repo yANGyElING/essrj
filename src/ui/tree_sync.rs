@@ -1503,6 +1503,22 @@ pub(crate) fn prime_for_test(cx: &mut App, client_ws: WorkspaceId, tabs: Vec<Tre
 }
 
 #[cfg(test)]
+pub(crate) fn set_stop_inflight_for_test(cx: &mut App, ws: WorkspaceId, id: TabId, pending: bool) {
+    let stopping = &mut cx.default_global::<TreeSync>().windows.entry(ws).or_default().stopping;
+    if pending {
+        stopping.push(id);
+    } else {
+        stopping.retain(|&tab| tab != id);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn close_intent_for_test(cx: &App, ws: WorkspaceId, id: TabId) -> Option<TabId> {
+    cx.try_global::<TreeSync>()?.windows.get(&ws)?.closing.iter()
+        .find(|intent| intent.tab == id).map(|intent| intent.token)
+}
+
+#[cfg(test)]
 pub(crate) fn queued_for_test(cx: &mut App, client_ws: WorkspaceId) -> Vec<ControlRequest> {
     cx.default_global::<TreeSync>()
         .windows

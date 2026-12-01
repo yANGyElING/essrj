@@ -6813,7 +6813,10 @@ impl Tty7App {
             Button::new(("sidebar-close-confirm", index))
                 .icon(Icon::new(IconName::Check).size(px(12.)))
                 .custom(variant)
-                .xsmall(),
+                .xsmall()
+                .when(cfg!(test), |button| {
+                    button.debug_selector(move || format!("sidebar-close-confirm-{index}").into())
+                }),
         )
         .tooltip(hint)
         .on_click(cx.listener(move |this, _, window, cx| {

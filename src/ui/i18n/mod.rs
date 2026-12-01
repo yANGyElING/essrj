@@ -1309,6 +1309,7 @@ l10n_keys! {
     TabContextWake,
     TabTooltipAsleep,
     TabWakeFailed,
+    TabCloseWakeRetry,
     RemoteStripDisconnected,
     RemoteStripConnecting,
     RemoteStripReconnecting,
