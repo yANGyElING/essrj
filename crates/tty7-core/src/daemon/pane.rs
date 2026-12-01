@@ -943,6 +943,7 @@ pub struct DaemonPane {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     /// Set during teardown so the reader doesn't emit a spurious exit.
     shutting_down: Arc<AtomicBool>,
+    keep_history: AtomicBool,
     gate: Arc<OutputGate>,
     state: Arc<Mutex<PaneState>>,
     reader: Mutex<Option<JoinHandle<()>>>,
@@ -1711,6 +1712,7 @@ impl DaemonPane {
                 integration_dir,
             }),
             writer: writer.clone(),
+            keep_history: AtomicBool::new(false),
             shutting_down: shutting_down.clone(),
             gate: gate.clone(),
             state: state.clone(),
@@ -1984,6 +1986,7 @@ impl DaemonPane {
                 connection: connection.clone(),
             }),
             writer: writer.clone(),
+            keep_history: AtomicBool::new(false),
             shutting_down: shutting_down.clone(),
             gate: gate.clone(),
             state: state.clone(),
@@ -2445,6 +2448,8 @@ impl DaemonPane {
         (segments, st.osc_title.clone(), st.ring.appended)
     }
 
+    pub(super) fn keep_history_for_wake(&self) { self.keep_history.store(true, Ordering::Release); }
+
     pub fn kill(&self) {
         self.hangup();
     }
@@ -2664,7 +2669,7 @@ impl Drop for DaemonPane {
         // was seeded from. A handoff does not come through here: nothing is
         // dropped across an `exec`, which is exactly right, because the pane on
         // the other side is the same pane and still owns its file.
-        crate::daemon::history::retire(self.id);
+        if !self.keep_history.load(Ordering::Acquire) { crate::daemon::history::retire(self.id); }
     }
 }
 

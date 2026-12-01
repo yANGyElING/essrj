@@ -37,7 +37,8 @@ pub trait PaneDirectory: Send + Sync {
     /// Stop a pane for a tab going to sleep: the processes go, the pane's last
     /// screen stays on disk for the wake to open with. Unlike closing a pane,
     /// which drops that screen because nobody will ask for it again.
-    fn hibernate_pane(&self, pane_id: u64);
+    fn prepare_sleep(&self, panes: &[u64]) -> io::Result<()>;
+    fn hibernate_pane(&self, pane_id: u64) -> io::Result<()>;
 }
 
 #[derive(Clone, Default)]
@@ -66,6 +67,7 @@ pub struct AttachRegistry {
     live: Mutex<Vec<Live>>,
     guis: Mutex<Vec<GuiLive>>,
     handover: Mutex<()>,
+    sleep_transition: Mutex<()>,
 }
 
 struct Live {
@@ -804,19 +806,23 @@ fn run_request(
                     "this peer serves no panes, so it cannot put a tab to sleep",
                 ));
             };
-            let panes = conn.machine()?.tab_set_hibernated(
+            let _transition = conn.attachments.sleep_transition.lock().unwrap_or_else(|e| e.into_inner());
+            let panes = conn.machine()?.tab_set_hibernated_after(
                 workspace,
                 tab,
                 hibernated,
                 conn.machine_origin,
+                |panes| directory.prepare_sleep(panes),
             )?;
             // After the mark, not before: a pane stopped under a tab the tree
             // does not yet call asleep is, to anyone reading the tree in
             // between, a pane that died — and a restore reading it that way
             // would spawn it straight back.
             if hibernated {
+                let mut stopped = Vec::new();
                 for pane in &panes {
-                    directory.hibernate_pane(*pane);
+                    directory.hibernate_pane(*pane).map_err(|e| io::Error::other(format!("tab {tab}: stopped {stopped:?}; pane {pane} not confirmed stopped: {e}")))?;
+                    stopped.push(*pane);
                 }
             }
             (ReplyOk::Panes(panes), Vec::new())
@@ -1761,7 +1767,8 @@ mod aggregate_tests {
             }
         }
 
-        fn hibernate_pane(&self, _pane_id: u64) {}
+        fn prepare_sleep(&self, _: &[u64]) -> io::Result<()> { Ok(()) }
+        fn hibernate_pane(&self, _pane_id: u64) -> io::Result<()> { Ok(()) }
 
         fn agent_states(&self) -> Vec<PaneAgentState> {
             vec![PaneAgentState {
@@ -1969,13 +1976,15 @@ mod aggregate_tests {
             Vec::new()
         }
 
-        fn hibernate_pane(&self, pane_id: u64) {
+        fn prepare_sleep(&self, _: &[u64]) -> io::Result<()> { Ok(()) }
+        fn hibernate_pane(&self, pane_id: u64) -> io::Result<()> {
             let asleep = self.store.machine().workspaces.iter().any(|w| {
                 w.tabs
                     .iter()
                     .any(|t| t.hibernated && t.root.contains(pane_id))
             });
             self.stopped.lock().unwrap().push((pane_id, asleep));
+            Ok(())
         }
     }
 

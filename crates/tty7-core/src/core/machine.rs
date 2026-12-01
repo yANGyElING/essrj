@@ -810,6 +810,13 @@ impl MachineStore {
         hibernated: bool,
         origin: Option<SubscriberId>,
     ) -> io::Result<Vec<u64>> {
+        self.tab_set_hibernated_after(workspace, tab, hibernated, origin, |_| Ok(()))
+    }
+
+    pub(crate) fn tab_set_hibernated_after(
+        &self, workspace: WorkspaceId, tab: TabId, hibernated: bool, origin: Option<SubscriberId>,
+        prepare: impl FnOnce(&[u64]) -> io::Result<()>,
+    ) -> io::Result<Vec<u64>> {
         self.mutate(origin, |m| {
             let ws = find_workspace(m, workspace)?;
             if hibernated
@@ -821,6 +828,7 @@ impl MachineStore {
             }
             let t = find_tab(m, workspace, tab)?;
             let panes = t.root.pane_ids();
+            if hibernated { prepare(&panes)?; }
             if t.hibernated == hibernated {
                 return Ok((panes, Vec::new()));
             }

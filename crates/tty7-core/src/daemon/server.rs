@@ -11,6 +11,7 @@ use crate::daemon::transport::{self, Stream};
 
 struct Registry {
     panes: Mutex<HashMap<u64, Arc<DaemonPane>>>,
+    snapshot_writer: Mutex<()>,
     next_id: AtomicU64,
 }
 
@@ -18,6 +19,7 @@ impl Registry {
     fn new() -> Self {
         Self {
             panes: Mutex::new(HashMap::new()),
+            snapshot_writer: Mutex::default(),
             next_id: AtomicU64::new(1),
         }
     }
@@ -105,8 +107,21 @@ impl crate::host::server::PaneDirectory for Registry {
         self.get(pane_id).map(|p| p.procs()).unwrap_or_default()
     }
 
-    fn hibernate_pane(&self, pane_id: u64) {
-        hibernate_pane(self, pane_id);
+    fn prepare_sleep(&self, ids: &[u64]) -> std::io::Result<()> {
+        let _writer = self.snapshot_writer.lock().unwrap();
+        for &id in ids {
+            if let Some(pane) = self.get(id) {
+                let (segments, title, _) = pane.scrollback_snapshot();
+                crate::daemon::scrollback::save_checked(id, &segments, title.as_deref())?;
+            } else if crate::daemon::scrollback::load(id).is_none() {
+                return Err(std::io::Error::other(format!("pane {id} has no recoverable screen")));
+            }
+        }
+        Ok(())
+    }
+
+    fn hibernate_pane(&self, pane_id: u64) -> std::io::Result<()> {
+        hibernate_pane(self, pane_id)
     }
 
     fn agent_states(&self) -> Vec<crate::daemon::control::PaneAgentState> {
@@ -206,6 +221,8 @@ fn spawn_snapshot_keeper(registry: Arc<Registry>) {
             loop {
                 std::thread::sleep(crate::daemon::scrollback::SNAPSHOT_INTERVAL);
                 for pane in registry.all() {
+                    let _writer = registry.snapshot_writer.lock().unwrap();
+                    if registry.get(pane.id).is_none() { continue; }
                     if marks.get(&pane.id) == Some(&pane.scrollback_mark()) {
                         continue;
                     }
@@ -231,6 +248,7 @@ fn spawn_snapshot_keeper(registry: Arc<Registry>) {
 /// covers the ones we do, and makes the copy exact rather than up to
 /// [`SNAPSHOT_INTERVAL`](crate::daemon::scrollback::SNAPSHOT_INTERVAL) stale.
 fn store_scrollback_now(registry: &Registry) {
+    let _writer = registry.snapshot_writer.lock().unwrap();
     for pane in registry.all() {
         let (segments, title, _) = pane.scrollback_snapshot();
         crate::daemon::scrollback::save(pane.id, &segments, title.as_deref());
@@ -287,13 +305,18 @@ fn kill_pane(registry: &Registry, pane_id: u64) {
 /// wakes in this one's place opens showing it — the same restore a daemon that
 /// died unannounced gets, asked for the same way. The tree still names this
 /// pane, which is what keeps the sweeps off the file until then.
-fn hibernate_pane(registry: &Registry, pane_id: u64) {
-    let Some(pane) = registry.remove(pane_id) else {
-        return;
-    };
-    let (segments, title, _) = pane.scrollback_snapshot();
-    crate::daemon::scrollback::save(pane_id, &segments, title.as_deref());
+fn hibernate_pane(registry: &Registry, pane_id: u64) -> std::io::Result<()> {
+    let _writer = registry.snapshot_writer.lock().unwrap();
+    let Some(pane) = registry.get(pane_id) else { return Ok(()); };
+    pane.keep_history_for_wake();
     pane.kill();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while pane.alive() {
+        if std::time::Instant::now() >= until { return Err(std::io::Error::other("exit timed out")); }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    registry.remove(pane_id);
+    Ok(())
 }
 
 fn ssh_connection_for(
@@ -1494,7 +1517,18 @@ mod tests {
         registry.insert(old.clone());
         old.write_input(b"echo F04-stored-output\r");
         wait(&|| contains(&old));
-        hibernate_pane(&registry, 1);
+        use crate::host::server::PaneDirectory;
+        let sibling = spawn(2, None);
+        registry.insert(sibling.clone());
+        // Make the second atomic rename fail after the first pane was staged.
+        let obstruction = dir.path().join("scrollback/2.bin");
+        std::fs::create_dir_all(&obstruction).unwrap();
+        assert!(registry.prepare_sleep(&[1, 2]).is_err());
+        assert!(old.alive() && sibling.alive());
+        std::fs::remove_dir(obstruction).unwrap();
+        registry.prepare_sleep(&[1, 2]).unwrap();
+        hibernate_pane(&registry, 1).unwrap();
+        hibernate_pane(&registry, 2).unwrap();
         wait(&|| !old.alive());
         assert!(registry.get(1).is_none());
         let restore = restored_screen(RestoreFrom {
@@ -1502,7 +1536,7 @@ mod tests {
             banner: None,
         })
         .expect("screen on disk");
-        let fresh = spawn(2, Some(restore));
+        let fresh = spawn(3, Some(restore));
         assert!(fresh.alive() && contains(&fresh));
         assert_eq!(fresh.info().cwd.as_deref(), Some(dir.path()));
         fresh.kill();
