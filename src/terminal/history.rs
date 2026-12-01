@@ -401,9 +401,15 @@ fn decode_history_file(name: &str, bytes: &[u8]) -> String {
 
 /// Only zsh metafies. A bash or fish file can hold `0x83` as part of plain
 /// UTF-8 (`ー` is E3 83 BC), and unescaping it there would corrupt it. A
-/// local `$HISTFILE` can be called anything, so a file with a zsh extended
-/// history line (`: <start>:<elapsed>;`) counts as zsh too.
+/// local `$HISTFILE` can be called anything, so an unknown file with a zsh
+/// extended history line (`: <start>:<elapsed>;`) counts as zsh too.
 fn is_zsh_history(name: &str, bytes: &[u8]) -> bool {
+    if matches!(
+        Path::new(name).file_name().and_then(|s| s.to_str()),
+        Some(".bash_history" | FISH_HISTORY_FILE)
+    ) {
+        return false;
+    }
     name.ends_with("zsh_history")
         || name == ".zhistory"
         || bytes.split(|&b| b == b'\n').any(is_zsh_extended_line)
@@ -1362,6 +1368,22 @@ mod tests {
             .collect();
         assert!(cmds.iter().any(|c| c == CJK_CMD), "{cmds:?}");
         assert!(cmds.iter().any(|c| c == "ls ~/文档"), "{cmds:?}");
+    }
+
+    #[test]
+    fn zsh_like_line_in_bash_history_preserves_later_utf8() {
+        let history = ": 1:0;true\necho ー\n";
+        for name in [".bash_history", "home/user/.bash_history"] {
+            assert_eq!(decode_history_file(name, history.as_bytes()), history);
+        }
+    }
+
+    #[test]
+    fn zsh_like_line_in_fish_history_preserves_later_utf8() {
+        let history = ": 1:0;true\n- cmd: echo ー\n  when: 2\n";
+        for name in [FISH_HISTORY_FILE, FISH_HISTORY_UNDER_HOME] {
+            assert_eq!(decode_history_file(name, history.as_bytes()), history);
+        }
     }
 
     #[test]
