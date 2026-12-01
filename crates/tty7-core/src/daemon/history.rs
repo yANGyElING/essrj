@@ -90,16 +90,21 @@ pub fn env_for(pane: u64, shell: &str) -> Option<(String, String)> {
 /// without this its Up key would start from whatever the global file held when
 /// it was seeded — losing exactly the commands its predecessor ran, which are
 /// the ones the user is most likely to want back.
-pub fn carry(from: u64, to: u64) {
-    let (Some(old), Some(new)) = (path_for(from), path_for(to)) else {
-        return;
-    };
-    if !old.exists() {
-        return;
-    }
+pub(super) fn stage(from: u64, to: u64) -> std::io::Result<()> {
+    let (Some(old), Some(new)) = (path_for(from), path_for(to)) else { return Ok(()); };
     for suffix in ["", ".seed", ".origin"] {
-        let (a, b) = (with_suffix(&old, suffix), with_suffix(&new, suffix));
-        let _ = std::fs::rename(&a, &b);
+        match std::fs::copy(with_suffix(&old, suffix), with_suffix(&new, suffix)) {
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => { discard(to); return Err(e); }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn discard(id: u64) {
+    if let Some(path) = path_for(id) {
+        for suffix in ["", ".seed", ".origin"] { let _ = std::fs::remove_file(with_suffix(&path, suffix)); }
     }
 }
 
@@ -329,7 +334,11 @@ mod tests {
         let before = seed(80_005, &origin);
         std::fs::write(&before, "old command\nfrom the dead pane\n").unwrap();
 
-        carry(80_005, 80_006);
+        stage(80_005, 80_006).unwrap();
+        assert!(before.exists());
+        discard(80_006); // a failed spawn rolls back only the candidate
+        stage(80_005, 80_006).unwrap();
+        discard(80_005);
 
         assert!(
             !before.exists(),

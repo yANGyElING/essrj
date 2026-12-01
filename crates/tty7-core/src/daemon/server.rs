@@ -257,20 +257,12 @@ fn store_scrollback_now(registry: &Registry) {
 
 /// Turn a client's restore request into the screen its new pane opens with.
 ///
-/// The snapshot is dropped as it is handed out. It has been folded into a live
-/// pane's ring, which is where it will be persisted from now on — under that
-/// pane's own id — and a copy left behind could only ever be used to restore
-/// the same screen into a second pane.
+/// Read without consuming. The predecessor remains the recovery key until
+/// its successor is registered and the client has received its id.
 fn restored_screen(
     request: crate::daemon::protocol::RestoreFrom,
 ) -> Option<crate::daemon::pane::Restore> {
     let (segments, title) = crate::daemon::scrollback::load(request.pane_id)?;
-    // Dropped either way — this is the one request that will ever be made about
-    // this pane, so nothing is served by keeping the file past it. What the
-    // emptiness check decides is whether a *restore* happened, not whether the
-    // file stays: a snapshot holding nothing is not a screen to hand over, but
-    // it is still a file nobody will read again.
-    crate::daemon::scrollback::forget(request.pane_id);
     if segments.is_empty() {
         return None;
     }
@@ -834,7 +826,10 @@ fn handle_conn(stream: Stream, registry: Arc<Registry>) -> anyhow::Result<()> {
                 // Before the spawn, because the spawn is what hands the shell
                 // the name of its history file — and this is what puts the
                 // predecessor's commands behind that name.
-                crate::daemon::history::carry(dead, id);
+                if let Err(e) = crate::daemon::history::stage(dead, id) {
+                    DaemonMsg::Error(format!("could not stage pane history: {e}")).encode(&mut &write_stream)?;
+                    return Err(e.into());
+                }
             }
             let predecessor = restore.as_ref().map(|r| r.pane_id);
             let restore = restore.and_then(restored_screen);
@@ -868,6 +863,7 @@ fn handle_conn(stream: Stream, registry: Arc<Registry>) -> anyhow::Result<()> {
                 Ok(p) => p,
                 Err(e) => {
                     let mut w = write_stream;
+                    crate::daemon::history::discard(id);
                     log::error!("pane {id} spawn failed: {e}");
                     // The daemon's own error is already a sentence; a second
                     // "spawn failed:" in front of it only pads the one the
@@ -881,7 +877,16 @@ fn handle_conn(stream: Stream, registry: Arc<Registry>) -> anyhow::Result<()> {
 
             {
                 let mut w = &write_stream;
-                DaemonMsg::Spawned { pane_id: id }.encode(&mut w)?;
+                if let Err(e) = (DaemonMsg::Spawned { pane_id: id }).encode(&mut w) {
+                    pane.keep_history_for_wake();
+                    kill_pane(&registry, id);
+                    crate::daemon::history::discard(id);
+                    return Err(e.into());
+                }
+                // A split wake may still fail on another leaf. Keep the old
+                // copies while the tree references them; the normal sweep
+                // drops them after PaneReplace commits the new layout.
+
             }
             stream_pane(
                 pane,
@@ -1536,7 +1541,10 @@ mod tests {
             banner: None,
         })
         .expect("screen on disk");
-        let fresh = spawn(3, Some(restore));
+        let missing = ShellSpec { program: dir.path().join("missing.exe").display().to_string(), args: vec![], args_are_tty7_defaults: false };
+        assert!(DaemonPane::spawn(3, Some(dir.path().into()), size, Some(missing), None, None, Some(restore), false, || {}).is_err());
+        let retry = restored_screen(RestoreFrom { pane_id: 1, banner: None }).expect("failed spawn must leave its predecessor intact");
+        let fresh = spawn(4, Some(retry));
         assert!(fresh.alive() && contains(&fresh));
         assert_eq!(fresh.info().cwd.as_deref(), Some(dir.path()));
         fresh.kill();
