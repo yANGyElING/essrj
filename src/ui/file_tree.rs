@@ -188,7 +188,9 @@ pub(crate) struct FileTreeState {
     repo_roots: ByHost<PathBuf, PathBuf>,
     repo_root_loads: InFlight<DirKey>,
     search: SearchState,
+    /// Visibility used by this window's cached listings and watch filter.
     pub(crate) show_hidden: bool,
+    _config_sub: Subscription,
     pub(crate) editing: Option<TreeEdit>,
     editing_subs: Vec<Subscription>,
     watch: Option<Arc<WatchSub>>,
@@ -222,6 +224,12 @@ impl FileTreeState {
             }
         })
         .detach();
+        let show_hidden = cx
+            .try_global::<crate::core::config::Config>()
+            .is_some_and(|c| c.files_show_hidden);
+        let config_sub = cx.observe_global::<crate::core::config::Config>(|app, cx| {
+            app.file_tree_follow_show_hidden(cx);
+        });
         Self {
             watch_host: None,
             children: ByHost::default(),
@@ -231,7 +239,8 @@ impl FileTreeState {
             repo_roots: ByHost::default(),
             repo_root_loads: InFlight::default(),
             search: SearchState::default(),
-            show_hidden: false,
+            show_hidden,
+            _config_sub: config_sub,
             editing: None,
             editing_subs: Vec::new(),
             watch: None,
@@ -357,8 +366,7 @@ impl FileTreeState {
     ) {
         let id = host.id();
         let key: DirKey = (id, dir.clone());
-        let current = self.children.get(id, &dir).is_some() && !self.stale.contains(&key);
-        if current || !self.loads.begin(key.clone()) {
+        if !begin_listing(&mut self.loads, &self.children, &self.stale, &key) {
             return;
         }
         self.spawn_load(host, dir, root, cx);
@@ -730,6 +738,33 @@ pub(crate) fn shell_quote_for(path: &Path, shell_program: Option<&str>) -> Strin
 }
 
 impl Tty7App {
+    /// The eye, folder hint and context menu persist the same preference.
+    pub(crate) fn set_files_show_hidden(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_config(cx, |cfg| cfg.files_show_hidden = on);
+        self.file_tree_follow_show_hidden(cx);
+    }
+
+    /// Brings the tree's copy of the setting in line with the config, and
+    /// re-lists what it holds when the two disagree.
+    ///
+    /// Redrawing the cached listings is not enough to show dotfiles: while
+    /// they were hidden, the watcher passed over events for dot-names, so a
+    /// `.env` created since is in no listing at all. Every cached listing is
+    /// marked stale and the next render re-reads the ones on screen; the rows
+    /// already there stay up until each re-read lands, so the tree does not
+    /// blank while it catches up.
+    pub(crate) fn file_tree_follow_show_hidden(&mut self, cx: &mut Context<Self>) {
+        let want = cx
+            .try_global::<crate::core::config::Config>()
+            .is_some_and(|c| c.files_show_hidden);
+        if self.file_tree.show_hidden == want {
+            return;
+        }
+        self.file_tree.show_hidden = want;
+        self.file_tree.invalidate_all();
+        cx.notify();
+    }
+
     pub(crate) fn active_host(&self, cx: &App) -> Option<SharedHost> {
         HostRegistry::lookup(cx, self.spawn_host(cx))
     }
@@ -1789,6 +1824,26 @@ impl Tty7App {
                         TreeNote::SearchCapped => t_fmt(key, &[("n", &SEARCH_LIMIT.to_string())]),
                         _ => t(key).to_string(),
                     })
+                    // A folder that looks empty only because of the filter
+                    // says so, and offers the way out on the spot rather than
+                    // leaving it to a context menu nobody knows is there.
+                    .when(matches!(note, TreeNote::HiddenOnly), |d| {
+                        d.gap_1().child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "tree-show-hidden:{}",
+                                    path.display()
+                                )))
+                                .cursor_pointer()
+                                .text_color(cx.theme().link)
+                                .hover(|s| s.underline())
+                                .child(t(L10nKey::TreeDirShowHidden))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.set_files_show_hidden(true, cx);
+                                })),
+                        )
+                    })
                     // Every note but the two search ones stands for a real
                     // directory, and carries its path; those stand for the rest
                     // of a search, or for one that never ran, and have nowhere
@@ -2182,10 +2237,7 @@ fn dotfiles_menu_item(show_hidden: bool, app: &gpui::WeakEntity<Tty7App>) -> Pop
         t(L10nKey::FileTreeContextShowDotfiles)
     })
     .on_click(move |_, _window, cx| {
-        let _ = app.update(cx, |this, cx| {
-            this.file_tree.show_hidden = !this.file_tree.show_hidden;
-            cx.notify();
-        });
+        let _ = app.update(cx, |this, cx| this.set_files_show_hidden(!show_hidden, cx));
     })
 }
 
@@ -2210,6 +2262,16 @@ impl gpui::Render for DragGhost {
     }
 }
 
+fn begin_listing(
+    loads: &mut InFlight<DirKey>,
+    children: &ByHost<PathBuf, Vec<TreeEntry>>,
+    stale: &HashSet<DirKey>,
+    key: &DirKey,
+) -> bool {
+    let current = children.get(key.0, &key.1).is_some() && !stale.contains(key);
+    !current && loads.begin(key.clone())
+}
+
 fn land_listing(
     loads: &mut InFlight<DirKey>,
     children: &mut ByHost<PathBuf, Vec<TreeEntry>>,
@@ -2221,7 +2283,13 @@ fn land_listing(
 ) -> bool {
     let superseded = !loads.finish(key);
     children.insert(id, dir, entries);
-    stale.remove(key);
+    if superseded {
+        // Keep the snapshot drawable, but retry when its host returns if the
+        // callback cannot re-list now. A first listing had no cached key to mark.
+        stale.insert(key.clone());
+    } else {
+        stale.remove(key);
+    }
     superseded
 }
 
@@ -2443,6 +2511,66 @@ mod tests {
             vec![entry("src", true)],
         );
         assert!(!again, "nothing superseded it, so one listing is enough");
+    }
+
+    #[test]
+    fn superseded_listing_retries_once_when_its_host_returns() {
+        let id = HostId::LOCAL;
+        let dir = PathBuf::from("/x");
+        let key = (id, dir.clone());
+        for cached in [true, false] {
+            let mut loads = InFlight::default();
+            let mut children = ByHost::default();
+            let mut stale = HashSet::new();
+            if cached {
+                children.insert(id, dir.clone(), vec![entry("src", true)]);
+            }
+            assert!(loads.begin(key.clone()));
+            // Turning on dotfiles invalidates cached and in-flight listings.
+            stale.extend(children.keys().map(|(id, dir)| (id, dir.clone())));
+            loads.invalidate_all();
+            assert!(land_listing(
+                &mut loads,
+                &mut children,
+                &mut stale,
+                &key,
+                id,
+                dir.clone(),
+                vec![entry("main.rs", false)],
+            ));
+            // No matching active host: the callback cannot schedule its retry.
+            assert!(loads.is_empty());
+            assert_eq!(children.get(id, &dir).unwrap()[0].name, "main.rs");
+            assert!(
+                begin_listing(&mut loads, &children, &stale, &key),
+                "the returning host must re-list"
+            );
+            assert!(
+                !begin_listing(&mut loads, &children, &stale, &key),
+                "one pending retry is enough"
+            );
+
+            assert!(!land_listing(
+                &mut loads,
+                &mut children,
+                &mut stale,
+                &key,
+                id,
+                dir.clone(),
+                vec![entry("main.rs", false), entry(".env", false)],
+            ));
+            assert!(
+                children
+                    .get(id, &dir)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.name == ".env")
+            );
+            assert!(
+                !begin_listing(&mut loads, &children, &stale, &key),
+                "fresh listings stay quiet"
+            );
+        }
     }
 
     #[test]
@@ -3330,6 +3458,50 @@ mod render_idle_gpui_tests {
         }
         assert_eq!(render_probe::draws(), 0, "the listing came back identical");
         assert_eq!(rows(&app, &mut vcx), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn showing_hidden_files_relists_and_persists(cx: &mut TestAppContext) {
+        let _serial = serial();
+        crate::core::config::pin_test_config_dir();
+        let root = scratch("show-hidden");
+        std::fs::write(root.join("main.rs"), "").unwrap();
+        let (app, mut vcx, _pane) = files_panel_on(cx, &root);
+        assert_eq!(rows(&app, &mut vcx), 2, "the root and main.rs");
+
+        // Made while dotfiles are hidden, and never announced: the listing
+        // the tree holds has no row for it, so only a re-read can find it.
+        std::fs::write(root.join(".env"), "").unwrap();
+        app.update_in(&mut vcx, |app, _, cx| app.set_files_show_hidden(true, cx));
+        let (copy, saved) = app.update_in(&mut vcx, |app, _, cx| {
+            (
+                app.file_tree.show_hidden,
+                cx.global::<crate::core::config::Config>().files_show_hidden,
+            )
+        });
+        assert!(copy && saved, "the tree and the config agree");
+        settle(&app, &mut vcx, &root);
+        assert_eq!(
+            rows(&app, &mut vcx),
+            3,
+            "the dotfile made while hidden shows up"
+        );
+
+        // A change that comes from the config rather than from the tree —
+        // another window or an edited config.json — lands too.
+        app.update_in(&mut vcx, |_, _, cx| {
+            let mut cfg = cx.global::<crate::core::config::Config>().clone();
+            cfg.files_show_hidden = false;
+            cx.set_global(cfg);
+        });
+        vcx.background_executor.run_until_parked();
+        assert!(
+            app.update_in(&mut vcx, |app, _, _| !app.file_tree.show_hidden),
+            "the tree followed the config"
+        );
+        settle(&app, &mut vcx, &root);
+        assert_eq!(rows(&app, &mut vcx), 2, "and hid the dotfile again");
         let _ = std::fs::remove_dir_all(&root);
     }
 

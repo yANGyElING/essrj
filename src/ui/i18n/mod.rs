@@ -123,6 +123,7 @@ l10n_keys! {
     TreeDirLoading,
     TreeDirEmpty,
     TreeDirHiddenOnly,
+    TreeDirShowHidden,
     TreeDirUnreadable,
     TreeSearchCapped,
     TreeSearchFailed,

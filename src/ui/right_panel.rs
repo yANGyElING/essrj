@@ -1,9 +1,9 @@
 use gpui::{Animation, AnimationExt as _, AnyElement, Context, Window, div, prelude::*, px, rems};
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, Sizable as _, WindowExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, Selectable as _, Sizable as _,
+    WindowExt as _, h_flex, v_flex,
 };
 use std::path::PathBuf;
 
@@ -2134,7 +2134,8 @@ impl Tty7App {
         }
 
         let title = self.panel_title(t(L10nKey::PanelFilesTitle), None, None, window, cx);
-        let search = self.panel_search(&self.file_search.clone(), cx);
+        let eye = self.files_show_hidden_button(cx);
+        let search = self.panel_search_with(&self.file_search.clone(), Some(eye), cx);
         let rows = self.render_file_tree_rows(window, cx);
         v_flex()
             .flex_1()
@@ -2145,6 +2146,25 @@ impl Tty7App {
             // between its pinned parts.
             .child(div().flex_none().pb(px(FILES_SEARCH_GAP)).child(search))
             .child(rows)
+            .into_any_element()
+    }
+
+    fn files_show_hidden_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shown = self.file_tree.show_hidden;
+        let tip = match shown {
+            true => t(L10nKey::FileTreeContextHideDotfiles),
+            false => t(L10nKey::FileTreeContextShowDotfiles),
+        };
+        Button::new("files-show-hidden")
+            .icon(Icon::empty().path("icons/eye.svg"))
+            .ghost()
+            .xsmall()
+            .selected(shown)
+            .when(!shown, |b| b.text_color(cx.theme().muted_foreground))
+            .tooltip(tip)
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                this.set_files_show_hidden(!shown, cx);
+            }))
             .into_any_element()
     }
 
