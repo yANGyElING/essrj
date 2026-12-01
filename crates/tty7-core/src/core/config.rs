@@ -270,6 +270,10 @@ pub struct Config {
     /// agent run that touched sixty files across a dozen modules.
     #[serde(default)]
     pub scm_changes_tree: bool,
+    /// Whether the Files tree lists dotfiles. The eye button and the tree's
+    /// context menu remember the same choice across launches.
+    #[serde(default)]
+    pub files_show_hidden: bool,
     /// Whether a file opens in the code panel with soft wrap on. Not a
     /// setting anyone picks up front: it is whatever the status bar's Wrap
     /// toggle (or `ToggleDocumentWrap`) was last left at, so the next file
@@ -737,6 +741,7 @@ impl Default for Config {
             document_ratio: default_document_ratio(),
             scm_graph_expanded: false,
             scm_changes_tree: false,
+            files_show_hidden: false,
             editor_soft_wrap: false,
             editor_markdown_preview: false,
             sidebar_auto_grouping: true,
@@ -2534,6 +2539,35 @@ mod tests {
 
     fn lock_config_file() -> std::sync::MutexGuard<'static, ()> {
         CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn files_show_hidden_defaults_off_and_round_trips() {
+        assert!(!Config::default().files_show_hidden);
+        let _guard = lock_config_file();
+        pin_config_dir();
+        let path = Config::path().unwrap();
+        assert_eq!(
+            path.parent(),
+            Some(
+                std::env::temp_dir()
+                    .join(format!("tty7-covtest-{}", std::process::id()))
+                    .as_path()
+            )
+        );
+        // Start with a real legacy file, not a default-valued in-memory config.
+        std::fs::write(&path, r#"{"font_size":19.0,"scm_changes_tree":true}"#).unwrap();
+        let mut cfg = Config::load();
+        assert!(!cfg.files_show_hidden);
+        assert_eq!(cfg.font_size, 19.0);
+        let mut expected = serde_json::to_value(&cfg).unwrap();
+        for shown in [true, false] {
+            cfg.files_show_hidden = shown;
+            cfg.try_save().unwrap();
+            cfg = Config::load();
+            expected["files_show_hidden"] = shown.into();
+            assert_eq!(serde_json::to_value(&cfg).unwrap(), expected);
+        }
     }
 
     #[test]
