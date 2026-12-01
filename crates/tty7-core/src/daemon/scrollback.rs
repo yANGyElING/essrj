@@ -175,26 +175,19 @@ fn path_for(pane_id: u64) -> Option<PathBuf> {
 /// from creation rather than after the fact — a window in which someone else's
 /// terminal output is world-readable is not one worth leaving open.
 pub fn save(pane_id: u64, segments: &[Segment], title: Option<&str>) {
-    let Some(path) = path_for(pane_id) else {
-        return;
-    };
-    let Some(parent) = path.parent().map(|p| p.to_path_buf()) else {
-        return;
-    };
-    if let Err(e) = std::fs::create_dir_all(&parent) {
-        log::warn!("no scrollback directory ({e}); pane {pane_id} is not persisted");
-        return;
-    }
-    let temp = parent.join(format!("{pane_id}.{}.tmp", std::process::id()));
-    if let Err(e) = write_private(&temp, &encode(segments, title)) {
-        log::warn!("could not stage pane {pane_id}'s scrollback: {e}");
-        let _ = std::fs::remove_file(&temp);
-        return;
-    }
-    if let Err(e) = std::fs::rename(&temp, &path) {
+    if let Err(e) = save_checked(pane_id, segments, title) {
         log::warn!("could not store pane {pane_id}'s scrollback: {e}");
-        let _ = std::fs::remove_file(&temp);
     }
+}
+
+pub(super) fn save_checked(pane_id: u64, segments: &[Segment], title: Option<&str>) -> std::io::Result<()> {
+    let path = path_for(pane_id).ok_or_else(|| std::io::Error::other("no scrollback directory"))?;
+    let parent = path.parent().unwrap();
+    std::fs::create_dir_all(parent)?;
+    let temp = parent.join(format!("{pane_id}.{}.tmp", std::process::id()));
+    let result = write_private(&temp, &encode(segments, title)).and_then(|_| std::fs::rename(&temp, path));
+    if result.is_err() { let _ = std::fs::remove_file(temp); }
+    result
 }
 
 #[cfg(unix)]

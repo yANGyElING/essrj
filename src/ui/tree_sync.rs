@@ -95,6 +95,48 @@ fn unaccounted(mirror: &WsMirror, desired: &[DesiredTab], closing: &[CloseIntent
         .collect()
 }
 
+/// Whether the machine holding `client_ws` can put one of its tabs to sleep.
+/// A machine that cannot would take the mark and leave the shells running, or
+/// refuse it outright, so a window never offers to on its behalf.
+pub(crate) fn can_hibernate_on(cx: &App, client_ws: WorkspaceId) -> bool {
+    let feature = tty7_core::daemon::control::feature::TAB_HIBERNATE;
+    let host = WorkspaceStore::host_of(cx, client_ws);
+    match host.is_local() {
+        true => crate::ui::local_link::LocalLink::supports(cx, feature),
+        false => crate::ui::remote_connect::HostLinks::peer_supports(cx, host, feature),
+    }
+}
+
+/// Attaching during the stop could attach the old PTY just as it is killed.
+/// Wait for the sync acknowledgement before letting a click dial it again.
+pub(crate) fn sleep_pending(cx: &App, ws: WorkspaceId, id: TabId) -> bool {
+    cx.try_global::<TreeSync>()
+        .and_then(|sync| sync.windows.get(&ws))
+        .is_some_and(|state| {
+            state.stopping.contains(&id)
+                || state.queue.iter().any(|op| sleeping_tab(op) == Some(id))
+        })
+}
+
+fn sleeping_tab(op: &ControlRequest) -> Option<TabId> {
+    match op {
+        ControlRequest::TabSetHibernated {
+            tab,
+            hibernated: true,
+            ..
+        } => Some(*tab),
+        _ => None,
+    }
+}
+
+fn supported_by_peer(
+    op: &ControlRequest,
+    hello: &tty7_core::daemon::control::ControlHelloOk,
+) -> bool {
+    !matches!(op, ControlRequest::TabSetHibernated { .. })
+        || hello.has_feature(tty7_core::daemon::control::feature::TAB_HIBERNATE)
+}
+
 fn tree_workspace_id(cx: &App, client_ws: WorkspaceId) -> WorkspaceId {
     WorkspaceStore::all(cx)
         .get(client_ws)
@@ -110,6 +152,9 @@ pub(crate) struct DesiredTab {
     pub group: Option<crate::core::group_key::GroupId>,
     pub last_auto: Option<crate::core::group_key::AutoKey>,
     pub root: DesiredNode,
+    /// The tab is asleep, and `root` is the layout it will wake into — the
+    /// same pane ids the machine already holds, none of them running.
+    pub hibernated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -171,7 +216,15 @@ pub(crate) fn desired_tabs(
         if tab.subagent_of.is_some() {
             continue;
         }
-        let Some(root) = desired_node(&tab.pane, remote, cx) else {
+        // A sleeping tab has nothing on screen to read its layout off, so it
+        // is read off what it will wake into: the same panes, by the same ids,
+        // which is what keeps the diff below from taking it for a tab that
+        // lost them all.
+        let root = match tab.asleep_layout() {
+            Some(layout) => desired_node_from_session(layout, remote),
+            None => desired_node(&tab.pane, remote, cx),
+        };
+        let Some(root) = root else {
             if !(remote && every_leaf_is_native_ssh(&tab.pane, cx)) {
                 held.push(tab.tree_id.get());
             }
@@ -191,9 +244,65 @@ pub(crate) fn desired_tabs(
             group: tab.group.get(),
             last_auto: tab.auto_group.borrow().clone(),
             root,
+            hibernated: tab.asleep_layout().is_some(),
         });
     }
     (out, active, held)
+}
+
+/// [`desired_node`] for a layout that is only a record — a sleeping tab's.
+/// A leaf with no id is one the machine never had, and a native SSH leaf in a
+/// remote window lives on this client rather than on the window's machine;
+/// neither is the machine's to hold, exactly as for a live tab.
+fn desired_node_from_session(layout: &SessionPane, remote_window: bool) -> Option<DesiredNode> {
+    match layout {
+        SessionPane::Leaf {
+            cwd,
+            pane_id,
+            shell,
+            ssh_spec,
+            agent,
+            agent_session_id,
+            agent_launch_argv,
+        } => {
+            let pane = (*pane_id)?;
+            if remote_window && ssh_spec.is_some() {
+                return None;
+            }
+            Some(DesiredNode::Leaf {
+                pane,
+                seed: PaneSeed {
+                    pane,
+                    cwd: cwd.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    ssh_spec: ssh_spec.clone(),
+                    agent: agent.map(|agent| AgentFacts {
+                        agent,
+                        session_id: agent_session_id.clone(),
+                        title: None,
+                        launch_argv: agent_launch_argv.clone(),
+                        status: None,
+                    }),
+                    shell: shell.clone(),
+                },
+            })
+        }
+        SessionPane::Split { axis, ratio, a, b } => {
+            let left = desired_node_from_session(a, remote_window);
+            let right = desired_node_from_session(b, remote_window);
+            match (left, right) {
+                (Some(a), Some(b)) => Some(DesiredNode::Split {
+                    axis: match axis {
+                        crate::core::session::SessionAxis::Horizontal => TreeAxis::Horizontal,
+                        crate::core::session::SessionAxis::Vertical => TreeAxis::Vertical,
+                    },
+                    ratio: *ratio,
+                    a: Box::new(a),
+                    b: Box::new(b),
+                }),
+                (one, other) => one.or(other),
+            }
+        }
+    }
 }
 
 fn every_leaf_is_native_ssh(pane: &Pane, cx: &App) -> bool {
@@ -321,13 +430,26 @@ pub(crate) enum SyncScope {
     Additive,
 }
 
-pub(crate) fn diff(
+#[cfg(test)]
+fn diff(
     workspace: WorkspaceId,
     mirror: &mut WsMirror,
     desired: &[DesiredTab],
     desired_active: Option<TabId>,
     scope: SyncScope,
     held: &[TabId],
+) -> Vec<ControlRequest> {
+    diff_with_wakes(workspace, mirror, desired, desired_active, scope, held, &mut Vec::new())
+}
+
+fn diff_with_wakes(
+    workspace: WorkspaceId,
+    mirror: &mut WsMirror,
+    desired: &[DesiredTab],
+    desired_active: Option<TabId>,
+    scope: SyncScope,
+    held: &[TabId],
+    wake_replacements: &mut Vec<ControlRequest>,
 ) -> Vec<ControlRequest> {
     let mut ops = Vec::new();
 
@@ -356,7 +478,7 @@ pub(crate) fn diff(
     // becoming can ask for it.
     for want in desired {
         if let Some(at) = mirror.tabs.iter().position(|t| t.id == want.id) {
-            reconcile_tab(workspace, mirror, at, want, &mut ops);
+            reconcile_tab(workspace, mirror, at, want, &mut ops, wake_replacements);
         }
     }
     for (index, want) in desired.iter().enumerate() {
@@ -370,30 +492,35 @@ pub(crate) fn diff(
         create_tab(workspace, mirror, at, want, &mut ops);
     }
 
-    if scope == SyncScope::Additive || !held.is_empty() {
-        return ops;
-    }
-
-    for (index, want) in desired.iter().enumerate() {
-        let at = mirror
-            .tabs
-            .iter()
-            .position(|t| t.id == want.id)
-            .expect("every desired tab exists after the passes above");
-        if at != index {
-            let tab = mirror.tabs.remove(at);
-            mirror.tabs.insert(index, tab);
-            ops.push(ControlRequest::TabMove {
-                workspace,
-                tab: want.id,
-                to: index as u64,
-            });
+    let full_order = scope == SyncScope::Full && held.is_empty();
+    if full_order {
+        for (index, want) in desired.iter().enumerate() {
+            let at = mirror
+                .tabs
+                .iter()
+                .position(|t| t.id == want.id)
+                .expect("every desired tab exists after the passes above");
+            if at != index {
+                let tab = mirror.tabs.remove(at);
+                mirror.tabs.insert(index, tab);
+                ops.push(ControlRequest::TabMove {
+                    workspace,
+                    tab: want.id,
+                    to: index as u64,
+                });
+            }
         }
     }
 
-    if let Some(active) = desired_active
+    let stops_active = mirror
+        .active
+        .is_some_and(|active| ops.iter().any(|op| sleeping_tab(op) == Some(active)));
+    if let Some(active) = desired_active.filter(|_| full_order || stops_active)
         && mirror.active != Some(active)
-        && mirror.tabs.iter().any(|t| t.id == active)
+        && mirror
+            .tabs
+            .iter()
+            .any(|t| t.id == active && (!stops_active || !t.hibernated))
     {
         mirror.active = Some(active);
         ops.push(ControlRequest::WorkspaceSetActiveTab {
@@ -402,6 +529,10 @@ pub(crate) fn diff(
         });
     }
 
+    // Creation selects its new tab. Finish handoffs before stopping any panes.
+    if ops.iter().any(|op| sleeping_tab(op).is_some()) {
+        ops.sort_by_key(|op| sleeping_tab(op).is_some());
+    }
     ops
 }
 
@@ -563,6 +694,13 @@ fn create_tab(
             last_auto: want.last_auto.clone(),
         });
     }
+    if want.hibernated {
+        ops.push(ControlRequest::TabSetHibernated {
+            workspace,
+            tab: want.id,
+            hibernated: true,
+        });
+    }
     mirror.tabs.insert(
         index.min(mirror.tabs.len()),
         TreeTab {
@@ -571,6 +709,7 @@ fn create_tab(
             group: want.group,
             last_auto: want.last_auto.clone(),
             root,
+            hibernated: want.hibernated,
         },
     );
     mirror.active = Some(want.id);
@@ -606,7 +745,29 @@ fn reconcile_tab(
     at: usize,
     want: &DesiredTab,
     ops: &mut Vec<ControlRequest>,
+    wake_replacements: &mut Vec<ControlRequest>,
 ) {
+    let waking = mirror.tabs[at].hibernated && !want.hibernated;
+    if waking {
+        // A wake is a positional substitution within the same tree, not a
+        // close/recreate. Refuse to publish a partial or reshaped wake.
+        let mut predicted = mirror.tabs[at].root.clone();
+        let old = predicted.pane_ids();
+        let desired = want.root.to_pane_node();
+        let new = desired.pane_ids();
+        if old.len() != new.len() { return; }
+        let mut replacements = Vec::new();
+        for (old, new) in old.iter().zip(new) {
+            if *old == new { continue; }
+            if mirror.tabs.iter().any(|t| t.root.contains(new)) { return; }
+            predicted.replace_leaf(*old, new);
+            replacements.push(ControlRequest::PaneReplace { workspace, old: *old, new: want.root.seed_of(new).unwrap().clone() });
+        }
+        if !same_shape_and_panes(&predicted, &desired) { return; }
+        mirror.tabs[at].root = predicted;
+        wake_replacements.extend(replacements.iter().cloned());
+        ops.extend(replacements);
+    }
     {
         let tab = &mut mirror.tabs[at];
         if tab.name != want.name {
@@ -628,6 +789,15 @@ fn reconcile_tab(
                 tab: want.id,
                 group: want.group,
                 last_auto: want.last_auto.clone(),
+            });
+        }
+        // The tab remains marked asleep until all successors are installed.
+        if tab.hibernated != want.hibernated {
+            tab.hibernated = want.hibernated;
+            ops.push(ControlRequest::TabSetHibernated {
+                workspace,
+                tab: want.id,
+                hibernated: want.hibernated,
             });
         }
     }
@@ -943,7 +1113,10 @@ enum Arrival {
 struct WsState {
     sync: SyncPhase,
     queue: VecDeque<ControlRequest>,
+    /// Only the positional replacements emitted by a wake, never an ordinary reshape.
+    wake_replacements: Vec<ControlRequest>,
     inflight: bool,
+    stopping: Vec<TabId>,
     informed: bool,
     epoch: u64,
     /// A hydration that failed and still owes this window its layout.
@@ -953,6 +1126,8 @@ struct WsState {
     /// window diffs into "close every tab" and would wipe the layout off the
     /// machine, and a window full of dead tabs pushes those back up as truth.
     rehydrate: Option<Adopt>,
+    /// Wake recovery owns both the pending pull and any retry it owes.
+    recovering_wake: bool,
     /// The tabs the window held when the pull that is owed was ordered.
     ///
     /// A `Replace` retry is dropped once the user has filled the window in
@@ -1043,10 +1218,13 @@ impl Default for WsState {
                 priming: false,
             },
             queue: VecDeque::new(),
+            wake_replacements: Vec::new(),
             inflight: false,
+            stopping: Vec::new(),
             informed: false,
             epoch: 0,
             rehydrate: None,
+            recovering_wake: false,
             owed_over: Vec::new(),
             not_rebuilt: Vec::new(),
             rehydrate_attempts: 0,
@@ -1127,7 +1305,10 @@ pub(crate) fn sync_window(app: &Tty7App, cx: &mut App) {
                 );
             }
             held.extend(missing);
-            let ops = diff(machine_ws, mirror, &desired, desired_active, scope, &held);
+            let ops = diff_with_wakes(
+                machine_ws, mirror, &desired, desired_active, scope, &held,
+                &mut state.wake_replacements,
+            );
             if !ops.is_empty() {
                 let (tabs, active) = (mirror.tabs.clone(), mirror.active);
                 state.queue.extend(ops);
@@ -1146,7 +1327,7 @@ pub(crate) fn sync_window(app: &Tty7App, cx: &mut App) {
                     host,
                     seeded_records(&desired, |pane| open.contains(&pane)),
                 );
-                pump(cx, client_ws);
+                pump_with_tabs(cx, client_ws, Some(showing));
             }
         }
     }
@@ -1270,6 +1451,8 @@ pub(crate) fn on_preempted(cx: &mut App, client_ws: WorkspaceId) {
         priming: false,
     };
     state.queue.clear();
+    state.wake_replacements.clear();
+    state.recovering_wake = false;
     state.informed = false;
     state.epoch += 1;
 }
@@ -1343,6 +1526,38 @@ pub(crate) fn prime_for_test(cx: &mut App, client_ws: WorkspaceId, tabs: Vec<Tre
     });
     state.informed = true;
     state.inflight = true;
+}
+
+#[cfg(test)]
+pub(crate) fn allow_pump_for_test(cx: &mut App, ws: WorkspaceId) {
+    cx.global_mut::<TreeSync>().windows.get_mut(&ws).unwrap().inflight = false;
+}
+
+#[cfg(test)]
+pub(crate) fn wake_recovery_is_owed_for_test(cx: &App, ws: WorkspaceId) -> bool {
+    cx.global::<TreeSync>().windows[&ws].rehydrate == Some(Adopt::RecoverWake)
+}
+
+#[cfg(test)]
+pub(crate) fn start_queued_for_test(cx: &mut App, ws: WorkspaceId) {
+    allow_pump_for_test(cx, ws);
+    pump(cx, ws);
+}
+
+#[cfg(test)]
+pub(crate) fn set_stop_inflight_for_test(cx: &mut App, ws: WorkspaceId, id: TabId, pending: bool) {
+    let stopping = &mut cx.default_global::<TreeSync>().windows.entry(ws).or_default().stopping;
+    if pending {
+        stopping.push(id);
+    } else {
+        stopping.retain(|&tab| tab != id);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn close_intent_for_test(cx: &App, ws: WorkspaceId, id: TabId) -> Option<TabId> {
+    cx.try_global::<TreeSync>()?.windows.get(&ws)?.closing.iter()
+        .find(|intent| intent.tab == id).map(|intent| intent.token)
 }
 
 #[cfg(test)]
@@ -1644,6 +1859,10 @@ pub(crate) fn push_groups(cx: &mut App, client_ws: WorkspaceId, groups: Workspac
 }
 
 fn pump(cx: &mut App, client_ws: WorkspaceId) {
+    pump_with_tabs(cx, client_ws, None);
+}
+
+fn pump_with_tabs(cx: &mut App, client_ws: WorkspaceId, showing: Option<Vec<TabId>>) {
     let host = WorkspaceStore::host_of(cx, client_ws);
     let client = tree_control_for(cx, host);
     let state = cx
@@ -1656,16 +1875,28 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
     }
     let client = match client {
         TreeLink::Ready(client) => client,
-        TreeLink::Unserved => {
-            desync(cx, client_ws, "the server does not serve the machine tree");
-            return;
-        }
-        TreeLink::Down => {
-            desync(cx, client_ws, "the control link is down");
+        TreeLink::Unserved | TreeLink::Down => {
+            let adopt = if !state.wake_replacements.is_empty() {
+                Some(Adopt::RecoverWake)
+            } else if state.queue.iter().any(|op| matches!(op, ControlRequest::TabSetHibernated { .. })) {
+                Some(Adopt::Replace)
+            } else {
+                None
+            };
+            if let Some(adopt) = adopt {
+                // sync_window can be called from the window's own update, so
+                // use the tabs it already supplied instead of reading it back.
+                let showing = showing.unwrap_or_else(|| tabs_on_screen(cx, client_ws));
+                hydrate_with(cx, client_ws, adopt, showing);
+            } else {
+                desync(cx, client_ws, "the control link cannot serve the tree");
+            }
             return;
         }
     };
     let batch: Vec<ControlRequest> = state.queue.drain(..).collect();
+    let wake_replacements = std::mem::take(&mut state.wake_replacements);
+    state.stopping = batch.iter().filter_map(sleeping_tab).collect();
     let intents = state.closing.clone();
     state.inflight = true;
     cx.spawn(async move |cx| {
@@ -1674,8 +1905,12 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
             .spawn(async move {
                 let mut closed = Vec::new();
                 for op in batch {
+                    if !supported_by_peer(&op, client.hello()) {
+                        return (closed, Err((op, io::Error::new(io::ErrorKind::Unsupported, "peer cannot change tab sleep state"), false)));
+                    }
                     if let Err(e) = client.call(op.clone()) {
-                        return (closed, Err((op, e)));
+                        let wake = wake_replacements.contains(&op);
+                        return (closed, Err((op, e, wake)));
                     }
                     if let ControlRequest::TabClose { tab, .. } = op
                         && let Some(intent) = intents.iter().find(|intent| intent.tab == tab)
@@ -1690,13 +1925,20 @@ fn pump(cx: &mut App, client_ws: WorkspaceId) {
             let (closed, result) = result;
             if let Some(state) = cx.default_global::<TreeSync>().windows.get_mut(&client_ws) {
                 state.inflight = false;
+                state.stopping.clear();
                 state.closing.retain(|intent| !closed.contains(intent));
             }
             match result {
                 Ok(()) => pump(cx, client_ws),
-                Err((op, e)) => {
+                Err((op, e, wake)) => {
                     log::warn!("tree operation {op:?} failed: {e}; re-pulling the tree");
-                    desync(cx, client_ws, "an operation was refused");
+                    if wake {
+                        hydrate(cx, client_ws, Adopt::RecoverWake);
+                    } else if matches!(op, ControlRequest::TabSetHibernated { .. }) {
+                        resync_window_from_tree(cx, client_ws);
+                    } else {
+                        desync(cx, client_ws, "an operation was refused");
+                    }
                 }
             }
         });
@@ -1710,7 +1952,9 @@ fn desync(cx: &mut App, client_ws: WorkspaceId, why: &str) {
         return;
     };
     state.queue.clear();
+    state.wake_replacements.clear();
     state.inflight = false;
+    state.stopping.clear();
     state.sync = SyncPhase::Unprimed {
         dirty: true,
         priming: true,
@@ -1723,15 +1967,19 @@ pub(crate) fn session_from_tree(
     ws: &tty7_core::core::machine::Workspace,
     panes: &[PaneRecord],
 ) -> Session {
+    let views = tty7_core::core::tab_view::tab_views_of(ws, panes);
     let tabs: Vec<SessionTab> = ws
         .tabs
         .iter()
-        .map(|tab| SessionTab {
+        .zip(views)
+        .map(|(tab, view)| SessionTab {
             name: tab.name.clone(),
             tree_id: Some(tab.id),
             group: tab.group,
             last_auto: tab.last_auto.clone(),
             pane: session_pane_from_node(&tab.root, panes),
+            hibernated: tab.hibernated,
+            asleep_view: tab.hibernated.then_some(view),
         })
         .collect();
     let active = ws
@@ -1792,6 +2040,18 @@ fn session_pane_from_node(node: &PaneNode, panes: &[PaneRecord]) -> SessionPane 
 
 const HYDRATE_LINK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 const HYDRATE_LINK_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A same-instance relink must not replace wake recovery with an IfEmpty
+/// pull: the still-visible window may show a tab the authority has closed.
+pub(crate) fn resume_wake_recovery(cx: &mut App, client_ws: WorkspaceId) -> bool {
+    let recovering = cx.try_global::<TreeSync>()
+        .and_then(|sync| sync.windows.get(&client_ws))
+        .is_some_and(|state| state.recovering_wake);
+    if recovering {
+        hydrate(cx, client_ws, Adopt::RecoverWake);
+    }
+    recovering
+}
 
 pub(crate) fn hydrate_window_from_tree(cx: &mut App, client_ws: WorkspaceId) {
     hydrate(cx, client_ws, Adopt::IfEmpty);
@@ -1955,6 +2215,9 @@ enum ParkedOpen {
 enum Adopt {
     IfEmpty,
     Replace,
+    /// A wake may have landed in part or already been closed on the machine.
+    /// Even on retry, do not let the speculative layout go back up.
+    RecoverWake,
 }
 
 /// The tree ids of the tabs `client_ws`'s window is showing.
@@ -1997,14 +2260,16 @@ fn hydrate_with(cx: &mut App, client_ws: WorkspaceId, adopt: Adopt, showing: Vec
             priming: true,
         };
         state.queue.clear();
+        state.wake_replacements.clear();
         state.epoch += 1;
         // This attempt takes over the debt; it re-records it if it fails too.
         state.rehydrate = None;
+        state.recovering_wake = adopt == Adopt::RecoverWake;
         // What the window is showing as this attempt is ordered, so a debt it
         // has to record can tell that layout apart from one the user builds
         // while the pull is out.
         state.owed_over = showing;
-        if adopt == Adopt::Replace {
+        if adopt != Adopt::IfEmpty {
             // A `Replace` is the statement that this window no longer speaks
             // for its workspace, so the licence to prune goes with it — the
             // same move `on_preempted` makes, for the same reason. Only a pull
@@ -2302,6 +2567,41 @@ fn pull_workspace(
     }
 }
 
+/// A staged candidate has not been published by this client. Check the
+/// authority as well before killing it; no answer is not proof of absence.
+pub(crate) fn dispose_unpublished_wake_pane(
+    cx: &mut App,
+    host: HostId,
+    route: crate::terminal::PaneRoute,
+    pane: u64,
+) {
+    let TreeLink::Ready(client) = tree_control_for(cx, host) else { return };
+    cx.spawn(async move |cx| {
+        let absent = cx.background_executor().spawn(async move {
+            machine_get(&client).is_ok_and(|machine| {
+                !machine.workspaces.iter().flat_map(|ws| &ws.tabs).any(|tab| tab.root.contains(pane))
+            })
+        }).await;
+        if absent {
+            #[cfg(test)]
+            if cx.update(|cx| {
+                if !cx.has_global::<WakeCleanupForTest>() { return false; }
+                cx.global_mut::<WakeCleanupForTest>().0.push(pane);
+                true
+            }) { return; }
+            cx.background_executor().spawn(async move {
+                crate::terminal::RemoteTerminal::kill_pane_on(&route, pane);
+            }).await;
+        }
+    }).detach();
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct WakeCleanupForTest(pub Vec<u64>);
+#[cfg(test)]
+impl Global for WakeCleanupForTest {}
+
 fn machine_get(client: &ControlClient) -> io::Result<Machine> {
     match client.call(ControlRequest::MachineGet)? {
         ReplyOk::MachineTree(m) => Ok(*m),
@@ -2399,6 +2699,10 @@ fn settle_hydration(
         };
         let dirty = matches!(state.sync, SyncPhase::Unprimed { dirty: true, .. });
         state.informed |= machine_was_empty;
+        state.recovering_wake = false;
+        if adopt == Adopt::RecoverWake {
+            state.closing.retain(|intent| mirror.tabs.iter().any(|tab| tab.id == intent.tab));
+        }
         state.sync = SyncPhase::Primed(mirror);
         // The machine answered, so the next failure starts its backoff over.
         state.rehydrate_attempts = 0;
@@ -2833,6 +3137,13 @@ impl Tty7App {
                 }
                 true
             }
+            // A tab arriving asleep, or one that someone else put to sleep or
+            // woke, is not a shape to graft onto this window: building it here
+            // would spawn what is meant to stay stopped, or leave running what
+            // was just stopped. Saying the delta did not apply re-pulls the
+            // tree, and the restore that follows is the one path that already
+            // knows what a sleeping tab is.
+            LayoutDelta::TabCreated { tab, .. } if tab.hibernated => false,
             LayoutDelta::TabCreated { at, tab } => {
                 self.insert_tab_from_tree((*at).min(self.tabs.len()), tab, window, cx)
             }
@@ -2844,6 +3155,7 @@ impl Tty7App {
                         .and_then(|id| index_of(&self.tabs, id))
                         .unwrap_or_else(|| index.min(self.tabs.len().saturating_sub(1)));
                     self.maximized = None;
+                    self.wake_active_if_asleep(window, cx);
                     self.focus_active(window, cx);
                 }
                 true
@@ -2883,6 +3195,7 @@ impl Tty7App {
                 true
             }
             LayoutDelta::TabRestructured { tab, .. } => match index_of(&self.tabs, tab.id) {
+                Some(index) if tab.hibernated || self.tabs[index].is_asleep() => false,
                 Some(index) => self.rebuild_tab_from_tree(index, tab, window, cx),
                 None => false,
             },
@@ -2909,6 +3222,7 @@ impl Tty7App {
         }
         self.maximized = None;
         self.active = index;
+        self.wake_active_if_asleep(window, cx);
         self.focus_active(window, cx);
     }
 
@@ -3616,6 +3930,7 @@ mod tests {
                 group: None,
                 last_auto: None,
                 root: PaneNode::Leaf { pane: 1 },
+                hibernated: false,
             };
 
             assert!(
@@ -3672,6 +3987,7 @@ mod tests {
         let ws = WorkspaceId::new();
         let mut mirror = WsMirror {
             tabs: vec![TreeTab {
+                hibernated: false,
                 id: tab,
                 name: None,
                 group: None,
@@ -3691,6 +4007,7 @@ mod tests {
     fn a_sync_closes_only_the_tabs_the_user_closed() {
         let ws = WorkspaceId::new();
         let tab = |pane| TreeTab {
+            hibernated: false,
             id: TabId::new(),
             name: None,
             group: None,
@@ -4356,6 +4673,7 @@ mod tests {
                             group: None,
                             last_auto: None,
                             root: PaneNode::Leaf { pane: 1 },
+                            hibernated: false,
                         },
                         TreeTab {
                             id: failed,
@@ -4363,6 +4681,7 @@ mod tests {
                             group: None,
                             last_auto: None,
                             root: PaneNode::Leaf { pane: 2 },
+                            hibernated: false,
                         },
                     ],
                     active: Some(put_up),
@@ -4448,6 +4767,7 @@ mod tests {
                             group: None,
                             last_auto: None,
                             root: PaneNode::Leaf { pane: 11 },
+                            hibernated: false,
                         },
                         TreeTab {
                             id: theirs.1,
@@ -4455,6 +4775,7 @@ mod tests {
                             group: None,
                             last_auto: None,
                             root: PaneNode::Leaf { pane: 12 },
+                            hibernated: false,
                         },
                     ],
                     active: Some(theirs.0),
@@ -4595,6 +4916,7 @@ mod tests {
             group: None,
             last_auto: None,
             root,
+            hibernated: false,
         }
     }
 
@@ -5263,6 +5585,7 @@ mod tests {
             group: None,
             last_auto: None,
             root: PaneNode::Leaf { pane: 1 },
+            hibernated: false,
         };
         assert!(apply_to_mirror(
             &mut watcher,
@@ -5289,6 +5612,7 @@ mod tests {
                         a: Box::new(PaneNode::Leaf { pane: 1 }),
                         b: Box::new(PaneNode::Leaf { pane: 2 }),
                     },
+                    hibernated: false,
                 },
                 pane: None,
             },
@@ -5359,6 +5683,7 @@ mod tests {
                     a: Box::new(PaneNode::Leaf { pane: 1 }),
                     b: Box::new(PaneNode::Leaf { pane: 2 }),
                 },
+                hibernated: false,
             }],
             active_tab: Some(tab_id),
             ..Default::default()
@@ -5451,6 +5776,7 @@ mod tests {
                 group: None,
                 last_auto: None,
                 root: PaneNode::Leaf { pane: 7 },
+                hibernated: false,
             }],
             active_tab: Some(tab_id),
             ..Default::default()
@@ -5481,6 +5807,7 @@ mod tests {
                 group: None,
                 last_auto: None,
                 root: PaneNode::Leaf { pane: 1 },
+                hibernated: false,
             }],
             active_tab: Some(TabId::new()),
             ..Default::default()
@@ -5509,5 +5836,314 @@ mod tests {
                 .any(|op| matches!(op, ControlRequest::PaneReplace { .. })),
             "got {ops:?}"
         );
+    }
+
+    #[test]
+    fn the_active_handoff_precedes_the_stop_even_with_held_tabs() {
+        let (ws, old, next, held) = (WorkspaceId::new(), TabId::new(), TabId::new(), TabId::new());
+        let mut mirror = WsMirror::default();
+        diff(
+            ws,
+            &mut mirror,
+            &[tab(old, leaf(1)), tab(next, leaf(2)), tab(held, leaf(3))],
+            Some(old),
+            SyncScope::Full,
+            &[],
+        );
+        let ops = diff(
+            ws,
+            &mut mirror,
+            &[asleep(old, leaf(1)), tab(next, leaf(2))],
+            Some(next),
+            SyncScope::Full,
+            &[held],
+        );
+        assert_eq!(
+            ops,
+            [
+                ControlRequest::WorkspaceSetActiveTab {
+                    workspace: ws,
+                    tab: next
+                },
+                ControlRequest::TabSetHibernated {
+                    workspace: ws,
+                    tab: old,
+                    hibernated: true
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn old_peer_gets_neither_sleep_nor_wake_requests() {
+        let hello = serde_json::from_str(r#"{"control_version":1,"protocol_version":1,"build":"old","separator":"/","home":"/"}"#).unwrap();
+        for hibernated in [true, false] {
+            assert!(!supported_by_peer(
+                &ControlRequest::TabSetHibernated {
+                    workspace: WorkspaceId::new(),
+                    tab: TabId::new(),
+                    hibernated
+                },
+                &hello
+            ));
+        }
+        assert!(supported_by_peer(&ControlRequest::MachineGet, &hello));
+    }
+
+    fn asleep(id: TabId, root: DesiredNode) -> DesiredTab {
+        DesiredTab {
+            hibernated: true,
+            ..tab(id, root)
+        }
+    }
+
+    /// Going to sleep changes nothing about the tab's shape — the same panes,
+    /// by the same ids — so the only thing the machine hears is the mark. A
+    /// tab that lost its panes would have been a close, and the close would
+    /// have taken every record the wake needs with it.
+    #[test]
+    fn a_tab_going_to_sleep_says_so_and_nothing_else() {
+        let ws = WorkspaceId::new();
+        let id = TabId::new();
+        let mut mirror = WsMirror::default();
+        let root = || split(TreeAxis::Vertical, 0.5, leaf(1), leaf(2));
+        diff(
+            ws,
+            &mut mirror,
+            &[tab(id, root())],
+            Some(id),
+            SyncScope::Full,
+            &[],
+        );
+
+        let ops = diff(
+            ws,
+            &mut mirror,
+            &[asleep(id, root())],
+            Some(id),
+            SyncScope::Full,
+            &[],
+        );
+        assert_eq!(
+            ops,
+            vec![ControlRequest::TabSetHibernated {
+                workspace: ws,
+                tab: id,
+                hibernated: true,
+            }]
+        );
+        assert!(mirror.tabs[0].hibernated);
+        assert!(
+            diff(
+                ws,
+                &mut mirror,
+                &[asleep(id, root())],
+                Some(id),
+                SyncScope::Full,
+                &[]
+            )
+            .is_empty(),
+            "a tab that stays asleep is not told again"
+        );
+    }
+
+    /// Waking swaps each stopped pane for its successor. The mark comes off
+    /// first, while the tab it belongs to is certainly still the one the
+    /// machine has.
+    #[test]
+    fn a_waking_tab_clears_its_mark_after_its_panes_are_replaced() {
+        let ws = WorkspaceId::new();
+        let id = TabId::new();
+        let mut mirror = WsMirror::default();
+        diff(
+            ws,
+            &mut mirror,
+            &[asleep(id, leaf(1))],
+            Some(id),
+            SyncScope::Full,
+            &[],
+        );
+
+        let want = vec![tab(id, leaf(9))];
+        let ops = diff(ws, &mut mirror, &want, Some(id), SyncScope::Full, &[]);
+        assert_eq!(
+            ops,
+            vec![
+                ControlRequest::PaneReplace {
+                    workspace: ws,
+                    old: 1,
+                    new: seed(9),
+                },
+                ControlRequest::TabSetHibernated {
+                    workspace: ws,
+                    tab: id,
+                    hibernated: false,
+                },
+            ]
+        );
+        assert!(!mirror.tabs[0].hibernated);
+        assert_converged(&mirror, &want);
+    }
+
+    #[test]
+    fn waking_two_leaves_never_closes_the_tab() {
+        let ws = WorkspaceId::new();
+        let (id, other) = (TabId::new(), TabId::new());
+        let root = |a,b| split(TreeAxis::Horizontal, 0.4, leaf(a), leaf(b));
+        let mut mirror = WsMirror::default();
+        diff(ws, &mut mirror, &[asleep(id, root(1,2)), tab(other,leaf(3))], Some(other), SyncScope::Full, &[]);
+        let ops = diff(ws, &mut mirror, &[tab(id, root(4,5)), tab(other,leaf(3))], Some(other), SyncScope::Full, &[]);
+        assert!(matches!(&ops[..], [ControlRequest::PaneReplace {old:1,..}, ControlRequest::PaneReplace {old:2,..}, ControlRequest::TabSetHibernated {hibernated:false,..}]));
+        assert_eq!(mirror.tabs[0].id,id);
+    }
+
+    /// A window writing a sleeping tab onto a machine that lost it — a store
+    /// wiped under a remote workspace — writes it back asleep, not as a tab
+    /// the next restore would spawn.
+    #[test]
+    fn a_tab_created_asleep_is_marked_as_it_is_created() {
+        let ws = WorkspaceId::new();
+        let id = TabId::new();
+        let mut mirror = WsMirror::default();
+        let ops = diff(
+            ws,
+            &mut mirror,
+            &[asleep(id, leaf(4))],
+            Some(id),
+            SyncScope::Full,
+            &[],
+        );
+        assert!(
+            matches!(ops.first(), Some(ControlRequest::TabCreate { .. })),
+            "{ops:?}"
+        );
+        assert!(
+            ops.contains(&ControlRequest::TabSetHibernated {
+                workspace: ws,
+                tab: id,
+                hibernated: true,
+            }),
+            "{ops:?}"
+        );
+        assert!(mirror.tabs[0].hibernated);
+    }
+
+    /// The window reads a sleeping tab's layout off the record it kept, and
+    /// has to hand the machine the very tab the machine already holds: same
+    /// ids, same seeds, same shape.
+    #[test]
+    fn a_sleeping_layout_reads_back_as_the_tree_it_came_from() {
+        use crate::core::session::SessionAxis;
+        let leaf_of = |pane: u64, cwd: &str| SessionPane::Leaf {
+            cwd: Some(std::path::PathBuf::from(cwd)),
+            pane_id: Some(pane),
+            shell: None,
+            ssh_spec: None,
+            agent: Some(crate::core::cli_agent::CLIAgent::Claude),
+            agent_session_id: Some(format!("sess-{pane}")),
+            agent_launch_argv: None,
+        };
+        let layout = SessionPane::Split {
+            axis: SessionAxis::Horizontal,
+            ratio: 0.3,
+            a: Box::new(leaf_of(3, "/a")),
+            b: Box::new(leaf_of(4, "/b")),
+        };
+        let node = desired_node_from_session(&layout, false).expect("both leaves have ids");
+        assert_eq!(
+            node.to_pane_node(),
+            PaneNode::Split {
+                axis: TreeAxis::Horizontal,
+                ratio: 0.3,
+                a: Box::new(PaneNode::Leaf { pane: 3 }),
+                b: Box::new(PaneNode::Leaf { pane: 4 }),
+            }
+        );
+        let seed = node.seed_of(4).expect("pane 4 is a leaf");
+        assert_eq!(seed.cwd.as_deref(), Some("/b"));
+        assert_eq!(
+            seed.agent.as_ref().and_then(|a| a.session_id.as_deref()),
+            Some("sess-4"),
+            "the session a wake resumes stays on the record"
+        );
+
+        // A leaf the machine never had is left out, as for a live tab.
+        let unknown = SessionPane::Split {
+            axis: SessionAxis::Vertical,
+            ratio: 0.5,
+            a: Box::new(leaf_of(3, "/a")),
+            b: Box::new(SessionPane::Leaf {
+                cwd: None,
+                pane_id: None,
+                shell: None,
+                ssh_spec: None,
+                agent: None,
+                agent_session_id: None,
+                agent_launch_argv: None,
+            }),
+        };
+        assert_eq!(
+            desired_node_from_session(&unknown, false).map(|n| n.to_pane_node()),
+            Some(PaneNode::Leaf { pane: 3 })
+        );
+    }
+
+    /// A restore reads the mark off the tree: the sleeping tab keeps its pane
+    /// ids — they are what the wake restores from — and comes with a name read
+    /// off the tree's records, since nothing in it will be running to say one.
+    #[test]
+    fn a_restore_brings_a_sleeping_tab_back_asleep_and_named() {
+        let (awake, sleeping) = (TabId::new(), TabId::new());
+        let ws = tty7_core::core::machine::Workspace {
+            tabs: vec![
+                TreeTab {
+                    id: awake,
+                    name: None,
+                    group: None,
+                    last_auto: None,
+                    root: PaneNode::Leaf { pane: 1 },
+                    hibernated: false,
+                },
+                TreeTab {
+                    id: sleeping,
+                    name: None,
+                    group: None,
+                    last_auto: None,
+                    root: PaneNode::Leaf { pane: 2 },
+                    hibernated: true,
+                },
+            ],
+            active_tab: Some(awake),
+            ..Default::default()
+        };
+        let panes = vec![
+            PaneRecord {
+                cwd: Some("/work".into()),
+                live: true,
+                ..PaneRecord::new(1)
+            },
+            PaneRecord {
+                cwd: Some("/work/api".into()),
+                osc_title: Some("fixing the switcher".into()),
+                live: false,
+                ..PaneRecord::new(2)
+            },
+        ];
+
+        let session = session_from_tree(&ws, &panes);
+        assert!(!session.tabs[0].hibernated);
+        assert!(session.tabs[0].asleep_view.is_none());
+        let tab = &session.tabs[1];
+        assert!(tab.hibernated);
+        match &tab.pane {
+            SessionPane::Leaf { pane_id, cwd, .. } => {
+                assert_eq!(*pane_id, Some(2));
+                assert_eq!(cwd.as_deref(), Some(std::path::Path::new("/work/api")));
+            }
+            _ => panic!("leaf"),
+        }
+        let view = tab.asleep_view.as_ref().expect("a sleeping tab is named");
+        assert_eq!(view.osc_title.as_deref(), Some("fixing the switcher"));
+        assert!(!view.live);
     }
 }

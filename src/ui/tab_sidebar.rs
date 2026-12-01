@@ -1241,6 +1241,7 @@ impl Tty7App {
                 let badge_pos = badge_pos[i];
                 let tab = &self.tabs[i];
                 reveal_drawn |= reveal == Some(tab.tree_id.get());
+                let asleep = tab.is_asleep();
                 let agent_status = tab.agent_status(cx);
                 let agent_unread = tab.agent_unread_count(cx);
                 // The inline close confirmation belongs to this row only, so it
@@ -1270,6 +1271,13 @@ impl Tty7App {
                     row_metrics::ZOOM + row_metrics::GAP
                 } else {
                     0.
+                };
+                // The sleep mark takes the zoom mark's size; a sleeping tab
+                // has no panes on screen to zoom, so the two never share a row.
+                let zoom_extra = if asleep {
+                    zoom_extra + row_metrics::ZOOM + row_metrics::GAP
+                } else {
+                    zoom_extra
                 };
                 // Status rides at the row's trailing end, where the badge
                 // would be; the badge wins while the modifier is held.
@@ -1836,6 +1844,7 @@ impl Tty7App {
                                 .opacity(a),
                         )
                     })
+                    .when(asleep, |s| s.opacity(0.6))
                     // The press answers on the cards alone (the stack fill a
                     // few lines up), not with a surface over the row: a wash
                     // under the finger looked like the row had already been
@@ -2003,6 +2012,9 @@ impl Tty7App {
                             .when(zoomed, |row| {
                                 row.child(self.zoom_mark(("sidebar-zoom", i), cx))
                             })
+                            .when(asleep, |row| {
+                                row.child(self.sleep_mark(("sidebar-asleep", i), cx))
+                            })
                             .child(label_region)
                             // The trailing end holds only the status mark; the panes
                             // are drawn as the card stack in the leading slot.
@@ -2145,7 +2157,7 @@ impl Tty7App {
 
                 let menu_app = cx.entity().downgrade();
                 rows.push(row.context_menu(move |menu, window, cx| {
-                    Tty7App::tab_context_menu(menu, i, true, &menu_app, window, cx)
+                    Tty7App::tab_context_menu(menu, row_id, true, &menu_app, window, cx)
                 }));
                 let block = match icons_only {
                     true => None,
@@ -6159,6 +6171,7 @@ mod fold_tests {
             for i in 0..2 {
                 let pane = std::mem::replace(&mut app.tabs[i].pane, crate::ui::pane::Pane::Empty);
                 let tree = tty7_core::core::machine::Tab {
+                    hibernated: false,
                     id: app.tabs[i].tree_id.get(),
                     name: None,
                     group: None,
@@ -6800,7 +6813,10 @@ impl Tty7App {
             Button::new(("sidebar-close-confirm", index))
                 .icon(Icon::new(IconName::Check).size(px(12.)))
                 .custom(variant)
-                .xsmall(),
+                .xsmall()
+                .when(cfg!(test), |button| {
+                    button.debug_selector(move || format!("sidebar-close-confirm-{index}").into())
+                }),
         )
         .tooltip(hint)
         .on_click(cx.listener(move |this, _, window, cx| {

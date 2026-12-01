@@ -11,6 +11,7 @@ use crate::daemon::transport::{self, Stream};
 
 struct Registry {
     panes: Mutex<HashMap<u64, Arc<DaemonPane>>>,
+    snapshot_writer: Mutex<()>,
     next_id: AtomicU64,
 }
 
@@ -18,6 +19,7 @@ impl Registry {
     fn new() -> Self {
         Self {
             panes: Mutex::new(HashMap::new()),
+            snapshot_writer: Mutex::default(),
             next_id: AtomicU64::new(1),
         }
     }
@@ -103,6 +105,29 @@ impl crate::host::server::PaneDirectory for Registry {
 
     fn pane_procs(&self, pane_id: u64) -> crate::daemon::protocol::PaneProcs {
         self.get(pane_id).map(|p| p.procs()).unwrap_or_default()
+    }
+
+    fn prepare_sleep(&self, ids: &[u64]) -> std::io::Result<()> {
+        let _writer = self.snapshot_writer.lock().unwrap();
+        for &id in ids {
+            if let Some(pane) = self.get(id) {
+                if !pane.can_confirm_hibernate_exit() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "cannot confirm exit of processes behind a native SSH channel",
+                    ));
+                }
+                let (segments, title, _) = pane.scrollback_snapshot();
+                crate::daemon::scrollback::save_checked(id, &segments, title.as_deref())?;
+            } else if crate::daemon::scrollback::load(id).is_none() {
+                return Err(std::io::Error::other(format!("pane {id} has no recoverable screen")));
+            }
+        }
+        Ok(())
+    }
+
+    fn hibernate_pane(&self, pane_id: u64) -> std::io::Result<()> {
+        hibernate_pane(self, pane_id)
     }
 
     fn agent_states(&self) -> Vec<crate::daemon::control::PaneAgentState> {
@@ -202,6 +227,8 @@ fn spawn_snapshot_keeper(registry: Arc<Registry>) {
             loop {
                 std::thread::sleep(crate::daemon::scrollback::SNAPSHOT_INTERVAL);
                 for pane in registry.all() {
+                    let _writer = registry.snapshot_writer.lock().unwrap();
+                    if registry.get(pane.id).is_none() { continue; }
                     if marks.get(&pane.id) == Some(&pane.scrollback_mark()) {
                         continue;
                     }
@@ -227,6 +254,7 @@ fn spawn_snapshot_keeper(registry: Arc<Registry>) {
 /// covers the ones we do, and makes the copy exact rather than up to
 /// [`SNAPSHOT_INTERVAL`](crate::daemon::scrollback::SNAPSHOT_INTERVAL) stale.
 fn store_scrollback_now(registry: &Registry) {
+    let _writer = registry.snapshot_writer.lock().unwrap();
     for pane in registry.all() {
         let (segments, title, _) = pane.scrollback_snapshot();
         crate::daemon::scrollback::save(pane.id, &segments, title.as_deref());
@@ -235,20 +263,12 @@ fn store_scrollback_now(registry: &Registry) {
 
 /// Turn a client's restore request into the screen its new pane opens with.
 ///
-/// The snapshot is dropped as it is handed out. It has been folded into a live
-/// pane's ring, which is where it will be persisted from now on — under that
-/// pane's own id — and a copy left behind could only ever be used to restore
-/// the same screen into a second pane.
+/// Read without consuming. The predecessor remains the recovery key until
+/// its successor is registered and the client has received its id.
 fn restored_screen(
     request: crate::daemon::protocol::RestoreFrom,
 ) -> Option<crate::daemon::pane::Restore> {
     let (segments, title) = crate::daemon::scrollback::load(request.pane_id)?;
-    // Dropped either way — this is the one request that will ever be made about
-    // this pane, so nothing is served by keeping the file past it. What the
-    // emptiness check decides is whether a *restore* happened, not whether the
-    // file stays: a snapshot holding nothing is not a screen to hand over, but
-    // it is still a file nobody will read again.
-    crate::daemon::scrollback::forget(request.pane_id);
     if segments.is_empty() {
         return None;
     }
@@ -274,6 +294,29 @@ fn kill_pane(registry: &Registry, pane_id: u64) {
         pane.kill();
     }
     crate::daemon::scrollback::forget(pane_id);
+}
+
+/// Stop a pane whose tab is going to sleep, keeping its screen.
+///
+/// [`kill_pane`] with the other half of the bargain: the screen is written one
+/// last time, exactly, and left on disk rather than dropped, so the pane that
+/// wakes in this one's place opens showing it — the same restore a daemon that
+/// died unannounced gets, asked for the same way. The tree still names this
+/// pane, which is what keeps the sweeps off the file until then.
+fn hibernate_pane(registry: &Registry, pane_id: u64) -> std::io::Result<()> {
+    let _writer = registry.snapshot_writer.lock().unwrap();
+    let Some(pane) = registry.get(pane_id) else { return Ok(()); };
+    pane.keep_history_for_wake();
+    pane.kill();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !pane.hibernate_exit_confirmed()? {
+        if std::time::Instant::now() >= until {
+            return Err(std::io::Error::other("exit timed out"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    registry.remove(pane_id);
+    Ok(())
 }
 
 fn ssh_connection_for(
@@ -791,7 +834,10 @@ fn handle_conn(stream: Stream, registry: Arc<Registry>) -> anyhow::Result<()> {
                 // Before the spawn, because the spawn is what hands the shell
                 // the name of its history file — and this is what puts the
                 // predecessor's commands behind that name.
-                crate::daemon::history::carry(dead, id);
+                if let Err(e) = crate::daemon::history::stage(dead, id) {
+                    DaemonMsg::Error(format!("could not stage pane history: {e}")).encode(&mut &write_stream)?;
+                    return Err(e.into());
+                }
             }
             let predecessor = restore.as_ref().map(|r| r.pane_id);
             let restore = restore.and_then(restored_screen);
@@ -825,6 +871,7 @@ fn handle_conn(stream: Stream, registry: Arc<Registry>) -> anyhow::Result<()> {
                 Ok(p) => p,
                 Err(e) => {
                     let mut w = write_stream;
+                    crate::daemon::history::discard(id);
                     log::error!("pane {id} spawn failed: {e}");
                     // The daemon's own error is already a sentence; a second
                     // "spawn failed:" in front of it only pads the one the
@@ -838,7 +885,16 @@ fn handle_conn(stream: Stream, registry: Arc<Registry>) -> anyhow::Result<()> {
 
             {
                 let mut w = &write_stream;
-                DaemonMsg::Spawned { pane_id: id }.encode(&mut w)?;
+                if let Err(e) = (DaemonMsg::Spawned { pane_id: id }).encode(&mut w) {
+                    pane.keep_history_for_wake();
+                    kill_pane(&registry, id);
+                    crate::daemon::history::discard(id);
+                    return Err(e.into());
+                }
+                // A split wake may still fail on another leaf. Keep the old
+                // copies while the tree references them; the normal sweep
+                // drops them after PaneReplace commits the new layout.
+
             }
             stream_pane(
                 pane,
@@ -1412,6 +1468,141 @@ mod tests {
             panes: vec![PaneRecord::new(u64::MAX)],
         });
         assert_eq!(reg.alloc_id(), u64::MAX);
+    }
+
+    /// Exercise the real PTY without starting a daemon or binding a user endpoint.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run alone with a disposable TTY7_CONFIG_DIR"]
+    fn isolated_hibernate_replays_a_stopped_shell_into_a_new_pty() {
+        use crate::daemon::protocol::{RestoreFrom, ShellSpec, WinSize};
+        let root =
+            std::path::PathBuf::from(std::env::var_os("TTY7_CONFIG_DIR").expect("isolated root"));
+        let dir = tempfile::tempdir_in(root).unwrap();
+        crate::core::config::set_config_dir(dir.path().to_owned());
+        assert_eq!(
+            crate::core::config::config_path("scrollback").unwrap(),
+            dir.path().join("scrollback")
+        );
+        let size = WinSize {
+            cols: 120,
+            rows: 30,
+            cell_w: 8,
+            cell_h: 16,
+        };
+        let spawn = |id, restore| {
+            DaemonPane::spawn(
+                id,
+                Some(dir.path().into()),
+                size,
+                Some(ShellSpec {
+                    program: "cmd.exe".into(),
+                    args: vec!["/d".into(), "/q".into()],
+                    args_are_tty7_defaults: false,
+                }),
+                None,
+                None,
+                restore,
+                false,
+                || {},
+            )
+            .unwrap()
+        };
+        let marker = b"F04-stored-output";
+        let contains = |pane: &DaemonPane| {
+            pane.scrollback_snapshot()
+                .0
+                .iter()
+                .any(|s| s.bytes.windows(marker.len()).any(|w| w == marker))
+        };
+        let wait = |predicate: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !predicate() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "PTY transition timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        };
+        use crate::core::machine::{AgentFacts, Axis, MACHINE_FILE, MachineStore, PaneSeed};
+        let machine_file = dir.path().join(MACHINE_FILE);
+        let machine = MachineStore::open(&machine_file);
+        let ws = machine.workspace_create(None, None, None).unwrap().id;
+        let shell = ShellSpec {
+            program: "cmd.exe".into(),
+            args: vec!["/d".into(), "/q".into()],
+            args_are_tty7_defaults: false,
+        };
+        let seed = |id| PaneSeed {
+            shell: Some(shell.clone()),
+            cwd: Some(dir.path().display().to_string()),
+            agent: Some(AgentFacts {
+                agent: crate::core::cli_agent::CLIAgent::Claude,
+                session_id: Some("f04-fixture-session".into()),
+                launch_argv: None,
+                status: None,
+                title: None,
+            }),
+            ..PaneSeed::bare(id)
+        };
+        let tab = machine.tab_create(ws, None, seed(1), None, None).unwrap().id;
+        machine.pane_split(ws, 1, Axis::Horizontal, 0.4, seed(2), false, None).unwrap();
+        let awake = machine.tab_create(ws, None, seed(9), None, None).unwrap().id;
+        let registry = Registry::new();
+        let old = spawn(1, None);
+        registry.insert(old.clone());
+        old.write_input(b"echo F04-stored-output\r");
+        wait(&|| contains(&old));
+        use crate::host::server::PaneDirectory;
+        let sibling = spawn(2, None);
+        registry.insert(sibling.clone());
+        // Make the second atomic rename fail after the first pane was staged.
+        let obstruction = dir.path().join("scrollback/2.bin");
+        std::fs::create_dir_all(&obstruction).unwrap();
+        assert!(registry.prepare_sleep(&[1, 2]).is_err());
+        assert!(old.alive() && sibling.alive());
+        std::fs::remove_dir(obstruction).unwrap();
+        registry.prepare_sleep(&[1, 2]).unwrap();
+        machine.tab_set_hibernated(ws, tab, true, None).unwrap();
+        hibernate_pane(&registry, 1).unwrap();
+        hibernate_pane(&registry, 2).unwrap();
+        assert!(!old.alive() && !sibling.alive());
+        assert!(registry.get(1).is_none());
+        drop(machine);
+        let machine = MachineStore::open(machine_file);
+        let workspace = machine.workspace(ws).unwrap();
+        assert_eq!(workspace.active_tab, Some(awake));
+        assert_eq!(workspace.tabs[0].id, tab);
+        assert!(workspace.tabs[0].hibernated);
+        assert_eq!(workspace.tabs[0].root.pane_ids(), vec![1, 2]);
+        let saved = machine.machine();
+        let leaf = saved.panes.iter().find(|p| p.id == 1).unwrap();
+        assert_eq!(leaf.shell.as_ref(), Some(&shell));
+        assert_eq!(leaf.agent.as_ref().unwrap().session_id.as_deref(), Some("f04-fixture-session"));
+        let restore = restored_screen(RestoreFrom {
+            pane_id: 1,
+            banner: None,
+        })
+        .expect("screen on disk");
+        let missing = ShellSpec { program: dir.path().join("missing.exe").display().to_string(), args: vec![], args_are_tty7_defaults: false };
+        assert!(DaemonPane::spawn(3, Some(dir.path().into()), size, Some(missing), None, None, Some(restore), false, || {}).is_err());
+        let retry = restored_screen(RestoreFrom { pane_id: 1, banner: None }).expect("failed spawn must leave its predecessor intact");
+        let fresh = spawn(4, Some(retry));
+        assert!(fresh.alive() && contains(&fresh));
+        assert_eq!(fresh.info().cwd.as_deref(), Some(dir.path()));
+        let second = spawn(5, restored_screen(RestoreFrom { pane_id: 2, banner: None }));
+        for (old, new) in [(1, 4), (2, 5)] {
+            machine.pane_replace(ws, old, seed(new), None).unwrap();
+        }
+        machine.tab_set_hibernated(ws, tab, false, None).unwrap();
+        let workspace = machine.workspace(ws).unwrap();
+        assert_eq!(workspace.tabs[0].id, tab);
+        assert_eq!(workspace.tabs[0].root.pane_ids(), vec![4, 5]);
+        assert!(!workspace.tabs[0].hibernated);
+        fresh.kill();
+        second.kill();
+        wait(&|| !fresh.alive() && !second.alive());
     }
 
     #[test]

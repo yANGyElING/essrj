@@ -89,6 +89,7 @@ pub(crate) const GROUPS: [(&str, &[Stage]); 6] = [
 
 impl Tty7App {
     pub(crate) fn open_todo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_wake_activation();
         self.remember_active_pane(window, cx);
         self.todo_open = true;
         self.recent_open = false;

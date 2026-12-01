@@ -943,6 +943,7 @@ pub struct DaemonPane {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     /// Set during teardown so the reader doesn't emit a spurious exit.
     shutting_down: Arc<AtomicBool>,
+    keep_history: AtomicBool,
     gate: Arc<OutputGate>,
     state: Arc<Mutex<PaneState>>,
     reader: Mutex<Option<JoinHandle<()>>>,
@@ -1711,6 +1712,7 @@ impl DaemonPane {
                 integration_dir,
             }),
             writer: writer.clone(),
+            keep_history: AtomicBool::new(false),
             shutting_down: shutting_down.clone(),
             gate: gate.clone(),
             state: state.clone(),
@@ -1984,6 +1986,7 @@ impl DaemonPane {
                 connection: connection.clone(),
             }),
             writer: writer.clone(),
+            keep_history: AtomicBool::new(false),
             shutting_down: shutting_down.clone(),
             gate: gate.clone(),
             state: state.clone(),
@@ -2445,6 +2448,32 @@ impl DaemonPane {
         (segments, st.osc_title.clone(), st.ring.appended)
     }
 
+    pub(super) fn keep_history_for_wake(&self) {
+        self.keep_history.store(true, Ordering::Release);
+    }
+
+    pub(super) fn can_confirm_hibernate_exit(&self) -> bool {
+        matches!(self.backend, PaneBackend::Pty(_))
+    }
+
+    /// EOF on the PTY is not proof that its child exited. Check the child
+    /// directly, then wait for the reader to report that the pane is down.
+    pub(super) fn hibernate_exit_confirmed(&self) -> std::io::Result<bool> {
+        if self.alive() {
+            return Ok(false);
+        }
+        match &self.backend {
+            PaneBackend::Pty(p) => match p.child.try_lock() {
+                Ok(mut child) => child.try_wait().map(|status| status.is_some()),
+                Err(std::sync::TryLockError::WouldBlock) => Ok(false),
+                Err(e) => Err(std::io::Error::other(e.to_string())),
+            },
+            // A closed native channel proves nothing about jobs on the remote
+            // host. This backend is excluded by the sleep preflight.
+            PaneBackend::NativeSsh(_) => Ok(false),
+        }
+    }
+
     pub fn kill(&self) {
         self.hangup();
     }
@@ -2664,7 +2693,9 @@ impl Drop for DaemonPane {
         // was seeded from. A handoff does not come through here: nothing is
         // dropped across an `exec`, which is exactly right, because the pane on
         // the other side is the same pane and still owns its file.
-        crate::daemon::history::retire(self.id);
+        if !self.keep_history.load(Ordering::Acquire) {
+            crate::daemon::history::retire(self.id);
+        }
     }
 }
 

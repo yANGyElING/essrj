@@ -36,6 +36,7 @@ pub struct PendingPane {
     pub machine: SharedString,
     pub state: PendingState,
     pub spawn: PendingSpawn,
+    pub(crate) staged_wake: bool,
 }
 
 impl EventEmitter<RetryRequested> for PendingPane {}
@@ -51,6 +52,7 @@ impl PendingPane {
             machine: machine.into(),
             state: PendingState::Connecting,
             spawn,
+            staged_wake: false,
         }
     }
 

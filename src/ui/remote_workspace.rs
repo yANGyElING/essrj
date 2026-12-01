@@ -1767,13 +1767,7 @@ pub(crate) fn drain_events(cx: &mut gpui::App) {
                     );
                     continue;
                 };
-                log::info!("workspace {id} was taken over by {by}");
-                cx.default_global::<RemoteLinks>()
-                    .preempted
-                    .insert(id, by.clone());
-                release_panes(cx, id);
-                crate::ui::tree_sync::on_preempted(cx, id);
-                cx.refresh_windows();
+                apply_preempted(cx, id, by);
             }
             ControlEvent::Layout { workspace, delta } => {
                 crate::ui::tree_sync::on_layout_delta(cx, host, &workspace, delta);
@@ -1894,6 +1888,19 @@ fn launch_attempt(cx: &mut gpui::App, host: HostId, target: RemoteTarget) {
     .detach();
 }
 
+#[cfg(test)]
+pub(super) fn finish_same_instance_reconnect_for_test(
+    cx: &mut gpui::App,
+    target: &RemoteTarget,
+    connected: remote_connect::Connected,
+) {
+    let host = target.host_id();
+    let old = remote_connect::HostLinks::get(cx, host).unwrap();
+    assert_eq!(old.peer().instance, connected.host.peer().instance);
+    assert!(!server_restarted(cx, host, &old));
+    finish_attempt(cx, host, target, Ok((connected, Vec::new())));
+}
+
 fn finish_attempt(
     cx: &mut gpui::App,
     host: HostId,
@@ -1921,7 +1928,7 @@ fn finish_attempt(
                 }
                 if restarted || reclaimed {
                     crate::ui::tree_sync::resync_window_from_tree(cx, id);
-                } else {
+                } else if !crate::ui::tree_sync::resume_wake_recovery(cx, id) {
                     relink_panes(cx, id);
                     crate::ui::tree_sync::hydrate_window_from_tree(cx, id);
                 }
@@ -2216,6 +2223,19 @@ fn refresh_window_shells(cx: &mut gpui::App, workspace: WorkspaceId) {
         return;
     };
     app.update(cx, |app, cx| app.refresh_shells(cx));
+}
+
+pub(crate) fn apply_preempted(cx: &mut gpui::App, workspace: WorkspaceId, by: String) {
+    log::info!("workspace {workspace} was taken over by {by}");
+    cx.default_global::<RemoteLinks>().preempted.insert(workspace, by);
+    release_panes(cx, workspace);
+    if let Some(app) = crate::ui::windows::WindowRegistry::app_for(cx, workspace)
+        .and_then(|app| app.upgrade())
+    {
+        app.update(cx, |app, cx| app.discard_staged_wakes(cx));
+    }
+    crate::ui::tree_sync::on_preempted(cx, workspace);
+    cx.refresh_windows();
 }
 
 fn release_panes(cx: &mut gpui::App, workspace: WorkspaceId) {
