@@ -613,7 +613,14 @@ impl Tty7App {
         // coordinates. The row canvases below write this map every frame;
         // reading it before they clear and rewrite it gives the pill its
         // target without asking where anything is halfway through a layout.
-        let active_row = self.active_session_row();
+        // The Inbox and Recent pages are not a session. While one of them is
+        // on screen, no row owns the selection: the pill and the selected ink
+        // leave the list instead of staying on the tab the user came from.
+        let active_row = if self.todo_open {
+            None
+        } else {
+            self.active_session_row()
+        };
         let query = self.sidebar_search.read(cx).value().trim().to_lowercase();
         // One predicate for the search: the rows it keeps, and whether the
         // selected row is one of them.
@@ -7509,6 +7516,36 @@ mod pill_travel_tests {
         pill = pill.advance(Some(c), Some(300.), true);
         assert!(!pill.moving(), "a hidden selection crossed into view");
         assert_eq!(pill.y(), 300.);
+    }
+
+    /// The Inbox is not a session. While it is on screen the rail must show
+    /// no selection at all, and closing it must put the pill back on the tab
+    /// the user came from.
+    #[gpui::test]
+    fn the_inbox_takes_the_selection_off_the_rail(cx: &mut gpui::TestAppContext) {
+        use crate::core::config::{Config, TabBarPosition};
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 3);
+        app.update_in(&mut vcx, |_, _, cx| {
+            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
+        });
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("sidebar-selection-pill").is_some(),
+            "no session was selected before the Inbox opened"
+        );
+        app.update_in(&mut vcx, |app, window, cx| app.open_todo(window, cx));
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("sidebar-selection-pill").is_none(),
+            "a session row kept the pill while the Inbox was on screen"
+        );
+        app.update_in(&mut vcx, |app, window, cx| app.activate(0, window, cx));
+        vcx.run_until_parked();
+        let row = vcx.debug_bounds("sidebar-row-0").expect("row 0 is drawn");
+        let pill = vcx
+            .debug_bounds("sidebar-selection-pill")
+            .expect("the tab came back with its selection");
+        assert_eq!(pill.top(), row.top(), "pill {pill:?} row {row:?}");
     }
 
     #[gpui::test]
