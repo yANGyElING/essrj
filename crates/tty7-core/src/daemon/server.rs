@@ -111,6 +111,12 @@ impl crate::host::server::PaneDirectory for Registry {
         let _writer = self.snapshot_writer.lock().unwrap();
         for &id in ids {
             if let Some(pane) = self.get(id) {
+                if !pane.can_confirm_hibernate_exit() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "cannot confirm exit of processes behind a native SSH channel",
+                    ));
+                }
                 let (segments, title, _) = pane.scrollback_snapshot();
                 crate::daemon::scrollback::save_checked(id, &segments, title.as_deref())?;
             } else if crate::daemon::scrollback::load(id).is_none() {
@@ -303,8 +309,10 @@ fn hibernate_pane(registry: &Registry, pane_id: u64) -> std::io::Result<()> {
     pane.keep_history_for_wake();
     pane.kill();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while pane.alive() {
-        if std::time::Instant::now() >= until { return Err(std::io::Error::other("exit timed out")); }
+    while !pane.hibernate_exit_confirmed()? {
+        if std::time::Instant::now() >= until {
+            return Err(std::io::Error::other("exit timed out"));
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     registry.remove(pane_id);
