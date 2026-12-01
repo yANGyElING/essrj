@@ -38,6 +38,9 @@ const SWITCH_H: f32 = 22.;
 const PINNED_GAP: f32 = 10.;
 const LIST_GAP: f32 = 14.;
 const PINNED_INSET: f32 = 14.;
+/// The Refresh button under a failed call — list or detail, only ever one on
+/// screen.
+const GITHUB_ERROR_REFRESH: &str = "panel-github-error-refresh";
 
 impl Tty7App {
     pub(crate) fn render_panel_github(
@@ -121,7 +124,7 @@ impl Tty7App {
         // The Git tab's gap under its pinned block, so the header reads as
         // one unit and the list starts clear of it.
         pinned.push(div().flex_none().h(px(LIST_GAP)).into_any_element());
-        let body = self.github_list_body(&chosen.slug, cx);
+        let body = self.github_list_body(&repo, &chosen.slug, cx);
         self.github_shell(title, pinned, body, false)
     }
 
@@ -479,9 +482,50 @@ impl Tty7App {
             .into_any_element()
     }
 
-    fn github_list_body(&mut self, slug: &RepoSlug, cx: &mut Context<Self>) -> AnyElement {
+    /// A failed call, said in words, with Refresh under it: every one of
+    /// these is answered by trying again — after `gh auth login`, after the
+    /// rate limit resets, once the network is back.
+    ///
+    /// `over_content` is a refresh that failed over something still on
+    /// screen. That one keeps the list or detail as the subject, so its
+    /// button steps down to the secondary paint.
+    pub(crate) fn github_error_body(
+        &self,
+        err: &ApiError,
+        repo: &RepoKey,
+        over_content: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (text, hint) = describe_error(err, self.github_authenticated());
+        let repo = repo.clone();
+        let on_click = cx.listener(move |this, _, _window, cx| {
+            this.github_refresh(Some(repo.clone()), cx);
+        });
+        let button = Button::new(GITHUB_ERROR_REFRESH).small();
+        let button = if over_content {
+            button.ghost()
+        } else {
+            button.primary()
+        };
+        v_flex()
+            .child(self.panel_empty(&text, hint.as_deref(), cx))
+            .child(
+                h_flex().px(px(TEXT_INSET)).child(
+                    div()
+                        .debug_selector(|| GITHUB_ERROR_REFRESH.to_string())
+                        .child(button.label(t(L10nKey::GitHubRefresh)).on_click(on_click)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn github_list_body(
+        &mut self,
+        repo: &RepoKey,
+        slug: &RepoSlug,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let query = self.github_query(slug);
-        let authenticated = self.github_authenticated();
         let Some(cache) = self.github.lists.get(&query) else {
             return self.panel_empty(t(L10nKey::PanelLoading), None, cx);
         };
@@ -493,8 +537,7 @@ impl Tty7App {
 
         let mut body = v_flex().pb(px(12.));
         if let Some(err) = &error {
-            let (text, hint) = describe_error(err, authenticated);
-            body = body.child(self.panel_empty(&text, hint.as_deref(), cx));
+            body = body.child(self.github_error_body(err, repo, !items.is_empty(), cx));
         }
         // An empty page with more behind it is not "no issues": `/issues`
         // pages filtered to one kind can come back empty (see `api::list`).
@@ -954,6 +997,7 @@ mod tests {
 #[cfg(test)]
 mod gpui_tests {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -965,6 +1009,7 @@ mod gpui_tests {
     use crate::ui::github::Connection;
 
     struct Fake {
+        fail_list: AtomicBool,
         asked: Mutex<Vec<String>>,
     }
 
@@ -972,6 +1017,9 @@ mod gpui_tests {
         fn get(&self, path: &str) -> Result<Reply, ApiError> {
             self.asked.lock().unwrap().push(path.to_string());
             let body = if path.starts_with("/repos/acme/widgets/issues?") {
+                if self.fail_list.load(Ordering::SeqCst) {
+                    return Err(ApiError::Http(503));
+                }
                 r#"[{"number": 7, "title": "Widgets wobble", "state": "open",
                      "user": {"login": "ada"}, "labels": [{"name": "bug", "color": "d73a4a"}],
                      "comments": 1, "created_at": "2026-09-01T10:00:00Z",
@@ -1065,9 +1113,11 @@ mod gpui_tests {
         );
 
         let fake = Arc::new(Fake {
+            fail_list: false.into(),
             asked: Mutex::new(Vec::new()),
         });
         let (app, mut vcx, mut pane) = test_window::harness_with_pane(cx);
+        vcx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
         let transport: Arc<dyn Transport> = fake.clone();
         app.update_in(&mut vcx, |app, _, cx| {
             app.github.connector = Some(Arc::new(move || Connection {
@@ -1093,6 +1143,45 @@ mod gpui_tests {
             list.items.iter().map(|i| i.number).collect()
         });
         assert_eq!(numbers, vec![7], "the pull request is not an issue");
+
+        let query = app.update_in(&mut vcx, |app, _, _| {
+            app.github.lists.keys().next().unwrap().clone()
+        });
+        fake.fail_list.store(true, Ordering::SeqCst);
+        app.update_in(&mut vcx, |app, _, cx| {
+            app.github_fetch_list(query.clone(), 1, cx)
+        });
+        settle(
+            &app,
+            &mut vcx,
+            "failed refresh over the issue list",
+            |app| app.github.lists[&query].error.is_some(),
+        );
+        assert_eq!(
+            app.update_in(&mut vcx, |app, _, _| app.github.lists[&query].items[0]
+                .number),
+            7
+        );
+        let path =
+            "/repos/acme/widgets/issues?state=open&sort=updated&direction=desc&per_page=50&page=1";
+        let attempts = || {
+            fake.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|p| p.as_str() == path)
+                .count()
+        };
+        let before = attempts();
+        assert_eq!(before, 2);
+        fake.fail_list.store(false, Ordering::SeqCst);
+        click_retry(&mut vcx);
+        settle(&app, &mut vcx, "recovered issue list", |app| {
+            let entry = &app.github.lists[&query];
+            entry.fetched.is_some() && entry.error.is_none() && entry.items[0].number == 7
+        });
+        assert_eq!(attempts(), before + 1);
+        assert_retry_hidden(&mut vcx);
 
         let slug = app.update_in(&mut vcx, |app, _, cx| {
             let slug = app.github.lists.keys().next().unwrap().slug.clone();
@@ -1132,17 +1221,37 @@ mod gpui_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn retry_bounds(vcx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
+        vcx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        vcx.debug_bounds(super::GITHUB_ERROR_REFRESH)
+    }
+
+    fn click_retry(vcx: &mut VisualTestContext) {
+        let bounds = retry_bounds(vcx).expect("the failed request offers Refresh");
+        vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    }
+
+    fn assert_retry_hidden(vcx: &mut VisualTestContext) {
+        assert!(
+            retry_bounds(vcx).is_none(),
+            "the error action clears on success"
+        );
+    }
+
     /// A signed-in fake with one pull request on the pane's branch, whose one
     /// check is running until `done` is set.
     struct PullFake {
+        fail_detail: AtomicBool,
         asked: Mutex<Vec<String>>,
-        done: std::sync::atomic::AtomicBool,
+        done: AtomicBool,
     }
 
     impl Transport for PullFake {
         fn get(&self, path: &str) -> Result<Reply, ApiError> {
             self.asked.lock().unwrap().push(path.to_string());
-            let done = self.done.load(std::sync::atomic::Ordering::SeqCst);
+            let done = self.done.load(Ordering::SeqCst);
             let body =
                 if path.starts_with("/repos/acme/widgets/pulls?state=all&head=acme%3Afeat%2Fx&") {
                     r#"[{"number": 31, "title": "Handle empty summaries", "state": "open",
@@ -1157,6 +1266,9 @@ mod gpui_tests {
                 {
                     "[]"
                 } else if path == "/repos/acme/widgets/pulls/31" {
+                    if self.fail_detail.swap(false, Ordering::SeqCst) {
+                        return Err(ApiError::Http(503));
+                    }
                     r#"{"number": 31, "title": "Handle empty summaries", "state": "open",
                     "user": {"login": "ada"}, "mergeable_state": "blocked",
                     "head": {"ref": "feat/x", "sha": "abc"}, "base": {"ref": "main"},
@@ -1199,10 +1311,12 @@ mod gpui_tests {
         );
 
         let fake = Arc::new(PullFake {
+            fail_detail: true.into(),
             asked: Mutex::new(Vec::new()),
-            done: std::sync::atomic::AtomicBool::new(false),
+            done: AtomicBool::new(false),
         });
         let (app, mut vcx, mut pane) = test_window::harness_with_pane(cx);
+        vcx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
         let transport: Arc<dyn Transport> = fake.clone();
         app.update_in(&mut vcx, |app, _, cx| {
             app.github.connector = Some(Arc::new(move || Connection {
@@ -1229,6 +1343,22 @@ mod gpui_tests {
             slug
         });
         let key = (slug.clone(), 31);
+        settle(&app, &mut vcx, "failed PR detail", |app| {
+            app.github
+                .details
+                .get(&key)
+                .is_some_and(|d| d.error.is_some() && d.detail.is_none())
+        });
+        let attempts = || {
+            fake.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|p| p.as_str() == "/repos/acme/widgets/pulls/31")
+                .count()
+        };
+        assert_eq!(attempts(), 1);
+        click_retry(&mut vcx);
         let checks = |app: &Tty7App| {
             app.github
                 .details
@@ -1239,6 +1369,35 @@ mod gpui_tests {
         settle(&app, &mut vcx, "the detail with its checks", |app| {
             checks(app).is_some()
         });
+        assert_eq!(attempts(), 2);
+        assert!(app.update_in(&mut vcx, |app, _, _| {
+            app.github.details[&key].error.is_none()
+        }));
+        assert_retry_hidden(&mut vcx);
+
+        // A failed refresh must leave the already displayed PR intact.
+        let cached = app.update_in(&mut vcx, |app, _, cx| {
+            let cached = app.github.details[&key].detail.clone().unwrap();
+            let repo = app.github.remotes.keys().next().unwrap().clone();
+            fake.fail_detail.store(true, Ordering::SeqCst);
+            app.github_refresh(Some(repo), cx);
+            cached
+        });
+        settle(&app, &mut vcx, "failed refresh over the PR detail", |app| {
+            app.github.details[&key].error.is_some()
+        });
+        assert!(app.update_in(&mut vcx, |app, _, _| {
+            Arc::ptr_eq(app.github.details[&key].detail.as_ref().unwrap(), &cached)
+        }));
+        assert_eq!(attempts(), 3);
+        click_retry(&mut vcx);
+        settle(&app, &mut vcx, "recovered PR detail", |app| {
+            let entry = &app.github.details[&key];
+            entry.error.is_none() && entry.fetched.is_some() && checks(app).is_some()
+        });
+        assert_eq!(attempts(), 4);
+        assert_retry_hidden(&mut vcx);
+
         let reviewers = app.update_in(&mut vcx, |app, _, _| {
             app.github.details[&key]
                 .detail
@@ -1254,26 +1413,14 @@ mod gpui_tests {
             Some(CheckState::Pending)
         );
 
-        let reads_of_pull = || {
-            fake.asked
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|p| *p == "/repos/acme/widgets/pulls/31")
-                .count()
-        };
-        assert_eq!(reads_of_pull(), 1);
-
-        fake.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        fake.done.store(true, Ordering::SeqCst);
         vcx.executor()
             .advance_clock(crate::ui::github::CHECKS_POLL + std::time::Duration::from_secs(1));
         settle(&app, &mut vcx, "the poll's verdict", |app| {
             checks(app).and_then(|c| c.rollup()) == Some(CheckState::Passed)
         });
         // With every verdict in, the detail is read again for the merge state.
-        settle(&app, &mut vcx, "the detail read again", |_| {
-            reads_of_pull() >= 2
-        });
+        settle(&app, &mut vcx, "the detail read again", |_| attempts() >= 5);
 
         test_window::quiesce(&mut vcx, Some(&root));
         let _ = std::fs::remove_dir_all(&root);
