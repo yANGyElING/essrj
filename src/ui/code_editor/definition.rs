@@ -1,12 +1,19 @@
 use super::*;
 use crate::ui::lsp;
 
+struct BufferSnapshot {
+    input: gpui::EntityId,
+    edit_seq: u64,
+    dirty: bool,
+    saving: Option<u64>,
+}
+
 pub(super) struct Request {
     ticket: u64,
     pub(super) source: gpui::EntityId,
     tab: crate::core::machine::TabId,
     offset: usize,
-    versions: Vec<(gpui::EntityId, u64)>,
+    buffers: Vec<BufferSnapshot>,
     // Dropping the sole sender wakes the worker even during initialize. The
     // LspClient is then dropped (and its child killed/reaped) on that worker.
     _cancel: smol::channel::Sender<()>,
@@ -42,13 +49,11 @@ impl Tty7App {
         .then_some(f)
     }
 
-    fn definition_versions(&self) -> Vec<(gpui::EntityId, u64)> {
+    fn definition_buffers(&self) -> impl Iterator<Item = &OpenFile> {
         self.tab_code()
             .into_iter()
             .flat_map(|c| &c.files)
             .filter(|f| f.host.id().is_local())
-            .map(|f| (f.input.entity_id(), f.edit_seq))
-            .collect()
     }
 
     pub(crate) fn cancel_editor_definition(&mut self) {
@@ -81,7 +86,10 @@ impl Tty7App {
             && self.definition_source(window, cx).is_some_and(|f| {
                 f.input.entity_id() == r.source && f.input.read(cx).cursor() == r.offset
             })
-            && self.definition_versions() == r.versions
+            && self
+                .definition_buffers()
+                .map(|f| (f.input.entity_id(), f.edit_seq))
+                .eq(r.buffers.iter().map(|b| (b.input, b.edit_seq)))
     }
 
     fn check_definition(&mut self, ticket: u64, window: &Window, cx: &gpui::App) -> bool {
@@ -134,7 +142,15 @@ impl Tty7App {
             source,
             tab: self.tabs[self.active].tree_id.get(),
             offset,
-            versions: self.definition_versions(),
+            buffers: self
+                .definition_buffers()
+                .map(|f| BufferSnapshot {
+                    input: f.input.entity_id(),
+                    edit_seq: f.edit_seq,
+                    dirty: f.dirty,
+                    saving: f.saving,
+                })
+                .collect(),
             _cancel: cancel,
             _activity: activity,
         });
@@ -222,21 +238,10 @@ impl Tty7App {
                 return;
             }
         };
-        if let Some(file) = self
-            .tab_code()
-            .unwrap()
-            .files
-            .iter()
-            .find(|f| f.host.id() == host.id() && f.path == found.path)
+        if self
+            .definition_buffers()
+            .any(|f| f.host.id() == host.id() && f.path == found.path)
         {
-            if file.dirty && !found.sent.contains(&file.path) {
-                self.cancel_definition_ticket(ticket);
-                window.push_notification(
-                    "F12: target has unsaved changes outside the language project.",
-                    cx,
-                );
-                return;
-            }
             self.finish_definition(ticket, host, found, Ok(None), window, cx);
             return;
         }
@@ -268,6 +273,35 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         if !self.check_definition(ticket, window, cx) {
+            return;
+        }
+        // A save can clear dirty without changing edit_seq. If the server
+        // used disk, both ends of the request must see a clean, idle buffer
+        // with the same edit version (already checked above). This check
+        // also runs after any asynchronous target read, before installation.
+        let unsafe_disk_position = !found.sent.contains(&found.path)
+            && self.definition_buffers().any(|f| {
+                f.host.id() == host.id()
+                    && f.path == found.path
+                    && (f.dirty
+                        || f.saving.is_some()
+                        || !self
+                            .editor
+                            .definition
+                            .as_ref()
+                            .unwrap()
+                            .buffers
+                            .iter()
+                            .any(|b| {
+                                b.input == f.input.entity_id() && !b.dirty && b.saving.is_none()
+                            }))
+            });
+        if unsafe_disk_position {
+            self.cancel_definition_ticket(ticket);
+            window.push_notification(
+                "F12: target text may differ from the server's disk copy.",
+                cx,
+            );
             return;
         }
         self.cancel_definition_ticket(ticket);
@@ -440,18 +474,14 @@ mod tests {
             a.raise_code_overlay();
             let h = a.active_host(c).unwrap();
             a.editor_install_file(h.clone(), dst.clone(), "// on disk".into(), None, w, c);
-            a.tab_code()
+            a.tab_code_mut()
                 .unwrap()
-                .active_file()
+                .files
+                .iter_mut()
+                .find(|f| f.path == dst)
                 .unwrap()
                 .input
-                .update(c, |s, c| {
-                    s.insert(
-                        "
-
-", w, c,
-                    )
-                });
+                .update(c, |s, c| s.insert("\n\n", w, c));
             a.editor_install_file(h, src.clone(), "// on disk".into(), None, w, c);
         });
         vcx.run_until_parked();
@@ -472,6 +502,119 @@ mod tests {
             assert!(a.editor.definition.is_none());
         });
         assert_eq!(fs::read_to_string(dst).unwrap(), "// on disk");
+    }
+
+    /// A target outside the language project's root was never sent with
+    /// `didOpen`, so the server answered from the copy on disk. A save that
+    /// lands while that answer is in flight clears `dirty` without touching
+    /// `edit_seq`, so nothing in the state at landing time says the answer
+    /// described older contents. What the buffer held when the request went
+    /// out has to decide.
+    #[gpui::test]
+    fn save_landing_while_answering_does_not_make_an_unsent_target_jumpable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir =
+            crate::core::path_spelling::local_spelling_buf(tmp.path().canonicalize().unwrap());
+        let src = dir.join("a").join("source.ts");
+        let dst = dir.join("b").join("target.ts");
+        for file in [&src, &dst] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file.parent().unwrap().join("tsconfig.json"), "{}").unwrap();
+            fs::write(file, "// on disk").unwrap();
+        }
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        app.update_in(&mut vcx, |a, w, c| {
+            a.raise_code_overlay();
+            let h = a.active_host(c).unwrap();
+            a.editor_install_file(h.clone(), dst.clone(), "// on disk".into(), None, w, c);
+            a.editor_install_file(h, src.clone(), "// on disk".into(), None, w, c);
+            a.tab_code_mut().unwrap().roots = vec![dir.clone()];
+            // Edited, with the save of that edit already in flight.
+            let target = a
+                .tab_code_mut()
+                .unwrap()
+                .files
+                .iter_mut()
+                .find(|f| f.path == dst)
+                .unwrap();
+            target.input.update(c, |s, c| s.insert("\n\n", w, c));
+            target.dirty = true;
+            target.saving = Some(target.edit_seq);
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |a, w, c| {
+            let (ticket, _) = a.begin_definition(w, c).unwrap();
+            // The write lands before the answer does: saved and clean, with
+            // `edit_seq` where the request found it.
+            let target = a
+                .tab_code_mut()
+                .unwrap()
+                .files
+                .iter_mut()
+                .find(|f| f.path == dst)
+                .unwrap();
+            target.saving = None;
+            target.dirty = false;
+            let mut found = answer(dst.clone());
+            found.sent.push(src.clone());
+            a.definition_answer(ticket, a.active_host(c).unwrap(), Ok(Some(found)), w, c);
+            assert_eq!(a.tab_code().unwrap().active_file().unwrap().path, src);
+            assert!(a.editor.definition.is_none());
+        });
+        assert_eq!(fs::read_to_string(dst).unwrap(), "// on disk");
+    }
+
+    /// The two cases that must keep jumping: a target the server was sent,
+    /// and an untouched buffer in another root whose text still equals disk.
+    #[gpui::test]
+    fn sent_target_and_untouched_unsent_target_still_jump(cx: &mut gpui::TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir =
+            crate::core::path_spelling::local_spelling_buf(tmp.path().canonicalize().unwrap());
+        let src = dir.join("a").join("source.ts");
+        let sent = dir.join("a").join("same_root.ts");
+        let clean = dir.join("b").join("other_root.ts");
+        for file in [&src, &sent, &clean] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file.parent().unwrap().join("tsconfig.json"), "{}").unwrap();
+            fs::write(file, "// on disk").unwrap();
+        }
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        app.update_in(&mut vcx, |a, w, c| {
+            a.raise_code_overlay();
+            let h = a.active_host(c).unwrap();
+            a.editor_install_file(h.clone(), clean.clone(), "// on disk".into(), None, w, c);
+            a.editor_install_file(h.clone(), sent.clone(), "// on disk".into(), None, w, c);
+            a.editor_install_file(h, src.clone(), "// on disk".into(), None, w, c);
+            a.tab_code_mut().unwrap().roots = vec![dir.clone()];
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |a, w, c| {
+            let (ticket, _) = a.begin_definition(w, c).unwrap();
+            let mut found = answer(sent.clone());
+            found.position = Position::new(0, 4);
+            found.sent.extend([src.clone(), sent.clone()]);
+            a.definition_answer(ticket, a.active_host(c).unwrap(), Ok(Some(found)), w, c);
+            let f = a.tab_code().unwrap().active_file().unwrap();
+            assert_eq!(f.path, sent, "a target the server holds must still land");
+            assert_eq!(f.input.read(c).cursor_position(), Position::new(0, 4));
+            assert!(a.editor_activate_open(HostId::LOCAL, &src, w, c));
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |a, w, c| {
+            let (ticket, _) = a.begin_definition(w, c).unwrap();
+            let mut found = answer(clean.clone());
+            found.sent.push(src.clone());
+            a.definition_answer(ticket, a.active_host(c).unwrap(), Ok(Some(found)), w, c);
+            assert_eq!(
+                a.tab_code().unwrap().active_file().unwrap().path,
+                clean,
+                "an untouched buffer that still matches disk must land"
+            );
+            assert!(a.editor.definition.is_none());
+        });
     }
 
     #[gpui::test]

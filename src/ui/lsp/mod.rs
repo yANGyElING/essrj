@@ -228,7 +228,7 @@ mod tests {
         let remote: Uri = "file://server/share/main.ts".parse().unwrap();
         assert!(uri_to_path(&remote).is_none());
         #[cfg(windows)]
-        assert!(path_to_uri(Path::new(r"\server\share\main.ts")).is_none());
+        assert!(path_to_uri(Path::new(r"\\server\share\main.ts")).is_none());
     }
 
     #[test]
