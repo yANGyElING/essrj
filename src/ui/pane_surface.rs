@@ -1,5 +1,8 @@
 //! Pane decoration leaves terminal geometry and translucent backgrounds intact.
-use gpui::{App, BorderStyle, Hsla, PathBuilder, Styled as _, canvas, point, prelude::*, px, quad};
+use gpui::{
+    App, BorderStyle, Hsla, PathBuilder, Styled as _, canvas, fill, linear_color_stop,
+    linear_gradient, point, prelude::*, px, quad,
+};
 use gpui_component::ActiveTheme as _;
 
 pub(crate) fn inactive_tint(cx: &App) -> Hsla {
@@ -80,9 +83,8 @@ pub(crate) fn frame(cx: &App) -> impl IntoElement {
     let radius = radius(cx);
     // The fallback: with no shadow to carry the elevation, the stroke has to do
     // it alone, so it is drawn a step stronger. Reading the switch rather than
-    // calling [`pane_shadow`] keeps this off the frame's hot path: the shadow
-    // list is two boxes and a heap allocation, and all this needs is the one
-    // bit the config already holds.
+    // calling [`pane_edge`] keeps this off the frame's hot path: that allocates
+    // nothing, but it is still work the frame has no use for.
     let edge = cx.theme().foreground.opacity(
         if cx.global::<crate::core::config::Config>().pane_shadow {
             0.12
@@ -112,93 +114,123 @@ pub(crate) fn frame(cx: &App) -> impl IntoElement {
     .size_full()
 }
 
-/// The two layers that lift the pane off the workspace: a close, tight one and
-/// a far, soft one. The far layer is what reads as height; the close layer
-/// keeps the edge from floating in fog.
+/// The ink of the pane's soft edge, per side. `None` when the user turned the
+/// shadow off (`Config::pane_shadow`), which switches the pane to the fallback:
+/// no shadow at all, a stronger stroke instead (see [`frame`]).
 ///
-/// `None` switches the whole pane to the fallback — no shadow at all, a
-/// stronger stroke instead (see [`frame`]). A wide blur is the one thing on
-/// this list that can render worse than nothing on Windows 10, where a large
-/// radius sometimes bands instead of fading; the config switch lets a user who
-/// sees that turn the shadow off without losing the pane's edge.
-pub(crate) fn pane_shadow(cx: &App) -> Option<Vec<gpui::BoxShadow>> {
+/// Strongest below the pane and faintest above it — a slab lit from above. The
+/// alphas are small on purpose: the workspace only exposes
+/// [`crate::ui::pane_header::INSET`] pixels around the pane, and ink that has to
+/// fade inside six of them reads as a band along the pane's edge rather than as
+/// height. The blurred box shadows this used to be (`offset y=6/24, blur
+/// 20/70`) could not fade within that strip at all and painted a flat grey bar
+/// under the pane, which is what a horizontal scrollbar looks like.
+///
+/// The ink is black on every side, so on a dark preset the ramp nearly
+/// disappears and the pane's one-pixel stroke carries the edge on its own. That
+/// is how it read before as well; it is named here so nobody reads the faint
+/// dark-theme edge as a regression in this code.
+struct PaneEdge {
+    below: Hsla,
+    side: Hsla,
+    above: Hsla,
+}
+
+fn pane_edge(cx: &App) -> Option<PaneEdge> {
     if !cx.global::<crate::core::config::Config>().pane_shadow {
         return None;
     }
     let ink = gpui::black();
-    Some(vec![
-        gpui::BoxShadow {
-            color: ink.opacity(0.38),
-            offset: point(px(0.), px(6.)),
-            blur_radius: px(20.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        gpui::BoxShadow {
-            color: ink.opacity(0.55),
-            offset: point(px(0.), px(24.)),
-            blur_radius: px(70.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-    ])
+    Some(PaneEdge {
+        below: ink.opacity(0.16),
+        side: ink.opacity(0.10),
+        above: ink.opacity(0.05),
+    })
 }
 
-/// Paint that shadow around `area` — the pane's own rectangle, already inset
-/// from the workspace edge — inside `frame`, the workspace rectangle the pane
-/// floats over. Called from a canvas that is not clipped by the pane, so the
-/// blur can spill into the frame around it.
+/// Paint that edge into the frame around `area` — the pane's own rectangle,
+/// already inset from `frame`, the workspace rectangle the pane floats over.
 ///
-/// The shadow must not fall *under* the pane. A gpui drop shadow fills the
-/// whole of its rectangle — only an inset shadow reads `element_bounds` — and
-/// the terminal leaves its default-background cells unpainted so the preset,
-/// wallpaper and material show through. An uncut shadow therefore becomes the
-/// terminal's own background: invisible on a dark preset, a grey wash with
-/// washed-out glyphs on a light one. A hole cannot be cut out of a drop shadow,
-/// so paint it once per exposed strip of the frame, each under a content mask
-/// that keeps it off the grid.
+/// The shadow must not fall *under* the pane. The terminal leaves its
+/// default-background cells unpainted so the preset, wallpaper and material
+/// show through, so an uncut shadow would become the terminal's own
+/// background: invisible on a dark preset, a grey wash with washed-out glyphs
+/// on a light one. It is painted only in the frame exposed around the pane,
+/// one strip per side, and as a linear ramp rather than a blurred box: the
+/// strip is `INSET` pixels wide, and a ramp is the only thing that reaches its
+/// outer edge at zero by construction — a blur that reads as elevation does not
+/// fade inside six pixels, which is how the bottom strip came to look like a
+/// bar lying across the pane.
 pub(crate) fn paint_shadow(
     frame: gpui::Bounds<gpui::Pixels>,
     area: gpui::Bounds<gpui::Pixels>,
-    radius: f32,
     window: &mut gpui::Window,
     cx: &App,
 ) {
-    let Some(shadows) = pane_shadow(cx) else {
+    let Some(edge) = pane_edge(cx) else {
         return;
     };
-    let r = fitted_radius(radius, area.size.width.as_f32(), area.size.height.as_f32());
+    // A pane with no extent — a workspace narrower or shorter than the frame's
+    // own inset, which is what a window collapsed onto one axis looks like —
+    // would otherwise leave a strip outside `frame` and over the pane itself.
+    if area.size.width <= px(0.) || area.size.height <= px(0.) {
+        return;
+    }
     let pane_right = area.origin.x + area.size.width;
     let pane_bottom = area.origin.y + area.size.height;
     let frame_right = frame.origin.x + frame.size.width;
     let frame_bottom = frame.origin.y + frame.size.height;
+    // Each strip's ramp starts at the pane's edge and ends at the frame's, so
+    // the 0% stop has to sit on the pane's side. gpui's angle is the CSS one:
+    // the gradient *points* that way and the first stop is behind it, so 0°
+    // points up (0% at a strip's bottom), 90° right (0% at its left), 180° down
+    // (0% at its top) and 270° left (0% at its right).
     let strips = [
-        // Above and below the pane, spanning the frame's full width.
-        gpui::Bounds {
-            origin: frame.origin,
-            size: gpui::size(frame.size.width, area.origin.y - frame.origin.y),
-        },
-        gpui::Bounds {
-            origin: point(frame.origin.x, pane_bottom),
-            size: gpui::size(frame.size.width, frame_bottom - pane_bottom),
-        },
-        // Beside the pane, only over its own height so the strips stay apart.
-        gpui::Bounds {
-            origin: point(frame.origin.x, area.origin.y),
-            size: gpui::size(area.origin.x - frame.origin.x, area.size.height),
-        },
-        gpui::Bounds {
-            origin: point(pane_right, area.origin.y),
-            size: gpui::size(frame_right - pane_right, area.size.height),
-        },
+        (
+            gpui::Bounds {
+                origin: frame.origin,
+                size: gpui::size(frame.size.width, area.origin.y - frame.origin.y),
+            },
+            0.,
+            edge.above,
+        ),
+        (
+            gpui::Bounds {
+                origin: point(frame.origin.x, pane_bottom),
+                size: gpui::size(frame.size.width, frame_bottom - pane_bottom),
+            },
+            180.,
+            edge.below,
+        ),
+        (
+            gpui::Bounds {
+                origin: point(frame.origin.x, area.origin.y),
+                size: gpui::size(area.origin.x - frame.origin.x, area.size.height),
+            },
+            270.,
+            edge.side,
+        ),
+        (
+            gpui::Bounds {
+                origin: point(pane_right, area.origin.y),
+                size: gpui::size(frame_right - pane_right, area.size.height),
+            },
+            90.,
+            edge.side,
+        ),
     ];
-    for strip in strips {
+    for (strip, angle, ink) in strips {
         if strip.size.width <= px(0.) || strip.size.height <= px(0.) {
             continue;
         }
-        window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
-            window.paint_drop_shadows(area, gpui::Corners::all(px(r)), &shadows);
-        });
+        window.paint_quad(fill(
+            strip,
+            linear_gradient(
+                angle,
+                linear_color_stop(ink, 0.),
+                linear_color_stop(ink.opacity(0.), 1.),
+            ),
+        ));
     }
 }
 

@@ -11590,11 +11590,9 @@ impl Render for Tty7App {
                         // The pane's elevation, painted here rather than inside
                         // the pane itself: a pane clips its own overflow, so a
                         // shadow drawn there would be cut off at the very edge
-                        // it is meant to soften. Underneath everything, the
-                        // blur spills into the workspace frame the panel
-                        // floats over — never onto the grid, which stays
-                        // transparent to the preset.
-                        let radius = crate::ui::pane_surface::radius(cx);
+                        // it is meant to soften. Underneath everything, it fills
+                        // the workspace frame the panel floats over — never the
+                        // grid, which stays transparent to the preset.
                         gpui::canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| {
@@ -11606,9 +11604,7 @@ impl Render for Tty7App {
                                         bounds.size.height - inset * 2.,
                                     ),
                                 };
-                                crate::ui::pane_surface::paint_shadow(
-                                    bounds, area, radius, window, cx,
-                                );
+                                crate::ui::pane_surface::paint_shadow(bounds, area, window, cx);
                             },
                         )
                         .absolute()
