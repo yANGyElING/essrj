@@ -75,6 +75,7 @@ arc-swap = "1"
 # userinfo and man-page names back out.
 url = "2"
 lsp-types = "0.97.0"
+same-file = "1"
 percent-encoding = "2"
 
 # SSH profile ids in the connection manager UI (`ui::ssh_connect`,

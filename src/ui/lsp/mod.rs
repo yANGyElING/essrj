@@ -45,15 +45,17 @@ pub(super) async fn definition(
     docs: &[Doc],
     source: &Path,
     offset: usize,
+    workspaces: &[PathBuf],
 ) -> Result<Option<(PathBuf, Position, Encoding)>> {
     let root = servers::root(source);
-    let (node, script) = servers::command(&root)?;
+    let (node, script, cwd) =
+        servers::command(source.parent().context("source directory")?, workspaces)?;
     // Do not make the repository the working directory of node or its children.
     let (client, events) = LspClient::spawn(
         "vtsls",
         &node,
         &[script.to_str().context("vtsls path")?, "--stdio"],
-        script.parent().context("vtsls directory")?,
+        &cwd,
     )?;
     let uri = path_to_uri(&root).context("root URI")?;
     let folders =
@@ -194,14 +196,9 @@ mod tests {
     #[ignore = "needs TTY7_LSP_NODE"]
     fn f09_process_reap_probe() {
         let dir = tempfile::tempdir().unwrap();
-        let (node, _) = servers::command(dir.path()).unwrap();
-        let (client, events) = LspClient::spawn(
-            "probe",
-            &node,
-            &["-e", "setInterval(()=>{},1000)"],
-            node.parent().unwrap(),
-        )
-        .unwrap();
+        let (node, _, cwd) = servers::command(dir.path(), &[dir.path().to_owned()]).unwrap();
+        let (client, events) =
+            LspClient::spawn("probe", &node, &["-e", "setInterval(()=>{},1000)"], &cwd).unwrap();
         assert!(!client.has_exited());
         client.kill();
         assert!(client.reap_if_exited());

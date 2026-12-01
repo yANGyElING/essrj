@@ -38,6 +38,7 @@ impl Tty7App {
         let host = f.host.clone();
         let id = f.input.entity_id();
         let offset = f.input.read(cx).cursor();
+        let workspaces = self.tab_code().unwrap().roots.clone();
         let versions = self.definition_versions();
         let docs = self
             .tab_code()
@@ -61,7 +62,7 @@ impl Tty7App {
             cx,
             move |h| -> anyhow::Result<_> {
                 let Some((path, pos, encoding)) =
-                    smol::block_on(lsp::definition(&docs, &source, offset))?
+                    smol::block_on(lsp::definition(&docs, &source, offset, &workspaces))?
                 else {
                     return Ok(None);
                 };

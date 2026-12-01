@@ -112,62 +112,67 @@ pub(crate) fn classify(body: &[u8]) -> Option<Incoming> {
     }
 }
 
-/// The longest header block believed. A server that sends more than this
-/// without a blank line is not speaking LSP, and the buffer must not grow
-/// without bound waiting for one.
+// Header limit includes CRLFCRLF. Never reserve the declared body length:
+// even an accepted frame may arrive one byte at a time or never finish.
 const MAX_HEADER: usize = 8 * 1024;
+const MAX_BODY: usize = 8 * 1024 * 1024;
 
-/// Reassembles messages from whatever pieces a pipe delivers.
 #[derive(Default)]
 pub(crate) struct FrameReader {
     buf: Vec<u8>,
+    body_len: Option<usize>,
 }
 
 impl FrameReader {
-    pub(crate) fn push(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
-    }
-
-    /// The next complete body, if one has arrived. A header block without a
-    /// usable `Content-Length` is dropped and reading carries on after it —
-    /// one garbled message costs that message, not the session.
-    pub(crate) fn next_frame(&mut self) -> Option<Vec<u8>> {
+    /// Consume at most one frame from the caller's fixed-size pipe chunk.
+    /// An invalid frame is terminal: there is no reliable resynchronization.
+    pub(crate) fn next_frame(
+        &mut self,
+        input: &mut &[u8],
+    ) -> Result<Option<Vec<u8>>, &'static str> {
         loop {
-            let Some(header_end) = find(&self.buf, b"\r\n\r\n") else {
-                if self.buf.len() > MAX_HEADER {
-                    // No header terminator in sight: keep only a tail that
-                    // could still be the start of one.
-                    let keep = self.buf.len() - 3;
-                    self.buf.drain(..keep);
+            if let Some(length) = self.body_len {
+                let remaining = length
+                    .checked_sub(self.buf.len())
+                    .ok_or("invalid body length")?;
+                let (part, rest) = input.split_at(remaining.min(input.len()));
+                self.buf.extend_from_slice(part);
+                *input = rest;
+                if self.buf.len() != length {
+                    return Ok(None);
                 }
-                return None;
-            };
-            let header = String::from_utf8_lossy(&self.buf[..header_end]);
-            let length = header.split("\r\n").find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.trim()
-                    .eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().ok())
-                    .flatten()
-            });
-            let body_start = header_end + 4;
-            let Some(length) = length else {
-                log::warn!("lsp: dropping a message without Content-Length: {header:?}");
-                self.buf.drain(..body_start);
-                continue;
-            };
-            if self.buf.len() < body_start + length {
-                return None;
+                self.body_len = None;
+                return Ok(Some(std::mem::take(&mut self.buf)));
             }
-            let body = self.buf[body_start..body_start + length].to_vec();
-            self.buf.drain(..body_start + length);
-            return Some(body);
+            let Some((&byte, rest)) = input.split_first() else {
+                return Ok(None);
+            };
+            self.buf.push(byte);
+            *input = rest;
+            if !self.buf.ends_with(b"\r\n\r\n") {
+                if self.buf.len() >= MAX_HEADER {
+                    return Err("header too long");
+                }
+                continue;
+            }
+            let header = std::str::from_utf8(&self.buf).map_err(|_| "invalid header")?;
+            for line in header.lines() {
+                let Some((name, value)) = line.split_once(':') else {
+                    continue;
+                };
+                if name.trim().eq_ignore_ascii_case("content-length") {
+                    let length = value
+                        .trim()
+                        .parse::<usize>()
+                        .map_err(|_| "invalid length")?;
+                    if length > MAX_BODY || self.body_len.replace(length).is_some() {
+                        return Err("invalid body length");
+                    }
+                }
+            }
+            self.buf.clear();
         }
     }
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]
@@ -179,10 +184,13 @@ mod tests {
         let msg = request(7, "textDocument/hover", json!({ "x": "é🎉" }));
         let bytes = encode(&msg);
         let mut reader = FrameReader::default();
-        reader.push(&bytes);
-        let body = reader.next_frame().expect("a whole frame");
+        let mut input = bytes.as_slice();
+        let body = reader
+            .next_frame(&mut input)
+            .unwrap()
+            .expect("a whole frame");
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), msg);
-        assert!(reader.next_frame().is_none());
+        assert!(reader.next_frame(&mut input).unwrap().is_none());
     }
 
     #[test]
@@ -202,8 +210,8 @@ mod tests {
         let mut reader = FrameReader::default();
         let mut got = Vec::new();
         for byte in &stream {
-            reader.push(std::slice::from_ref(byte));
-            while let Some(body) = reader.next_frame() {
+            let mut input = std::slice::from_ref(byte);
+            while let Some(body) = reader.next_frame(&mut input).unwrap() {
                 got.push(serde_json::from_slice::<Value>(&body).unwrap());
             }
         }
@@ -215,10 +223,16 @@ mod tests {
         let mut stream = encode(&json!(1));
         stream.extend(encode(&json!(2)));
         let mut reader = FrameReader::default();
-        reader.push(&stream);
-        assert_eq!(reader.next_frame().as_deref(), Some(&b"1"[..]));
-        assert_eq!(reader.next_frame().as_deref(), Some(&b"2"[..]));
-        assert_eq!(reader.next_frame(), None);
+        let mut input = stream.as_slice();
+        assert_eq!(
+            reader.next_frame(&mut input).unwrap().as_deref(),
+            Some(&b"1"[..])
+        );
+        assert_eq!(
+            reader.next_frame(&mut input).unwrap().as_deref(),
+            Some(&b"2"[..])
+        );
+        assert_eq!(reader.next_frame(&mut input).unwrap(), None);
     }
 
     #[test]
@@ -231,8 +245,11 @@ mod tests {
         .into_bytes();
         stream.extend_from_slice(body);
         let mut reader = FrameReader::default();
-        reader.push(&stream);
-        assert_eq!(reader.next_frame().as_deref(), Some(&body[..]));
+        let mut input = stream.as_slice();
+        assert_eq!(
+            reader.next_frame(&mut input).unwrap().as_deref(),
+            Some(&body[..])
+        );
     }
 
     #[test]
@@ -240,8 +257,42 @@ mod tests {
         let mut stream = b"X-Nothing: 1\r\n\r\n".to_vec();
         stream.extend(encode(&json!(3)));
         let mut reader = FrameReader::default();
-        reader.push(&stream);
-        assert_eq!(reader.next_frame().as_deref(), Some(&b"3"[..]));
+        let mut input = stream.as_slice();
+        assert_eq!(
+            reader.next_frame(&mut input).unwrap().as_deref(),
+            Some(&b"3"[..])
+        );
+    }
+
+    #[test]
+    fn framing_limits_stop_before_body_bytes_are_consumed() {
+        for size in [MAX_BODY + 1, usize::MAX] {
+            let msg = format!("Content-Length: {size}\r\n\r\nX");
+            let mut input = msg.as_bytes();
+            assert!(FrameReader::default().next_frame(&mut input).is_err());
+            assert_eq!(input, b"X");
+        }
+        let mut reader = FrameReader::default();
+        assert!(
+            reader
+                .next_frame(&mut format!("Content-Length: {}0\r\n\r\n", usize::MAX).as_bytes())
+                .is_err()
+        );
+        for suffix in [b"".as_slice(), b"\r\n\r\n"] {
+            let mut msg = vec![b'x'; MAX_HEADER + 1];
+            msg.extend(suffix);
+            assert!(
+                FrameReader::default()
+                    .next_frame(&mut msg.as_slice())
+                    .is_err()
+            );
+        }
+        let mut reader = FrameReader::default();
+        assert_eq!(
+            reader.next_frame(&mut format!("Content-Length: {MAX_BODY}\r\n\r\n").as_bytes()),
+            Ok(None)
+        );
+        assert!(reader.buf.capacity() < MAX_BODY);
     }
 
     #[test]

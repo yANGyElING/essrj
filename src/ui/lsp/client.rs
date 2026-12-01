@@ -144,13 +144,21 @@ impl LspClient {
                 .spawn(move || {
                     let mut frames = FrameReader::default();
                     let mut chunk = vec![0u8; 64 * 1024];
-                    loop {
+                    'pipe: loop {
                         let n = match reader.read(&mut chunk) {
                             Ok(0) | Err(_) => break,
                             Ok(n) => n,
                         };
-                        frames.push(&chunk[..n]);
-                        while let Some(body) = frames.next_frame() {
+                        let mut input = &chunk[..n];
+                        loop {
+                            let body = match frames.next_frame(&mut input) {
+                                Ok(Some(body)) => body,
+                                Ok(None) => break,
+                                Err(reason) => {
+                                    log::warn!("lsp {name}: closing pipe: {reason}");
+                                    break 'pipe;
+                                }
+                            };
                             let Some(message) = rpc::classify(&body) else {
                                 log::debug!("lsp {name}: ignoring an unreadable message");
                                 continue;
@@ -402,6 +410,7 @@ mod tests {
     /// A server on the other end of two pipes, driven by the test.
     struct FakeServer {
         frames: FrameReader,
+        unread: Vec<u8>,
         from_client: std::io::PipeReader,
         to_client: std::io::PipeWriter,
     }
@@ -410,12 +419,15 @@ mod tests {
         fn next(&mut self) -> Value {
             let mut chunk = [0u8; 256];
             loop {
-                if let Some(body) = self.frames.next_frame() {
+                let mut input = self.unread.as_slice();
+                let body = self.frames.next_frame(&mut input).unwrap();
+                self.unread.drain(..self.unread.len() - input.len());
+                if let Some(body) = body {
                     return serde_json::from_slice(&body).unwrap();
                 }
                 let n = self.from_client.read(&mut chunk).unwrap();
                 assert!(n > 0, "the client closed its end");
-                self.frames.push(&chunk[..n]);
+                self.unread.extend_from_slice(&chunk[..n]);
             }
         }
 
@@ -445,6 +457,7 @@ mod tests {
             events,
             FakeServer {
                 frames: FrameReader::default(),
+                unread: Vec::new(),
                 from_client: server_reads,
                 to_client: server_writes,
             },
@@ -530,6 +543,27 @@ mod tests {
         assert!(matches!(
             smol::block_on(events.recv()).unwrap(),
             ServerEvent::Exited
+        ));
+    }
+
+    #[test]
+    fn invalid_frame_closes_pending_without_waiting_for_eof() {
+        let (client, events, mut server) = connect();
+        client.open_gate();
+        let waiting = client.request_raw("slow", Value::Null);
+        server
+            .to_client
+            .write_all(b"Content-Length: 99999999\r\n\r\n")
+            .unwrap();
+        smol::block_on(smol::future::or(
+            async {
+                assert!(waiting.await.unwrap_err().to_string().contains("went away"));
+                assert!(matches!(events.recv().await, Ok(ServerEvent::Exited)));
+            },
+            async {
+                smol::Timer::after(Duration::from_secs(2)).await;
+                panic!("reader did not close");
+            },
         ));
     }
 
