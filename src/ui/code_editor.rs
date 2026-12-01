@@ -95,7 +95,8 @@ impl TabCode {
 }
 
 pub(crate) struct EditorPanelState {
-    definition_busy: bool,
+    definition: Option<definition::Request>,
+    definition_serial: u64,
     /// File and generation of the latest successful save.
     saved: Option<(gpui::EntityId, u64)>,
     saved_gen: u64,
@@ -138,7 +139,8 @@ impl EditorPanelState {
         })
         .detach();
         Self {
-            definition_busy: false,
+            definition: None,
+            definition_serial: 0,
             saved: None,
             saved_gen: 0,
             pending_cursor: None,
@@ -708,6 +710,7 @@ impl Tty7App {
         code.files.insert(0, f);
         code.active = 0;
         self.focus_editor(window, cx);
+        self.cancel_inactive_definition(window, cx);
         self.apply_pending_cursor(host, path, path, window, cx);
         cx.notify();
         true
@@ -792,6 +795,7 @@ impl Tty7App {
         code.visible = true;
         self.editor_rebuild_watcher(cx);
         self.focus_editor(window, cx);
+        self.cancel_inactive_definition(window, cx);
         cx.notify();
     }
 
@@ -814,6 +818,7 @@ impl Tty7App {
         let code = tab.code.get_or_insert_with(|| Box::new(TabCode::new()));
         if code.visible {
             code.visible = false;
+            self.cancel_editor_definition();
             self.file_tree.editing = None;
             self.focus_active(window, cx);
             cx.notify();
@@ -1131,9 +1136,17 @@ impl Tty7App {
         if ix >= code.files.len() {
             return;
         }
-        code.files.remove(ix);
+        let removed = code.files.remove(ix);
         if code.active >= ix && code.active > 0 {
             code.active -= 1;
+        }
+        if self
+            .editor
+            .definition
+            .as_ref()
+            .is_some_and(|r| r.source == removed.input.entity_id())
+        {
+            self.cancel_editor_definition();
         }
         self.editor_rebuild_watcher(cx);
         cx.notify();

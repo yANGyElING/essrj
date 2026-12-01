@@ -1,20 +1,47 @@
 use super::*;
 use crate::ui::lsp;
 
+pub(super) struct Request {
+    ticket: u64,
+    pub(super) source: gpui::EntityId,
+    tab: crate::core::machine::TabId,
+    offset: usize,
+    versions: Vec<(gpui::EntityId, u64)>,
+    // Dropping the sole sender wakes the worker even during initialize. The
+    // LspClient is then dropped (and its child killed/reaped) on that worker.
+    _cancel: smol::channel::Sender<()>,
+    _activity: [Subscription; 3],
+}
+
+async fn until_cancelled<T>(
+    cancel: smol::channel::Receiver<()>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    smol::future::or(
+        async {
+            let _ = cancel.recv().await;
+            None
+        },
+        async { Some(work.await) },
+    )
+    .await
+}
+
 impl Tty7App {
     fn definition_source(&self, window: &Window, cx: &gpui::App) -> Option<&OpenFile> {
         let code = self.tab_code()?;
         let f = code.active_file()?;
         (code.visible
             && !f.preview
+            && window.is_window_active()
             && self.can_spawn_locally(cx)
             && f.host.id().is_local()
+            && lsp::local_path(&f.path)
             && f.input.focus_handle(cx).is_focused(window)
             && lsp::supported(language_for_path(&f.path)))
         .then_some(f)
     }
-    // File membership as well as versions: closing and reopening the same path
-    // creates a different input. Never resolve a result into another tab's copy.
+
     fn definition_versions(&self) -> Vec<(gpui::EntityId, u64)> {
         self.tab_code()
             .into_iter()
@@ -23,29 +50,115 @@ impl Tty7App {
             .map(|f| (f.input.entity_id(), f.edit_seq))
             .collect()
     }
+
+    pub(crate) fn cancel_editor_definition(&mut self) {
+        self.editor.definition.take();
+    }
+
+    fn cancel_definition_ticket(&mut self, ticket: u64) {
+        if self
+            .editor
+            .definition
+            .as_ref()
+            .is_some_and(|r| r.ticket == ticket)
+        {
+            self.cancel_editor_definition();
+        }
+    }
+
+    pub(crate) fn cancel_inactive_definition(&mut self, window: &Window, cx: &gpui::App) {
+        if let Some(r) = self.editor.definition.as_ref()
+            && !self.definition_is_current(r, window, cx)
+        {
+            self.cancel_editor_definition();
+        }
+    }
+
+    fn definition_is_current(&self, r: &Request, window: &Window, cx: &gpui::App) -> bool {
+        self.tabs
+            .get(self.active)
+            .is_some_and(|t| t.tree_id.get() == r.tab)
+            && self.definition_source(window, cx).is_some_and(|f| {
+                f.input.entity_id() == r.source && f.input.read(cx).cursor() == r.offset
+            })
+            && self.definition_versions() == r.versions
+    }
+
+    fn check_definition(&mut self, ticket: u64, window: &Window, cx: &gpui::App) -> bool {
+        if !self
+            .editor
+            .definition
+            .as_ref()
+            .is_some_and(|r| r.ticket == ticket)
+        {
+            return false;
+        }
+        self.cancel_inactive_definition(window, cx);
+        self.editor.definition.is_some()
+    }
+
+    fn begin_definition(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(u64, smol::channel::Receiver<()>)> {
+        let f = self.definition_source(window, cx)?;
+        let source = f.input.entity_id();
+        let focus = f.input.focus_handle(cx);
+        let offset = f.input.read(cx).cursor();
+        self.cancel_editor_definition();
+        self.editor.definition_serial += 1;
+        let ticket = self.editor.definition_serial;
+        let (cancel, rx) = smol::channel::bounded(1);
+        let activity = [
+            cx.on_blur(&focus, window, move |a, _, _| {
+                a.cancel_definition_ticket(ticket)
+            }),
+            cx.observe_window_activation(window, move |a, w, _| {
+                if !w.is_window_active() {
+                    a.cancel_definition_ticket(ticket);
+                }
+            }),
+            cx.observe_pending_input(window, move |a, w, c| {
+                if a.editor
+                    .definition
+                    .as_ref()
+                    .is_some_and(|r| r.ticket == ticket)
+                {
+                    a.cancel_inactive_definition(w, c);
+                }
+            }),
+        ];
+        self.editor.definition = Some(Request {
+            ticket,
+            source,
+            tab: self.tabs[self.active].tree_id.get(),
+            offset,
+            versions: self.definition_versions(),
+            _cancel: cancel,
+            _activity: activity,
+        });
+        Some((ticket, rx))
+    }
+
     pub(super) fn editor_definition(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(f) = self.definition_source(window, cx) else {
+        let Some((ticket, cancel)) = self.begin_definition(window, cx) else {
             return false;
         };
-        if self.editor.definition_busy {
-            return true;
-        }
+        let f = self.definition_source(window, cx).unwrap();
         let source = f.path.clone();
         let host = f.host.clone();
-        let id = f.input.entity_id();
         let offset = f.input.read(cx).cursor();
-        let workspaces = self.tab_code().unwrap().roots.clone();
-        let versions = self.definition_versions();
-        let docs = self
-            .tab_code()
-            .unwrap()
+        let code = self.tab_code().unwrap();
+        let workspaces = code.roots.clone();
+        let docs = code
             .files
             .iter()
-            .filter(|f| f.host.id().is_local())
+            .filter(|f| f.host.id().is_local() && lsp::local_path(&f.path))
             .filter_map(|f| {
                 let language = language_for_path(&f.path);
                 lsp::supported(language).then(|| lsp::Doc {
@@ -55,64 +168,135 @@ impl Tty7App {
                 })
             })
             .collect::<Vec<_>>();
-        self.editor.definition_busy = true;
         HostOps::run_in(
             host.clone(),
             window,
             cx,
             move |h| -> anyhow::Result<_> {
-                let Some((path, pos, encoding)) =
-                    smol::block_on(lsp::definition(&docs, &source, offset, &workspaces))?
-                else {
+                let Some(mut found) = smol::block_on(until_cancelled(
+                    cancel,
+                    lsp::definition(&docs, &source, offset, &workspaces),
+                ))
+                .transpose()?
+                .flatten() else {
                     return Ok(None);
                 };
-                let path = h.canonicalize(&path)?;
-                // Load only when the snapshot had no buffer. Installation and cursor
-                // movement share one guarded UI callback; no path-only pending cursor.
-                let loaded = if docs.iter().any(|d| d.path == path) {
-                    None
-                } else {
-                    let meta = h.stat(&path)?;
-                    anyhow::ensure!(meta.len <= MAX_FILE_BYTES);
-                    let bytes = h.read_file(&path, MAX_FILE_BYTES)?;
-                    anyhow::ensure!(!looks_binary(&bytes));
-                    Some((String::from_utf8(bytes)?, meta.mtime))
-                };
-                Ok(Some((path, pos, encoding, loaded)))
+                found.path = h.canonicalize(&found.path)?;
+                anyhow::ensure!(
+                    lsp::local_path(&found.path),
+                    "definition is not a local path"
+                );
+                Ok(Some(found))
             },
             move |app, result, window, cx| {
-                app.editor.definition_busy = false;
-                if app.definition_versions() != versions
-                    || !app.definition_source(window, cx).is_some_and(|f| {
-                        f.input.entity_id() == id && f.input.read(cx).cursor() == offset
-                    })
-                {
-                    return;
-                }
-                let (path, pos, enc, loaded) = match result {
-                    Ok(Some(t)) => t,
-                    Ok(None) => return,
-                    Err(e) => {
-                        log::warn!("F12 definition: {e:#}");
-                        return;
-                    }
-                };
-                if let Some((text, mtime)) = loaded {
-                    app.editor_install_file(host, path, text, mtime, window, cx)
-                } else if !app.editor_activate_open(host.id(), &path, window, cx) {
-                    return;
-                }
-                if let Some(target) = app.tab_code_mut().and_then(|c| c.active_file_mut()) {
-                    target.preview = false;
-                    let position =
-                        lsp::convert::lsp_to_editor(target.input.read(cx).text(), pos, enc);
-                    target
-                        .input
-                        .update(cx, |s, cx| s.set_cursor_position(position, window, cx));
-                }
+                app.definition_answer(ticket, host, result, window, cx);
             },
         );
         true
+    }
+
+    fn definition_answer(
+        &mut self,
+        ticket: u64,
+        host: SharedHost,
+        result: anyhow::Result<Option<lsp::Definition>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.check_definition(ticket, window, cx) {
+            return;
+        }
+        let found = match result {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                self.cancel_definition_ticket(ticket);
+                return;
+            }
+            Err(e) => {
+                self.cancel_definition_ticket(ticket);
+                log::warn!("F12 definition: {e:#}");
+                window.push_notification(
+                    "F12: language server unavailable or definition lookup failed.",
+                    cx,
+                );
+                return;
+            }
+        };
+        if let Some(file) = self
+            .tab_code()
+            .unwrap()
+            .files
+            .iter()
+            .find(|f| f.host.id() == host.id() && f.path == found.path)
+        {
+            if file.dirty && !found.sent.contains(&file.path) {
+                self.cancel_definition_ticket(ticket);
+                window.push_notification(
+                    "F12: target has unsaved changes outside the language project.",
+                    cx,
+                );
+                return;
+            }
+            self.finish_definition(ticket, host, found, Ok(None), window, cx);
+            return;
+        }
+        let path = found.path.clone();
+        HostOps::run_in(
+            host.clone(),
+            window,
+            cx,
+            move |h| {
+                let meta = h.stat(&path)?;
+                anyhow::ensure!(meta.len <= MAX_FILE_BYTES);
+                let bytes = h.read_file(&path, MAX_FILE_BYTES)?;
+                anyhow::ensure!(!looks_binary(&bytes));
+                Ok(Some((String::from_utf8(bytes)?, meta.mtime)))
+            },
+            move |app, text, window, cx| {
+                app.finish_definition(ticket, host, found, text, window, cx);
+            },
+        );
+    }
+
+    fn finish_definition(
+        &mut self,
+        ticket: u64,
+        host: SharedHost,
+        found: lsp::Definition,
+        text: anyhow::Result<Option<(String, Option<MTime>)>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.check_definition(ticket, window, cx) {
+            return;
+        }
+        self.cancel_definition_ticket(ticket);
+        match text {
+            Ok(Some((text, mtime))) => {
+                self.editor_install_file(host, found.path, text, mtime, window, cx)
+            }
+            Ok(None) => {
+                if !self.editor_activate_open(host.id(), &found.path, window, cx) {
+                    return;
+                }
+            }
+            Err(e) => {
+                log::warn!("F12 target load: {e:#}");
+                window.push_notification("F12: could not read the definition file.", cx);
+                return;
+            }
+        }
+        if let Some(target) = self.tab_code_mut().and_then(|c| c.active_file_mut()) {
+            target.preview = false;
+            let pos = lsp::convert::lsp_to_editor(
+                target.input.read(cx).text(),
+                found.position,
+                found.encoding,
+            );
+            target
+                .input
+                .update(cx, |s, cx| s.set_cursor_position(pos, window, cx));
+        }
     }
 }
 
@@ -125,6 +309,171 @@ mod tests {
     };
     const SOURCE: &str = "import { memory } from './target';\n/*🎉*/ memory();\n";
     const TARGET: &str = "\n\n/*🎉*/ export function memory() {}\n";
+    fn answer(path: PathBuf) -> lsp::Definition {
+        lsp::Definition {
+            path,
+            position: Position::new(0, 0),
+            encoding: lsp::convert::Encoding::Utf16,
+            sent: Vec::new(),
+        }
+    }
+
+    #[gpui::test]
+    fn delayed_answer_cannot_resurrect_after_tab_or_focus_round_trip(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a.ts");
+        let dst = tmp.path().join("b.ts");
+        let (ticket, cancelled) = app.update_in(&mut vcx, |a, w, c| {
+            let h = a.active_host(c).unwrap();
+            a.raise_code_overlay();
+            a.editor_install_file(h.clone(), dst.clone(), "// target".into(), None, w, c);
+            a.editor_install_file(h, src.clone(), "// source".into(), None, w, c);
+            a.begin_definition(w, c).unwrap()
+        });
+        app.update_in(&mut vcx, |a, w, c| {
+            a.activate(1, w, c);
+            a.activate(0, w, c);
+            a.focus_editor(w, c);
+            assert!(cancelled.is_closed());
+            let h = a.active_host(c).unwrap();
+            a.definition_answer(ticket, h, Ok(Some(answer(dst.clone()))), w, c);
+            assert_eq!(a.tab_code().unwrap().active_file().unwrap().path, src);
+        });
+        vcx.run_until_parked();
+        let (ticket, cancelled) =
+            app.update_in(&mut vcx, |a, w, c| a.begin_definition(w, c).unwrap());
+        app.update_in(&mut vcx, |a, w, c| a.focus_active(w, c));
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |a, w, c| {
+            a.focus_editor(w, c);
+            assert!(cancelled.is_closed());
+            a.definition_answer(
+                ticket,
+                a.active_host(c).unwrap(),
+                Ok(Some(answer(dst))),
+                w,
+                c,
+            );
+            assert_eq!(a.tab_code().unwrap().active_file().unwrap().path, src);
+        });
+    }
+
+    #[gpui::test]
+    fn delayed_load_and_cancelled_initialize_do_not_displace_replacement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a.ts");
+        let dst = tmp.path().join("b.ts");
+        let unopened = tmp.path().join("not-open.ts");
+        let (old, cancel) = app.update_in(&mut vcx, |a, w, c| {
+            let h = a.active_host(c).unwrap();
+            a.raise_code_overlay();
+            a.editor_install_file(h.clone(), dst.clone(), "".into(), None, w, c);
+            a.editor_install_file(h, src, "".into(), None, w, c);
+            a.begin_definition(w, c).unwrap()
+        });
+        // The old worker is in an initialize future that never returns on its own.
+        let (started, in_initialize) = smol::channel::bounded(1);
+        let worker = std::thread::spawn(move || {
+            smol::block_on(until_cancelled(cancel, async {
+                started.send(()).await.unwrap();
+                smol::future::pending::<()>().await
+            }))
+        });
+        in_initialize.recv_blocking().unwrap();
+        app.update_in(&mut vcx, |a, w, c| {
+            a.editor_close_file(0, w, c);
+            a.focus_editor(w, c);
+            let (new, rx) = a.begin_definition(w, c).unwrap();
+            assert_ne!(old, new);
+            let h = a.active_host(c).unwrap();
+            a.definition_answer(
+                old,
+                h.clone(),
+                Err(anyhow::anyhow!("late initialize")),
+                w,
+                c,
+            );
+            assert!(!rx.is_closed());
+            // Hold a successful load completion until after leaving and returning.
+            a.activate(1, w, c);
+            a.activate(0, w, c);
+            a.focus_editor(w, c);
+            a.finish_definition(
+                new,
+                h,
+                answer(unopened.clone()),
+                Ok(Some(("// read".into(), None))),
+                w,
+                c,
+            );
+            assert!(rx.is_closed());
+            let code = a.tab_code().unwrap();
+            assert_eq!(code.files.len(), 1);
+            assert_eq!(code.active_file().unwrap().path, dst);
+        });
+        assert_eq!(worker.join().unwrap(), None);
+    }
+
+    #[gpui::test]
+    fn disk_coordinate_for_unsent_dirty_target_in_other_root_is_rejected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a").join("source.ts");
+        let dst = tmp.path().join("b").join("target.ts");
+        for file in [&src, &dst] {
+            fs::create_dir(file.parent().unwrap()).unwrap();
+            fs::write(file.parent().unwrap().join("tsconfig.json"), "{}").unwrap();
+            fs::write(file, "// on disk").unwrap();
+        }
+        let root = lsp::analysis_root(&src);
+        assert!(lsp::document_in_root(&src, &root));
+        assert!(!lsp::document_in_root(&dst, &root));
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        app.update_in(&mut vcx, |a, w, c| {
+            a.raise_code_overlay();
+            let h = a.active_host(c).unwrap();
+            a.editor_install_file(h.clone(), dst.clone(), "// on disk".into(), None, w, c);
+            a.tab_code()
+                .unwrap()
+                .active_file()
+                .unwrap()
+                .input
+                .update(c, |s, c| {
+                    s.insert(
+                        "
+
+", w, c,
+                    )
+                });
+            a.editor_install_file(h, src.clone(), "// on disk".into(), None, w, c);
+        });
+        vcx.run_until_parked();
+        app.update_in(&mut vcx, |a, w, c| {
+            let (ticket, _) = a.begin_definition(w, c).unwrap();
+            let mut found = answer(dst.clone());
+            found.sent.push(src.clone());
+            assert!(
+                a.tab_code()
+                    .unwrap()
+                    .files
+                    .iter()
+                    .any(|f| f.path == dst && f.dirty)
+            );
+            assert!(a.check_definition(ticket, w, c));
+            a.definition_answer(ticket, a.active_host(c).unwrap(), Ok(Some(found)), w, c);
+            assert_eq!(a.tab_code().unwrap().active_file().unwrap().path, src);
+            assert!(a.editor.definition.is_none());
+        });
+        assert_eq!(fs::read_to_string(dst).unwrap(), "// on disk");
+    }
+
     #[gpui::test]
     #[ignore = "needs trusted external TTY7_LSP_NODE and TTY7_LSP_VTSLS"]
     fn f09_real_editor_jump_stale_and_save(cx: &mut gpui::TestAppContext) {
@@ -170,7 +519,7 @@ mod tests {
                             .saving
                             .is_none()
                     } else {
-                        !a.editor.definition_busy
+                        a.editor.definition.is_none()
                     }
                 }) {
                     break;
@@ -182,7 +531,7 @@ mod tests {
         vcx.simulate_keystrokes("f12");
         app.update_in(&mut vcx, |a, _, _| {
             assert!(
-                a.editor.definition_busy,
+                a.editor.definition.is_some(),
                 "F12 did not reach the focused editor"
             )
         });
@@ -197,7 +546,7 @@ mod tests {
         });
         vcx.simulate_keystrokes("f12");
         app.update_in(&mut vcx, |a, w, c| {
-            assert!(a.editor.definition_busy);
+            assert!(a.editor.definition.is_some());
             let f = a
                 .tab_code()
                 .unwrap()

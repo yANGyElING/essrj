@@ -17,15 +17,37 @@ pub(super) fn supported(language: &str) -> bool {
     matches!(language, "typescript" | "tsx" | "javascript")
 }
 
+pub(super) fn local_path(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 fn path_to_uri(path: &Path) -> Option<Uri> {
-    url::Url::from_file_path(path).ok()?.as_str().parse().ok()
+    if !local_path(path) {
+        return None;
+    }
+    let url = url::Url::from_file_path(path).ok()?;
+    (url.host_str().is_none())
+        .then(|| url.as_str().parse().ok())
+        .flatten()
 }
 fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
     let url = url::Url::parse(uri.as_str()).ok()?;
     if url.scheme() != "file" || url.host_str().is_some() {
         return None;
     }
-    url.to_file_path().ok()
+    let path = url.to_file_path().ok()?;
+    local_path(&path).then_some(path)
 }
 
 fn provides_definition(caps: &lsp_types::ServerCapabilities) -> bool {
@@ -41,13 +63,31 @@ pub(super) struct Doc {
     pub text: Rope,
 }
 
+pub(super) fn document_in_root(path: &Path, root: &Path) -> bool {
+    local_path(path) && servers::root(path) == root
+}
+
+#[cfg(test)]
+pub(super) fn analysis_root(path: &Path) -> PathBuf {
+    servers::root(path)
+}
+
+pub(super) struct Definition {
+    pub path: PathBuf,
+    pub position: Position,
+    pub encoding: Encoding,
+    pub sent: Vec<PathBuf>,
+}
+
 pub(super) async fn definition(
     docs: &[Doc],
     source: &Path,
     offset: usize,
     workspaces: &[PathBuf],
-) -> Result<Option<(PathBuf, Position, Encoding)>> {
+) -> Result<Option<Definition>> {
     let root = servers::root(source);
+    let uri = path_to_uri(&root).context("local root URI")?;
+    let source_uri = path_to_uri(source).context("local source URI")?;
     let (node, script, cwd) =
         servers::command(source.parent().context("source directory")?, workspaces)?;
     // Do not make the repository the working directory of node or its children.
@@ -57,7 +97,6 @@ pub(super) async fn definition(
         &[script.to_str().context("vtsls path")?, "--stdio"],
         &cwd,
     )?;
-    let uri = path_to_uri(&root).context("root URI")?;
     let folders =
         json!([{"uri":uri,"name":root.file_name().unwrap_or_default().to_string_lossy()}]);
     let settings = json!({"typescript":{"disableAutomaticTypeAcquisition":true},"vtsls":{"autoUseWorkspaceTsdk":false,"tsserver":{"globalPlugins":[]}}});
@@ -110,7 +149,8 @@ pub(super) async fn definition(
             return Ok(None);
         }
         let enc = Encoding::from_kind(caps.position_encoding.as_ref());
-        for doc in docs.iter().filter(|d| servers::root(&d.path) == root) {
+        let mut sent = Vec::new();
+        for doc in docs.iter().filter(|d| document_in_root(&d.path, &root)) {
             client.notify::<lsp_types::notification::DidOpenTextDocument>(
                 lsp_types::DidOpenTextDocumentParams {
                     text_document: lsp_types::TextDocumentItem::new(
@@ -121,6 +161,7 @@ pub(super) async fn definition(
                     ),
                 },
             );
+            sent.push(doc.path.clone());
         }
         let text = &docs
             .iter()
@@ -129,7 +170,7 @@ pub(super) async fn definition(
             .text;
         let params = lsp_types::GotoDefinitionParams {
             text_document_position_params: lsp_types::TextDocumentPositionParams::new(
-                lsp_types::TextDocumentIdentifier::new(path_to_uri(source).context("source URI")?),
+                lsp_types::TextDocumentIdentifier::new(source_uri),
                 convert::offset_to_lsp(text, offset, enc),
             ),
             work_done_progress_params: Default::default(),
@@ -148,7 +189,14 @@ pub(super) async fn definition(
                 .map(|l| (l.target_uri, l.target_selection_range.start)),
             None => None,
         };
-        Ok(target.and_then(|(uri, pos)| Some((uri_to_path(&uri)?, pos, enc))))
+        Ok(target.and_then(|(uri, position)| {
+            Some(Definition {
+                path: uri_to_path(&uri)?,
+                position,
+                encoding: enc,
+                sent,
+            })
+        }))
     };
     let session = async {
         let result = run.await;
@@ -175,6 +223,14 @@ pub(super) async fn definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn network_file_uris_do_not_round_trip() {
+        let remote: Uri = "file://server/share/main.ts".parse().unwrap();
+        assert!(uri_to_path(&remote).is_none());
+        #[cfg(windows)]
+        assert!(path_to_uri(Path::new(r"\server\share\main.ts")).is_none());
+    }
+
     #[test]
     fn definition_must_be_advertised_and_not_false() {
         for (json, expected) in [
