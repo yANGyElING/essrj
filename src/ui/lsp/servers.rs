@@ -1,5 +1,24 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+/// One item of a `workspace/configuration` answer: the part of `settings`
+/// under the dotted `section`, or all of it when none is named. A section
+/// tty7 sets nothing for gets an empty object rather than `null` — several
+/// servers read fields off the answer and fail on a null.
+pub(crate) fn configuration_item(
+    settings: &serde_json::Value,
+    section: Option<&str>,
+) -> serde_json::Value {
+    let Some(section) = section.filter(|s| !s.is_empty()) else {
+        return settings.clone();
+    };
+    section
+        .split('.')
+        .try_fold(settings, |value, key| value.get(key))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
 const FALLBACK_MARKERS: &[&str] = &[".git", ".hg", ".jj"];
 /// The `languageId` a server expects in `didOpen`, which is finer-grained
 /// than the editor's highlighting language: JSX and TSX are their own ids.

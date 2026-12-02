@@ -57,6 +57,17 @@ fn provides_definition(caps: &lsp_types::ServerCapabilities) -> bool {
     )
 }
 
+fn workspace_configuration(params: &Value, settings: &Value) -> Value {
+    Value::Array(
+        params["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| servers::configuration_item(settings, item["section"].as_str()))
+            .collect(),
+    )
+}
+
 pub(super) struct Doc {
     pub path: PathBuf,
     pub language: &'static str,
@@ -104,23 +115,7 @@ pub(super) async fn definition(
         while let Ok(event) = events.recv().await {
             if let ServerEvent::Request { id, method, params } = event {
                 let result = match method.as_str() {
-                    "workspace/configuration" => Ok(Value::Array(
-                        params["items"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(
-                                |item| match item["section"].as_str().filter(|s| !s.is_empty()) {
-                                    None => settings.clone(),
-                                    Some(s) => s
-                                        .split('.')
-                                        .try_fold(&settings, |v, k| v.get(k))
-                                        .cloned()
-                                        .unwrap_or(Value::Null),
-                                },
-                            )
-                            .collect(),
-                    )),
+                    "workspace/configuration" => Ok(workspace_configuration(&params, &settings)),
                     "workspace/workspaceFolders" => Ok(folders.clone()),
                     "workspace/applyEdit" => Ok(json!({"applied":false})),
                     _ => Err(rpc::ResponseError::method_not_found(&method)),
@@ -244,6 +239,21 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn workspace_configuration_preserves_item_order_and_answers_unknown_sections() {
+        let settings = json!({"vtsls": {"tsserver": {"globalPlugins": []}}});
+        let params = json!({"items": [
+            {"section": "vtsls.tsserver.unknown"},
+            {"section": "vtsls.tsserver"},
+            {},
+            {"section": ""},
+        ]});
+        assert_eq!(
+            workspace_configuration(&params, &settings),
+            json!([{}, {"globalPlugins": []}, settings, settings]),
+        );
     }
 
     // OS process probe, separate from F12 behavior: force the fallback kill
