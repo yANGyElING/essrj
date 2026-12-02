@@ -40,9 +40,50 @@ pub struct AskRequest {
     pub title: String,
     pub questions: Vec<EmmaAskQuestion>,
     pub presentation: Option<crate::core::managed_pi::EmmaGateRequest>,
+    /// Display-only metadata; never part of answer identity.
+    pub permission: Option<PermissionDescription>,
     /// Unix ms after which the producer is gone for good. The UI drops a card
     /// past this so a killed hook cannot leave it on screen forever.
     pub expires_at: Option<u64>,
+}
+
+/// The permission description from upstream d9e11a20's `AgentPromptKind::Permission`,
+/// without its independent prompt id. Pi confirm has no separate tool name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PermissionDescription {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl PermissionDescription {
+    fn sanitized(self) -> Option<Self> {
+        // The same per-field character bounds as upstream pending_prompt.rs.
+        let tool = self.tool.and_then(|tool| clip(&tool, 100));
+        let summary = clip(&self.summary, 500).unwrap_or_default();
+        let detail = self.detail.and_then(|detail| clip(&detail, 1000));
+        (tool.is_some() || !summary.is_empty() || detail.is_some()).then_some(Self {
+            tool,
+            summary,
+            detail,
+        })
+    }
+}
+
+/// `text` trimmed and cut to `max` characters, or `None` when blank.
+// From d9e11a20: crates/tty7-core/src/core/pending_prompt.rs.
+fn clip(text: &str, max: usize) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(match text.char_indices().nth(max) {
+        Some((end, _)) => text[..end].to_string(),
+        None => text.to_string(),
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -197,6 +238,11 @@ impl AskRequest {
         let body = if let Some(view) = &self.presentation {
             format!("{body}:view={}", b64(&serde_json::to_string(view)?))
         } else { body };
+        let body = if let Some(permission) = self.permission.clone().and_then(PermissionDescription::sanitized) {
+            format!("{body}:permission={}", b64(&serde_json::to_string(&permission)?))
+        } else {
+            body
+        };
         let body = match self.expires_at {
             Some(at) => format!("{body}:expires={at}"),
             None => body,
@@ -233,6 +279,11 @@ impl AskRequest {
             title,
             questions,
             presentation,
+            // A malformed optional description must not cost a valid ask.
+            permission: get(&pairs, "permission")
+                .and_then(|v| unb64(v).ok())
+                .and_then(|v| serde_json::from_str::<PermissionDescription>(&v).ok())
+                .and_then(PermissionDescription::sanitized),
             expires_at: get(&pairs, "expires").and_then(|v| v.parse::<u64>().ok()),
         })
     }
@@ -436,6 +487,7 @@ mod tests {
             tool_call_id: "toolu_1".into(),
             title: "DB".into(),
             presentation: None,
+            permission: None,
             expires_at: None,
             questions: vec![question()],
         };
@@ -490,9 +542,32 @@ mod tests {
             tool_call_id: "toolu_1".into(),
             title: "DB".into(),
             presentation: None,
+            permission: None,
             expires_at: None,
             questions: vec![question()],
         }
+    }
+
+    #[test]
+    fn permission_is_optional_bounded_and_does_not_replace_identity() {
+        let old = request();
+        let old_body = String::from_utf8(old.encode().unwrap()).unwrap();
+        assert!(!old_body.contains(":permission="));
+        for optional in ["??", &b64("not JSON"), &b64(r#"{"summary":42}"#), &b64("{}")] {
+            let body = format!("{old_body}:permission={optional}");
+            assert_eq!(AskRequest::parse(body.as_bytes()).unwrap(), old);
+        }
+        let description = PermissionDescription {
+            tool: Some(" Bash ".into()),
+            summary: "printf 'hello:世界'".into(),
+            detail: Some("é".repeat(1001)),
+        };
+        let described = AskRequest { permission: Some(description), ..old.clone() };
+        let parsed = AskRequest::parse(&described.encode().unwrap()).unwrap();
+        assert_eq!(parsed.permission.as_ref().unwrap().tool.as_deref(), Some("Bash"));
+        assert_eq!(parsed.permission.as_ref().unwrap().summary, "printf 'hello:世界'");
+        assert_eq!(parsed.permission.as_ref().unwrap().detail.as_deref(), Some("é".repeat(1000).as_str()));
+        assert_eq!(AskRequest { permission: None, ..parsed }, old);
     }
 
     #[test]

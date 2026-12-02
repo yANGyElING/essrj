@@ -5,7 +5,7 @@
 ## 1. 适用与现状
 
 - **Claude `AskUserQuestion`**：`PreToolUse` hook（`ask-block`）阻塞，写请求、等答案、在 stdout 打印 `hookSpecificOutput` 决定。状态只走 777 `question-asked`；Claude 不发 7501。
-- **Pi 原生 ask**：`ctx.ui.select/confirm/input` 被 bridge 包装（`core/ask_ui_bridge.mjs`），写同样的请求文件、等答案。状态既发 777 `question-asked`，也发 7501 `blocked`（`app=pi` 被采纳）。
+- **Pi 原生 ask**：`ctx.ui.select/confirm/input` 被 bridge 包装（`core/ask_ui_bridge.mjs`），写同样的请求文件、等答案。状态既发 777 `question-asked`（`confirm` 发 `permission-request`），也发 7501 `blocked`（`app=pi` 被采纳）。
 - **Emma ask 工具 / stage gate**：bridge 把 `emma:ask-user:prompt` 映射成同一份请求文件（`presentation` 保留原 gate 语义），答案仍经 `emma:ask-user:answer` 回灌。
 
 三类来源共用同一套文件格式和卡片 UI；只有各自的“回灌给 agent”这一步不同。
@@ -36,7 +36,7 @@ OSC 7501;state=clear:id=ask-<id> ST
 请求文件 ask-request-<id>.txt
   v=1:pane=<pane>:req=<id>:tool=<b64 toolCallId>:q=<b64 title>
       :opts=<b64 JSON questions>:view=<b64 JSON presentation, 可选>
-      :expires=<unix ms, 可选>
+      :expires=<unix ms, 可选>:permission=<b64 JSON description, 可选>
 claim 文件 ask-claim-<id>.txt
   1
 答案文件 ask-answer-<id>.txt
@@ -47,6 +47,7 @@ claim 文件 ask-claim-<id>.txt
 - 语法沿用 7501：`key=value` 以 `:` 分隔；值一律 base64（`:` 不会出现在 base64 里），未知 key 忽略。**`tool` 也是 base64**（toolCallId 可能含 `:` 或空格）。
 - `opts`：`[{index, header, title, question, preview, multiSelect, options:[{index,label,description,preview}]}]`（camelCase，等同 `EmmaAskQuestion`）。
 - `view`：可选的完整 `EmmaGateRequest`（camelCase）。存在时 UI 直接用它渲染，保留 gate 的 `kind`/`stage`/`options`；缺席时由 `opts` 合成单题视图。
+- `permission`：仅供桌面权限卡展示的 `{tool?, summary, detail?}`，不是答案字段。Pi `confirm(title, message)` 用标题和正文生成描述，没有独立工具名，不会从标题猜测，也不会用 `toolCallId` 填充；原 `q`、`opts` 和 `tool` 不变。旧读者忽略该字段，新读者遇到缺失或格式错误则按原题面展示。Claude 的 `PermissionRequest` 仍走原生权限交互，不新增接管路径。
 - `ans`：`[{questionIndex, optionIndexes, text, notes}]`（camelCase）。
 - `cancel=1` 时忽略 `ans`。
 - `expires`：生产者预期的硬截止。Claude hook 为 now+590s，Pi 原生 ask 为 now+timeout（590s），Emma/Pi gate 为 now+30min（gate 无硬超时，但被杀后不该永久挂卡）。UI 的 lease 读到已过期就撤卡并清掉该 ask 的三个文件。
@@ -58,7 +59,7 @@ claim 文件 ask-claim-<id>.txt
 生产者（hook / bridge）：
 
 1. 写 `ask-request-<id>.txt`（含 `expires`）。
-2. 发 777 `question-asked`，message = `TTY7_ASK_V1|<pane>|<id>`，并带 `tool_call_id`；Pi 另发 7501 `blocked:id=ask-<id>`。Claude 不发 7501（其状态由 777 承载）。
+2. 发 777 `question-asked`（Pi `confirm` 发 `permission-request`），message = `TTY7_ASK_V1|<pane>|<id>`，并带 `tool_call_id`；Pi 另发 7501 `blocked:id=ask-<id>`。Claude 不发 7501（其状态由 777 承载）。
 3. 等 UI 写 `ask-claim-<id>.txt`，最多 5s。
    - 等不到：删请求，**回退到原生 prompt**（不发决定）。GUI 不在时不会被挂住。
 4. 被 claim 后轮询 `ask-answer-<id>.txt`（150ms），直到答案、取消或超时（590s，低于 Claude 默认 600s hook 超时）。
@@ -67,7 +68,7 @@ claim 文件 ask-claim-<id>.txt
 
 消费者（tty7 卡片）：
 
-1. 收到 `question-asked` 且 message 是 `TTY7_ASK_V1|` 或 `TTY7_GATE_V1|`：这是被认领的 ask。Windows 上即使窗口聚焦也弹卡（阻塞型 ask 不守“非聚焦才通知”；普通 `Waiting` 仍遵守）；其他平台无卡，会走 5s claim 超时回退。
+1. 收到 `question-asked` 或 `permission-request`，且 message 是 `TTY7_ASK_V1|` 或 `TTY7_GATE_V1|`：这是被认领的 ask。Windows 上即使窗口聚焦也弹卡（阻塞型 ask 不守“非聚焦才通知”；普通 `Waiting` 仍遵守）；其他平台无卡，会走 5s claim 超时回退。
 2. 读请求文件，核对 `pane` 与 `expires`；卡片真正上屏（sheet 或列表打开）时才写 `ask-claim-<id>.txt`。排在另一张卡后面的 ask 不 claim：生产者 5s 后回退原生 prompt，lease 随即移除排队的卡片。
 3. lease 循环每 4s `touch` 请求文件，保持其 mtime 新鲜。
 4. 用户作答：先 `validate` 再写答案文件；卡片进入 `Done`。

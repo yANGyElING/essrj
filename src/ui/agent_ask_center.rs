@@ -1317,7 +1317,9 @@ fn render_sheet(
     );
     if !done {
         if ask.protocol == AskProtocol::V1 {
-            footer = footer.child(action("ask-cancel", t(L10nKey::Cancel), Weight::Quiet, true, ink).on_click({
+            footer = footer.child(action("ask-cancel", t(L10nKey::Cancel), Weight::Quiet, true, ink)
+                .when(cfg!(test), |d| d.debug_selector(|| "ask-cancel".into()))
+                .on_click({
                 let id = id.clone();
                 move |_, window, cx| {
                     if let Some(card) = card(&id, cx) {
@@ -1499,6 +1501,27 @@ fn option_mark(multi: bool, selected: bool, ink: Ink) -> gpui::Div {
     })
 }
 
+/// The existing question remains the fallback for requests without descriptive
+/// text. The tool name, if supplied, is independent of the answer's call id.
+fn ask_lines<'a>(ask: &'a AskCard, question: &'a EmmaAskQuestion) -> [Option<&'a str>; 3] {
+    let permission = ask.ask.as_ref().and_then(|ask| ask.permission.as_ref());
+    let tool = permission.and_then(|p| p.tool.as_deref());
+    let summary = permission.map_or("", |p| p.summary.as_str());
+    let detail = permission.and_then(|p| p.detail.as_deref()).unwrap_or("");
+    let title = ask.request.title.trim();
+    let summary = if summary.is_empty() && detail.is_empty() {
+        question.question.trim()
+    } else {
+        summary
+    };
+    [
+        tool,
+        (!summary.is_empty() && summary != title && Some(summary) != tool).then_some(summary),
+        (!detail.is_empty() && detail != title && detail != summary && Some(detail) != tool)
+            .then_some(detail),
+    ]
+}
+
 fn ask_body(
     ask: &AskCard,
     draft: &Draft,
@@ -1573,10 +1596,14 @@ fn ask_body(
         body = body.child(steps);
     }
 
-    let text = question.question.trim();
-    if !text.is_empty() && text != request.title.trim() {
+    for (line, text) in ask_lines(ask, &question).into_iter().enumerate() {
+        let Some(text) = text else { continue };
         body = body.child(
             div()
+                .id(("ask-description", line))
+                .when(cfg!(test), |d| {
+                    d.debug_selector(move || format!("ask-description-{line}").into())
+                })
                 .text_size(px(14.))
                 .line_height(px(21.))
                 .text_color(ink.text)
@@ -1891,6 +1918,7 @@ mod tests {
             tool_call_id: "toolu_1".into(),
             title: "DB".into(),
             presentation: None,
+            permission: None,
             expires_at: None,
             questions: vec![EmmaAskQuestion {
                 index: 0,
@@ -1937,6 +1965,7 @@ mod tests {
             tool_call_id: presentation.tool_call_id.clone(),
             title: presentation.title.clone(),
             presentation: Some(presentation.clone()),
+            permission: None,
             expires_at: None,
             // The wire questions win over the presentation's copy, so the
             // draft and the validator read the same list.
@@ -2044,6 +2073,150 @@ mod tests {
         assert_eq!(gate_primary(&request), Some(1));
         assert_eq!(gate_label(&request, 1), "Continue");
         assert_eq!(byline(Some("api"), &request), "api · shape");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn described_permission_uses_the_existing_card_and_answer_lifecycle(cx: &mut gpui::TestAppContext) {
+        use crate::terminal::notification::{AgentAskGate, Kind, Source};
+        use tty7_core::core::ask_protocol::PermissionDescription;
+
+        // The production paths resolve the private control directory via HOME;
+        // isolate it in a child, without changing the other tests' environment.
+        const CHILD: &str = "TTY7_TEST_F10_CARD";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let module = module_path!().split_once("::").unwrap().1;
+            let test = format!("{module}::described_permission_uses_the_existing_card_and_answer_lifecycle");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env(CHILD, "1")
+                .env("USERPROFILE", dir.path())
+                .env("HOME", dir.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}
+{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+
+        let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
+        vcx.run_until_parked();
+        let (owner, pane) = app.update_in(&mut vcx, |app, window, cx| {
+            let pane = app.tabs[app.active].pane.focused_or_first(window, cx).unwrap();
+            (window.window_handle(), pane.entity_id().as_u64())
+        });
+        let mut async_cx = cx.to_async();
+        let notice = |request: &AskRequest| Notification {
+            source: Source::Pane(pane),
+            kind: Kind::AgentAsk {
+                agent: "Pi".into(),
+                context: String::new(),
+                window: owner,
+                gate: Some(AgentAskGate {
+                    pane_key: request.pane_id.clone(),
+                    request_id: request.request_id.clone(),
+                    protocol: AskProtocol::V1,
+                }),
+            },
+            title: "Pi".into(),
+            body: tty7_core::core::ask_protocol::notice(&request.pane_id, &request.request_id),
+            pane: Some(pane),
+        };
+        let mut request = AskRequest {
+            pane_id: "42".into(),
+            request_id: "permission1".into(),
+            tool_call_id: "opaque-call-id".into(),
+            title: "Allow the tool?".into(),
+            questions: vec![EmmaAskQuestion {
+                question: "Legacy message".into(),
+                options: ["Yes", "No"].into_iter().enumerate().map(|(index, label)| {
+                    crate::core::managed_pi::EmmaAskOption {
+                        index, label: label.into(), description: String::new(), preview: String::new(),
+                    }
+                }).collect(),
+                ..Default::default()
+            }],
+            permission: Some(PermissionDescription {
+                tool: Some("Bash".into()),
+                summary: "printf hello".into(),
+                detail: Some("Print a greeting".into()),
+            }),
+            ..Default::default()
+        };
+        request.write().unwrap();
+        open(notice(&request), &mut async_cx);
+        open(notice(&request), &mut async_cx);
+        vcx.run_until_parked();
+        assert!(AskRequest::is_claimed(&request.request_id));
+        app.update_in(&mut vcx, |_, _, cx| {
+            assert_eq!(pending_count(owner, cx), 1);
+            let card = card(&request.request_id, cx).unwrap();
+            let question = question_at(&card.request, 0);
+            assert_eq!(ask_lines(&card, &question), [Some("Bash"), Some("printf hello"), Some("Print a greeting")]);
+        });
+        for selector in ["ask-description-0", "ask-description-1", "ask-description-2"] {
+            assert!(vcx.debug_bounds(selector).is_some(), "{selector} is painted");
+        }
+        let option = vcx.debug_bounds("ask-option-0").unwrap().center();
+        vcx.simulate_click(option, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        let submit_button = vcx.debug_bounds("ask-primary").unwrap().center();
+        vcx.simulate_click(submit_button, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        let answer = AskAnswer::read(&request.request_id).unwrap().expect("first submission");
+        answer.validate(&request).unwrap();
+        assert_eq!(answer.answers[0].option_indexes, [0]);
+        assert!(!answer.cancel);
+        open(notice(&request), &mut async_cx);
+        app.update_in(&mut vcx, |_, window, cx| {
+            assert_eq!(read(cx, |state| state.asks.len()), Some(1));
+            submit(&request.request_id, window, cx);
+        });
+        assert!(AskAnswer::read(&request.request_id).unwrap().is_none());
+        request.remove().unwrap();
+        vcx.executor().advance_clock(SETTLE);
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("ask-sheet").is_none());
+
+        // Pi confirm has only a title and message, not an independent tool.
+        request.request_id = "permission2".into();
+        request.permission = Some(PermissionDescription {
+            tool: None,
+            summary: request.title.clone(),
+            detail: Some("Print a greeting".into()),
+        });
+        request.write().unwrap();
+        open(notice(&request), &mut async_cx);
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("ask-description-0").is_none());
+        assert!(vcx.debug_bounds("ask-description-1").is_none());
+        assert!(vcx.debug_bounds("ask-description-2").is_some());
+        let cancel_button = vcx.debug_bounds("ask-cancel").unwrap().center();
+        vcx.simulate_click(cancel_button, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        let answer = AskAnswer::read(&request.request_id).unwrap().expect("cancel");
+        answer.validate(&request).unwrap();
+        assert!(answer.cancel);
+        request.remove().unwrap();
+        vcx.executor().advance_clock(SETTLE);
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("ask-sheet").is_none());
+
+        request.request_id = "permission3".into();
+        request.write().unwrap();
+        open(notice(&request), &mut async_cx);
+        vcx.run_until_parked();
+        assert!(AskRequest::is_claimed(&request.request_id));
+        request.expires_at = Some(1);
+        request.write().unwrap();
+        vcx.executor().advance_clock(LEASE);
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("ask-sheet").is_none());
+        assert!(AskRequest::read(&request.request_id).is_err());
+        assert!(!AskRequest::is_claimed(&request.request_id));
+        assert!(AskAnswer::read(&request.request_id).unwrap().is_none());
     }
 
     #[gpui::test]
