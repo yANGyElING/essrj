@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iroh::Endpoint;
-use iroh::endpoint::presets;
+use iroh::endpoint::{QuicTransportConfig, presets};
+use tokio::sync::mpsc;
 use tty7_core::core::machine::{Machine, Tab, Workspace};
 use tty7_core::daemon::control::PaneAgentState;
 use tty7_core::daemon::protocol::{DaemonMsg, WinSize};
@@ -24,6 +25,12 @@ const WAIT: Duration = Duration::from_secs(10);
 struct FakeMachine {
     machine: Machine,
     typed: Mutex<Option<std_mpsc::Sender<Vec<u8>>>>,
+    slow_ack: Option<SlowAck>,
+}
+
+struct SlowAck {
+    started: mpsc::UnboundedSender<Vec<u8>>,
+    resume: Mutex<std_mpsc::Receiver<()>>,
 }
 
 impl FakeMachine {
@@ -43,6 +50,7 @@ impl FakeMachine {
                 panes,
             },
             typed: Mutex::new(None),
+            slow_ack: None,
         }
     }
 }
@@ -79,6 +87,19 @@ impl Backend for FakeMachine {
     fn send_input(&self, _pane_id: u64, bytes: &[u8]) -> io::Result<()> {
         if bytes == b"refuse" {
             return Err(io::Error::other("the daemon hung up"));
+        }
+        if let Some(slow) = &self.slow_ack {
+            slow.started
+                .send(bytes.to_vec())
+                .map_err(io::Error::other)?;
+            // Hold the first daemon round trip open to fill the real FIFO.
+            if bytes[0] == 0 {
+                slow.resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(WAIT)
+                    .map_err(io::Error::other)?;
+            }
         }
         let typed = self.typed.lock().unwrap();
         typed
@@ -118,17 +139,35 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Rig {
+        Self::with_machine(Arc::new(FakeMachine::new())).await
+    }
+
+    async fn with_machine(machine: Arc<FakeMachine>) -> Rig {
         let dir = tempfile::tempdir().unwrap();
-        let machine = Arc::new(FakeMachine::new());
         let state = State::open(dir.path().join("mobile")).unwrap();
-        let gateway = Endpoint::builder(presets::Minimal)
+        let loopback = || {
+            Endpoint::builder(presets::Minimal)
+                .clear_ip_transports()
+                .bind_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                .unwrap()
+        };
+        let gateway = loopback()
+            .transport_config(
+                QuicTransportConfig::builder()
+                    .stream_receive_window((8u32 * 1024).into())
+                    .build(),
+            )
             .secret_key(state.secret_key().unwrap())
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
             .unwrap();
         tokio::spawn(serve::run(gateway.clone(), state.clone(), machine.clone()));
-        let phone = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let phone = loopback()
+            .transport_config(QuicTransportConfig::builder().send_window(8 * 1024).build())
+            .bind()
+            .await
+            .unwrap();
         Rig {
             _dir: dir,
             state,
@@ -138,12 +177,16 @@ impl Rig {
     }
 
     fn code(&self, secret: String) -> String {
-        let addr = self.gateway.addr();
         PairCode {
             host_id: self.gateway.id().to_string(),
             host_name: "fake-host".into(),
             relay: None,
-            addrs: addr.ip_addrs().map(|a| a.to_string()).collect(),
+            addrs: self
+                .gateway
+                .bound_sockets()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             secret,
         }
         .encode()
@@ -181,9 +224,9 @@ async fn an_unpaired_phone_is_turned_away() {
         relay: None,
         addrs: rig
             .gateway
-            .addr()
-            .ip_addrs()
-            .map(|a| a.to_string())
+            .bound_sockets()
+            .iter()
+            .map(ToString::to_string)
             .collect(),
     };
     let session = Session::connect(&rig.phone, &host).await.unwrap();
@@ -260,13 +303,132 @@ async fn typing_that_fails_is_reported_not_dropped() {
     };
     assert!(message.contains("the daemon hung up"), "{message}");
 
-    // Keys after it go nowhere, but the stream stays up: its end would say
-    // the pane closed, which it did not.
+    // Keys after a failed write go nowhere, but the observer can still read.
     keys.input(b"ls\r").await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(300), screen.next())
             .await
             .is_err(),
         "nothing more arrives"
+    );
+}
+
+fn slow_machine() -> (
+    Arc<FakeMachine>,
+    mpsc::UnboundedReceiver<Vec<u8>>,
+    std_mpsc::Sender<()>,
+) {
+    let (started, calls) = mpsc::unbounded_channel();
+    let (ack, resume) = std_mpsc::channel();
+    let mut machine = FakeMachine::new();
+    machine.slow_ack = Some(SlowAck {
+        started,
+        resume: Mutex::new(resume),
+    });
+    (Arc::new(machine), calls, ack)
+}
+
+fn key_frame(id: u8) -> Vec<u8> {
+    vec![id; 4096]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_input_queue_preserves_order_without_stalling_output() {
+    let (machine, mut calls, ack) = slow_machine();
+    let rig = Rig::with_machine(machine.clone()).await;
+    let session = within(rig.paired()).await;
+    let (mut keys, mut screen) = within(session.pane(None, 1)).await.unwrap();
+    within(screen.next()).await.unwrap(); // size
+    within(screen.next()).await.unwrap(); // prompt
+    within(keys.input(&key_frame(0))).await.unwrap();
+    assert_eq!(within(calls.recv()).await.unwrap(), key_frame(0));
+
+    let mut burst = Box::pin(async {
+        for id in 1..40 {
+            keys.input(&key_frame(id)).await.unwrap();
+        }
+    });
+    // The small test QUIC windows force this burst to wait for the gateway
+    // to read more. No capacity can free up until we release the first ACK.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut burst)
+            .await
+            .is_err()
+    );
+    machine
+        .typed
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .send(b"desktop output".to_vec())
+        .unwrap();
+    assert_eq!(
+        within(screen.next()).await.unwrap(),
+        Some(PaneItem::Output(b"desktop output".to_vec()))
+    );
+    assert!(
+        calls.try_recv().is_err(),
+        "no other input before the first ACK"
+    );
+
+    ack.send(()).unwrap();
+    within(async {
+        tokio::join!(burst, async {
+            for id in 0..40 {
+                if id > 0 {
+                    assert_eq!(calls.recv().await.unwrap(), key_frame(id));
+                }
+                assert_eq!(
+                    screen.next().await.unwrap(),
+                    Some(PaneItem::Output(key_frame(id)))
+                );
+            }
+        });
+    })
+    .await;
+    assert!(calls.try_recv().is_err(), "no duplicate input");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoke_closes_a_backpressured_stream_before_ack() {
+    let (machine, mut calls, ack) = slow_machine();
+    let rig = Rig::with_machine(machine).await;
+    let session = within(rig.paired()).await;
+    let (mut keys, mut screen) = within(session.pane(None, 1)).await.unwrap();
+    within(screen.next()).await.unwrap();
+    within(screen.next()).await.unwrap();
+    within(keys.input(&key_frame(0))).await.unwrap();
+    assert_eq!(within(calls.recv()).await.unwrap(), key_frame(0));
+
+    let mut burst = Box::pin(async {
+        for id in 1..40 {
+            keys.input(&key_frame(id)).await?;
+        }
+        Ok::<(), anyhow::Error>(())
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut burst)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        rig.state.revoke(&rig.phone.id().to_string()).unwrap().len(),
+        1
+    );
+    assert!(
+        within(burst).await.is_err(),
+        "blocked input should wake at revoke"
+    );
+    assert!(
+        !matches!(within(screen.next()).await, Ok(Some(_))),
+        "downlink must end without waiting for ACK"
+    );
+    assert!(session.is_closed());
+    ack.send(()).unwrap(); // in-flight input may finish, queued keys must not
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), calls.recv())
+            .await
+            .is_err()
     );
 }

@@ -221,6 +221,25 @@ async fn refresh(state: State<'_, Arc<AppState>>, host_id: String) -> CmdResult<
     }
 }
 
+/// A closed observing stream is recoverable. Only a daemon exit event says
+/// that the pane itself is gone, even when it carries no exit code.
+fn pane_stream_event(item: anyhow::Result<Option<PaneItem>>) -> (PaneEvent, bool) {
+    match item {
+        Ok(Some(PaneItem::Event(event))) => {
+            let last = matches!(event, PaneEvent::Exited { .. });
+            (event, last)
+        }
+        Ok(None) => (
+            PaneEvent::Error {
+                message: "the connection to the pane closed".into(),
+            },
+            true,
+        ),
+        Err(e) => (PaneEvent::Error { message: err(e) }, true),
+        Ok(Some(PaneItem::Output(_))) => unreachable!("output handled separately"),
+    }
+}
+
 /// Opens a pane. Output arrives on `on_output` as `ArrayBuffer`s of raw
 /// terminal bytes, interleaved in order with JSON [`PaneEvent`]s; the returned
 /// handle addresses [`pane_input`] and [`pane_close`].
@@ -300,9 +319,9 @@ async fn pane_open(
                         break;
                     }
                 }
-                Ok(Some(PaneItem::Event(event))) => {
-                    // An event applies after the output before it: a resize
-                    // must not overtake the bytes written at the old size.
+                end_or_event => {
+                    // Flush before events, including a disconnect. Only an
+                    // explicit daemon exit is terminal; EOF is a lost observer.
                     if !batch.is_empty()
                         && on_output
                             .send(InvokeResponseBody::Raw(std::mem::take(&mut batch)))
@@ -310,20 +329,10 @@ async fn pane_open(
                     {
                         break;
                     }
-                    if !send_event(&event) {
+                    let (event, last) = pane_stream_event(end_or_event);
+                    if !send_event(&event) || last {
                         break;
                     }
-                }
-                Ok(None) => {
-                    if !batch.is_empty() {
-                        let _ = on_output.send(InvokeResponseBody::Raw(batch));
-                    }
-                    let _ = send_event(&PaneEvent::Exited { code: None });
-                    break;
-                }
-                Err(e) => {
-                    let _ = send_event(&PaneEvent::Error { message: err(e) });
-                    break;
                 }
             }
         }
@@ -381,8 +390,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            hosts, pair, forget, watch, refresh, pane_open, pane_input,
-            pane_close, appearance
+            hosts, pair, forget, watch, refresh, pane_open, pane_input, pane_close, appearance
         ])
         .run(tauri::generate_context!())
         .expect("error while running tty7");
@@ -437,4 +445,28 @@ fn edge_to_edge(window: &tauri::WebviewWindow) {
             let _: () = msg_send![scroll, setContentInsetAdjustmentBehavior: NEVER];
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observer_eof_and_transport_error_are_not_pane_exits() {
+        for end in [Ok(None), Err(anyhow::anyhow!("connection lost"))] {
+            let (event, last) = pane_stream_event(end);
+            assert!(matches!(event, PaneEvent::Error { .. }));
+            assert!(last, "stop reading the interrupted stream");
+        }
+    }
+
+    #[test]
+    fn explicit_exit_is_terminal_even_without_a_code() {
+        for code in [None, Some(7)] {
+            let (event, last) =
+                pane_stream_event(Ok(Some(PaneItem::Event(PaneEvent::Exited { code }))));
+            assert!(matches!(event, PaneEvent::Exited { code: actual } if actual == code));
+            assert!(last);
+        }
+    }
 }

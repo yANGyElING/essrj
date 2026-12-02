@@ -9,6 +9,7 @@ import * as scanner from "@tauri-apps/plugin-barcode-scanner";
 import { getVersion } from "@tauri-apps/api/app";
 
 import * as api from "./api";
+import { orderedPaneUpdates } from "./pane-updates";
 import type {
   AgentStatus,
   AgentView,
@@ -1943,6 +1944,7 @@ function terminalScreen(host: Host, place: Place, pane: PaneView, title: string)
     // Which open is current. A stream that was replaced may still deliver
     // its last bytes or its error; those are not this pane's any more.
     let generation = 0;
+    const updates = orderedPaneUpdates((bytes, parsed) => term.write(bytes, parsed));
     const open = async () => {
       const mine = ++generation;
       const current = () => alive && mine === generation;
@@ -1954,6 +1956,7 @@ function terminalScreen(host: Host, place: Place, pane: PaneView, title: string)
         replayed = true;
         term.reset();
       };
+      let interrupted = false;
       live = false;
       retry.cancel();
       if (!banner.hasChildNodes()) setState("connecting", "Connecting");
@@ -1962,13 +1965,8 @@ function terminalScreen(host: Host, place: Place, pane: PaneView, title: string)
           host.id,
           place?.key ?? null,
           pane.id,
-          (bytes) => {
-            if (!current()) return;
-            replay();
-            term.write(bytes);
-          },
-          (event) => {
-            if (!current()) return;
+          (bytes) => updates.output(current, replay, bytes),
+          (event) => updates.event(current, () => {
             if (event.type === "size") replay();
             switch (event.type) {
               case "size":
@@ -1996,14 +1994,17 @@ function terminalScreen(host: Host, place: Place, pane: PaneView, title: string)
                 );
                 break;
               case "error":
-                offline(event.message);
+                if (!ended) {
+                  interrupted = true;
+                  offline(event.message);
+                }
                 break;
               case "lease":
                 break;
             }
-          },
+          }),
         );
-        if (!current()) {
+        if (!current() || ended || interrupted) {
           api.paneClose(opened);
           return;
         }
@@ -2017,6 +2018,7 @@ function terminalScreen(host: Host, place: Place, pane: PaneView, title: string)
       }
     };
     const reopen = () => {
+      if (ended) return;
       if (handle !== null) api.paneClose(handle);
       handle = null;
       open();

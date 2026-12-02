@@ -373,34 +373,42 @@ async fn pane_stream(
         })?;
 
     let mut frames = FrameReader::new(recv);
+    // Hold at most one extra frame while waiting for room in the FIFO. Stop
+    // reading input so QUIC applies backpressure, but keep sending output.
+    // Reserving capacity (rather than sending the frame in this select) keeps
+    // the bytes intact if a downlink event wins while the queue is full.
+    let mut pending = None;
     loop {
         tokio::select! {
-            frame = frames.next() => match frame? {
-                Some(Frame::Bytes(bytes)) => {
-                    if let Err(mpsc::error::TrySendError::Full(_)) = input_tx.try_send(bytes) {
-                        return Err(io::Error::other("pane input queue full"));
-                    }
-                }
+            frame = frames.next(), if pending.is_none() => match frame? {
+                Some(Frame::Bytes(bytes)) => pending = Some(bytes),
                 Some(Frame::Json(_)) => {},
                 None => return Ok(()),
             },
+            permit = input_tx.reserve(), if pending.is_some() => {
+                let bytes = pending.take().expect("waiting for input capacity");
+                if let Ok(permit) = permit {
+                    permit.send(bytes);
+                }
+                // If the worker stopped, it already reported the failure or
+                // detected revocation; leave the downlink free to report it.
+            }
             item = down.recv() => match item {
                 Some(Down::Bytes(bytes)) => write_bytes(&mut send, &bytes).await?,
                 Some(Down::Event(event)) => {
                     let last = matches!(event, PaneEvent::Exited { .. });
                     write_msg(&mut send, &event).await?;
                     if last {
-                        finish(send).await;
-                        return Ok(());
+                        break;
                     }
                 }
-                None => {
-                    finish(send).await;
-                    return Ok(());
-                }
+                None => break,
             },
         }
     }
+    drop(input_tx);
+    finish(send).await;
+    Ok(())
 }
 
 fn read_pane(mut feed: Box<dyn PaneFeed>, down: mpsc::Sender<Down>) {
