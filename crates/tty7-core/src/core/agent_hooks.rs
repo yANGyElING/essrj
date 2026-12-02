@@ -279,6 +279,7 @@ fn run_ask_block(agent: &str, input: &str) {
             .unwrap_or_default(),
         questions: questions.clone(),
         presentation: None,
+        permission: None,
         expires_at: Some(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3248,6 +3249,7 @@ mod tests {
             tool_call_id: "t".into(),
             title: "DB".into(),
             presentation: None,
+            permission: None,
             expires_at: None,
             questions: vec![EmmaAskQuestion {
                 index: 0,
@@ -4657,6 +4659,90 @@ mod tests {
             "generated Pi bridge has invalid syntax: {}",
             String::from_utf8_lossy(&result.stderr)
         );
+    }
+
+    #[test]
+    fn generated_pi_bridge_confirm_writes_permission_description() {
+        let host = local_host();
+        let target = HookTarget::local(&*host).expect("local hook target");
+        let bridge = pi_extension_ts(&target, HookAgent::Pi)
+            .expect("Pi bridge")
+            .replace(
+                "import { spawnSync } from \"node:child_process\";",
+                "const spawnSync = (...args: any[]) => { (globalThis as any).emitted.push(args); };",
+            );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.ts"), bridge).unwrap();
+        std::fs::write(dir.path().join("test.mjs"), r#"
+import assert from 'node:assert/strict';
+import { copyFileSync, readdirSync, writeFileSync } from 'node:fs';
+process.env.TTY7 = '1';
+process.env.TTY7_PANE = '42';
+delete process.env.TTY7_MANAGED_PI;
+globalThis.emitted = [];
+globalThis.setInterval = () => 0;
+globalThis.clearInterval = () => {};
+const { default: factory } = await import('./index.ts');
+const handlers = new Map();
+const on = (name, handler) => handlers.set(name, handler);
+await factory({ on, events: { on, emit: () => {} } });
+const ctx = {
+  sessionManager: { getSessionId: () => 'test-session' },
+  ui: { confirm: () => assert.fail('claimed confirm must not fall back') },
+};
+handlers.get('session_start')({}, ctx);
+for (const [fixture, detail] of [['regular', 'Save to build: ✓'], ['at-limit', '界'.repeat(65429)]]) {
+  emitted.length = 0;
+  const pending = ctx.ui.confirm('Write report?', detail);
+  const opened = emitted.filter(([, args]) => args.at(-1) === 'permission-request');
+  assert.equal(opened.length, 1);
+  const { message, tool_call_id: id } = JSON.parse(opened[0][2].input);
+  assert.equal(message, `TTY7_ASK_V1|42|${id}`);
+  copyFileSync(`ask-request-${id}.txt`, `${fixture}-request.txt`);
+  writeFileSync(`ask-claim-${id}.txt`, '1');
+  const b64 = value => Buffer.from(value).toString('base64');
+  writeFileSync(`ask-answer-${id}.txt`,
+    `v=1:pane=42:req=${id}:tool=${b64(id)}:cancel=0:ans=${b64('[{"questionIndex":0,"optionIndexes":[0]}]')}`);
+  assert.equal(await pending, true);
+  const completed = emitted.filter(([, args]) => args.at(-1) === 'tool-complete');
+  assert.equal(completed.length, 1);
+  assert.equal(JSON.parse(completed[0][2].input).tool_call_id, id);
+  assert.equal(readdirSync('.').filter(name => name.startsWith('ask-')).length, 0);
+}
+"#).unwrap();
+        let output = std::process::Command::new("node")
+            .arg(dir.path().join("test.mjs"))
+            .current_dir(dir.path())
+            .output()
+            .expect("run generated bridge with Node 22.18+");
+        assert!(
+            output.status.success(),
+            "generated Pi confirm failed: {}
+{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        for fixture in ["regular", "at-limit"] {
+            let wire = std::fs::read(dir.path().join(format!("{fixture}-request.txt"))).unwrap();
+            let ask = crate::core::ask_protocol::AskRequest::parse(&wire).unwrap();
+            assert_eq!(ask.pane_id, "42");
+            assert_eq!(ask.tool_call_id, ask.request_id);
+            assert!(ask.expires_at.is_some());
+            assert_eq!(ask.title, "Write report?");
+            assert_eq!(ask.questions[0].options.iter().map(|o| (o.index, o.label.as_str())).collect::<Vec<_>>(), [(0, "Yes"), (1, "No")]);
+            if fixture == "regular" {
+                let description = ask.permission.unwrap();
+                assert_eq!(description.tool, None);
+                assert_eq!(description.summary, "Write report?");
+                assert_eq!(description.detail.as_deref(), Some("Save to build: ✓"));
+                assert_eq!(ask.questions[0].question, "Save to build: ✓");
+            } else {
+                // This legacy body has only three bytes to spare, including expires.
+                assert_eq!(wire.len(), 256 * 1024 - 3);
+                assert!(ask.permission.is_none());
+                assert!(ask.questions[0].question == "界".repeat(65429));
+            }
+        }
     }
 
     #[test]

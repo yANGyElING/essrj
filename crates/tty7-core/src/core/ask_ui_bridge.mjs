@@ -112,7 +112,18 @@ function readText(path) {
   }
 }
 
-function requestBody({ id, paneKey, toolCallId, title, questions, expiresAt }) {
+// Match the description limits in ask_protocol.rs without cutting a Unicode
+// code point or duplicating an unbounded prompt in the request file.
+function clipDescription(value, max) {
+  let clipped = "";
+  for (const char of value.trim()) {
+    if (max-- === 0) break;
+    clipped += char;
+  }
+  return clipped;
+}
+
+function requestBody({ id, paneKey, toolCallId, title, questions, permission, expiresAt }) {
   const body = [
     "v=1",
     `pane=${paneKey}`,
@@ -122,7 +133,14 @@ function requestBody({ id, paneKey, toolCallId, title, questions, expiresAt }) {
     `opts=${b64(JSON.stringify(questions))}`,
   ];
   if (Number.isFinite(expiresAt)) body.push(`expires=${Math.trunc(expiresAt)}`);
-  return body.join(":");
+  const request = body.join(":");
+  if (permission) {
+    const described = `${request}:permission=${b64(JSON.stringify(permission))}`;
+    // Match AskRequest::parse's limit. Optional metadata must not make a
+    // request that the desktop could otherwise claim unreadable.
+    if (Buffer.byteLength(described, "utf8") <= 256 * 1024) return described;
+  }
+  return request;
 }
 
 /**
@@ -377,13 +395,14 @@ export function installAskUiBridge(ui, options = {}) {
    * @param {"question-asked"|"permission-request"} spec.event
    * @param {string} spec.title
    * @param {object[]} spec.questions  camelCase questions for the request file.
+   * @param {{summary: string, detail?: string}} [spec.permission]  Card description only.
    * @param {AbortSignal} [spec.signal]
    * @param {(answers: object[]) => any} spec.extract  validated answers → method value.
    * @param {any} spec.empty  what a cancel/timeout/dispose returns (never an allow).
    * @param {() => any} spec.fallback  the original method, bound to the caller.
    */
   async function run(spec) {
-    const { event, title, questions, signal, extract, empty, fallback } = spec;
+    const { event, title, questions, permission, signal, extract, empty, fallback } = spec;
     const id = randomBytes(8).toString("hex");
     const toolCallId = id;
     const call = makeCall(signal);
@@ -396,7 +415,7 @@ export function installAskUiBridge(ui, options = {}) {
         mkdirSync(directory, { recursive: true });
         writeAtomic(
           requestPath(id),
-          requestBody({ id, paneKey, toolCallId, title, questions, expiresAt: Date.now() + timeoutMs }),
+          requestBody({ id, paneKey, toolCallId, title, questions, permission, expiresAt: Date.now() + timeoutMs }),
         );
       } catch {
         // No request file, so no card can ever exist: Pi must ask by itself.
@@ -497,8 +516,16 @@ export function installAskUiBridge(ui, options = {}) {
           ],
         },
       ];
+      // confirm supplies only title and message, not a tool name. Keep the
+      // original question for older readers; do not use the call id as tool.
+      const summary = clipDescription(label.trim() || body, 500);
+      const detail = body.trim() === label.trim() || !label.trim()
+        ? ""
+        : clipDescription(body, 1000);
+      const permission = summary || detail ? { summary, detail: detail || undefined } : undefined;
       return run({
         event: "permission-request",
+        permission,
         title: label || body,
         questions,
         signal: signalFrom(arguments),

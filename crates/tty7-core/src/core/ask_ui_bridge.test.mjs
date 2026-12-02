@@ -110,6 +110,7 @@ test("select: card answer returns the original choice element", async () => {
   assert.match(request.id, /^[0-9a-f]{16}$/);
   assert.equal(unb64(pairs.get("tool")), request.id);
   assert.equal(unb64(pairs.get("q")), "Which database?");
+  assert.equal(pairs.has("permission"), false);
   const questions = JSON.parse(unb64(pairs.get("opts")));
   assert.equal(questions.length, 1);
   assert.equal(questions[0].question, "Which database?");
@@ -223,7 +224,13 @@ test("confirm: Yes is index 0, No is index 1", async () => {
 
   const yes = ui.confirm("Run tests?", "This may take a while");
   const first = await waitRequest(dir);
-  const question = JSON.parse(unb64(parsePairs(first.body).get("opts")))[0];
+  const pairs = parsePairs(first.body);
+  assert.equal(unb64(pairs.get("tool")), first.id);
+  assert.deepEqual(JSON.parse(unb64(pairs.get("permission"))), {
+    summary: "Run tests?",
+    detail: "This may take a while",
+  });
+  const question = JSON.parse(unb64(pairs.get("opts")))[0];
   assert.equal(question.question, "This may take a while");
   assert.deepEqual(
     question.options.map((option) => option.label),
@@ -233,6 +240,11 @@ test("confirm: Yes is index 0, No is index 1", async () => {
   claim(dir, first.id);
   answer(dir, first.id, { cancel: "0", answers: [{ questionIndex: 0, optionIndexes: [0] }] });
   assert.equal(await yes, true);
+  assert.deepEqual(readdirSync(dir), []);
+  assert.deepEqual(events, [
+    { event: "permission-request", details: { message: `${ASK_NOTICE_PREFIX}${PANE}|${first.id}`, tool_call_id: first.id } },
+    { event: "tool-complete", details: { tool_call_id: first.id } },
+  ]);
 
   const no = ui.confirm("Delete branch?");
   const second = await waitFor(() => {
@@ -247,6 +259,57 @@ test("confirm: Yes is index 0, No is index 1", async () => {
   assert.equal(calls.length, 0);
   dispose();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("confirm: only the optional description yields at the serialized request limit", async (t) => {
+  const dir = tempDir();
+  const { ui, calls, dispose } = install(dir);
+  t.after(() => { dispose(); rmSync(dir, { recursive: true, force: true }); });
+  const title = "Write report?";
+  const limit = 256 * 1024;
+  // With the full description: limit - 3, limit + 1, then a legacy body
+  // that is itself at limit - 3. All sizes include the expiry field.
+  for (const [characters, fits] of [[64413, true], [64414, false], [65429, false]]) {
+    const message = "界".repeat(characters);
+    const pending = ui.confirm(title, message);
+    const { id, body } = await waitRequest(dir);
+    const pairs = parsePairs(body);
+    const expires = pairs.get("expires");
+    assert.match(expires, /^\d{13}$/);
+    const questions = [{
+      index: 0, header: title, title, question: message, preview: "", multiSelect: false,
+      options: ["Yes", "No"].map((label, index) => ({ index, label, description: "", preview: "" })),
+    }];
+    const original = `v=1:pane=${PANE}:req=${id}:tool=${b64(id)}:q=${b64(title)}:opts=${b64(JSON.stringify(questions))}:expires=${expires}`;
+    const permission = b64(JSON.stringify({ summary: title, detail: "界".repeat(1000) }));
+    const described = `${original}:permission=${permission}`;
+    assert.ok(Buffer.byteLength(original, "utf8") <= limit);
+    assert.equal(Buffer.byteLength(described, "utf8") <= limit, fits);
+    assert.ok(Buffer.byteLength(body, "utf8") <= limit, "the desktop must be able to read it");
+    assert.equal(pairs.get("permission"), fits ? permission : undefined);
+    assert.ok(body.replace(/:permission=[^:]*/, "") === original, "only the optional field can change");
+    claim(dir, id);
+    answer(dir, id, { cancel: "0", answers: [{ questionIndex: 0, optionIndexes: [0] }] });
+    assert.equal(await pending, true);
+    assert.deepEqual(readdirSync(dir), []);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("unclaimed confirm preserves native arguments and finishes the described request", async (t) => {
+  const dir = tempDir();
+  const { ui, calls, events, dispose } = install(dir);
+  t.after(() => { dispose(); rmSync(dir, { recursive: true, force: true }); });
+  const message = "📋".repeat(1001);
+  const args = ["Allow?", message, { timeout: 5 }];
+  const pending = ui.confirm(...args);
+  const { id, body } = await waitRequest(dir);
+  const description = JSON.parse(unb64(parsePairs(body).get("permission")));
+  assert.deepEqual(description, { summary: "Allow?", detail: "📋".repeat(1000) });
+  assert.equal(await pending, "native-confirm");
+  assert.deepEqual(calls, [{ method: "confirm", self: ui, args }]);
+  assert.deepEqual(readdirSync(dir), []);
+  assert.deepEqual(events.at(-1), { event: "tool-complete", details: { tool_call_id: id } });
 });
 
 test("input: returns the answer text", async () => {
@@ -280,7 +343,7 @@ test("user cancel is not a fallback and never allows", async () => {
   assert.equal(await selected, undefined);
   assert.equal(existsSync(join(dir, `ask-request-${first.id}.txt`)), false);
 
-  const confirmed = ui.confirm("Allow?", "rm -rf /tmp/x");
+  const confirmed = ui.confirm("Allow?", "Write the report");
   const second = await waitFor(() => {
     const path = requestFile(dir);
     if (!path) return null;
@@ -290,6 +353,7 @@ test("user cancel is not a fallback and never allows", async () => {
   claim(dir, second.id);
   answer(dir, second.id, { cancel: "1" });
   assert.equal(await confirmed, false, "a cancelled permission is false, never true");
+  assert.deepEqual(readdirSync(dir), []);
 
   assert.equal(calls.length, 0, "cancel must not resurrect the native prompt");
   dispose();
@@ -412,7 +476,7 @@ test("timeout returns empty without allowing", async () => {
   claim(dir, request.id);
   assert.equal(await selection, undefined);
 
-  const confirmation = ui.confirm("Allow?");
+  const confirmation = ui.confirm("Allow?", "Write the report");
   const second = await waitFor(() => {
     const path = requestFile(dir);
     if (!path) return null;
@@ -421,6 +485,7 @@ test("timeout returns empty without allowing", async () => {
   }, "second ask-request");
   claim(dir, second.id);
   assert.equal(await confirmation, false, "a timed-out permission is false");
+  assert.deepEqual(readdirSync(dir), []);
   assert.equal(calls.length, 0);
   dispose();
   rmSync(dir, { recursive: true, force: true });
