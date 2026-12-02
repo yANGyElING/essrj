@@ -3,6 +3,7 @@ use gpui::{
     Hsla, PathBuilder, Pixels, PromptLevel, Size, Subscription, Window, canvas, div,
     ease_out_quint, img, point, prelude::*, px, size,
 };
+use std::time::{Duration, Instant};
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::select::{SearchableVec, SelectEvent, SelectState};
@@ -1213,6 +1214,50 @@ struct PaneLayoutMotion {
     closing: bool,
 }
 
+/// The focused pane's outline, moving on Rex's short ease-out beat. Only the
+/// chrome moves; the terminal grid and its content are never transformed.
+struct PaneFocusMotion {
+    tab: tty7_core::core::machine::TabId,
+    current: Option<gpui::EntityId>,
+    from: Bounds<Pixels>,
+    to: Bounds<Pixels>,
+    at: Instant,
+}
+
+impl PaneFocusMotion {
+    const DURATION: Duration = Duration::from_millis(150);
+    const DIM_DURATION: Duration = Duration::from_millis(180);
+
+    fn dim_progress(&self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.at).as_secs_f32()
+            / Self::DIM_DURATION.as_secs_f32())
+            .min(1.);
+        ease_out_quint()(t)
+    }
+
+    fn bounds(&self, now: Instant) -> Bounds<Pixels> {
+        let t = (now.saturating_duration_since(self.at).as_secs_f32()
+            / Self::DURATION.as_secs_f32())
+            .min(1.);
+        let e = ease_out_quint()(t);
+        let lerp = |a: f32, b: f32| a + (b - a) * e;
+        Bounds {
+            origin: point(
+                px(lerp(self.from.origin.x.as_f32(), self.to.origin.x.as_f32())),
+                px(lerp(self.from.origin.y.as_f32(), self.to.origin.y.as_f32())),
+            ),
+            size: size(
+                px(lerp(self.from.size.width.as_f32(), self.to.size.width.as_f32())),
+                px(lerp(self.from.size.height.as_f32(), self.to.size.height.as_f32())),
+            ),
+        }
+    }
+
+    fn running(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.at) < Self::DIM_DURATION
+    }
+}
+
 pub struct Tty7App {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: usize,
@@ -1283,6 +1328,9 @@ pub struct Tty7App {
     /// whose close is waiting for its collapse to be seen.
     pane_layout_motion: Option<PaneLayoutMotion>,
     pane_layout_gen: u64,
+    /// Where the active-pane border was drawn last frame, so a focus change
+    /// moves it on Rex's 150ms ease-out instead of snapping.
+    pane_focus_motion: Option<PaneFocusMotion>,
     pub(crate) mod_hint_badges: bool,
     pub(crate) mod_hint_gen: u64,
     /// Whether one of the work `activate` owes the new tab is already queued
@@ -2124,6 +2172,7 @@ impl Tty7App {
             reveal_origin: None,
             pane_layout_motion: None,
             pane_layout_gen: 0,
+            pane_focus_motion: None,
             mod_hint_badges: false,
             mod_hint_gen: 0,
             activate_tail_pending: false,
@@ -12041,15 +12090,126 @@ impl Render for Tty7App {
                     current,
                     reservations,
                     lifted,
+                    inactive_fade: std::collections::HashMap::new(),
                     headers,
                     sides: subagent_sides,
                 };
+
+                // Rex-style focus chrome: the outline and inactive fade travel
+                // for 150ms on a strong ease-out. The terminal grid itself is
+                // never transformed, so text never ghosts or overlaps.
+                let focus_now = Instant::now();
+                let focus_bounds = current
+                    .and_then(|id| rects.get(&id).copied())
+                    .map(|r| Bounds {
+                        origin: point(px(r.x), px(r.y)),
+                        size: size(px(r.w), px(r.h)),
+                    });
+                let motion_enabled = crate::ui::tab_strip::badge_motion_enabled();
+                let mut focus_moving = false;
+                let focus_outline = if !several || maximized.is_some() {
+                    self.pane_focus_motion = None;
+                    None
+                } else if let (Some(tab_id), Some(to)) =
+                    (Some(active_tab.tree_id.get()), focus_bounds)
+                {
+                    if !motion_enabled {
+                        self.pane_focus_motion = None;
+                        Some(to)
+                    } else {
+                        let changed = self
+                            .pane_focus_motion
+                            .as_ref()
+                            .is_none_or(|m| m.tab != tab_id || m.current != current);
+                        if changed {
+                            let from = self
+                                .pane_focus_motion
+                                .as_ref()
+                                .filter(|m| m.tab == tab_id)
+                                .map(|m| m.bounds(focus_now))
+                                .unwrap_or(to);
+                            self.pane_focus_motion = Some(PaneFocusMotion {
+                                tab: tab_id,
+                                current,
+                                from,
+                                to,
+                                at: focus_now,
+                            });
+                        } else if let Some(m) = self.pane_focus_motion.as_mut() {
+                            m.to = to;
+                        }
+                        let m = self.pane_focus_motion.as_ref().unwrap();
+                        let b = m.bounds(focus_now);
+                        focus_moving = m.running(focus_now);
+                        Some(b)
+                    }
+                } else {
+                    self.pane_focus_motion = None;
+                    None
+                };
+                if focus_moving {
+                    window.request_animation_frame();
+                }
+
+                let focus_progress = if motion_enabled {
+                    self
+                        .pane_focus_motion
+                        .as_ref()
+                        .filter(|m| m.tab == active_tab.tree_id.get())
+                        .map(|m| m.dim_progress(focus_now))
+                } else {
+                    None
+                };
+                let inactive_fade = leaves
+                    .iter()
+                    .filter_map(|slot| {
+                        let id = slot.entity_id();
+                        let amount = if !chrome.dim_inactive || !several {
+                            0.
+                        } else if Some(id) == current {
+                            0.
+                        } else {
+                            focus_progress.unwrap_or(1.)
+                        };
+                        Some((id, amount))
+                    })
+                    .collect();
+                chrome.inactive_fade = inactive_fade;
+
                 let content = match maximized {
                     Some(leaf) => crate::ui::pane::Pane::leaf(PaneSlot::Ready(leaf.clone()))
                         .render(&mut chrome, tree_width, edges, window, cx),
                     None => active_tab
                         .pane
                         .render(&mut chrome, tree_width, edges, window, cx),
+                };
+                let content = if let Some(bounds) = focus_outline {
+                    let accent = cx.theme().accent;
+                    let r = px(crate::ui::pane_surface::radius(cx));
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(content)
+                        .child(
+                            gpui::canvas(
+                                |_, _, _| (),
+                                move |_, _, window, _| {
+                                    window.paint_quad(gpui::quad(
+                                        bounds,
+                                        r,
+                                        gpui::transparent_black(),
+                                        px(1.5),
+                                        accent,
+                                        gpui::BorderStyle::Solid,
+                                    ));
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element()
+                } else {
+                    content
                 };
                 let zoom_motion = self.zoom_motion.filter(|motion| {
                     if motion.tab != self.active {
@@ -12176,24 +12336,10 @@ impl Render for Tty7App {
                     .into_any_element()
             }
         };
-        // A tab that has just come to the front has nothing on screen yet: it
-        // arrives over 140ms instead of cutting in, so the content follows the
-        // highlight the click already moved. Keyed by the tab, so a switch
-        // starts a new arrival and standing still does not.
-        let body: gpui::AnyElement = match self.tabs.get(self.active).filter(|_| !self.todo_open) {
-            Some(tab) => div()
-                .size_full()
-                .child(body)
-                .with_animation(
-                    gpui::SharedString::from(format!("pane-arrive-{:?}", tab.tree_id.get())),
-                    crate::ui::sidebar_motion::sticky_animation(std::time::Duration::from_millis(
-                        140,
-                    )),
-                    |el, delta| el.opacity(delta),
-                )
-                .into_any_element(),
-            None => body,
-        };
+        // Terminal content changes at once on a tab switch. The focus is
+        // carried by the sidebar pill and the pane chrome, so fading the text
+        // itself would only make two dense screens overlap in the eye.
+        let body: gpui::AnyElement = body;
 
 
         let title_bar = if cfg!(target_os = "macos") {

@@ -33,10 +33,10 @@ fn fitted_radius(radius: f32, width: f32, height: f32) -> f32 {
 /// Shape the exposed frame before painting content. A translucent patch does
 /// not erase pixels, so corners and inactive tint must never cover the text.
 /// Canvas adds neither layout padding nor a hitbox.
-pub(crate) fn backdrop(inactive: bool, cx: &App) -> impl IntoElement {
+pub(crate) fn backdrop(inactive: f32, cx: &App) -> impl IntoElement {
     let radius = radius(cx);
     let base = workspace_color(cx);
-    let tint = inactive.then(|| inactive_tint(cx));
+    let tint = (inactive > 0.001).then(|| inactive_tint(cx).opacity(inactive));
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

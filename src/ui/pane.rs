@@ -200,6 +200,8 @@ pub(crate) struct PaneChrome {
         std::collections::HashMap<gpui::EntityId, crate::ui::pane_header::Reservation>,
     /// The pane being dragged, drawn faded where it came from.
     pub lifted: Option<gpui::EntityId>,
+    /// Per-pane inactive fade, sampled from the focus motion.
+    pub inactive_fade: std::collections::HashMap<gpui::EntityId, f32>,
     /// Headers are built by the owning app, then consumed by their leaves.
     pub headers: std::collections::HashMap<gpui::EntityId, gpui::AnyElement>,
     /// Each pane's ambient side surface (the subagent strip), built by the
@@ -1339,7 +1341,12 @@ impl Pane<PaneSlot> {
                 let lifted = chrome.lifted == Some(id);
                 let header = chrome.headers.remove(&id);
                 let has_header = header.is_some();
-                let dim = if lifted { LIFTED_DIM } else { 1.0 };
+                let inactive = chrome
+                    .inactive_fade
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(if chrome.dim_inactive && !focused { 1. } else { 0. });
+                let dim = if lifted { LIFTED_DIM } else { 1. - 0.45 * inactive };
                 let reservation = chrome.reservations.remove(&id).unwrap_or_default();
                 // The pane's own panel: an overlay on the terminal, so it
                 // never takes a column from the grid underneath.
@@ -1354,10 +1361,7 @@ impl Pane<PaneSlot> {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .child(crate::ui::pane_surface::backdrop(
-                        chrome.dim_inactive && !focused,
-                        cx,
-                    ))
+                    .child(crate::ui::pane_surface::backdrop(inactive, cx))
                     .when_some(header, |d, header| d.child(header))
                     .child(
                         div()
