@@ -261,6 +261,41 @@ test("confirm: Yes is index 0, No is index 1", async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("confirm: only the optional description yields at the serialized request limit", async (t) => {
+  const dir = tempDir();
+  const { ui, calls, dispose } = install(dir);
+  t.after(() => { dispose(); rmSync(dir, { recursive: true, force: true }); });
+  const title = "Write report?";
+  const limit = 256 * 1024;
+  // With the full description: limit - 3, limit + 1, then a legacy body
+  // that is itself at limit - 3. All sizes include the expiry field.
+  for (const [characters, fits] of [[64413, true], [64414, false], [65429, false]]) {
+    const message = "界".repeat(characters);
+    const pending = ui.confirm(title, message);
+    const { id, body } = await waitRequest(dir);
+    const pairs = parsePairs(body);
+    const expires = pairs.get("expires");
+    assert.match(expires, /^\d{13}$/);
+    const questions = [{
+      index: 0, header: title, title, question: message, preview: "", multiSelect: false,
+      options: ["Yes", "No"].map((label, index) => ({ index, label, description: "", preview: "" })),
+    }];
+    const original = `v=1:pane=${PANE}:req=${id}:tool=${b64(id)}:q=${b64(title)}:opts=${b64(JSON.stringify(questions))}:expires=${expires}`;
+    const permission = b64(JSON.stringify({ summary: title, detail: "界".repeat(1000) }));
+    const described = `${original}:permission=${permission}`;
+    assert.ok(Buffer.byteLength(original, "utf8") <= limit);
+    assert.equal(Buffer.byteLength(described, "utf8") <= limit, fits);
+    assert.ok(Buffer.byteLength(body, "utf8") <= limit, "the desktop must be able to read it");
+    assert.equal(pairs.get("permission"), fits ? permission : undefined);
+    assert.ok(body.replace(/:permission=[^:]*/, "") === original, "only the optional field can change");
+    claim(dir, id);
+    answer(dir, id, { cancel: "0", answers: [{ questionIndex: 0, optionIndexes: [0] }] });
+    assert.equal(await pending, true);
+    assert.deepEqual(readdirSync(dir), []);
+  }
+  assert.equal(calls.length, 0);
+});
+
 test("unclaimed confirm preserves native arguments and finishes the described request", async (t) => {
   const dir = tempDir();
   const { ui, calls, events, dispose } = install(dir);

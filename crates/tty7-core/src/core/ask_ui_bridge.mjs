@@ -132,9 +132,15 @@ function requestBody({ id, paneKey, toolCallId, title, questions, permission, ex
     `q=${b64(title)}`,
     `opts=${b64(JSON.stringify(questions))}`,
   ];
-  if (permission) body.push(`permission=${b64(JSON.stringify(permission))}`);
   if (Number.isFinite(expiresAt)) body.push(`expires=${Math.trunc(expiresAt)}`);
-  return body.join(":");
+  const request = body.join(":");
+  if (permission) {
+    const described = `${request}:permission=${b64(JSON.stringify(permission))}`;
+    // Match AskRequest::parse's limit. Optional metadata must not make a
+    // request that the desktop could otherwise claim unreadable.
+    if (Buffer.byteLength(described, "utf8") <= 256 * 1024) return described;
+  }
+  return request;
 }
 
 /**
