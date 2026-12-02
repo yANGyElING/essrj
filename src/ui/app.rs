@@ -2778,13 +2778,48 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.rebuild_workspace(id, session, None, window, cx);
+    }
+
+    pub(crate) fn adopt_sleep_recovery(
+        &mut self,
+        id: WorkspaceId,
+        host: HostId,
+        session: Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rebuild_workspace(id, session, Some(host), window, cx);
+    }
+
+    fn rebuild_workspace(
+        &mut self,
+        id: WorkspaceId,
+        session: Session,
+        recovery_host: Option<HostId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let previous_host = self.spawn_host(cx);
+        let preserve_editors = self.workspace == id && recovery_host == Some(previous_host);
+        let focused_editor = preserve_editors
+            .then(|| self.tab_code())
+            .flatten()
+            .filter(|code| code.visible)
+            .and_then(|code| code.active_file())
+            .map(|file| file.input.focus_handle(cx))
+            .filter(|focus| focus.is_focused(window));
+        if preserve_editors {
+            // A definition request belongs to the old view, even if its
+            // editor entity survives and is focused again below.
+            self.cancel_editor_definition();
+        }
         self.workspace = id;
         self.rebind_host(previous_host, cx);
         self.refresh_shells(cx);
         let font_size = self.font_size;
         let pane_ws = self.window_workspace(cx);
-        let (tabs, active, dropped) = tabs_from_session(
+        let (mut tabs, active, dropped) = tabs_from_session(
             pane_ws.as_ref(),
             self.workspace,
             Some(session),
@@ -2809,14 +2844,47 @@ impl Tty7App {
         for child in orphaned {
             self.discard_subagent_child(child, cx);
         }
+        if preserve_editors {
+            // The tree owns the tab list. Only move editor state onto tabs
+            // that actually rebuilt; don't carry over old Tab or pane state.
+            let mut editors: std::collections::HashMap<_, _> = self
+                .tabs
+                .iter_mut()
+                .filter_map(|tab| tab.code.take().map(|code| (tab.tree_id.get(), code)))
+                .collect();
+            for tab in &mut tabs {
+                tab.code = editors.remove(&tab.tree_id.get());
+            }
+            if tabs.iter().any(|tab| tab.code.is_some()) {
+                for leaf in tabs.iter().flat_map(|tab| tab.pane.leaves()) {
+                    if let PaneSlot::Connecting(pending) = leaf {
+                        pending.update(cx, |pane, _| pane.preserve_editor_focus_on_land = true);
+                    }
+                }
+            }
+        }
         self.tabs = tabs;
         self.active = active;
         self.maximized = None;
         self.cancel_wake_activation();
         self.close_after_wake = None;
+        if preserve_editors {
+            self.editor_rebuild_watcher(cx);
+        }
         self.save_session(cx);
         crate::ui::windows::refresh_menu(cx);
-        self.focus_active(window, cx);
+        if let Some(focus) = focused_editor
+            && self.settings.is_none()
+            && !self.todo_open
+            && self.tabs.get(self.active).is_some_and(|tab| !tab.is_asleep())
+            && let Some(file) = self.tab_code().and_then(|code| code.active_file())
+            && file.input.focus_handle(cx) == focus
+        {
+            self.sync_window_title(window, cx);
+            window.focus(&focus, cx);
+        } else {
+            self.focus_active(window, cx);
+        }
         cx.notify();
     }
 
@@ -5100,10 +5168,13 @@ impl Tty7App {
         }
         let was_focused = pending.read(cx).focus_handle.contains_focused(window, cx);
         let restored = parts.restored;
-        let previous_focus = staged.is_some().then(|| window.focused(cx));
+        let keep_editor_focus = pending.read(cx).preserve_editor_focus_on_land
+            && self.editor_has_focus(window, cx);
+        let previous_focus = (staged.is_some() || keep_editor_focus).then(|| window.focused(cx));
         let view = build_terminal_view(parts, font_size, window, cx);
         // Constructing a terminal focuses it. A staged candidate is not on
-        // screen; only the completed interaction below may move focus to it.
+        // screen, and a restored pane must not take focus from the editor
+        // that survived the rebuild.
         if let Some(previous_focus) = previous_focus {
             match previous_focus {
                 Some(handle) => window.focus(&handle, cx),
@@ -19079,6 +19150,9 @@ mod hibernate_gpui_tests {
                             ControlReply::Err(WireError::from_io(&std::io::Error::other("wake replacement refused")))
                         } else { ControlReply::Ok(ReplyOk::Unit) }
                     }
+                    ControlRequest::TabSetHibernated { hibernated: true, .. } => {
+                        ControlReply::Err(WireError::from_io(&std::io::Error::other("sleep refused")))
+                    }
                     ControlRequest::Ping => ControlReply::Ok(ReplyOk::Pong),
                     _ => ControlReply::Ok(ReplyOk::Unit),
                 };
@@ -19262,6 +19336,104 @@ mod hibernate_gpui_tests {
                 assert!(matches!(&recovery_ops[..], [ControlRequest::PaneReplace { old: 2, .. }, ControlRequest::PaneReplace { old: 3, .. }, ControlRequest::MachineGet]), "{requests:?}");
             }
         }
+    }
+
+    #[gpui::test]
+    fn refused_hibernate_keeps_the_surviving_editor_and_its_draft(cx: &mut TestAppContext) {
+        use crate::ui::host_registry::HostRegistry;
+        use gpui::Focusable as _;
+        use tty7_core::core::machine::{Machine, Workspace};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("draft.ts");
+        std::fs::write(&path, "// disk\n").unwrap();
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 3);
+        let target = RemoteTarget::Alias { alias: "f04-sleep-refusal-test".into() };
+        let (host, server) = fake_wake_peer(&target, true);
+        let machine_ws = WorkspaceId::new();
+        let (a, b, c, old_born) = app.update_in(&mut vcx, |app, window, cx| {
+            let remote = WindowView::on_remote(RemoteRef::new(target, machine_ws));
+            app.workspace = remote.id;
+            WorkspaceStore::install_for_test(cx, WindowViews { views: vec![remote], active: None });
+            HostLinks::insert(cx, host, "/tmp".into());
+            cx.set_global(super::HeldPaneSpawns::default());
+            let tabs: Vec<_> = app.tabs.iter().enumerate().map(|(i, tab)| {
+                tree_tab(tab.tree_id.get(), PaneNode::Leaf { pane: i as u64 + 1 }, false)
+            }).collect();
+            let ids = (tabs[0].id, tabs[1].id, tabs[2].id, app.tabs[0].born);
+            tree_sync::prime_for_test(cx, app.workspace, tabs);
+            app.editor_open_on_host(HostRegistry::local(cx), &path, window, cx);
+            ids
+        });
+        let ws = register_window(&app, &mut vcx);
+        // The machine refused to sleep B, reordered it ahead of A and deleted C.
+        let requests = serve_tree(server, Machine { workspaces: vec![Workspace {
+            id: machine_ws,
+            active_tab: Some(a),
+            tabs: vec![tree_tab(b, PaneNode::Leaf { pane: 2 }, false),
+                       tree_tab(a, PaneNode::Leaf { pane: 1 }, false)],
+            ..Default::default()
+        }], panes: vec![] }, 0);
+        run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+            app.tab_code().and_then(|code| code.active_file()).is_some()
+        }));
+        let input = app.update_in(&mut vcx, |app, window, cx| {
+            let input = app.tab_code().unwrap().active_file().unwrap().input.clone();
+            input.update(cx, |state, cx| state.insert("// unsaved\n", window, cx));
+            assert!(input.focus_handle(cx).is_focused(window));
+            input
+        });
+        let draft = app.update_in(&mut vcx, |app, window, cx| {
+            assert!(app.tab_code().unwrap().active_file().unwrap().dirty);
+            assert!(app.can_hibernate_tab(1, cx));
+            app.hibernate_tab(1, window, cx);
+            assert!(app.tabs[1].is_asleep());
+            input.read(cx).text().to_string()
+        });
+        assert_ne!(draft, "// disk\n");
+        vcx.update(|_, cx| tree_sync::start_queued_for_test(cx, ws));
+        run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+            app.tabs.iter().all(|tab| tab.tree_id.get() != c)
+        }));
+        app.update_in(&mut vcx, |app, window, cx| {
+            assert_eq!(app.tabs.iter().map(|t| t.tree_id.get()).collect::<Vec<_>>(), vec![b, a]);
+            assert!(!app.tabs[0].is_asleep());
+            assert!(app.tabs[0].code.is_none(), "B must not inherit A's editor");
+            assert_eq!(app.tabs[app.active].tree_id.get(), a);
+            assert_ne!(app.tabs[app.active].born, old_born, "A must actually be rebuilt");
+            assert!(app.closed.is_empty());
+            let file = app.tab_code().and_then(|code| code.active_file())
+                .expect("A lost its editor during authoritative recovery");
+            assert_eq!(file.input, input);
+            assert!(file.dirty);
+            assert_eq!(file.input.read(cx).text().to_string(), draft);
+            assert!(input.focus_handle(cx).is_focused(window));
+        });
+        let _restored_panes = app.update_in(&mut vcx, |app, window, cx| {
+            let pending = std::mem::take(&mut cx.global_mut::<super::HeldPaneSpawns>().0);
+            assert_eq!(pending.len(), 2);
+            let streams: Vec<_> = pending.iter().map(|pane| {
+                let id = pane.read(cx).spawn.restore_pane.unwrap();
+                land_test_pane(app, window, cx, pane, id, true)
+            }).collect();
+            assert!(input.focus_handle(cx).is_focused(window), "pane reattach stole editor focus");
+            streams
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "// disk\n");
+        vcx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+        run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+            !app.tab_code().unwrap().active_file().unwrap().dirty
+        }));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), draft);
+        let requests = requests.lock().unwrap();
+        let recovery: Vec<_> = requests.iter().filter(|op| matches!(op,
+            ControlRequest::TabSetHibernated { .. } | ControlRequest::MachineGet
+        )).collect();
+        assert!(matches!(&recovery[..], [
+            ControlRequest::TabSetHibernated { tab, hibernated: true, .. },
+            ControlRequest::MachineGet,
+        ] if *tab == b), "{requests:?}");
+        assert!(!requests.iter().any(|op| matches!(op, ControlRequest::TabCreate { .. })));
     }
 
     fn click_sidebar(vcx: &mut VisualTestContext, selector: &'static str) {

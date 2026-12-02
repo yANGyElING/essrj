@@ -1364,7 +1364,7 @@ fn take_rehydrate(cx: &mut App, client_ws: WorkspaceId, showing: &[TabId]) -> Op
         .get_mut(&client_ws)?;
     let adopt = state.rehydrate.take()?;
     let overtaken = showing.iter().any(|id| !state.owed_over.contains(id));
-    if overtaken && adopt == Adopt::Replace {
+    if overtaken && matches!(adopt, Adopt::Replace | Adopt::RecoverSleep) {
         // Abandoned, not paid — but the run of failures is over either way, and
         // a count left standing would make the next window's first failure wait
         // the cap on an outage that has nothing to do with it.
@@ -1879,7 +1879,7 @@ fn pump_with_tabs(cx: &mut App, client_ws: WorkspaceId, showing: Option<Vec<TabI
             let adopt = if !state.wake_replacements.is_empty() {
                 Some(Adopt::RecoverWake)
             } else if state.queue.iter().any(|op| matches!(op, ControlRequest::TabSetHibernated { .. })) {
-                Some(Adopt::Replace)
+                Some(Adopt::RecoverSleep)
             } else {
                 None
             };
@@ -1935,7 +1935,7 @@ fn pump_with_tabs(cx: &mut App, client_ws: WorkspaceId, showing: Option<Vec<TabI
                     if wake {
                         hydrate(cx, client_ws, Adopt::RecoverWake);
                     } else if matches!(op, ControlRequest::TabSetHibernated { .. }) {
-                        resync_window_from_tree(cx, client_ws);
+                        hydrate(cx, client_ws, Adopt::RecoverSleep);
                     } else {
                         desync(cx, client_ws, "an operation was refused");
                     }
@@ -2215,6 +2215,9 @@ enum ParkedOpen {
 enum Adopt {
     IfEmpty,
     Replace,
+    /// Same replacement and retry policy as `Replace`, but the rebuild can
+    /// carry editors over from the same workspace after a sleep-state failure.
+    RecoverSleep,
     /// A wake may have landed in part or already been closed on the machine.
     /// Even on retry, do not let the speculative layout go back up.
     RecoverWake,
@@ -2346,7 +2349,7 @@ fn hydrate_with(cx: &mut App, client_ws: WorkspaceId, adopt: Adopt, showing: Vec
             .background_executor()
             .spawn(async move { pull_workspace(&client, machine_ws, chosen) })
             .await;
-        cx.update(|cx| finish_hydration(cx, client_ws, epoch, adopt, outcome));
+        cx.update(|cx| finish_hydration(cx, client_ws, epoch, adopt, (host, machine_ws), outcome));
     })
     .detach();
 }
@@ -2631,9 +2634,10 @@ fn finish_hydration(
     client_ws: WorkspaceId,
     epoch: u64,
     adopt: Adopt,
+    authority: (HostId, WorkspaceId),
     outcome: io::Result<(Machine, WsMirror, Session, Arrival)>,
 ) {
-    if settle_hydration(cx, client_ws, epoch, adopt, outcome) {
+    if settle_hydration(cx, client_ws, epoch, adopt, authority, outcome) {
         open_parked_path(cx, client_ws);
     }
 }
@@ -2647,6 +2651,7 @@ fn settle_hydration(
     client_ws: WorkspaceId,
     epoch: u64,
     adopt: Adopt,
+    authority: (HostId, WorkspaceId),
     outcome: io::Result<(Machine, WsMirror, Session, Arrival)>,
 ) -> bool {
     let current = cx
@@ -2772,9 +2777,15 @@ fn settle_hydration(
         "a session rebuilt from the tree names every tab it holds"
     );
     log::info!("rebuilding {wanted} tab(s) of workspace {client_ws} from its machine's tree");
+    let preserve_editors = matches!(adopt, Adopt::RecoverSleep | Adopt::RecoverWake)
+        && authority == (host, machine_ws);
     let _ = handle.update(cx, move |_, window, cx| {
         app.update(cx, |app, cx| {
-            app.adopt_workspace(client_ws, session, window, cx)
+            if preserve_editors {
+                app.adopt_sleep_recovery(client_ws, host, session, window, cx);
+            } else {
+                app.adopt_workspace(client_ws, session, window, cx);
+            }
         });
     });
     let showing = tabs_on_screen(cx, client_ws);
@@ -3564,6 +3575,7 @@ mod tests {
                 ws,
                 epoch,
                 Adopt::IfEmpty,
+                (HostId::LOCAL, ws),
                 Ok((
                     pulled,
                     WsMirror::default(),
@@ -3610,6 +3622,7 @@ mod tests {
                 ws,
                 epoch,
                 Adopt::IfEmpty,
+                (HostId::LOCAL, ws),
                 Ok((
                     pulled,
                     WsMirror::default(),

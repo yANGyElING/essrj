@@ -358,7 +358,7 @@ impl Tty7App {
         self.tab_code().is_some_and(|c| c.visible)
     }
 
-    fn editor_rebuild_watcher(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn editor_rebuild_watcher(&mut self, cx: &mut Context<Self>) {
         // Only files on the host the watch itself runs on. A path from
         // another machine — an SFTP file, say — does not exist under that
         // watcher's feet, and would either miss or, worse, match a local file

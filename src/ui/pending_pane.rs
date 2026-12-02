@@ -37,6 +37,7 @@ pub struct PendingPane {
     pub state: PendingState,
     pub spawn: PendingSpawn,
     pub(crate) staged_wake: bool,
+    pub(crate) preserve_editor_focus_on_land: bool,
 }
 
 impl EventEmitter<RetryRequested> for PendingPane {}
@@ -53,6 +54,7 @@ impl PendingPane {
             state: PendingState::Connecting,
             spawn,
             staged_wake: false,
+            preserve_editor_focus_on_land: false,
         }
     }
 
