@@ -262,6 +262,7 @@ impl Tty7App {
         let lift = state.clone();
         let let_go = state.clone();
         let lift_done = state.clone();
+        let editing_title = rename_input.is_some();
         let title_area = div()
             .id(("pane-title", id.as_u64() as usize))
             .when(cfg!(test), |d| {
@@ -278,7 +279,18 @@ impl Tty7App {
             .overflow_hidden()
             .map(|d| match rename_input {
                 Some(input) => d
+                    // The input has no intrinsic width. Give it the space the
+                    // window-drag region normally takes beside the title.
+                    .flex_1()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.renaming = None;
+                            this.focus_active(window, cx);
+                            cx.notify();
+                        }
+                    }))
                     .child(
                         div()
                             .flex_1()
@@ -551,7 +563,8 @@ impl Tty7App {
                     })
                     .h_full()
                     .flex_1()
-                    .min_w_0(),
+                    .min_w_0()
+                    .when(editing_title, |d| d.hidden()),
                 ("pane-header-window-drag", id.as_u64() as usize),
                 window,
                 cx,

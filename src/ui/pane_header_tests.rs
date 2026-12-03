@@ -538,47 +538,94 @@ fn split_header_title_focuses_and_drag_still_picks_up_that_pane(cx: &mut TestApp
 #[cfg(target_os = "windows")]
 #[gpui::test]
 fn double_clicking_a_single_pane_title_renames_from_the_header(cx: &mut TestAppContext) {
-    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
-    vcx.run_until_parked();
-    let first = app.read_with(&vcx, |app, _| {
-        app.tabs[0].pane.first_leaf().expect("pane").entity_id()
-    });
-    let title = vcx
-        .debug_bounds(format!("pane-title-{}", first.as_u64()).leak())
-        .expect("the single pane's title is drawn");
-    let at = title.center();
-    vcx.simulate_event(gpui::MouseDownEvent {
-        position: at,
-        modifiers: Modifiers::none(),
-        button: gpui::MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    vcx.simulate_event(gpui::MouseUpEvent {
-        position: at,
-        modifiers: Modifiers::none(),
-        button: gpui::MouseButton::Left,
-        click_count: 2,
-    });
-    vcx.run_until_parked();
+    check_header_rename(cx, false);
+}
 
-    app.update(&mut vcx, |app, _| {
-        let r = app
-            .renaming
-            .as_ref()
-            .expect("double-clicking the title opens rename");
-        assert!(
-            r.on_pane_header(app.tabs[0].tree_id.get(), first, true, false),
-            "the box belongs to this header"
-        );
-        assert!(!r.on_sidebar(), "the rail row keeps its plain label");
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn double_clicking_a_split_title_shows_its_name(cx: &mut TestAppContext) {
+    check_header_rename(cx, true);
+}
+
+#[cfg(target_os = "windows")]
+fn check_header_rename(cx: &mut TestAppContext, split: bool) {
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    let (pane, original, _other_stream) = app.update_in(&mut vcx, |app, window, cx| {
+        let first = app.tabs[0].pane.first_leaf().expect("pane");
+        let (pane, stream) = if split {
+            let (view, stream) = quiet_test_pane(930, window, cx);
+            let second = PaneSlot::Ready(view);
+            app.tabs[0].pane = Pane::split_node(
+                gpui::Axis::Horizontal,
+                0.5,
+                Pane::leaf(first),
+                Pane::leaf(second.clone()),
+            );
+            (second, Some(stream))
+        } else {
+            (first, None)
+        };
+        let original = app.pane_header_title(&pane, usize::from(split), split, cx);
+        cx.notify();
+        (pane, original, stream)
     });
-    app.update_in(&mut vcx, |app, window, cx| {
-        let input = app.renaming.as_ref().expect("the box is up").input.clone();
-        input.update(cx, |state, cx| state.set_value("from header", window, cx));
-        assert_eq!(app.sidebar_titles(window, cx)[0].0, "from header");
-        app.commit_rename(window, cx);
-        assert_eq!(app.tabs[0].name.as_deref(), Some("from header"));
-        assert_eq!(app.sidebar_titles(window, cx)[0].0, "from header");
+    vcx.run_until_parked();
+    let id = pane.entity_id();
+    let selector = format!("pane-title-{}", id.as_u64()).leak();
+    let title = vcx
+        .debug_bounds(selector)
+        .expect("the pane's title is drawn");
+    assert!(!original.is_empty());
+    let start_edit = |vcx: &mut gpui::VisualTestContext| {
+        let at = vcx.debug_bounds(selector).expect("title is drawn").center();
+        vcx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+        });
+        vcx.run_until_parked();
+    };
+    start_edit(&mut vcx);
+    let editing = vcx
+        .debug_bounds(selector)
+        .expect("the title editor is drawn");
+    assert!(
+        editing.size.width >= title.size.width,
+        "editor collapsed: {editing:?}"
+    );
+    let set_draft = |vcx: &mut gpui::VisualTestContext, value: &str, expected: &str| {
+        app.update_in(vcx, |app, window, cx| {
+            let r = app.renaming.as_ref().expect("the box is up");
+            assert!(r.on_pane_header(app.tabs[0].tree_id.get(), id, true, split));
+            assert_eq!(r.input.read(cx).value().as_ref(), expected);
+            let input = r.input.clone();
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+            if !split {
+                assert_eq!(app.sidebar_titles(window, cx)[0].0, value);
+            }
+        });
+    };
+    set_draft(&mut vcx, "from header", &original);
+    vcx.simulate_keystrokes("enter");
+    start_edit(&mut vcx);
+    set_draft(&mut vcx, "discard this draft", "from header");
+    vcx.simulate_keystrokes("escape");
+    app.read_with(&vcx, |app, cx| {
+        assert!(app.renaming.is_none());
+        assert_eq!(
+            app.pane_header_title(&pane, usize::from(split), split, cx),
+            "from header"
+        );
+        if split {
+            assert!(app.tabs[0].name.is_none());
+        }
     });
 }
