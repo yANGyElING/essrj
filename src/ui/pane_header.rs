@@ -171,9 +171,7 @@ impl Tty7App {
             if let Some(draft) = self
                 .renaming
                 .as_ref()
-                .filter(|r| {
-                    r.pane.is_none() && r.tab == self.tabs[self.active].tree_id.get()
-                })
+                .filter(|r| r.pane.is_none() && r.tab == self.tabs[self.active].tree_id.get())
                 .map(|r| r.input.read(cx).value().to_string())
             {
                 return draft;
@@ -231,7 +229,9 @@ impl Tty7App {
         let rename_input = self
             .renaming
             .as_ref()
-            .filter(|r| r.on_pane_header(self.tabs[self.active].tree_id.get(), id, current, several))
+            .filter(|r| {
+                r.on_pane_header(self.tabs[self.active].tree_id.get(), id, current, several)
+            })
             .map(|r| r.input.clone());
         let state =
             window.use_keyed_state(("pane-header-state", id.as_u64() as usize), cx, |_, cx| {
@@ -422,9 +422,7 @@ impl Tty7App {
                             .text_color(cx.theme().foreground)
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .hover(|s| s.bg(cx.theme().muted.opacity(0.55)))
-                            .when(lifted, |text| {
-                                text.bg(cx.theme().muted.opacity(0.75))
-                            })
+                            .when(lifted, |text| text.bg(cx.theme().muted.opacity(0.75)))
                             // The lift itself is a colour with no other
                             // readback, so the tests that drive the hold ask
                             // the pill whether it is still up.

@@ -93,7 +93,10 @@ fn request_touched_recently(request_id: &str) -> bool {
     let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
         return false;
     };
-    modified.elapsed().map(|age| age.as_secs() < 15).unwrap_or(true)
+    modified
+        .elapsed()
+        .map(|age| age.as_secs() < 15)
+        .unwrap_or(true)
 }
 
 fn prime_stdout() {
@@ -108,7 +111,10 @@ fn prime_stdout() {
 fn emit_decision(decision: &serde_json::Value, request_id: &str) -> bool {
     use std::io::Write as _;
     let mut out = std::io::stdout();
-    if writeln!(out, "{decision}").and_then(|()| out.flush()).is_ok() {
+    if writeln!(out, "{decision}")
+        .and_then(|()| out.flush())
+        .is_ok()
+    {
         return true;
     }
     if let Ok(dir) = crate::core::managed_pi::control_dir() {
@@ -121,7 +127,9 @@ fn emit_decision(decision: &serde_json::Value, request_id: &str) -> bool {
 }
 
 /// Translate Claude's `AskUserQuestion` input into the v1 request shape.
-fn claude_questions(tool_input: &serde_json::Value) -> Vec<crate::core::managed_pi::EmmaAskQuestion> {
+fn claude_questions(
+    tool_input: &serde_json::Value,
+) -> Vec<crate::core::managed_pi::EmmaAskQuestion> {
     use crate::core::managed_pi::{EmmaAskOption, EmmaAskQuestion};
     tool_input
         .get("questions")
@@ -132,11 +140,22 @@ fn claude_questions(tool_input: &serde_json::Value) -> Vec<crate::core::managed_
                 .enumerate()
                 .map(|(index, q)| EmmaAskQuestion {
                     index,
-                    header: q.get("header").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    header: q
+                        .get("header")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                     title: String::new(),
-                    question: q.get("question").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    question: q
+                        .get("question")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                     preview: String::new(),
-                    multi_select: q.get("multiSelect").and_then(|v| v.as_bool()).unwrap_or(false),
+                    multi_select: q
+                        .get("multiSelect")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                     options: q
                         .get("options")
                         .and_then(|o| o.as_array())
@@ -146,7 +165,11 @@ fn claude_questions(tool_input: &serde_json::Value) -> Vec<crate::core::managed_
                                 .enumerate()
                                 .map(|(index, o)| EmmaAskOption {
                                     index,
-                                    label: o.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    label: o
+                                        .get("label")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
                                     description: o
                                         .get("description")
                                         .and_then(|v| v.as_str())
@@ -366,6 +389,9 @@ fn run_ask_block(agent: &str, input: &str) {
         return;
     }
 
+    // Every path here has settled the wait: a validated answer or the answer
+    // deadline. Consume the request transaction so neither the answer nor the
+    // claim can be read again.
     let _ = request.remove();
     match answered {
         Some(answer) if answer.cancel => {
@@ -382,11 +408,12 @@ fn run_ask_block(agent: &str, input: &str) {
             }
         }
         Some(answer) => {
-            emit_hook_event(agent, "tool-complete", &session_id, &tool_call_id, "");
             let Some(answers) = claude_answers(&request, &answer) else {
                 // Duplicate question text: no unambiguous answer to hand back.
+                fallback_status(agent, input);
                 return;
             };
+            emit_hook_event(agent, "tool-complete", &session_id, &tool_call_id, "");
             let mut updated = tool_input.clone();
             if let Some(obj) = updated.as_object_mut() {
                 obj.insert("answers".into(), answers);
@@ -2361,10 +2388,12 @@ fn pi_extension_ts(target: &HookTarget, agent: HookAgent) -> Option<String> {
         "export function installSubagentBridge",
         "function installSubagentBridge",
     );
-    let ask_ui_bridge = include_str!("ask_ui_bridge.mjs").lines()
+    let ask_ui_bridge = include_str!("ask_ui_bridge.mjs")
+        .lines()
         .filter(|line| !line.starts_with("import "))
         .map(|line| line.strip_prefix("export ").unwrap_or(line))
-        .collect::<Vec<_>>().join("\n");
+        .collect::<Vec<_>>()
+        .join("\n");
     let factory_async = if agent == HookAgent::Pi { "async " } else { "" };
     let legacy_watchers = agent != HookAgent::Pi;
     let no_session_guard = if legacy_watchers {
@@ -3287,6 +3316,53 @@ mod tests {
         };
         let answers = claude_answers(&request, &answer).unwrap();
         assert_eq!(answers["Which databases?"], "Postgres, SQLite");
+    }
+
+    #[test]
+    fn duplicate_claude_questions_are_rejected_before_completion_is_emitted() {
+        use crate::core::ask_protocol::{AskAnswer, AskRequest};
+        use crate::core::managed_pi::{AskAnswerEntry, EmmaAskQuestion};
+        let question = EmmaAskQuestion {
+            index: 0,
+            question: "Choose".into(),
+            options: vec![],
+            ..Default::default()
+        };
+        let request = AskRequest {
+            pane_id: "42".into(),
+            request_id: "abc".into(),
+            tool_call_id: "t".into(),
+            title: "Choose".into(),
+            questions: vec![
+                question.clone(),
+                EmmaAskQuestion {
+                    index: 1,
+                    ..question
+                },
+            ],
+            ..Default::default()
+        };
+        let answer = AskAnswer {
+            pane_id: "42".into(),
+            request_id: "abc".into(),
+            tool_call_id: "t".into(),
+            answers: vec![
+                AskAnswerEntry {
+                    question_index: 0,
+                    option_indexes: vec![],
+                    text: Some("a".into()),
+                    notes: None,
+                },
+                AskAnswerEntry {
+                    question_index: 1,
+                    option_indexes: vec![],
+                    text: Some("b".into()),
+                    notes: None,
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(claude_answers(&request, &answer).is_none());
     }
 
     #[test]
@@ -4538,7 +4614,9 @@ mod tests {
             }
             assert!(
                 bridge.contains(r#"pi.on("ui_prompt_end", (_event, ctx) => {"#)
-                    && bridge.contains(r#"emit("tool-complete", ctx, { tool_call_id: uiPromptToolCall });"#)
+                    && bridge.contains(
+                        r#"emit("tool-complete", ctx, { tool_call_id: uiPromptToolCall });"#
+                    )
                     && bridge.contains(r#"emit(turn, ctx);"#),
                 "{slug} closes the paired wait then restores the pre-prompt status"
             );
@@ -4729,7 +4807,14 @@ for (const [fixture, detail] of [['regular', 'Save to build: ✓'], ['at-limit',
             assert_eq!(ask.tool_call_id, ask.request_id);
             assert!(ask.expires_at.is_some());
             assert_eq!(ask.title, "Write report?");
-            assert_eq!(ask.questions[0].options.iter().map(|o| (o.index, o.label.as_str())).collect::<Vec<_>>(), [(0, "Yes"), (1, "No")]);
+            assert_eq!(
+                ask.questions[0]
+                    .options
+                    .iter()
+                    .map(|o| (o.index, o.label.as_str()))
+                    .collect::<Vec<_>>(),
+                [(0, "Yes"), (1, "No")]
+            );
             if fixture == "regular" {
                 let description = ask.permission.unwrap();
                 assert_eq!(description.tool, None);

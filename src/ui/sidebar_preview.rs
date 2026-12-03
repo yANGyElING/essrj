@@ -543,8 +543,12 @@ impl SidebarPreview {
         let ink: Hsla = gpui::rgb(popover.text_resting).into();
         // The reply sits a step below the title: still readable as body, not
         // competing with the sentence that names the session.
-        let prose_ink: Hsla =
-            gpui::rgb(crate::ui::presets::mix(popover.base, popover.text_resting, 0.84)).into();
+        let prose_ink: Hsla = gpui::rgb(crate::ui::presets::mix(
+            popover.base,
+            popover.text_resting,
+            0.84,
+        ))
+        .into();
         let dim = cx.theme().muted_foreground;
         let foot_fill: Hsla = gpui::rgb(crate::ui::presets::mix(
             popover.base,
@@ -1034,7 +1038,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_card_moving_past_a_still_pointer_starts_its_exit(cx: &mut gpui::TestAppContext) {        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 1);
+    fn a_card_moving_past_a_still_pointer_starts_its_exit(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 1);
         vcx.run_until_parked();
         let source = vcx.debug_bounds("sidebar-row-0").unwrap().center();
         vcx.simulate_mouse_move(source, None, gpui::Modifiers::none());
@@ -1068,7 +1073,9 @@ mod tests {
         vcx.simulate_mouse_move(source, None, gpui::Modifiers::none());
         vcx.executor().advance_clock(PREVIEW_DELAY);
         vcx.run_until_parked();
-        let card = vcx.debug_bounds("sidebar-preview").expect("the card is open");
+        let card = vcx
+            .debug_bounds("sidebar-preview")
+            .expect("the card is open");
         let head = vcx.debug_bounds("sidebar-preview-head").unwrap();
         let body = vcx.debug_bounds("sidebar-preview-body").unwrap();
         let foot = vcx.debug_bounds("sidebar-preview-foot").unwrap();

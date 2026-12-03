@@ -91,12 +91,17 @@ pub fn env_for(pane: u64, shell: &str) -> Option<(String, String)> {
 /// it was seeded — losing exactly the commands its predecessor ran, which are
 /// the ones the user is most likely to want back.
 pub(super) fn stage(from: u64, to: u64) -> std::io::Result<()> {
-    let (Some(old), Some(new)) = (path_for(from), path_for(to)) else { return Ok(()); };
+    let (Some(old), Some(new)) = (path_for(from), path_for(to)) else {
+        return Ok(());
+    };
     for suffix in ["", ".seed", ".origin"] {
         match std::fs::copy(with_suffix(&old, suffix), with_suffix(&new, suffix)) {
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => { discard(to); return Err(e); }
+            Err(e) => {
+                discard(to);
+                return Err(e);
+            }
         }
     }
     Ok(())
@@ -104,7 +109,9 @@ pub(super) fn stage(from: u64, to: u64) -> std::io::Result<()> {
 
 pub(super) fn discard(id: u64) {
     if let Some(path) = path_for(id) {
-        for suffix in ["", ".seed", ".origin"] { let _ = std::fs::remove_file(with_suffix(&path, suffix)); }
+        for suffix in ["", ".seed", ".origin"] {
+            let _ = std::fs::remove_file(with_suffix(&path, suffix));
+        }
     }
 }
 

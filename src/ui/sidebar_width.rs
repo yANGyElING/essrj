@@ -72,16 +72,111 @@ pub(super) fn should_collapse(raw: f32, icon: f32) -> bool {
     raw < icon * 1.2
 }
 /// The restore spring: a little overshoot, the way a magnet lets go late.
-/// Drags themselves no longer run on a follower — the magnet's curve is
-/// continuous, so the width can follow the pointer directly.
 pub(super) const SNAP_SPRING: (f32, f32) = (520., 38.);
 /// One-shot fit on a double-click: softer, and critically damped, so the rail
 /// never bounces when it is asked to take a new width.
 pub(super) const FIT_SPRING: (f32, f32) = (280., 34.);
 
-/// How long either spring is sampled before it is declared landed. Both
-/// curves are below a tenth of a pixel well before this.
+/// How long the release and fit springs are sampled before landing.
 const SPRING_LEN: Duration = Duration::from_millis(520);
+
+/// A critically damped follower for the width a drag is asking for. The
+/// target is the pointer's (already magnetized) width; the drawn width lags
+/// behind it and catches up. ω = 33 gives the fast drag a visible lag while
+/// slow drags settle within a couple of pixels of the hand.
+pub(super) const DRAG_FOLLOW_OMEGA: f32 = 33.;
+/// The same critical response expressed for the release spring, so the rail
+/// keeps chasing its last target after the pointer lets go.
+pub(super) const FOLLOW_SPRING: (f32, f32) = (
+    DRAG_FOLLOW_OMEGA * DRAG_FOLLOW_OMEGA,
+    2. * DRAG_FOLLOW_OMEGA,
+);
+/// Below this residual gap and speed the follower declares itself landed.
+pub(super) const FOLLOW_LAND: f32 = 0.15;
+
+/// Hard cap on a single sampled step so a stalled compositor cannot make the
+/// closed-form solution explode.
+const FOLLOW_DT_CAP: f32 = 1. / 30.;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WidthFollower {
+    width: f32,
+    target: f32,
+    velocity: f32,
+    at: Instant,
+}
+
+impl WidthFollower {
+    pub(super) fn new(now: Instant, width: f32, target: f32) -> Self {
+        Self {
+            width,
+            target,
+            velocity: 0.,
+            at: now,
+        }
+    }
+
+    /// Re-aim at the pointer's current width, carrying the drawn value and
+    /// velocity across so a fast stream of moves never snaps.
+    pub(super) fn retarget(&mut self, now: Instant, target: f32) {
+        self.advance(now);
+        self.target = target;
+        self.at = now;
+    }
+
+    /// Sample-and-advance. The drag handler calls this once per pointer event
+    /// and the render loop calls it once per animation frame; committing the
+    /// sampled width and velocity is what makes a long run of frames continue
+    /// the same chase instead of recomputing one capped step forever.
+    pub(super) fn advance(&mut self, now: Instant) -> f32 {
+        let dt = now.saturating_duration_since(self.at).as_secs_f32();
+        if dt <= 0. {
+            return self.width;
+        }
+        let dt = dt.min(FOLLOW_DT_CAP);
+        let d = self.width - self.target;
+        let w = DRAG_FOLLOW_OMEGA;
+        let v = self.velocity;
+        let decay = (-w * dt).exp();
+        self.width = self.target + (d + (v + w * d) * dt) * decay;
+        self.velocity = (v - w * (v + w * d) * dt) * decay;
+        self.at = now;
+        self.width
+    }
+
+    pub(super) fn value(&self, now: Instant) -> f32 {
+        let dt = now
+            .saturating_duration_since(self.at)
+            .as_secs_f32()
+            .min(FOLLOW_DT_CAP);
+        let d = self.width - self.target;
+        let w = DRAG_FOLLOW_OMEGA;
+        let v = self.velocity;
+        let decay = (-w * dt).exp();
+        self.target + (d + (v + w * d) * dt) * decay
+    }
+
+    pub(super) fn velocity_at(&self, now: Instant) -> f32 {
+        let dt = now
+            .saturating_duration_since(self.at)
+            .as_secs_f32()
+            .min(FOLLOW_DT_CAP);
+        let d = self.width - self.target;
+        let w = DRAG_FOLLOW_OMEGA;
+        let v = self.velocity;
+        let decay = (-w * dt).exp();
+        (v - w * (v + w * d) * dt) * decay
+    }
+
+    pub(super) fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// Landed means the gap and the speed are both negligible.
+    pub(crate) fn landed(&self, now: Instant) -> bool {
+        (self.value(now) - self.target).abs() < FOLLOW_LAND && self.velocity_at(now).abs() < 2.
+    }
+}
 
 /// Pointer travel below this is a click, not a drag. Trackpad drift on a
 /// button press must not count as a gesture: a "drag" would save a width the
@@ -319,6 +414,35 @@ mod tests {
 
     fn at(offset: Duration) -> Instant {
         Instant::now() + offset
+    }
+
+    #[test]
+    fn a_follower_advances_across_frames_without_stalling() {
+        let start = at(Duration::ZERO);
+        let mut follower = WidthFollower::new(start, 260., 420.);
+        let first = follower.advance(start + Duration::from_millis(16));
+        let second = follower.advance(start + Duration::from_millis(32));
+        let later = follower.advance(start + Duration::from_millis(160));
+        assert!(first > 260. && first < 420.);
+        assert!(second > first && second < 420.);
+        assert!(later > second && later < 420.);
+        assert!(!follower.landed(start + Duration::from_millis(160)));
+        let settled = follower.advance(start + Duration::from_secs(1));
+        assert!(settled < 420.);
+        assert!(follower.value(start + Duration::from_secs(2)) < 420.);
+    }
+
+    #[test]
+    fn a_follower_is_critically_damped_and_does_not_cross() {
+        let start = at(Duration::ZERO);
+        let mut follower = WidthFollower::new(start, 260., 420.);
+        for step in 1..=120 {
+            let value = follower.advance(start + Duration::from_millis(step * 16));
+            assert!(
+                value <= 420.001,
+                "follower crossed target at {step}: {value}"
+            );
+        }
     }
 
     #[test]

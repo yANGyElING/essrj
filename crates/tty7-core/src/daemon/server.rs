@@ -120,7 +120,9 @@ impl crate::host::server::PaneDirectory for Registry {
                 let (segments, title, _) = pane.scrollback_snapshot();
                 crate::daemon::scrollback::save_checked(id, &segments, title.as_deref())?;
             } else if crate::daemon::scrollback::load(id).is_none() {
-                return Err(std::io::Error::other(format!("pane {id} has no recoverable screen")));
+                return Err(std::io::Error::other(format!(
+                    "pane {id} has no recoverable screen"
+                )));
             }
         }
         Ok(())
@@ -228,7 +230,9 @@ fn spawn_snapshot_keeper(registry: Arc<Registry>) {
                 std::thread::sleep(crate::daemon::scrollback::SNAPSHOT_INTERVAL);
                 for pane in registry.all() {
                     let _writer = registry.snapshot_writer.lock().unwrap();
-                    if registry.get(pane.id).is_none() { continue; }
+                    if registry.get(pane.id).is_none() {
+                        continue;
+                    }
                     if marks.get(&pane.id) == Some(&pane.scrollback_mark()) {
                         continue;
                     }
@@ -305,7 +309,9 @@ fn kill_pane(registry: &Registry, pane_id: u64) {
 /// pane, which is what keeps the sweeps off the file until then.
 fn hibernate_pane(registry: &Registry, pane_id: u64) -> std::io::Result<()> {
     let _writer = registry.snapshot_writer.lock().unwrap();
-    let Some(pane) = registry.get(pane_id) else { return Ok(()); };
+    let Some(pane) = registry.get(pane_id) else {
+        return Ok(());
+    };
     pane.keep_history_for_wake();
     pane.kill();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -835,7 +841,8 @@ fn handle_conn(stream: Stream, registry: Arc<Registry>) -> anyhow::Result<()> {
                 // the name of its history file — and this is what puts the
                 // predecessor's commands behind that name.
                 if let Err(e) = crate::daemon::history::stage(dead, id) {
-                    DaemonMsg::Error(format!("could not stage pane history: {e}")).encode(&mut &write_stream)?;
+                    DaemonMsg::Error(format!("could not stage pane history: {e}"))
+                        .encode(&mut &write_stream)?;
                     return Err(e.into());
                 }
             }
@@ -894,7 +901,6 @@ fn handle_conn(stream: Stream, registry: Arc<Registry>) -> anyhow::Result<()> {
                 // A split wake may still fail on another leaf. Keep the old
                 // copies while the tree references them; the normal sweep
                 // drops them after PaneReplace commits the new layout.
-
             }
             stream_pane(
                 pane,
@@ -1546,9 +1552,17 @@ mod tests {
             }),
             ..PaneSeed::bare(id)
         };
-        let tab = machine.tab_create(ws, None, seed(1), None, None).unwrap().id;
-        machine.pane_split(ws, 1, Axis::Horizontal, 0.4, seed(2), false, None).unwrap();
-        let awake = machine.tab_create(ws, None, seed(9), None, None).unwrap().id;
+        let tab = machine
+            .tab_create(ws, None, seed(1), None, None)
+            .unwrap()
+            .id;
+        machine
+            .pane_split(ws, 1, Axis::Horizontal, 0.4, seed(2), false, None)
+            .unwrap();
+        let awake = machine
+            .tab_create(ws, None, seed(9), None, None)
+            .unwrap()
+            .id;
         let registry = Registry::new();
         let old = spawn(1, None);
         registry.insert(old.clone());
@@ -1579,19 +1593,49 @@ mod tests {
         let saved = machine.machine();
         let leaf = saved.panes.iter().find(|p| p.id == 1).unwrap();
         assert_eq!(leaf.shell.as_ref(), Some(&shell));
-        assert_eq!(leaf.agent.as_ref().unwrap().session_id.as_deref(), Some("f04-fixture-session"));
+        assert_eq!(
+            leaf.agent.as_ref().unwrap().session_id.as_deref(),
+            Some("f04-fixture-session")
+        );
         let restore = restored_screen(RestoreFrom {
             pane_id: 1,
             banner: None,
         })
         .expect("screen on disk");
-        let missing = ShellSpec { program: dir.path().join("missing.exe").display().to_string(), args: vec![], args_are_tty7_defaults: false };
-        assert!(DaemonPane::spawn(3, Some(dir.path().into()), size, Some(missing), None, None, Some(restore), false, || {}).is_err());
-        let retry = restored_screen(RestoreFrom { pane_id: 1, banner: None }).expect("failed spawn must leave its predecessor intact");
+        let missing = ShellSpec {
+            program: dir.path().join("missing.exe").display().to_string(),
+            args: vec![],
+            args_are_tty7_defaults: false,
+        };
+        assert!(
+            DaemonPane::spawn(
+                3,
+                Some(dir.path().into()),
+                size,
+                Some(missing),
+                None,
+                None,
+                Some(restore),
+                false,
+                || {}
+            )
+            .is_err()
+        );
+        let retry = restored_screen(RestoreFrom {
+            pane_id: 1,
+            banner: None,
+        })
+        .expect("failed spawn must leave its predecessor intact");
         let fresh = spawn(4, Some(retry));
         assert!(fresh.alive() && contains(&fresh));
         assert_eq!(fresh.info().cwd.as_deref(), Some(dir.path()));
-        let second = spawn(5, restored_screen(RestoreFrom { pane_id: 2, banner: None }));
+        let second = spawn(
+            5,
+            restored_screen(RestoreFrom {
+                pane_id: 2,
+                banner: None,
+            }),
+        );
         for (old, new) in [(1, 4), (2, 5)] {
             machine.pane_replace(ws, old, seed(new), None).unwrap();
         }

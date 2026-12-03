@@ -2094,7 +2094,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarRecentContinue => "继续",
         L10nKey::SidebarRecentAllProjects => "全部项目",
         L10nKey::SidebarRecentSummary => "{sessions} 个会话 · {projects} 个项目",
-        L10nKey::SidebarRecentSummaryLive => "{sessions} 个会话 · {projects} 个项目 · {live} 个执行中",
+        L10nKey::SidebarRecentSummaryLive => {
+            "{sessions} 个会话 · {projects} 个项目 · {live} 个执行中"
+        }
         L10nKey::SidebarRecentNoMatches => "没有匹配的会话",
         L10nKey::SidebarNoIdeas => "暂无 Emma 想法。",
         L10nKey::SidebarNoIdeasInBucket => "此分类暂无想法。",

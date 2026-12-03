@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>sidebar · 拖拽阻尼追赶</title>
+<style>
+/* ── 配色沿用 design/current-ui 的 dark tokens ─────────────────────────── */
+:root{
+  --bg:#0d0e11; --pane:#191b20; --rail:#16181c; --side:#1c1e23;
+  --fg:#e2e5eb; --resting:#c0c3c8; --muted-fg:#85888f; --faint:#5b5e66;
+  --row-hover:#26292e; --row-selected:#2d3035;
+  --border:#2e3136; --divider:#393b40;
+  --accent:#78a8f5; --success:#43e6a0;
+  --stack:system-ui,-apple-system,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif;
+  --mono:"SF Mono",ui-monospace,"Cascadia Code",Consolas,monospace;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--resting);
+  font:13px/1.4 var(--stack);
+  display:flex; align-items:center; justify-content:center;
+  padding:24px; -webkit-font-smoothing:antialiased;
+}
+body.dragging{cursor:col-resize; user-select:none}
+
+.stage{display:flex; flex-direction:column; gap:14px; width:min(1180px,100%)}
+
+/* ── 窗口 ──────────────────────────────────────────────────────────────── */
+.app{
+  position:relative; width:100%; min-width:860px;
+  height:min(660px,calc(100vh - 190px));
+  display:flex; overflow:hidden;
+  background:var(--pane); border:1px solid var(--border); border-radius:12px;
+  box-shadow:0 24px 60px rgba(0,0,0,.45);
+}
+
+/* ── 左侧 rail ─────────────────────────────────────────────────────────── */
+.rail{
+  flex:none; width:48px; background:var(--rail);
+  border-right:1px solid var(--border);
+  display:flex; flex-direction:column; align-items:center;
+  padding:10px 0; gap:4px;
+}
+.rail button{
+  width:32px; height:32px; display:grid; place-items:center;
+  border:0; border-radius:8px; background:transparent; color:var(--muted-fg); cursor:pointer;
+}
+.rail button:hover{background:var(--row-hover); color:var(--resting)}
+.rail button.on{color:var(--fg); background:var(--row-selected)}
+.rail .grow{flex:1}
+.rail svg{width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round}
+
+/* ── sidebar：宽度由拖拽驱动 ───────────────────────────────────────────── */
+.sidebar{
+  flex:none; width:260px; min-width:0;
+  background:var(--side); display:flex; flex-direction:column; overflow:hidden;
+}
+.sb-head{
+  flex:none; height:52px; display:flex; align-items:center; gap:8px;
+  padding:0 14px; color:var(--fg); font-weight:600; font-size:12.5px;
+  letter-spacing:.1px; white-space:nowrap; overflow:hidden;
+}
+.sb-head .crumb{color:var(--muted-fg); font-weight:500}
+.sb-head .crumb b{color:var(--fg); font-weight:600}
+
+.rows{flex:1; overflow:hidden; padding:4px 6px}
+.row{
+  height:46px; margin-bottom:4px; padding:0 12px 0 10px;
+  display:flex; align-items:center; gap:10px;
+  border-radius:8px; cursor:default; min-width:0;
+}
+.row:hover{background:var(--row-hover)}
+.row.sel{background:var(--row-selected)}
+.tile{
+  flex:none; width:22px; height:22px; border-radius:6px;
+  display:grid; place-items:center; font:600 10.5px/1 var(--stack);
+  color:var(--tint); background:color-mix(in srgb,var(--tint) 16%,transparent);
+}
+.txt{flex:1; min-width:0}
+.t1{white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  font-size:13px; font-weight:500; letter-spacing:.1px; color:var(--resting)}
+.row.sel .t1{color:var(--fg)}
+.t2{margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  font-size:11px; color:var(--muted-fg)}
+.trail{flex:none; width:16px; display:grid; place-items:center}
+.dot{width:6px; height:6px; border-radius:50%; background:var(--faint)}
+.dot.work{background:var(--accent); animation:breath 1.6s ease-in-out infinite}
+@keyframes breath{0%,100%{opacity:1}50%{opacity:.5}}
+.sb-foot{
+  flex:none; height:44px; display:flex; align-items:center; gap:8px;
+  padding:0 16px; color:var(--muted-fg); font-size:12px;
+  border-top:1px solid var(--border); white-space:nowrap; overflow:hidden;
+}
+
+/* ── 拖拽分隔条 ────────────────────────────────────────────────────────── */
+.divider{
+  flex:none; position:relative; z-index:20;
+  width:9px; margin:0 -4px; cursor:col-resize; touch-action:none;
+}
+.divider::before{
+  content:""; position:absolute; top:0; bottom:0; left:4px; width:1px;
+  background:var(--divider); transition:background .12s ease;
+}
+.grip{
+  position:absolute; top:50%; left:50%; width:3px; height:26px; border-radius:3px;
+  transform:translate(-50%,-50%);
+  background:var(--muted-fg); opacity:0;
+  transition:opacity .16s var(--ease-out), transform .22s var(--ease-out), background .16s ease;
+}
+body.engaged .grip{opacity:.85; background:var(--accent); transform:translate(-50%,-50%) scaleY(1.14)}
+@media (hover:hover) and (pointer:fine){
+  .divider:hover::before{background:var(--accent)}
+  .divider:hover .grip{opacity:.6}
+}
+
+/* ── 追赶的可视化：指针位置（虚线）+ 落后区间（填充） ─────────────────── */
+.ghost{
+  position:absolute; top:0; bottom:0; left:0; width:1px; z-index:5;
+  border-left:1px dashed color-mix(in srgb,var(--accent) 70%,transparent);
+  opacity:0; transition:opacity .12s linear; pointer-events:none;
+}
+.lag-fill{
+  position:absolute; top:0; bottom:0; left:0; z-index:4;
+  background:linear-gradient(90deg,
+    color-mix(in srgb,var(--accent) 22%,transparent),
+    color-mix(in srgb,var(--accent) 8%,transparent));
+  opacity:0; transition:opacity .12s linear; pointer-events:none;
+}
+body.engaged .ghost,body.engaged .lag-fill{opacity:1}
+
+/* ── 宽度读数 ──────────────────────────────────────────────────────────── */
+.chip{
+  position:absolute; z-index:31; top:calc(50% - 40px);
+  padding:3px 8px; border-radius:6px;
+  font:500 11px/1.4 var(--mono); font-variant-numeric:tabular-nums;
+  color:var(--muted-fg); background:rgba(22,24,29,.94);
+  border:1px solid var(--divider); white-space:nowrap;
+  opacity:0; pointer-events:none;
+  transform:translateX(var(--x,0px)) translateY(2px);
+  transition:opacity .14s var(--ease-out), transform .18s var(--ease-out), color .14s ease, border-color .14s ease;
+}
+.chip.show,body.engaged .chip{opacity:1; transform:translateX(var(--x,0px)) translateY(0)}
+.chip.lead{color:var(--accent); border-color:color-mix(in srgb,var(--accent) 55%,transparent)}
+
+/* ── 文档列 ────────────────────────────────────────────────────────────── */
+.doc{flex:1; min-width:0; display:flex; flex-direction:column; background:var(--pane)}
+.tabs{
+  flex:none; height:42px; display:flex; align-items:flex-end; gap:2px;
+  padding:0 10px; border-bottom:1px solid var(--border); overflow:hidden;
+}
+.tab{
+  height:33px; display:flex; align-items:center; gap:8px; padding:0 12px;
+  border-radius:7px 7px 0 0; font-size:12px; color:var(--muted-fg);
+  white-space:nowrap; max-width:240px; overflow:hidden;
+}
+.tab.on{background:var(--pane); color:var(--fg); box-shadow:inset 0 0 0 1px var(--border); border-bottom:1px solid var(--pane); margin-bottom:-1px}
+.tab .file{width:7px; height:7px; border-radius:2px; background:var(--accent); opacity:.75}
+.tab.term .file{background:var(--success)}
+.doc-body{flex:1; padding:20px 24px; overflow:hidden}
+.term{
+  height:100%; padding:16px 18px; border:1px solid var(--border); border-radius:10px;
+  background:#141619; font:12px/1.95 var(--mono); color:#a9adb5; overflow:hidden;
+}
+.term .p{color:var(--accent)}
+.term .ok{color:var(--success)}
+.term .dim{color:#5f636b}
+.term .caret{display:inline-block; width:7px; height:14px; margin-left:2px;
+  background:#c9ccd2; vertical-align:-2px; animation:blink 1.1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+
+/* ── 控制条与说明 ──────────────────────────────────────────────────────── */
+.bar{display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:0 4px}
+.seg{display:flex; padding:2px; border:1px solid var(--border); border-radius:9px; background:var(--rail)}
+.seg button{
+  border:0; background:transparent; color:var(--muted-fg); cursor:pointer;
+  padding:6px 12px; border-radius:7px; font:500 12px/1 var(--stack); white-space:nowrap;
+  transition:background .16s ease, color .16s ease;
+}
+.seg button:hover{color:var(--resting)}
+.seg button.on{background:var(--row-selected); color:var(--fg)}
+.knob{display:flex; align-items:center; gap:8px; color:var(--muted-fg); font-size:12px}
+.knob input{
+  -webkit-appearance:none; appearance:none; width:132px; height:3px; border-radius:3px;
+  background:color-mix(in srgb,var(--accent) 40%,var(--divider)); outline:none;
+}
+.knob input::-webkit-slider-thumb{
+  -webkit-appearance:none; width:12px; height:12px; border-radius:50%;
+  background:var(--accent); border:0; cursor:pointer;
+}
+.knob b{color:var(--resting); font:500 12px/1 var(--mono); min-width:24px; text-align:right}
+.act{
+  border:1px solid var(--border); background:var(--rail); color:var(--resting);
+  padding:7px 12px; border-radius:9px; cursor:pointer; font:500 12px/1 var(--stack);
+  transition:background .16s ease, border-color .16s ease, color .16s ease;
+}
+.act:hover{background:var(--row-hover); color:var(--fg); border-color:var(--divider)}
+.stat{
+  margin-left:auto; display:flex; align-items:center; gap:6px;
+  color:var(--muted-fg); font-size:12px; font-variant-numeric:tabular-nums;
+}
+.stat b{color:var(--resting); font:500 12px/1 var(--mono); min-width:34px; text-align:right}
+.stat .lead b{color:var(--accent)}
+.note{
+  margin:0; padding:0 4px; color:var(--faint); font-size:11.5px; line-height:1.7;
+}
+.note i{color:var(--muted-fg); font-style:normal}
+.note code{font:500 11px/1 var(--mono); color:var(--muted-fg)}
+
+@media (prefers-reduced-motion:reduce){
+  .dot.work,.term .caret{animation:none}
+}
+</style>
+
+<div class="stage">
+  <div class="app" id="app">
+    <nav class="rail">
+      <button class="on" title="Sessions" aria-label="Sessions">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h13"/></svg>
+      </button>
+      <button title="Inbox" aria-label="Inbox">
+        <svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M4 13h4l2 3h4l2-3h4"/></svg>
+      </button>
+      <button title="Files" aria-label="Files">
+        <svg viewBox="0 0 24 24"><path d="M4 6h6l2 2h8v11H4z"/></svg>
+      </button>
+      <div class="grow"></div>
+      <button title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6l1.4 1.4m10 10 1.4 1.4m0-12.8-1.4 1.4m-10 10L5.6 18.4"/></svg>
+      </button>
+    </nav>
+
+    <aside class="sidebar" id="sidebar">
+      <div class="sb-head"><span class="crumb">personal&nbsp;/&nbsp;<b>essrj</b></span></div>
+      <div class="rows">
+        <div class="row sel">
+          <div class="tile" style="--tint:#d97757">C</div>
+          <div class="txt">
+            <div class="t1">Damped chase for sidebar drag</div>
+            <div class="t2">src/ui/sidebar_width.rs</div>
+          </div>
+          <div class="trail"><span class="dot work"></span></div>
+        </div>
+        <div class="row">
+          <div class="tile" style="--tint:#78a8f5">S</div>
+          <div class="txt">
+            <div class="t1">Inbox requirements for Emma</div>
+            <div class="t2">docs/inbox-emma-requirements.md</div>
+          </div>
+          <div class="trail"><span class="dot"></span></div>
+        </div>
+        <div class="row">
+          <div class="tile" style="--tint:#8fd0a8">C</div>
+          <div class="txt">
+            <div class="t1">Align rail icons</div>
+            <div class="t2">src/ui/tab_sidebar.rs</div>
+          </div>
+          <div class="trail"><span class="dot"></span></div>
+        </div>
+        <div class="row">
+          <div class="tile" style="--tint:#d6b55a">C</div>
+          <div class="txt">
+            <div class="t1">Session names from directory</div>
+            <div class="t2">a46408a7 · sidebar row</div>
+          </div>
+          <div class="trail"><span class="dot"></span></div>
+        </div>
+        <div class="row">
+          <div class="tile" style="--tint:#a58cf0">C</div>
+          <div class="txt">
+            <div class="t1">Refactor title measurement to respect very long workspace labels</div>
+            <div class="t2">crates/tty7-core · outlier</div>
+          </div>
+          <div class="trail"><span class="dot"></span></div>
+        </div>
+      </div>
+      <div class="sb-foot">+&nbsp;&nbsp;New session</div>
+    </aside>
+
+    <div class="divider" id="divider" title="拖动调整宽度">
+      <div class="grip"></div>
+    </div>
+
+    <main class="doc">
+      <div class="tabs">
+        <div class="tab on"><span class="file"></span>sidebar_width.rs</div>
+        <div class="tab"><span class="file"></span>app.rs</div>
+        <div class="tab term"><span class="file"></span>zsh</div>
+      </div>
+      <div class="doc-body">
+        <div class="term">
+          <div><span class="p">$</span> cargo run --release</div>
+          <div class="dim">&nbsp;&nbsp;Compiling essrj v0.1.0</div>
+          <div class="ok">&nbsp;&nbsp;Finished `release` profile in 41.2s</div>
+          <div><span class="p">$</span> essrj --demo sidebar-drag-damping</div>
+          <div class="dim">&nbsp;&nbsp;drag the divider · 快拖看追赶，慢拖几乎贴手</div>
+          <div class="dim">&nbsp;&nbsp;虚线 = 指针位置，填充 = 落后的距离</div>
+          <div><span class="p">$</span> <span class="caret"></span></div>
+        </div>
+      </div>
+    </main>
+
+    <div class="lag-fill" id="lagFill"></div>
+    <div class="ghost" id="ghost"></div>
+    <div class="chip" id="chip">260px</div>
+  </div>
+
+  <div class="bar">
+    <div class="seg" id="modes">
+      <button data-mode="direct">跟手（现在）</button>
+      <button data-mode="chase" class="on">阻尼追赶</button>
+    </div>
+    <label class="knob">阻尼 ω
+      <input id="omega" type="range" min="24" max="100" step="1" value="33">
+      <b id="omegaVal">33</b>
+    </label>
+    <button class="act" id="play">快拖演示</button>
+    <button class="act" id="reset">重置</button>
+    <div class="stat" id="stat">落后 <b id="lagOut">+0</b>px · 指针 <b id="speedOut">0</b>px/s</div>
+  </div>
+
+  <p class="note">
+    <i>阻尼追赶</i>：边缘目标是指针，宽度按临界阻尼（ζ=1）追过去——距离远时速度大，接近时指数减速，到位停住不回弹。<br>
+    慢拖时稳态落后 ≈ <code>2v/ω</code> 只有几像素，看上去就是贴手；快拖时先落后几十像素再追上。磁吸减速规则不动。
+  </p>
+</div>
+
+<script>
+/* ── 状态 ─────────────────────────────────────────────────────────────── */
+const app       = document.getElementById('app');
+const sidebar   = document.getElementById('sidebar');
+const divider   = document.getElementById('divider');
+const ghost     = document.getElementById('ghost');
+const lagFill   = document.getElementById('lagFill');
+const chip      = document.getElementById('chip');
+const lagOut    = document.getElementById('lagOut');
+const speedOut  = document.getElementById('speedOut');
+const stat      = document.getElementById('stat');
+const modes     = document.getElementById('modes');
+const omegaEl   = document.getElementById('omega');
+const omegaVal  = document.getElementById('omegaVal');
+const playBtn   = document.getElementById('play');
+const resetBtn  = document.getElementById('reset');
+
+const RAIL = 48, MIN = 180, MAX_CAP = 420, COMFY = 260, LAND = 0.2;
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const maxWidth = () => Math.max(MIN, Math.min(MAX_CAP, Math.round(app.clientWidth * 0.42)));
+
+let width = COMFY;        // 实际绘制的宽度（每帧重排的那一个数）
+let velocity = 0;         // 宽度的速度，px/s
+let target = COMFY;       // 指针要求边缘所在的位置
+let mode = 'chase';
+let omega = Number(omegaEl.value);
+let dragging = false, grab = 0;
+let lastX = 0, lastT = 0, pointerSpeed = 0;
+let raf = 0, lastFrame = 0;
+let demo = null;
+
+/* ── 绘制 ─────────────────────────────────────────────────────────────── */
+function paint(){
+  sidebar.style.width = width.toFixed(2) + 'px';
+  const lag = target - width;
+  ghost.style.transform = `translateX(${RAIL + target}px)`;
+  lagFill.style.transform = `translateX(${RAIL + Math.min(width, target)}px)`;
+  lagFill.style.width = Math.abs(lag).toFixed(1) + 'px';
+  const lead = Math.abs(lag) > 8;
+  lagOut.textContent = (lag >= 0 ? '+' : '') + lag.toFixed(0);
+  stat.classList.toggle('lead', lead);
+  speedOut.textContent = Math.round(pointerSpeed);
+  chip.textContent = Math.round(width) + 'px · 落后 ' + Math.abs(lag).toFixed(0);
+  chip.style.setProperty('--x', (RAIL + width + 12) + 'px');
+  chip.classList.toggle('lead', lead);
+}
+
+/* ── 追赶：临界阻尼的闭式解，和帧率无关 ───────────────────────────────── */
+function step(dt){
+  if (mode === 'direct' || reduced){ width = target; velocity = 0; return; }
+  const d = width - target;
+  const decay = Math.exp(-omega * dt);
+  width = target + (d + (velocity + omega * d) * dt) * decay;
+  velocity = (velocity - omega * (velocity + omega * d) * dt) * decay;
+  if (Math.abs(target - width) < LAND && Math.abs(velocity) < 2){
+    width = target; velocity = 0;
+  }
+}
+
+function frame(now){
+  const dt = lastFrame ? Math.min((now - lastFrame) / 1000, 1 / 30) : 1 / 60;
+  lastFrame = now;
+  if (!dragging && !demo) pointerSpeed *= Math.exp(-dt * 10);
+  step(dt);
+  paint();
+  const settled = Math.abs(target - width) < LAND && Math.abs(velocity) < 2;
+  if (settled && !dragging && !demo){
+    width = target; velocity = 0; raf = 0; lastFrame = 0; paint();
+    return;
+  }
+  raf = requestAnimationFrame(frame);
+}
+function ensureLoop(){
+  if (!raf){ lastFrame = 0; raf = requestAnimationFrame(frame); }
+}
+function setTarget(x){
+  target = clamp(x, MIN, maxWidth());
+  ensureLoop();
+  paint();
+}
+
+/* ── 拖动 ─────────────────────────────────────────────────────────────── */
+divider.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  stopDemo();
+  dragging = true;
+  document.body.classList.add('dragging', 'engaged');
+  grab = e.clientX - app.getBoundingClientRect().left - RAIL - width;
+  lastX = e.clientX; lastT = e.timeStamp; pointerSpeed = 0;
+  divider.setPointerCapture(e.pointerId);
+  ensureLoop(); paint();
+});
+divider.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  const dt = Math.max(e.timeStamp - lastT, 1);
+  pointerSpeed = clamp((e.clientX - lastX) / dt * 1000, -12000, 12000);
+  lastX = e.clientX; lastT = e.timeStamp;
+  setTarget(e.clientX - app.getBoundingClientRect().left - RAIL - grab);
+});
+function endDrag(e){
+  if (!dragging) return;
+  dragging = false;
+  pointerSpeed = 0;
+  document.body.classList.remove('dragging', 'engaged');
+  divider.releasePointerCapture?.(e.pointerId);
+  ensureLoop(); paint();
+}
+divider.addEventListener('pointerup', endDrag);
+divider.addEventListener('pointercancel', endDrag);
+divider.addEventListener('pointerenter', () => chip.classList.add('show'));
+divider.addEventListener('pointerleave', () => { if (!dragging) chip.classList.remove('show'); });
+
+/* ── 模式与旋钮 ───────────────────────────────────────────────────────── */
+modes.addEventListener('click', e => {
+  const btn = e.target.closest('button[data-mode]');
+  if (!btn) return;
+  mode = btn.dataset.mode;
+  [...modes.querySelectorAll('button')].forEach(b => b.classList.toggle('on', b === btn));
+  if (mode === 'direct'){ width = target; velocity = 0; }
+  else ensureLoop();
+  paint();
+});
+omegaEl.addEventListener('input', () => {
+  omega = Number(omegaEl.value);
+  omegaVal.textContent = omega;
+  ensureLoop();
+});
+window.addEventListener('resize', () => setTarget(target));
+
+/* ── 快拖演示：用一条指针轨迹喂给同一个追赶器 ─────────────────────────── */
+function stopDemo(){
+  if (demo){ cancelAnimationFrame(demo.raf); demo = null; }
+  document.body.classList.remove('engaged');
+}
+function playDemo(){
+  if (dragging) return;
+  stopDemo();
+  const x0 = RAIL + width;
+  const hi = RAIL + maxWidth();
+  const mid = RAIL + Math.round((COMFY + (hi - RAIL)) / 2) - 20;
+  const keys = [
+    { at: 0,    x: x0  },
+    { at: 170,  x: hi  },   // 快拖出去 ~5k px/s
+    { at: 560,  x: hi  },   // 急停：看它减速贴上去
+    { at: 720,  x: mid },   // 反向快拖
+    { at: 1080, x: mid },   // 又急停
+    { at: 1860, x: mid + 26 }, // 慢拖：几乎贴手
+    { at: 2260, x: mid + 26 },
+  ];
+  const xOf = t => {
+    if (t <= 0) return keys[0].x;
+    for (let i = 1; i < keys.length; i++){
+      if (t <= keys[i].at){
+        const a = keys[i - 1], b = keys[i];
+        const k = (t - a.at) / Math.max(b.at - a.at, 1);
+        return a.x + (b.x - a.x) * k;
+      }
+    }
+    return keys[keys.length - 1].x;
+  };
+  const end = keys[keys.length - 1].at;
+  const t0 = performance.now();
+  document.body.classList.add('engaged');
+  demo = { raf: 0 };
+  const tick = now => {
+    const t = now - t0;
+    const x = xOf(t);
+    pointerSpeed = clamp((xOf(t + 16) - x) / 16 * 1000, -12000, 12000);
+    setTarget(x - RAIL);
+    if (t < end) demo.raf = requestAnimationFrame(tick);
+    else { demo = null; document.body.classList.remove('engaged'); ensureLoop(); paint(); }
+  };
+  demo.raf = requestAnimationFrame(tick);
+}
+playBtn.addEventListener('click', playDemo);
+resetBtn.addEventListener('click', () => {
+  stopDemo();
+  width = target = COMFY; velocity = 0; pointerSpeed = 0;
+  paint();
+});
+
+/* 起步 */
+width = target = COMFY;
+paint();
+</script>
+</html>

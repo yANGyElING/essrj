@@ -806,15 +806,20 @@ fn run_request(
                     "this peer serves no panes, so it cannot put a tab to sleep",
                 ));
             };
-            let _transition = conn.attachments.sleep_transition.lock().unwrap_or_else(|e| e.into_inner());
+            let _transition = conn
+                .attachments
+                .sleep_transition
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let machine = conn.machine()?;
             // No machine lock during pane I/O: readers can publish pane facts
             // while holding the pane state. Revalidate the exact layout and
             // the active-tab guard in the machine transaction afterwards.
             let prepared = if hibernated {
                 let tree = machine.workspace(workspace)?;
-                let current = tree.tabs.iter().find(|t| t.id == tab)
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no tab {tab}")))?;
+                let current = tree.tabs.iter().find(|t| t.id == tab).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, format!("no tab {tab}"))
+                })?;
                 directory.prepare_sleep(&current.root.pane_ids())?;
                 Some(current.root.clone())
             } else {
@@ -834,7 +839,11 @@ fn run_request(
             if hibernated {
                 let mut stopped = Vec::new();
                 for pane in &panes {
-                    directory.hibernate_pane(*pane).map_err(|e| io::Error::other(format!("tab {tab}: stopped {stopped:?}; pane {pane} not confirmed stopped: {e}")))?;
+                    directory.hibernate_pane(*pane).map_err(|e| {
+                        io::Error::other(format!(
+                            "tab {tab}: stopped {stopped:?}; pane {pane} not confirmed stopped: {e}"
+                        ))
+                    })?;
                     stopped.push(*pane);
                 }
             }
@@ -1780,8 +1789,12 @@ mod aggregate_tests {
             }
         }
 
-        fn prepare_sleep(&self, _: &[u64]) -> io::Result<()> { Ok(()) }
-        fn hibernate_pane(&self, _pane_id: u64) -> io::Result<()> { Ok(()) }
+        fn prepare_sleep(&self, _: &[u64]) -> io::Result<()> {
+            Ok(())
+        }
+        fn hibernate_pane(&self, _pane_id: u64) -> io::Result<()> {
+            Ok(())
+        }
 
         fn agent_states(&self) -> Vec<PaneAgentState> {
             vec![PaneAgentState {
@@ -1970,7 +1983,10 @@ mod aggregate_tests {
     struct SleepRecorder {
         store: Arc<MachineStore>,
         fail_prepare: std::sync::atomic::AtomicBool,
-        pause: Option<(std::sync::mpsc::Sender<()>, Mutex<std::sync::mpsc::Receiver<()>>)>,
+        pause: Option<(
+            std::sync::mpsc::Sender<()>,
+            Mutex<std::sync::mpsc::Receiver<()>>,
+        )>,
         stopped: std::sync::Mutex<Vec<(u64, bool)>>,
     }
 
@@ -1992,13 +2008,19 @@ mod aggregate_tests {
         }
 
         fn prepare_sleep(&self, _: &[u64]) -> io::Result<()> {
-            if self.fail_prepare.load(Ordering::SeqCst) { return Err(io::Error::other("injected snapshot write failure")); }
+            if self.fail_prepare.load(Ordering::SeqCst) {
+                return Err(io::Error::other("injected snapshot write failure"));
+            }
             Ok(())
         }
         fn hibernate_pane(&self, pane_id: u64) -> io::Result<()> {
             if let Some((entered, resume)) = &self.pause {
                 entered.send(()).unwrap();
-                resume.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+                resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
             }
             let asleep = self.store.machine().workspaces.iter().any(|w| {
                 w.tabs
@@ -2044,7 +2066,8 @@ mod aggregate_tests {
         let other = store.tab_create(ws.id, None, seed(9), None, None).unwrap();
         let recorder = Arc::new(SleepRecorder {
             store: Arc::clone(&store),
-            fail_prepare: true.into(), pause: None,
+            fail_prepare: true.into(),
+            pause: None,
             stopped: std::sync::Mutex::new(Vec::new()),
         });
         let client = client_with(Services {
@@ -2053,11 +2076,18 @@ mod aggregate_tests {
             panes: Some(recorder.clone()),
         });
         assert!(client.hello().has_feature(feature::TAB_HIBERNATE));
-        assert!(client.call(ControlRequest::TabSetHibernated { workspace: ws.id, tab: tab.id, hibernated:true }).is_err());
+        assert!(
+            client
+                .call(ControlRequest::TabSetHibernated {
+                    workspace: ws.id,
+                    tab: tab.id,
+                    hibernated: true
+                })
+                .is_err()
+        );
         assert!(recorder.stopped.lock().unwrap().is_empty());
         assert!(!store.workspace(ws.id).unwrap().tabs[0].hibernated);
         recorder.fail_prepare.store(false, Ordering::SeqCst);
-
 
         let ReplyOk::Panes(panes) = client
             .call(ControlRequest::TabSetHibernated {
@@ -2105,19 +2135,35 @@ mod aggregate_tests {
     fn concurrent_control_links_cannot_clear_the_mark_inside_a_stop() {
         let dir = tempfile::tempdir().unwrap();
         let store = MachineStore::open(dir.path().join(machine::MACHINE_FILE));
-        let ws = store.workspace_create(None,None,None).unwrap().id;
-        let tab = store.tab_create(ws,None,seed(7),None,None).unwrap().id;
-        store.tab_create(ws,None,seed(8),None,None).unwrap();
+        let ws = store.workspace_create(None, None, None).unwrap().id;
+        let tab = store.tab_create(ws, None, seed(7), None, None).unwrap().id;
+        store.tab_create(ws, None, seed(8), None, None).unwrap();
         let (entered, stopping) = std::sync::mpsc::channel();
         let (resume, paused) = std::sync::mpsc::channel();
-        let services = Services { machine:Some(store.clone()), attachments: Default::default(), panes:Some(Arc::new(SleepRecorder { store:store.clone(), stopped:Default::default(), fail_prepare:false.into(), pause:Some((entered,Mutex::new(paused))) })) };
-        let (a,b) = (client_with(services.clone()),client_with(services));
-        let req = move |hibernated| ControlRequest::TabSetHibernated {workspace:ws,tab,hibernated};
+        let services = Services {
+            machine: Some(store.clone()),
+            attachments: Default::default(),
+            panes: Some(Arc::new(SleepRecorder {
+                store: store.clone(),
+                stopped: Default::default(),
+                fail_prepare: false.into(),
+                pause: Some((entered, Mutex::new(paused))),
+            })),
+        };
+        let (a, b) = (client_with(services.clone()), client_with(services));
+        let req = move |hibernated| ControlRequest::TabSetHibernated {
+            workspace: ws,
+            tab,
+            hibernated,
+        };
         let stop = std::thread::spawn(move || a.call(req(true)));
         stopping.recv_timeout(Duration::from_secs(3)).unwrap();
         let (done, wake) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(b.call(req(false))).unwrap());
-        assert!(matches!(wake.recv_timeout(Duration::from_millis(100)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        assert!(matches!(
+            wake.recv_timeout(Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
         assert!(store.workspace(ws).unwrap().tabs[0].hibernated);
         resume.send(()).unwrap();
         stop.join().unwrap().unwrap();

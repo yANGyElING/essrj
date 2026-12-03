@@ -1304,8 +1304,7 @@ mod tests {
 
     #[test]
     fn a_log_without_an_answer_reads_as_nothing() {
-        let log =
-            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"在吗"}]}}"#;
+        let log = r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"在吗"}]}}"#;
         assert!(last_reply_in(CLIAgent::Pi, log).is_none());
         assert!(reply_prose("```\ncode only\n```").is_none());
     }

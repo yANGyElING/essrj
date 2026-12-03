@@ -4396,8 +4396,8 @@ mod notification_tests {
     #[test]
     fn a_v1_notice_binds_to_its_pane_and_marks_the_protocol() {
         use crate::terminal::notification::AskProtocol;
-        let matching = agent_ask_gate("TTY7_ASK_V1|7|abcd1234ef567890", 7)
-            .expect("v1 notice bound to pane 7");
+        let matching =
+            agent_ask_gate("TTY7_ASK_V1|7|abcd1234ef567890", 7).expect("v1 notice bound to pane 7");
         assert_eq!(matching.protocol, AskProtocol::V1);
         assert_eq!(matching.request_id, "abcd1234ef567890");
         // Cross-pane and malformed notices never open a card.

@@ -1,0 +1,188 @@
+/// the one on its way out — while the layout settles instead of snapping.
+///
+/// The width lives in the pane tree (`SplitHandle`); this is only the record
+/// of where it is travelling, so a newer move can supersede an older one and
+/// so a close can be finished after the collapse has been seen.
+struct PaneLayoutMotion {
+    generation: u64,
+    tab: tty7_core::core::machine::TabId,
+    pane: gpui::EntityId,
+    split: crate::ui::pane::SplitHandle,
+    from: f32,
+    to: f32,
+    /// `true` when the motion is a close waiting on its own collapse.
+    closing: bool,
+}
+
+pub struct Tty7App {
+    pub(crate) tabs: Vec<Tab>,
+    pub(crate) active: usize,
+    pub(crate) font_size: f32,
+    pub(crate) line_height: f32,
+    pub(crate) font_family: String,
+    pub(crate) font_family_bold: Option<String>,
+    pub(crate) font_family_italic: Option<String>,
+    pub(crate) font_fallbacks: Vec<String>,
+    pub(crate) font_features: Option<gpui::FontFeatures>,
+    terminal_cursor_style: ConfigCursorStyle,
+    terminal_scrollback_limit: usize,
+    _config_watch: Subscription,
+    _keystroke_watch: Subscription,
+    _activation_watch: Subscription,
+    _git_status_watch: Subscription,
+    _appearance_watch: Subscription,
+    pub(crate) palette: Option<Entity<PaletteView>>,
+    /// A palette that was just closed and is drawing its exit: it sits under
+    /// every other overlay and takes no input, and a timer drops it one
+    /// `STATE` beat later. `Some` while the palette is closed.
+    pub(crate) palette_exit: Option<Entity<PaletteView>>,
+    /// Identifies one palette beat, the way the rail's and the asides' own
+    /// counters identify theirs.
+    palette_motion_gen: u64,
+    palette_sub: Option<Subscription>,
+    /// Preset that was live when the palette's theme picker started previewing.
+    /// `Some` means the theme on screen is a preview that was never written to
+    /// disk, and closing the palette without confirming puts this one back.
+    theme_preview_restore: Option<String>,
+                            self.render_pane_header(
+                                slot,
+                                index,
+                                maximized.is_some_and(|leaf| leaf.entity_id() == slot.entity_id()),
+                                several && maximized.is_none() && lifted.is_none(),
+                                current == Some(slot.entity_id()),
+                                several,
+                                reservations
+                                    .get(&slot.entity_id())
+                                    .copied()
+                                    .unwrap_or_default(),
+                                window,
+                                cx,
+                            ),
+                        )
+                    })
+                    .collect();
+                let mut chrome = crate::ui::pane::PaneChrome {
+                    dim_inactive: maximized.is_none()
+                        && several
+                        && cx.global::<Config>().dim_inactive_panes,
+                    current,
+                    reservations,
+                    lifted,
+                    headers,
+                    sides: subagent_sides,
+                };
+                let content = match maximized {
+                    Some(leaf) => crate::ui::pane::Pane::leaf(PaneSlot::Ready(leaf.clone()))
+                        .render(&mut chrome, tree_width, edges, window, cx),
+                    None => active_tab
+                        .pane
+                        .render(&mut chrome, tree_width, edges, window, cx),
+                };
+                let zoom_motion = self.zoom_motion.filter(|motion| {
+                    if motion.tab != self.active {
+                        return false;
+                    }
+                    let pane_exists = active_tab
+                        .pane
+                        .leaves()
+                        .iter()
+                        .any(|slot| slot.entity_id() == motion.pane);
+                    pane_exists
+                        && if motion.zooming_in {
+                            maximized.is_some_and(|leaf| leaf.entity_id() == motion.pane)
+                        } else {
+                            maximized.is_none()
+                                && active_tab
+                                    .focus_target()
+                                    .is_some_and(|slot| slot.entity_id() == motion.pane)
+                        }
+                });
+                let content = div()
+                    .relative()
+                    .h_full()
+                    .flex_none()
+                    .when(local_chrome, |d| d.w(px(tree_width)))
+                    .when(!local_chrome, |d| d.w_full())
+                    .child(
+                        gpui::canvas(
+                            {
+                                let area = self.pane_area.clone();
+                                let pane_edges = self.pane_edges.clone();
+                                let pane_viewport = self.pane_viewport.clone();
+                                move |bounds: Bounds<Pixels>, _, _| {
+                                    area.set(Some(bounds));
+                                    pane_edges.set(edges);
+                                    pane_viewport.set(Some(Bounds {
+                                        origin: point(
+                                            bounds.origin.x - px(scroll_x),
+                                            bounds.origin.y,
+                                        ),
+                                        size: size(px(available), bounds.size.height),
+                                    }));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(if let Some(motion) = zoom_motion {
+                        div()
+                            .size_full()
+                            .child(content)
+                            .with_animation(
+                                ("pane-zoom-transition", motion.generation as usize),
+                                Animation::new(std::time::Duration::from_millis(
+                                    PANE_ZOOM_MOTION_MS,
+                                ))
+            .then(|| self.render_document_header(document_chrome, window, cx))
+            .flatten();
+        let (overlays, document_column) = match document_dock_px {
+            _ if self.todo_open => (Vec::new(), None),
+            Some(w) => (
+                Vec::new(),
+                self.render_document_column(w, document_chrome, window, cx),
+            ),
+            None => {
+                let diff_overlay = self.render_diff_overlay(
+                    crate::ui::document_column::DocumentChrome::Fill,
+                    window,
+                    cx,
+                );
+                let code_overlay = self.render_code_overlay(
+                    crate::ui::document_column::DocumentChrome::Fill,
+                    window,
+                    cx,
+                );
+                let mut pair = vec![
+                    (OverlayTop::Diff, diff_overlay),
+                    (OverlayTop::Code, code_overlay),
+                ];
+                if self
+                    .tabs
+                    .get(self.active)
+                    .is_some_and(|t| t.overlay_top == OverlayTop::Diff)
+                {
+                    pair.reverse();
+                }
+                (
+                    pair.into_iter()
+                        .filter_map(|(_, el)| el)
+                        .collect::<Vec<gpui::AnyElement>>(),
+                    None,
+                )
+            }
+        };
+        let document_px = document_column
+            .as_ref()
+            .map_or(0., |_| document_dock_px.unwrap_or_default());
+
+        let right_panel = (!self.todo_open)
+            .then(|| self.render_right_panel(window, cx))
+            .flatten();
+        // A docked document takes the same fork the right panel does: on
+        // Windows and Linux the window controls live at the right end of the
+        // title bar, so the bar has to span the workspace rather than sit
+        // inside the terminal column with a column drawn to the right of it.
+        let panel_below_title_bar = (right_panel.is_some() || document_column.is_some())
+            && !cfg!(target_os = "macos")

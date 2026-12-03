@@ -77,7 +77,7 @@ claim 文件 ask-claim-<id>.txt
 失败路径：
 
 - **用户取消**：答案 `cancel=1`（只有 V1 卡片有 Cancel 按钮；窗口关闭时 lease 分支也写 `cancel=1`）。生产者回 `permissionDecision: deny` 并清状态。
-- **UI 消失**：请求文件 mtime 变旧（>15s；Emma gate 为 30s）→ 生产者回退/取消；Rust hook 与 Pi 桥都有这个检查。非法答案在 Rust 侧立即回退，Pi 桥则继续等到超时（两端行为不同）。
+- **UI 消失**：请求文件 mtime 变旧（>15s；Emma gate 为 30s）→ 生产者回退/取消；Rust hook 与 Pi 桥都有这个检查。非法答案在 Rust 侧和 Pi 桥都立即回退到原生 prompt，不会反复读取同一个文件直到超时。
 - **生产者被强杀**：来不及删文件，但请求里的 `expires` 到期后 UI 的 lease 撤卡，删除请求/claim；答案文件若已在最后一个 poll tick 写出则保留（避免删掉用户刚写的答案）。
 
 ## 5. adapter 差异

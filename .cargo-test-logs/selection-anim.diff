@@ -1,0 +1,1436 @@
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index 254ff26e..a7e6eef6 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -5,0 +6 @@ use gpui::{
++use std::time::{Duration, Instant};
+@@ -1215,0 +1217,44 @@ struct PaneLayoutMotion {
++/// The focused pane's outline, moving on Rex's short ease-out beat. Only the
++/// chrome moves; the terminal grid and its content are never transformed.
++struct PaneFocusMotion {
++    tab: tty7_core::core::machine::TabId,
++    current: Option<gpui::EntityId>,
++    from: Bounds<Pixels>,
++    to: Bounds<Pixels>,
++    at: Instant,
++}
++
++impl PaneFocusMotion {
++    const DURATION: Duration = Duration::from_millis(150);
++    const DIM_DURATION: Duration = Duration::from_millis(180);
++
++    fn dim_progress(&self, now: Instant) -> f32 {
++        let t = (now.saturating_duration_since(self.at).as_secs_f32()
++            / Self::DIM_DURATION.as_secs_f32())
++            .min(1.);
++        ease_out_quint()(t)
++    }
++
++    fn bounds(&self, now: Instant) -> Bounds<Pixels> {
++        let t = (now.saturating_duration_since(self.at).as_secs_f32()
++            / Self::DURATION.as_secs_f32())
++            .min(1.);
++        let e = ease_out_quint()(t);
++        let lerp = |a: f32, b: f32| a + (b - a) * e;
++        Bounds {
++            origin: point(
++                px(lerp(self.from.origin.x.as_f32(), self.to.origin.x.as_f32())),
++                px(lerp(self.from.origin.y.as_f32(), self.to.origin.y.as_f32())),
++            ),
++            size: size(
++                px(lerp(self.from.size.width.as_f32(), self.to.size.width.as_f32())),
++                px(lerp(self.from.size.height.as_f32(), self.to.size.height.as_f32())),
++            ),
++        }
++    }
++
++    fn running(&self, now: Instant) -> bool {
++        now.saturating_duration_since(self.at) < Self::DIM_DURATION
++    }
++}
++
+@@ -1285,0 +1331,3 @@ pub struct Tty7App {
++    /// Where the active-pane border was drawn last frame, so a focus change
++    /// moves it on Rex's 150ms ease-out instead of snapping.
++    pane_focus_motion: Option<PaneFocusMotion>,
+@@ -1295 +1343,4 @@ pub struct Tty7App {
+-    activate_after_wake: Option<(tty7_core::core::machine::TabId, tty7_core::core::machine::TabId)>,
++    activate_after_wake: Option<(
++        tty7_core::core::machine::TabId,
++        tty7_core::core::machine::TabId,
++    )>,
+@@ -1297 +1348,4 @@ pub struct Tty7App {
+-    close_after_wake: Option<(tty7_core::core::machine::TabId, tty7_core::core::machine::TabId)>,
++    close_after_wake: Option<(
++        tty7_core::core::machine::TabId,
++        tty7_core::core::machine::TabId,
++    )>,
+@@ -1366,0 +1421,3 @@ pub struct Tty7App {
++    /// While a drag is held the width follows the pointer through this
++    /// critically damped follower instead of tracking it 1:1.
++    pub(crate) sidebar_width_follow: Rc<RefCell<Option<crate::ui::sidebar_width::WidthFollower>>>,
+@@ -2126,0 +2184 @@ impl Tty7App {
++            pane_focus_motion: None,
+@@ -2197,0 +2256 @@ impl Tty7App {
++            sidebar_width_follow: Rc::new(RefCell::new(None)),
+@@ -2879 +2938,4 @@ impl Tty7App {
+-            && self.tabs.get(self.active).is_some_and(|tab| !tab.is_asleep())
++            && self
++                .tabs
++                .get(self.active)
++                .is_some_and(|tab| !tab.is_asleep())
+@@ -5121,2 +5183,9 @@ impl Tty7App {
+-            tab.asleep.as_ref()?.candidates.iter()
+-                .position(|candidate| candidate.as_ref().is_some_and(|slot| slot.entity_id() == slot_id))
++            tab.asleep
++                .as_ref()?
++                .candidates
++                .iter()
++                .position(|candidate| {
++                    candidate
++                        .as_ref()
++                        .is_some_and(|slot| slot.entity_id() == slot_id)
++                })
+@@ -5126,2 +5195,3 @@ impl Tty7App {
+-        if wake && (staged.is_none()
+-            || crate::ui::remote_workspace::workspace_is_preempted(cx, self.workspace))
++        if wake
++            && (staged.is_none()
++                || crate::ui::remote_workspace::workspace_is_preempted(cx, self.workspace))
+@@ -5131 +5201,3 @@ impl Tty7App {
+-            if let Ok(parts) = parts && !parts.restored {
++            if let Ok(parts) = parts
++                && !parts.restored
++            {
+@@ -5133 +5205,4 @@ impl Tty7App {
+-                let host = parts.workspace.as_ref().map_or(HostId::LOCAL, |ws| ws.target.host_id());
++                let host = parts
++                    .workspace
++                    .as_ref()
++                    .map_or(HostId::LOCAL, |ws| ws.target.host_id());
+@@ -5144 +5219,4 @@ impl Tty7App {
+-                    if self.activate_after_wake.is_some_and(|(target, _)| target == id) {
++                    if self
++                        .activate_after_wake
++                        .is_some_and(|(target, _)| target == id)
++                    {
+@@ -5147 +5225,4 @@ impl Tty7App {
+-                    if self.close_after_wake.is_some_and(|(target, _)| target == id) {
++                    if self
++                        .close_after_wake
++                        .is_some_and(|(target, _)| target == id)
++                    {
+@@ -5171,2 +5252,2 @@ impl Tty7App {
+-        let keep_editor_focus = pending.read(cx).preserve_editor_focus_on_land
+-            && self.editor_has_focus(window, cx);
++        let keep_editor_focus =
++            pending.read(cx).preserve_editor_focus_on_land && self.editor_has_focus(window, cx);
+@@ -5198 +5279,5 @@ impl Tty7App {
+-            if asleep.candidates.iter().all(|c| matches!(c, Some(PaneSlot::Ready(_)))) {
++            if asleep
++                .candidates
++                .iter()
++                .all(|c| matches!(c, Some(PaneSlot::Ready(_))))
++            {
+@@ -5612 +5697,5 @@ impl Tty7App {
+-        if source.read(cx).subagents_stale_cutoff_for(&snapshot).is_some() {
++        if source
++            .read(cx)
++            .subagents_stale_cutoff_for(&snapshot)
++            .is_some()
++        {
+@@ -5639,2 +5728 @@ impl Tty7App {
+-        let mut budget =
+-            crate::ui::sidebar_panes::SUB_ROWS_MAX.saturating_sub(already);
++        let mut budget = crate::ui::sidebar_panes::SUB_ROWS_MAX.saturating_sub(already);
+@@ -5704 +5792,3 @@ impl Tty7App {
+-            terminals.iter().any(|leaf| leaf.entity_id() == zoom.entity_id())
++            terminals
++                .iter()
++                .any(|leaf| leaf.entity_id() == zoom.entity_id())
+@@ -6298 +6388,5 @@ impl Tty7App {
+-            if let Some(slot) = asleep.candidates.iter_mut().find(|s| s.as_ref().is_some_and(|s| s.entity_id() == id)) {
++            if let Some(slot) = asleep
++                .candidates
++                .iter_mut()
++                .find(|s| s.as_ref().is_some_and(|s| s.entity_id() == id))
++            {
+@@ -6898 +6992,3 @@ impl Tty7App {
+-        let Some(tab) = self.tabs.get(index) else { return };
++        let Some(tab) = self.tabs.get(index) else {
++            return;
++        };
+@@ -6904 +7000,3 @@ impl Tty7App {
+-                if self.wake_is_connecting(index, cx) && let Some(active) = self.tabs.get(self.active) {
++                if self.wake_is_connecting(index, cx)
++                    && let Some(active) = self.tabs.get(self.active)
++                {
+@@ -6981,2 +7079,8 @@ impl Tty7App {
+-    pub(crate) fn hibernate_menu_target(&self, id: tty7_core::core::machine::TabId, asleep: bool) -> Option<usize> {
+-        self.tabs.iter().position(|tab| tab.tree_id.get() == id && tab.is_asleep() == asleep)
++    pub(crate) fn hibernate_menu_target(
++        &self,
++        id: tty7_core::core::machine::TabId,
++        asleep: bool,
++    ) -> Option<usize> {
++        self.tabs
++            .iter()
++            .position(|tab| tab.tree_id.get() == id && tab.is_asleep() == asleep)
+@@ -7048 +7152,3 @@ impl Tty7App {
+-        if crate::ui::agent_ask_center::pending_count(window.window_handle(), cx) != 0 { return; }
++        if crate::ui::agent_ask_center::pending_count(window.window_handle(), cx) != 0 {
++            return;
++        }
+@@ -7084 +7190,6 @@ impl Tty7App {
+-        tab.asleep = Some(Asleep { layout, view, home, candidates: Vec::new() });
++        tab.asleep = Some(Asleep {
++            layout,
++            view,
++            home,
++            candidates: Vec::new(),
++        });
+@@ -7114,2 +7225,4 @@ impl Tty7App {
+-        let pane = stage_wake(&layout, &mut asleep.candidates, |leaf, previous| {
+-            match previous {
++        let pane = stage_wake(
++            &layout,
++            &mut asleep.candidates,
++            |leaf, previous| match previous {
+@@ -7117 +7230,4 @@ impl Tty7App {
+-                    if matches!(p.read(cx).state, crate::ui::pending_pane::PendingState::Failed(_)) {
++                    if matches!(
++                        p.read(cx).state,
++                        crate::ui::pending_pane::PendingState::Failed(_)
++                    ) {
+@@ -7124 +7240,9 @@ impl Tty7App {
+-                None => match session_to_pane(pane_ws.as_ref(), self.workspace, leaf, None, self.font_size, window, cx) {
++                None => match session_to_pane(
++                    pane_ws.as_ref(),
++                    self.workspace,
++                    leaf,
++                    None,
++                    self.font_size,
++                    window,
++                    cx,
++                ) {
+@@ -7133,2 +7257,2 @@ impl Tty7App {
+-            }
+-        });
++            },
++        );
+@@ -7139 +7263,3 @@ impl Tty7App {
+-            if failed { window.push_notification(t(L10nKey::TabWakeFailed), cx); }
++            if failed {
++                window.push_notification(t(L10nKey::TabWakeFailed), cx);
++            }
+@@ -7153,2 +7279,6 @@ impl Tty7App {
+-            let Some(asleep) = &mut tab.asleep else { continue };
+-            for view in std::mem::take(&mut asleep.candidates).into_iter().flatten()
++            let Some(asleep) = &mut tab.asleep else {
++                continue;
++            };
++            for view in std::mem::take(&mut asleep.candidates)
++                .into_iter()
++                .flatten()
+@@ -7179 +7309,4 @@ impl Tty7App {
+-            if self.tabs.get(self.active).is_some_and(|tab| tab.tree_id.get() == origin)
++            if self
++                .tabs
++                .get(self.active)
++                .is_some_and(|tab| tab.tree_id.get() == origin)
+@@ -7193 +7326,5 @@ impl Tty7App {
+-            if self.tabs.get(self.active).is_some_and(|tab| tab.tree_id.get() == closing) {
++            if self
++                .tabs
++                .get(self.active)
++                .is_some_and(|tab| tab.tree_id.get() == closing)
++            {
+@@ -7760,2 +7897,12 @@ impl Tty7App {
+-            let successor = self.tabs.iter().enumerate()
+-                .filter(|(_, tab)| tab.is_asleep() && !crate::ui::tree_sync::sleep_pending(cx, self.workspace, tab.tree_id.get()))
++            let successor = self
++                .tabs
++                .iter()
++                .enumerate()
++                .filter(|(_, tab)| {
++                    tab.is_asleep()
++                        && !crate::ui::tree_sync::sleep_pending(
++                            cx,
++                            self.workspace,
++                            tab.tree_id.get(),
++                        )
++                })
+@@ -7780 +7927,4 @@ impl Tty7App {
+-        if self.close_after_wake.is_some_and(|(target, closing)| target == closing_id || closing == closing_id) {
++        if self
++            .close_after_wake
++            .is_some_and(|(target, closing)| target == closing_id || closing == closing_id)
++        {
+@@ -7783 +7933,4 @@ impl Tty7App {
+-        if self.activate_after_wake.is_some_and(|(target, _)| target == closing_id) {
++        if self
++            .activate_after_wake
++            .is_some_and(|(target, _)| target == closing_id)
++        {
+@@ -7830 +7983,6 @@ impl Tty7App {
+-            for view in asleep.candidates.iter().flatten().filter_map(PaneSlot::terminal) {
++            for view in asleep
++                .candidates
++                .iter()
++                .flatten()
++                .filter_map(PaneSlot::terminal)
++            {
+@@ -10401,0 +10560 @@ impl Tty7App {
++            self.sidebar_width_follow.borrow_mut().take();
+@@ -11874 +12033,3 @@ impl Render for Tty7App {
+-            _ if self.todo_open && self.recent_open => self.render_recent(window, cx).into_any_element(),
++            _ if self.todo_open && self.recent_open => {
++                self.render_recent(window, cx).into_any_element()
++            }
+@@ -11881,8 +12042,14 @@ impl Render for Tty7App {
+-                div().size_full().flex().items_center().justify_center()
+-                    .child(gpui_component::button::Button::new("wake-restored-tab")
+-                        .label(t(L10nKey::TabContextWake))
+-                        .on_click(cx.listener(move |this, _, window, cx| {
+-                            if let Some(index) = this.hibernate_menu_target(id, true) {
+-                                this.activate(index, window, cx);
+-                            }
+-                        })))
++                div()
++                    .size_full()
++                    .flex()
++                    .items_center()
++                    .justify_center()
++                    .child(
++                        gpui_component::button::Button::new("wake-restored-tab")
++                            .label(t(L10nKey::TabContextWake))
++                            .on_click(cx.listener(move |this, _, window, cx| {
++                                if let Some(index) = this.hibernate_menu_target(id, true) {
++                                    this.activate(index, window, cx);
++                                }
++                            })),
++                    )
+@@ -12043,0 +12211 @@ impl Render for Tty7App {
++                    inactive_fade: std::collections::HashMap::new(),
+@@ -12046,0 +12215,82 @@ impl Render for Tty7App {
++
++                // Rex-style focus chrome: the outline and inactive fade travel
++                // for 150ms on a strong ease-out. The terminal grid itself is
++                // never transformed, so text never ghosts or overlaps.
++                let focus_now = Instant::now();
++                let focus_bounds = current
++                    .and_then(|id| rects.get(&id).copied())
++                    .map(|r| Bounds {
++                        origin: point(px(r.x), px(r.y)),
++                        size: size(px(r.w), px(r.h)),
++                    });
++                let motion_enabled = crate::ui::tab_strip::badge_motion_enabled();
++                let mut focus_moving = false;
++                let focus_outline = if !several || maximized.is_some() {
++                    self.pane_focus_motion = None;
++                    None
++                } else if let (Some(tab_id), Some(to)) =
++                    (Some(active_tab.tree_id.get()), focus_bounds)
++                {
++                    if !motion_enabled {
++                        self.pane_focus_motion = None;
++                        Some(to)
++                    } else {
++                        let changed = self
++                            .pane_focus_motion
++                            .as_ref()
++                            .is_none_or(|m| m.tab != tab_id || m.current != current);
++                        if changed {
++                            let from = self
++                                .pane_focus_motion
++                                .as_ref()
++                                .filter(|m| m.tab == tab_id)
++                                .map(|m| m.bounds(focus_now))
++                                .unwrap_or(to);
++                            self.pane_focus_motion = Some(PaneFocusMotion {
++                                tab: tab_id,
++                                current,
++                                from,
++                                to,
++                                at: focus_now,
++                            });
++                        } else if let Some(m) = self.pane_focus_motion.as_mut() {
++                            m.to = to;
++                        }
++                        let m = self.pane_focus_motion.as_ref().unwrap();
++                        let b = m.bounds(focus_now);
++                        focus_moving = m.running(focus_now);
++                        Some(b)
++                    }
++                } else {
++                    self.pane_focus_motion = None;
++                    None
++                };
++                if focus_moving {
++                    window.request_animation_frame();
++                }
++
++                let focus_progress = if motion_enabled {
++                    self
++                        .pane_focus_motion
++                        .as_ref()
++                        .filter(|m| m.tab == active_tab.tree_id.get())
++                        .map(|m| m.dim_progress(focus_now))
++                } else {
++                    None
++                };
++                let inactive_fade = leaves
++                    .iter()
++                    .filter_map(|slot| {
++                        let id = slot.entity_id();
++                        let amount = if !chrome.dim_inactive || !several {
++                            0.
++                        } else if Some(id) == current {
++                            0.
++                        } else {
++                            focus_progress.unwrap_or(1.)
++                        };
++                        Some((id, amount))
++                    })
++                    .collect();
++                chrome.inactive_fade = inactive_fade;
++
+@@ -12053,0 +12304,28 @@ impl Render for Tty7App {
++                let content = if let Some(bounds) = focus_outline {
++                    let accent = cx.theme().accent;
++                    let r = px(crate::ui::pane_surface::radius(cx));
++                    div()
++                        .relative()
++                        .size_full()
++                        .child(content)
++                        .child(
++                            gpui::canvas(
++                                |_, _, _| (),
++                                move |_, _, window, _| {
++                                    window.paint_quad(gpui::quad(
++                                        bounds,
++                                        r,
++                                        gpui::transparent_black(),
++                                        px(1.5),
++                                        accent,
++                                        gpui::BorderStyle::Solid,
++                                    ));
++                                },
++                            )
++                            .absolute()
++                            .inset_0(),
++                        )
++                        .into_any_element()
++                } else {
++                    content
++                };
+@@ -12179,19 +12457,4 @@ impl Render for Tty7App {
+-        // A tab that has just come to the front has nothing on screen yet: it
+-        // arrives over 140ms instead of cutting in, so the content follows the
+-        // highlight the click already moved. Keyed by the tab, so a switch
+-        // starts a new arrival and standing still does not.
+-        let body: gpui::AnyElement = match self.tabs.get(self.active).filter(|_| !self.todo_open) {
+-            Some(tab) => div()
+-                .size_full()
+-                .child(body)
+-                .with_animation(
+-                    gpui::SharedString::from(format!("pane-arrive-{:?}", tab.tree_id.get())),
+-                    crate::ui::sidebar_motion::sticky_animation(std::time::Duration::from_millis(
+-                        140,
+-                    )),
+-                    |el, delta| el.opacity(delta),
+-                )
+-                .into_any_element(),
+-            None => body,
+-        };
+-
++        // Terminal content changes at once on a tab switch. The focus is
++        // carried by the sidebar pill and the pane chrome, so fading the text
++        // itself would only make two dense screens overlap in the eye.
++        let body: gpui::AnyElement = body;
+@@ -12470 +12733,2 @@ impl Render for Tty7App {
+-        let block_preview = ask_modal || settings_overlay.is_some()
++        let block_preview = ask_modal
++            || settings_overlay.is_some()
+@@ -12900 +13164 @@ impl Tty7App {
+-        use crate::ui::i18n::{t, L10nKey};
++        use crate::ui::i18n::{L10nKey, t};
+@@ -12903 +13167,4 @@ impl Tty7App {
+-        let index = self.tabs.iter().position(|tab| tab.tree_id.get() == tab_id)?;
++        let index = self
++            .tabs
++            .iter()
++            .position(|tab| tab.tree_id.get() == tab_id)?;
+@@ -13611,2 +13878,9 @@ fn tabs_from_session(
+-fn stage_wake(layout: &SessionPane, candidates: &mut Vec<Option<PaneSlot>>, mut dial: impl FnMut(&SessionPane, Option<&PaneSlot>) -> Option<PaneSlot>) -> Option<Pane> {
+-    fn walk(layout: &SessionPane, leaf: &mut impl FnMut(&SessionPane) -> Option<Pane>) -> Option<Pane> {
++fn stage_wake(
++    layout: &SessionPane,
++    candidates: &mut Vec<Option<PaneSlot>>,
++    mut dial: impl FnMut(&SessionPane, Option<&PaneSlot>) -> Option<PaneSlot>,
++) -> Option<Pane> {
++    fn walk(
++        layout: &SessionPane,
++        leaf: &mut impl FnMut(&SessionPane) -> Option<Pane>,
++    ) -> Option<Pane> {
+@@ -13615,3 +13889,11 @@ fn stage_wake(layout: &SessionPane, candidates: &mut Vec<Option<PaneSlot>>, mut
+-            SessionPane::Split {axis,ratio,a,b} => {
+-                let (a,b) = (walk(a, leaf), walk(b, leaf));
+-                Some(Pane::split_node(match axis { SessionAxis::Vertical => Axis::Vertical, SessionAxis::Horizontal => Axis::Horizontal }, *ratio, a?, b?))
++            SessionPane::Split { axis, ratio, a, b } => {
++                let (a, b) = (walk(a, leaf), walk(b, leaf));
++                Some(Pane::split_node(
++                    match axis {
++                        SessionAxis::Vertical => Axis::Vertical,
++                        SessionAxis::Horizontal => Axis::Horizontal,
++                    },
++                    *ratio,
++                    a?,
++                    b?,
++                ))
+@@ -13623,2 +13905,5 @@ fn stage_wake(layout: &SessionPane, candidates: &mut Vec<Option<PaneSlot>>, mut
+-        if candidates.len() == index { candidates.push(None); }
+-        let entry = &mut candidates[index]; index += 1;
++        if candidates.len() == index {
++            candidates.push(None);
++        }
++        let entry = &mut candidates[index];
++        index += 1;
+@@ -13626 +13911,5 @@ fn stage_wake(layout: &SessionPane, candidates: &mut Vec<Option<PaneSlot>>, mut
+-        entry.as_ref().filter(|slot| matches!(slot, PaneSlot::Ready(_))).cloned().map(Pane::leaf)
++        entry
++            .as_ref()
++            .filter(|slot| matches!(slot, PaneSlot::Ready(_)))
++            .cloned()
++            .map(Pane::leaf)
+@@ -17801 +18089,0 @@ mod tab_focus_memory_tests {
+-        use alacritty_terminal::vte::ansi::Handler as _;
+@@ -17803,0 +18092 @@ mod tab_focus_memory_tests {
++        use alacritty_terminal::vte::ansi::Handler as _;
+@@ -17811,5 +18100,10 @@ mod tab_focus_memory_tests {
+-                view.read(cx).terminal.published.enqueue_with_result(move |term| {
+-                    for ch in text.chars() {
+-                        term.input(ch);
+-                    }
+-                }).ok().expect("queue test output")
++                view.read(cx)
++                    .terminal
++                    .published
++                    .enqueue_with_result(move |term| {
++                        for ch in text.chars() {
++                            term.input(ch);
++                        }
++                    })
++                    .ok()
++                    .expect("queue test output")
+@@ -17835,2 +18129,5 @@ mod tab_focus_memory_tests {
+-                }).await
+-            }).then_some(()).expect("terminal published test output");
++                })
++                .await
++            })
++            .then_some(())
++            .expect("terminal published test output");
+@@ -18548 +18845 @@ mod sidebar_width_gpui_tests {
+-        // and the width follows that target directly — no follower spring.
++        // and the width chases that target with a critically damped follower.
+@@ -18562 +18859 @@ mod sidebar_width_gpui_tests {
+-                "a held drag runs on the pointer, not on a spring"
++                "a held drag runs on the follower, not on a snap spring"
+@@ -18563,0 +18861,4 @@ mod sidebar_width_gpui_tests {
++            let follower = app
++                .sidebar_width_follow
++                .borrow()
++                .expect("the drag owns a follower");
+@@ -18566,2 +18867,7 @@ mod sidebar_width_gpui_tests {
+-                (drawn - magnetized(raw, ideal)).abs() < 0.5,
+-                "the magnet's curve did not drive the width: {drawn} vs raw {raw}"
++                (follower.target() - magnetized(raw, ideal)).abs() < 0.5,
++                "the magnet's curve did not aim the follower: {} vs raw {raw}",
++                follower.target()
++            );
++            assert!(
++                drawn > 290. && drawn < 310.,
++                "the rail did not chase the magnet's target: {drawn}"
+@@ -18582,0 +18889,4 @@ mod sidebar_width_gpui_tests {
++            let follower = app
++                .sidebar_width_follow
++                .borrow()
++                .expect("the drag still owns a follower");
+@@ -18584 +18894,5 @@ mod sidebar_width_gpui_tests {
+-                (drawn - magnetized(ideal - 24., ideal)).abs() < 0.5,
++                (follower.target() - magnetized(ideal - 24., ideal)).abs() < 0.5,
++                "the magnet's curve did not aim the follower"
++            );
++            assert!(
++                drawn > 265. && drawn < 310.,
+@@ -18587 +18901,4 @@ mod sidebar_width_gpui_tests {
+-            assert!(drawn < ideal - 10., "the divider never reached the far side");
++            assert!(
++                drawn < 310.,
++                "the divider never followed the hand back: {drawn}"
++            );
+@@ -19047 +19364,3 @@ mod hibernate_gpui_tests {
+-    use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualContext as _, VisualTestContext};
++    use gpui::{
++        AppContext as _, Entity, Modifiers, TestAppContext, VisualContext as _, VisualTestContext,
++    };
+@@ -19049 +19368,3 @@ mod hibernate_gpui_tests {
+-    use tty7_core::daemon::control::{ControlHello, ControlHelloOk, ControlRequest, ControlServerMsg, feature};
++    use tty7_core::daemon::control::{
++        ControlHello, ControlHelloOk, ControlRequest, ControlServerMsg, feature,
++    };
+@@ -19052 +19373,3 @@ mod hibernate_gpui_tests {
+-    use crate::core::session::{RemoteRef, RemoteTarget, WindowView, WindowViews, WorkspaceId, WorkspaceStore};
++    use crate::core::session::{
++        RemoteRef, RemoteTarget, WindowView, WindowViews, WorkspaceId, WorkspaceStore,
++    };
+@@ -19065 +19388,8 @@ mod hibernate_gpui_tests {
+-    ) -> (Entity<Tty7App>, VisualTestContext, Vec<Stream>, Entity<PendingPane>, TabId, TabId) {
++    ) -> (
++        Entity<Tty7App>,
++        VisualTestContext,
++        Vec<Stream>,
++        Entity<PendingPane>,
++        TabId,
++        TabId,
++    ) {
+@@ -19067 +19397,3 @@ mod hibernate_gpui_tests {
+-        let target = RemoteTarget::Alias { alias: "f04-regression-test".into() };
++        let target = RemoteTarget::Alias {
++            alias: "f04-regression-test".into(),
++        };
+@@ -19073 +19405,7 @@ mod hibernate_gpui_tests {
+-            WorkspaceStore::install_for_test(cx, WindowViews { views: vec![remote], active: None });
++            WorkspaceStore::install_for_test(
++                cx,
++                WindowViews {
++                    views: vec![remote],
++                    active: None,
++                },
++            );
+@@ -19075,8 +19413,13 @@ mod hibernate_gpui_tests {
+-            let tabs = app.tabs.iter().enumerate().map(|(i, tab)| TreeTab {
+-                id: tab.tree_id.get(),
+-                hibernated: i == 1,
+-                name: None,
+-                group: None,
+-                last_auto: None,
+-                root: PaneNode::Leaf { pane: i as u64 + 1 },
+-            }).collect();
++            let tabs = app
++                .tabs
++                .iter()
++                .enumerate()
++                .map(|(i, tab)| TreeTab {
++                    id: tab.tree_id.get(),
++                    hibernated: i == 1,
++                    name: None,
++                    group: None,
++                    last_auto: None,
++                    root: PaneNode::Leaf { pane: i as u64 + 1 },
++                })
++                .collect();
+@@ -19098 +19441,2 @@ mod hibernate_gpui_tests {
+-            app.tabs[1].asleep.as_mut().unwrap().candidates = vec![Some(PaneSlot::Connecting(pending.clone()))];
++            app.tabs[1].asleep.as_mut().unwrap().candidates =
++                vec![Some(PaneSlot::Connecting(pending.clone()))];
+@@ -19100 +19444,5 @@ mod hibernate_gpui_tests {
+-            (pending, app.tabs[0].tree_id.get(), app.tabs[1].tree_id.get())
++            (
++                pending,
++                app.tabs[0].tree_id.get(),
++                app.tabs[1].tree_id.get(),
++            )
+@@ -19124 +19472,3 @@ mod hibernate_gpui_tests {
+-        }).encode(&mut server).unwrap();
++        })
++        .encode(&mut server)
++        .unwrap();
+@@ -19126,2 +19476,6 @@ mod hibernate_gpui_tests {
+-            peer.try_clone().unwrap(), peer, &target.connection_key(), &hello,
+-        ).unwrap();
++            peer.try_clone().unwrap(),
++            peer,
++            &target.connection_key(),
++            &hello,
++        )
++        .unwrap();
+@@ -19140 +19494,4 @@ mod hibernate_gpui_tests {
+-            assert!(matches!(ControlClientMsg::read(&mut peer), Ok(ControlClientMsg::Hello(_))));
++            assert!(matches!(
++                ControlClientMsg::read(&mut peer),
++                Ok(ControlClientMsg::Hello(_))
++            ));
+@@ -19142 +19499,3 @@ mod hibernate_gpui_tests {
+-            while let Ok(ControlClientMsg::Request { req_id, req }) = ControlClientMsg::read(&mut peer) {
++            while let Ok(ControlClientMsg::Request { req_id, req }) =
++                ControlClientMsg::read(&mut peer)
++            {
+@@ -19145 +19504,3 @@ mod hibernate_gpui_tests {
+-                    ControlRequest::MachineGet => ControlReply::Ok(ReplyOk::MachineTree(Box::new(machine.clone()))),
++                    ControlRequest::MachineGet => {
++                        ControlReply::Ok(ReplyOk::MachineTree(Box::new(machine.clone())))
++                    }
+@@ -19150,5 +19511,6 @@ mod hibernate_gpui_tests {
+-                            ControlReply::Err(WireError::from_io(&std::io::Error::other("wake replacement refused")))
+-                        } else { ControlReply::Ok(ReplyOk::Unit) }
+-                    }
+-                    ControlRequest::TabSetHibernated { hibernated: true, .. } => {
+-                        ControlReply::Err(WireError::from_io(&std::io::Error::other("sleep refused")))
++                            ControlReply::Err(WireError::from_io(&std::io::Error::other(
++                                "wake replacement refused",
++                            )))
++                        } else {
++                            ControlReply::Ok(ReplyOk::Unit)
++                        }
+@@ -19155,0 +19518,5 @@ mod hibernate_gpui_tests {
++                    ControlRequest::TabSetHibernated {
++                        hibernated: true, ..
++                    } => ControlReply::Err(WireError::from_io(&std::io::Error::other(
++                        "sleep refused",
++                    ))),
+@@ -19159 +19526,6 @@ mod hibernate_gpui_tests {
+-                if (ControlServerMsg::Response { req_id, reply }).encode(&mut peer).is_err() { break; }
++                if (ControlServerMsg::Response { req_id, reply })
++                    .encode(&mut peer)
++                    .is_err()
++                {
++                    break;
++                }
+@@ -19175 +19547,4 @@ mod hibernate_gpui_tests {
+-    fn run_until(vcx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
++    fn run_until(
++        vcx: &mut VisualTestContext,
++        mut done: impl FnMut(&mut VisualTestContext) -> bool,
++    ) {
+@@ -19179,2 +19554,7 @@ mod hibernate_gpui_tests {
+-            if done(vcx) { return; }
+-            assert!(std::time::Instant::now() < deadline, "fake control exchange did not settle");
++            if done(vcx) {
++                return;
++            }
++            assert!(
++                std::time::Instant::now() < deadline,
++                "fake control exchange did not settle"
++            );
+@@ -19186 +19566,8 @@ mod hibernate_gpui_tests {
+-        TreeTab { id, root, hibernated, name: None, group: None, last_auto: None }
++        TreeTab {
++            id,
++            root,
++            hibernated,
++            name: None,
++            group: None,
++            last_auto: None,
++        }
+@@ -19191,2 +19578,4 @@ mod hibernate_gpui_tests {
+-            axis: tty7_core::core::machine::Axis::Horizontal, ratio: 0.4,
+-            a: Box::new(PaneNode::Leaf { pane: a }), b: Box::new(PaneNode::Leaf { pane: b }),
++            axis: tty7_core::core::machine::Axis::Horizontal,
++            ratio: 0.4,
++            a: Box::new(PaneNode::Leaf { pane: a }),
++            b: Box::new(PaneNode::Leaf { pane: b }),
+@@ -19196,2 +19585,7 @@ mod hibernate_gpui_tests {
+-    fn land_test_pane(app: &mut Tty7App, window: &mut gpui::Window, cx: &mut gpui::Context<Tty7App>,
+-        pending: &Entity<PendingPane>, id: u64, attached: bool,
++    fn land_test_pane(
++        app: &mut Tty7App,
++        window: &mut gpui::Window,
++        cx: &mut gpui::Context<Tty7App>,
++        pending: &Entity<PendingPane>,
++        id: u64,
++        attached: bool,
+@@ -19199,2 +19593,10 @@ mod hibernate_gpui_tests {
+-        let (parts, stream) = quiet_test_shell_parts(id, app.window_workspace(cx), app.workspace, attached);
+-        app.land_pane(pending.entity_id(), pending, Ok(parts), app.font_size, window, cx);
++        let (parts, stream) =
++            quiet_test_shell_parts(id, app.window_workspace(cx), app.workspace, attached);
++        app.land_pane(
++            pending.entity_id(),
++            pending,
++            Ok(parts),
++            app.font_size,
++            window,
++            cx,
++        );
+@@ -19205 +19607,3 @@ mod hibernate_gpui_tests {
+-    fn persisted_active_sleeping_split_keeps_both_leaves_until_retry_succeeds(cx: &mut TestAppContext) {
++    fn persisted_active_sleeping_split_keeps_both_leaves_until_retry_succeeds(
++        cx: &mut TestAppContext,
++    ) {
+@@ -19212,3 +19616,9 @@ mod hibernate_gpui_tests {
+-            let tree = Workspace { id: machine_ws, active_tab: Some(b), tabs: vec![
+-                tree_tab(a, PaneNode::Leaf { pane: 1 }, false), tree_tab(b, split_root(2, 3), true),
+-            ], ..Default::default() };
++            let tree = Workspace {
++                id: machine_ws,
++                active_tab: Some(b),
++                tabs: vec![
++                    tree_tab(a, PaneNode::Leaf { pane: 1 }, false),
++                    tree_tab(b, split_root(2, 3), true),
++                ],
++                ..Default::default()
++            };
+@@ -19216,3 +19626,8 @@ mod hibernate_gpui_tests {
+-            let machine: Machine = serde_json::from_str(&serde_json::to_string(&Machine {
+-                workspaces: vec![tree], panes: vec![],
+-            }).unwrap()).unwrap();
++            let machine: Machine = serde_json::from_str(
++                &serde_json::to_string(&Machine {
++                    workspaces: vec![tree],
++                    panes: vec![],
++                })
++                .unwrap(),
++            )
++            .unwrap();
+@@ -19220 +19635,6 @@ mod hibernate_gpui_tests {
+-            app.adopt_workspace(ws, tree_sync::session_from_tree(&machine.workspaces[0], &[]), window, cx);
++            app.adopt_workspace(
++                ws,
++                tree_sync::session_from_tree(&machine.workspaces[0], &[]),
++                window,
++                cx,
++            );
+@@ -19235 +19655,8 @@ mod hibernate_gpui_tests {
+-            app.land_pane(second.entity_id(), &second, Err("one leaf refused".into()), app.font_size, window, cx);
++            app.land_pane(
++                second.entity_id(),
++                &second,
++                Err("one leaf refused".into()),
++                app.font_size,
++                window,
++                cx,
++            );
+@@ -19240 +19667,3 @@ mod hibernate_gpui_tests {
+-            let crate::ui::tree_sync::DesiredNode::Split { ratio, .. } = &desired[1].root else { panic!("sleep layout collapsed") };
++            let crate::ui::tree_sync::DesiredNode::Split { ratio, .. } = &desired[1].root else {
++                panic!("sleep layout collapsed")
++            };
+@@ -19244 +19673,4 @@ mod hibernate_gpui_tests {
+-            assert_eq!(cx.global::<super::HeldPaneSpawns>().0.as_slice(), &[second.clone()]);
++            assert_eq!(
++                cx.global::<super::HeldPaneSpawns>().0.as_slice(),
++                &[second.clone()]
++            );
+@@ -19254 +19686,3 @@ mod hibernate_gpui_tests {
+-    fn preempted_window_rejects_wakes_and_checks_fresh_candidates_against_the_tree(cx: &mut TestAppContext) {
++    fn preempted_window_rejects_wakes_and_checks_fresh_candidates_against_the_tree(
++        cx: &mut TestAppContext,
++    ) {
+@@ -19258,4 +19692,15 @@ mod hibernate_gpui_tests {
+-        let machine_ws = app.update(&mut vcx, |_, cx| WorkspaceStore::remote_ref(cx, ws).unwrap().workspace);
+-        let requests = serve_tree(streams.pop().unwrap(), Machine { workspaces: vec![Workspace {
+-            id: machine_ws, tabs: vec![tree_tab(b, PaneNode::Leaf { pane: 31 }, true)], ..Default::default()
+-        }], panes: vec![] }, 0);
++        let machine_ws = app.update(&mut vcx, |_, cx| {
++            WorkspaceStore::remote_ref(cx, ws).unwrap().workspace
++        });
++        let requests = serve_tree(
++            streams.pop().unwrap(),
++            Machine {
++                workspaces: vec![Workspace {
++                    id: machine_ws,
++                    tabs: vec![tree_tab(b, PaneNode::Leaf { pane: 31 }, true)],
++                    ..Default::default()
++                }],
++                panes: vec![],
++            },
++            0,
++        );
+@@ -19271,4 +19716,6 @@ mod hibernate_gpui_tests {
+-            assert!(cx.global::<super::HeldPaneSpawns>().0.is_empty(), "no new dials");
+-            let candidates = [(31, false), (32, false), (33, true)].map(|(id, attach)| {
+-                land_test_pane(app, window, cx, &pending, id, attach)
+-            });
++            assert!(
++                cx.global::<super::HeldPaneSpawns>().0.is_empty(),
++                "no new dials"
++            );
++            let candidates = [(31, false), (32, false), (33, true)]
++                .map(|(id, attach)| land_test_pane(app, window, cx, &pending, id, attach));
+@@ -19280,2 +19727,12 @@ mod hibernate_gpui_tests {
+-        run_until(&mut vcx, |vcx| vcx.update(|_, cx| cx.global::<tree_sync::WakeCleanupForTest>().0 == vec![32]));
+-        assert_eq!(requests.lock().unwrap().iter().filter(|op| matches!(op, ControlRequest::MachineGet)).count(), 2);
++        run_until(&mut vcx, |vcx| {
++            vcx.update(|_, cx| cx.global::<tree_sync::WakeCleanupForTest>().0 == vec![32])
++        });
++        assert_eq!(
++            requests
++                .lock()
++                .unwrap()
++                .iter()
++                .filter(|op| matches!(op, ControlRequest::MachineGet))
++                .count(),
++            2
++        );
+@@ -19290 +19747,3 @@ mod hibernate_gpui_tests {
+-            let machine_ws = app.update(&mut vcx, |_, cx| WorkspaceStore::remote_ref(cx, ws).unwrap().workspace);
++            let machine_ws = app.update(&mut vcx, |_, cx| {
++                WorkspaceStore::remote_ref(cx, ws).unwrap().workspace
++            });
+@@ -19294,4 +19753,16 @@ mod hibernate_gpui_tests {
+-            if !cli_closed { tabs.push(tree_tab(b, split_root(22, 33), true)); }
+-            let requests = serve_tree(streams.pop().unwrap(), Machine { workspaces: vec![Workspace {
+-                id: machine_ws, active_tab: Some(a), tabs, ..Default::default()
+-            }], panes: vec![] }, usize::from(!cli_closed));
++            if !cli_closed {
++                tabs.push(tree_tab(b, split_root(22, 33), true));
++            }
++            let requests = serve_tree(
++                streams.pop().unwrap(),
++                Machine {
++                    workspaces: vec![Workspace {
++                        id: machine_ws,
++                        active_tab: Some(a),
++                        tabs,
++                        ..Default::default()
++                    }],
++                    panes: vec![],
++                },
++                usize::from(!cli_closed),
++            );
+@@ -19299,2 +19770,7 @@ mod hibernate_gpui_tests {
+-                let tree = Workspace { tabs: vec![tree_tab(a, PaneNode::Leaf { pane: 1 }, false),
+-                    tree_tab(b, split_root(2, 3), true)], ..Default::default() };
++                let tree = Workspace {
++                    tabs: vec![
++                        tree_tab(a, PaneNode::Leaf { pane: 1 }, false),
++                        tree_tab(b, split_root(2, 3), true),
++                    ],
++                    ..Default::default()
++                };
+@@ -19307 +19783,3 @@ mod hibernate_gpui_tests {
+-                asleep.candidates.push(Some(PaneSlot::Connecting(second.clone())));
++                asleep
++                    .candidates
++                    .push(Some(PaneSlot::Connecting(second.clone())));
+@@ -19315,4 +19793,11 @@ mod hibernate_gpui_tests {
+-            run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+-                if cli_closed { app.tabs.iter().all(|t| t.tree_id.get() != b) }
+-                else { app.tabs.iter().any(|t| t.tree_id.get() == b && t.is_asleep()) }
+-            }));
++            run_until(&mut vcx, |vcx| {
++                app.update(vcx, |app, _| {
++                    if cli_closed {
++                        app.tabs.iter().all(|t| t.tree_id.get() != b)
++                    } else {
++                        app.tabs
++                            .iter()
++                            .any(|t| t.tree_id.get() == b && t.is_asleep())
++                    }
++                })
++            });
+@@ -19324 +19809,5 @@ mod hibernate_gpui_tests {
+-                    let crate::ui::tree_sync::DesiredNode::Split { a, b, ratio, .. } = &desired[1].root else { panic!("split lost") };
++                    let crate::ui::tree_sync::DesiredNode::Split { a, b, ratio, .. } =
++                        &desired[1].root
++                    else {
++                        panic!("split lost")
++                    };
+@@ -19326,2 +19815,8 @@ mod hibernate_gpui_tests {
+-                    assert!(matches!(**a, crate::ui::tree_sync::DesiredNode::Leaf { pane: 22, .. }));
+-                    assert!(matches!(**b, crate::ui::tree_sync::DesiredNode::Leaf { pane: 33, .. }));
++                    assert!(matches!(
++                        **a,
++                        crate::ui::tree_sync::DesiredNode::Leaf { pane: 22, .. }
++                    ));
++                    assert!(matches!(
++                        **b,
++                        crate::ui::tree_sync::DesiredNode::Leaf { pane: 33, .. }
++                    ));
+@@ -19331,2 +19826,16 @@ mod hibernate_gpui_tests {
+-            assert!(!requests.iter().any(|op| matches!(op, ControlRequest::TabClose { .. } | ControlRequest::TabCreate { .. })), "unexpected close or recreate: {requests:?}");
+-            let recovery_ops: Vec<_> = requests.iter().filter(|op| matches!(op, ControlRequest::PaneReplace { .. } | ControlRequest::MachineGet)).collect();
++            assert!(
++                !requests.iter().any(|op| matches!(
++                    op,
++                    ControlRequest::TabClose { .. } | ControlRequest::TabCreate { .. }
++                )),
++                "unexpected close or recreate: {requests:?}"
++            );
++            let recovery_ops: Vec<_> = requests
++                .iter()
++                .filter(|op| {
++                    matches!(
++                        op,
++                        ControlRequest::PaneReplace { .. } | ControlRequest::MachineGet
++                    )
++                })
++                .collect();
+@@ -19334 +19843,10 @@ mod hibernate_gpui_tests {
+-                assert!(matches!(&recovery_ops[..], [ControlRequest::PaneReplace { old: 2, .. }, ControlRequest::MachineGet]), "{requests:?}");
++                assert!(
++                    matches!(
++                        &recovery_ops[..],
++                        [
++                            ControlRequest::PaneReplace { old: 2, .. },
++                            ControlRequest::MachineGet
++                        ]
++                    ),
++                    "{requests:?}"
++                );
+@@ -19336 +19854,11 @@ mod hibernate_gpui_tests {
+-                assert!(matches!(&recovery_ops[..], [ControlRequest::PaneReplace { old: 2, .. }, ControlRequest::PaneReplace { old: 3, .. }, ControlRequest::MachineGet]), "{requests:?}");
++                assert!(
++                    matches!(
++                        &recovery_ops[..],
++                        [
++                            ControlRequest::PaneReplace { old: 2, .. },
++                            ControlRequest::PaneReplace { old: 3, .. },
++                            ControlRequest::MachineGet
++                        ]
++                    ),
++                    "{requests:?}"
++                );
+@@ -19351 +19879,3 @@ mod hibernate_gpui_tests {
+-        let target = RemoteTarget::Alias { alias: "f04-sleep-refusal-test".into() };
++        let target = RemoteTarget::Alias {
++            alias: "f04-sleep-refusal-test".into(),
++        };
+@@ -19357 +19887,7 @@ mod hibernate_gpui_tests {
+-            WorkspaceStore::install_for_test(cx, WindowViews { views: vec![remote], active: None });
++            WorkspaceStore::install_for_test(
++                cx,
++                WindowViews {
++                    views: vec![remote],
++                    active: None,
++                },
++            );
+@@ -19360,3 +19896,12 @@ mod hibernate_gpui_tests {
+-            let tabs: Vec<_> = app.tabs.iter().enumerate().map(|(i, tab)| {
+-                tree_tab(tab.tree_id.get(), PaneNode::Leaf { pane: i as u64 + 1 }, false)
+-            }).collect();
++            let tabs: Vec<_> = app
++                .tabs
++                .iter()
++                .enumerate()
++                .map(|(i, tab)| {
++                    tree_tab(
++                        tab.tree_id.get(),
++                        PaneNode::Leaf { pane: i as u64 + 1 },
++                        false,
++                    )
++                })
++                .collect();
+@@ -19370,10 +19915,21 @@ mod hibernate_gpui_tests {
+-        let requests = serve_tree(server, Machine { workspaces: vec![Workspace {
+-            id: machine_ws,
+-            active_tab: Some(a),
+-            tabs: vec![tree_tab(b, PaneNode::Leaf { pane: 2 }, false),
+-                       tree_tab(a, PaneNode::Leaf { pane: 1 }, false)],
+-            ..Default::default()
+-        }], panes: vec![] }, 0);
+-        run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+-            app.tab_code().and_then(|code| code.active_file()).is_some()
+-        }));
++        let requests = serve_tree(
++            server,
++            Machine {
++                workspaces: vec![Workspace {
++                    id: machine_ws,
++                    active_tab: Some(a),
++                    tabs: vec![
++                        tree_tab(b, PaneNode::Leaf { pane: 2 }, false),
++                        tree_tab(a, PaneNode::Leaf { pane: 1 }, false),
++                    ],
++                    ..Default::default()
++                }],
++                panes: vec![],
++            },
++            0,
++        );
++        run_until(&mut vcx, |vcx| {
++            app.update(vcx, |app, _| {
++                app.tab_code().and_then(|code| code.active_file()).is_some()
++            })
++        });
+@@ -19395,3 +19951,5 @@ mod hibernate_gpui_tests {
+-        run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+-            app.tabs.iter().all(|tab| tab.tree_id.get() != c)
+-        }));
++        run_until(&mut vcx, |vcx| {
++            app.update(vcx, |app, _| {
++                app.tabs.iter().all(|tab| tab.tree_id.get() != c)
++            })
++        });
+@@ -19399 +19957,4 @@ mod hibernate_gpui_tests {
+-            assert_eq!(app.tabs.iter().map(|t| t.tree_id.get()).collect::<Vec<_>>(), vec![b, a]);
++            assert_eq!(
++                app.tabs.iter().map(|t| t.tree_id.get()).collect::<Vec<_>>(),
++                vec![b, a]
++            );
+@@ -19403 +19964,4 @@ mod hibernate_gpui_tests {
+-            assert_ne!(app.tabs[app.active].born, old_born, "A must actually be rebuilt");
++            assert_ne!(
++                app.tabs[app.active].born, old_born,
++                "A must actually be rebuilt"
++            );
+@@ -19405 +19969,3 @@ mod hibernate_gpui_tests {
+-            let file = app.tab_code().and_then(|code| code.active_file())
++            let file = app
++                .tab_code()
++                .and_then(|code| code.active_file())
+@@ -19415,5 +19981,11 @@ mod hibernate_gpui_tests {
+-            let streams: Vec<_> = pending.iter().map(|pane| {
+-                let id = pane.read(cx).spawn.restore_pane.unwrap();
+-                land_test_pane(app, window, cx, pane, id, true)
+-            }).collect();
+-            assert!(input.focus_handle(cx).is_focused(window), "pane reattach stole editor focus");
++            let streams: Vec<_> = pending
++                .iter()
++                .map(|pane| {
++                    let id = pane.read(cx).spawn.restore_pane.unwrap();
++                    land_test_pane(app, window, cx, pane, id, true)
++                })
++                .collect();
++            assert!(
++                input.focus_handle(cx).is_focused(window),
++                "pane reattach stole editor focus"
++            );
+@@ -19423,4 +19995,10 @@ mod hibernate_gpui_tests {
+-        vcx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+-        run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+-            !app.tab_code().unwrap().active_file().unwrap().dirty
+-        }));
++        vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
++            "cmd-s"
++        } else {
++            "ctrl-s"
++        });
++        run_until(&mut vcx, |vcx| {
++            app.update(vcx, |app, _| {
++                !app.tab_code().unwrap().active_file().unwrap().dirty
++            })
++        });
+@@ -19429,4 +20007,11 @@ mod hibernate_gpui_tests {
+-        let recovery: Vec<_> = requests.iter().filter(|op| matches!(op,
+-            ControlRequest::TabSetHibernated { .. } | ControlRequest::MachineGet
+-        )).collect();
+-        assert!(matches!(&recovery[..], [
++        let recovery: Vec<_> = requests
++            .iter()
++            .filter(|op| {
++                matches!(
++                    op,
++                    ControlRequest::TabSetHibernated { .. } | ControlRequest::MachineGet
++                )
++            })
++            .collect();
++        assert!(
++            matches!(&recovery[..], [
+@@ -19435,2 +20020,8 @@ mod hibernate_gpui_tests {
+-        ] if *tab == b), "{requests:?}");
+-        assert!(!requests.iter().any(|op| matches!(op, ControlRequest::TabCreate { .. })));
++        ] if *tab == b),
++            "{requests:?}"
++        );
++        assert!(
++            !requests
++                .iter()
++                .any(|op| matches!(op, ControlRequest::TabCreate { .. }))
++        );
+@@ -19440 +20031,4 @@ mod hibernate_gpui_tests {
+-        let position = vcx.debug_bounds(selector).unwrap_or_else(|| panic!("missing {selector}")).center();
++        let position = vcx
++            .debug_bounds(selector)
++            .unwrap_or_else(|| panic!("missing {selector}"))
++            .center();
+@@ -19445 +20039,5 @@ mod hibernate_gpui_tests {
+-    fn land_b(app: &Entity<Tty7App>, vcx: &mut VisualTestContext, pending: &Entity<PendingPane>) -> Stream {
++    fn land_b(
++        app: &Entity<Tty7App>,
++        vcx: &mut VisualTestContext,
++        pending: &Entity<PendingPane>,
++    ) -> Stream {
+@@ -19447,2 +20045,10 @@ mod hibernate_gpui_tests {
+-            let (parts, stream) = quiet_test_shell_parts(22, app.window_workspace(cx), app.workspace, true);
+-            app.land_pane(pending.entity_id(), pending, Ok(parts), app.font_size, window, cx);
++            let (parts, stream) =
++                quiet_test_shell_parts(22, app.window_workspace(cx), app.workspace, true);
++            app.land_pane(
++                pending.entity_id(),
++                pending,
++                Ok(parts),
++                app.font_size,
++                window,
++                cx,
++            );
+@@ -19456 +20062,3 @@ mod hibernate_gpui_tests {
+-        app.update(&mut vcx, |app, cx| tree_sync::set_stop_inflight_for_test(cx, app.workspace, b, true));
++        app.update(&mut vcx, |app, cx| {
++            tree_sync::set_stop_inflight_for_test(cx, app.workspace, b, true)
++        });
+@@ -19471 +20079,5 @@ mod hibernate_gpui_tests {
+-            assert_eq!(app.tabs[app.active].tree_id.get(), a, "keep A on screen while B connects");
++            assert_eq!(
++                app.tabs[app.active].tree_id.get(),
++                a,
++                "keep A on screen while B connects"
++            );
+@@ -19479 +20091,4 @@ mod hibernate_gpui_tests {
+-            let leaf = app.tabs[app.active].pane.first_leaf().expect("B has a usable pane");
++            let leaf = app.tabs[app.active]
++                .pane
++                .first_leaf()
++                .expect("B has a usable pane");
+@@ -19485,3 +20100,7 @@ mod hibernate_gpui_tests {
+-            let closes: Vec<_> = tree_sync::queued_for_test(cx, app.workspace).into_iter().filter_map(|op| {
+-                match op { ControlRequest::TabClose { tab, .. } => Some(tab), _ => None }
+-            }).collect();
++            let closes: Vec<_> = tree_sync::queued_for_test(cx, app.workspace)
++                .into_iter()
++                .filter_map(|op| match op {
++                    ControlRequest::TabClose { tab, .. } => Some(tab),
++                    _ => None,
++                })
++                .collect();
+@@ -19509 +20128,5 @@ mod hibernate_gpui_tests {
+-            assert!(app.tabs.iter().any(|tab| tab.tree_id.get() == b && !tab.is_asleep()));
++            assert!(
++                app.tabs
++                    .iter()
++                    .any(|tab| tab.tree_id.get() == b && !tab.is_asleep())
++            );
+@@ -19527,2 +20150,10 @@ mod hibernate_gpui_tests {
+-            let (parts, stream) = quiet_test_shell_parts(22, app.window_workspace(cx), app.workspace, true);
+-            app.land_pane(pending.entity_id(), &pending, Ok(parts), app.font_size, window, cx);
++            let (parts, stream) =
++                quiet_test_shell_parts(22, app.window_workspace(cx), app.workspace, true);
++            app.land_pane(
++                pending.entity_id(),
++                &pending,
++                Ok(parts),
++                app.font_size,
++                window,
++                cx,
++            );
+@@ -19532 +20163,5 @@ mod hibernate_gpui_tests {
+-            assert!(app.tabs.iter().any(|tab| tab.tree_id.get() == b && !tab.is_asleep()));
++            assert!(
++                app.tabs
++                    .iter()
++                    .any(|tab| tab.tree_id.get() == b && !tab.is_asleep())
++            );
+@@ -19549 +20184,5 @@ mod hibernate_gpui_tests {
+-            assert!(app.tabs.iter().any(|tab| tab.tree_id.get() == b && !tab.is_asleep()));
++            assert!(
++                app.tabs
++                    .iter()
++                    .any(|tab| tab.tree_id.get() == b && !tab.is_asleep())
++            );
+@@ -19563,6 +20202,9 @@ mod hibernate_gpui_tests {
+-            let machine = Machine { workspaces: vec![Workspace {
+-                id: remote.workspace,
+-                active_tab: Some(a),
+-                tabs: vec![tree_tab(a, PaneNode::Leaf { pane: 1 }, false)],
+-                ..Default::default()
+-            }], panes: Vec::new() };
++            let machine = Machine {
++                workspaces: vec![Workspace {
++                    id: remote.workspace,
++                    active_tab: Some(a),
++                    tabs: vec![tree_tab(a, PaneNode::Leaf { pane: 1 }, false)],
++                    ..Default::default()
++                }],
++                panes: Vec::new(),
++            };
+@@ -19579,3 +20221,8 @@ mod hibernate_gpui_tests {
+-                run_until(&mut vcx, |vcx| vcx.update(|_, cx| {
+-                    matches!(tree_sync::tree_control_for(cx, remote.host_id()), tree_sync::TreeLink::Down)
+-                }));
++                run_until(&mut vcx, |vcx| {
++                    vcx.update(|_, cx| {
++                        matches!(
++                            tree_sync::tree_control_for(cx, remote.host_id()),
++                            tree_sync::TreeLink::Down
++                        )
++                    })
++                });
+@@ -19587 +20234,5 @@ mod hibernate_gpui_tests {
+-                assert!(app.tabs.iter().any(|t| t.tree_id.get() == b && !t.is_asleep()));
++                assert!(
++                    app.tabs
++                        .iter()
++                        .any(|t| t.tree_id.get() == b && !t.is_asleep())
++                );
+@@ -19594,7 +20245,19 @@ mod hibernate_gpui_tests {
+-            assert_eq!(vcx.update(|_, cx| tree_sync::wake_recovery_is_owed_for_test(cx, ws)), unserved);
+-            vcx.update(|_, cx| finish_same_instance_reconnect_for_test(cx, &remote.target,
+-                crate::ui::remote_connect::Connected { host, home: "/tmp".into() },
+-            ));
+-            run_until(&mut vcx, |vcx| app.update(vcx, |app, _| {
+-                app.tabs.len() == 1 && app.tabs[0].tree_id.get() == a
+-            }));
++            assert_eq!(
++                vcx.update(|_, cx| tree_sync::wake_recovery_is_owed_for_test(cx, ws)),
++                unserved
++            );
++            vcx.update(|_, cx| {
++                finish_same_instance_reconnect_for_test(
++                    cx,
++                    &remote.target,
++                    crate::ui::remote_connect::Connected {
++                        host,
++                        home: "/tmp".into(),
++                    },
++                )
++            });
++            run_until(&mut vcx, |vcx| {
++                app.update(vcx, |app, _| {
++                    app.tabs.len() == 1 && app.tabs[0].tree_id.get() == a
++                })
++            });
+@@ -19608,3 +20271,9 @@ mod hibernate_gpui_tests {
+-            assert!(!requests.iter().any(|op| matches!(op,
+-                ControlRequest::PaneReplace { .. } | ControlRequest::TabCreate { .. } | ControlRequest::TabClose { .. }
+-            )), "stale layout must not be sent: {requests:?}");
++            assert!(
++                !requests.iter().any(|op| matches!(
++                    op,
++                    ControlRequest::PaneReplace { .. }
++                        | ControlRequest::TabCreate { .. }
++                        | ControlRequest::TabClose { .. }
++                )),
++                "stale layout must not be sent: {requests:?}"
++            );
+@@ -19635,2 +20304,8 @@ mod hibernate_gpui_tests {
+-                "select C" => { click_sidebar(&mut vcx, "sidebar-row-2"); c }
+-                "reselect A" => { click_sidebar(&mut vcx, "sidebar-row-0"); a }
++                "select C" => {
++                    click_sidebar(&mut vcx, "sidebar-row-2");
++                    c
++                }
++                "reselect A" => {
++                    click_sidebar(&mut vcx, "sidebar-row-0");
++                    a
++                }
+@@ -19718,2 +20393,6 @@ mod hibernate_gpui_tests {
+-            let layout = SessionPane::Split { axis: super::SessionAxis::Horizontal, ratio: 0.4,
+-                a: Box::new(super::pane_to_session(&app.tabs[0].pane,cx)), b: Box::new(super::pane_to_session(&app.tabs[1].pane,cx)) };
++            let layout = SessionPane::Split {
++                axis: super::SessionAxis::Horizontal,
++                ratio: 0.4,
++                a: Box::new(super::pane_to_session(&app.tabs[0].pane, cx)),
++                b: Box::new(super::pane_to_session(&app.tabs[1].pane, cx)),
++            };
+@@ -19722,5 +20401,17 @@ mod hibernate_gpui_tests {
+-            assert!(super::stage_wake(&layout,&mut slots,|_,_| { attempt+=1; (attempt==1).then(||a.clone()) }).is_none());
+-            let mut retries=0;
+-            let complete=super::stage_wake(&layout,&mut slots,|_,previous| previous.cloned().or_else(|| { retries+=1; Some(b.clone()) })).unwrap();
+-            assert_eq!(retries,1);
+-            assert_eq!(complete.leaves().len(),2);
++            assert!(
++                super::stage_wake(&layout, &mut slots, |_, _| {
++                    attempt += 1;
++                    (attempt == 1).then(|| a.clone())
++                })
++                .is_none()
++            );
++            let mut retries = 0;
++            let complete = super::stage_wake(&layout, &mut slots, |_, previous| {
++                previous.cloned().or_else(|| {
++                    retries += 1;
++                    Some(b.clone())
++                })
++            })
++            .unwrap();
++            assert_eq!(retries, 1);
++            assert_eq!(complete.leaves().len(), 2);
+@@ -19731 +20422,3 @@ mod hibernate_gpui_tests {
+-    fn a_menu_opened_before_reorder_or_removal_cannot_stop_the_replacement(cx: &mut TestAppContext) {
++    fn a_menu_opened_before_reorder_or_removal_cannot_stop_the_replacement(
++        cx: &mut TestAppContext,
++    ) {
+diff --git a/src/ui/pane.rs b/src/ui/pane.rs
+index 661e682b..b2324c21 100644
+--- a/src/ui/pane.rs
++++ b/src/ui/pane.rs
+@@ -31 +31,5 @@ fn display_ratio(ratio: &Rc<Cell<f32>>, room: f32, a: f32, b: f32) -> f32 {
+-    if MOVING_SPLITS.lock().unwrap().contains(&(ratio.as_ptr() as usize)) {
++    if MOVING_SPLITS
++        .lock()
++        .unwrap()
++        .contains(&(ratio.as_ptr() as usize))
++    {
+@@ -41,2 +45,6 @@ static LAYOUT_MOTION: std::sync::Mutex<Vec<(u64, std::time::Instant, bool, f32)>
+-fn live_layout_motions(now: std::time::Instant) -> std::sync::MutexGuard<'static, Vec<(u64, std::time::Instant, bool, f32)>> {
+-    let mut table = LAYOUT_MOTION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++fn live_layout_motions(
++    now: std::time::Instant,
++) -> std::sync::MutexGuard<'static, Vec<(u64, std::time::Instant, bool, f32)>> {
++    let mut table = LAYOUT_MOTION
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner());
+@@ -58 +66,4 @@ pub(crate) fn update_layout_progress(id: gpui::EntityId, progress: f32) {
+-    if let Some(entry) = live_layout_motions(std::time::Instant::now()).iter_mut().find(|e| e.0 == id.as_u64()) {
++    if let Some(entry) = live_layout_motions(std::time::Instant::now())
++        .iter_mut()
++        .find(|e| e.0 == id.as_u64())
++    {
+@@ -74,2 +85 @@ pub(crate) fn clear_layout_motion(id: gpui::EntityId) {
+-    live_layout_motions(std::time::Instant::now())
+-        .retain(|(entry, _, _, _)| *entry != id.as_u64());
++    live_layout_motions(std::time::Instant::now()).retain(|(entry, _, _, _)| *entry != id.as_u64());
+@@ -202,0 +213,2 @@ pub(crate) struct PaneChrome {
++    /// Per-pane inactive fade, sampled from the focus motion.
++    pub inactive_fade: std::collections::HashMap<gpui::EntityId, f32>,
+@@ -1304 +1316,2 @@ impl Pane<PaneSlot> {
+-        let holds = |pane: &Pane<PaneSlot>| matches!(pane, Pane::Leaf(slot) if slot.entity_id() == target);
++        let holds =
++            |pane: &Pane<PaneSlot>| matches!(pane, Pane::Leaf(slot) if slot.entity_id() == target);
+@@ -1342 +1355,6 @@ impl Pane<PaneSlot> {
+-                let dim = if lifted { LIFTED_DIM } else { 1.0 };
++                let inactive = chrome
++                    .inactive_fade
++                    .get(&id)
++                    .copied()
++                    .unwrap_or(if chrome.dim_inactive && !focused { 1. } else { 0. });
++                let dim = if lifted { LIFTED_DIM } else { 1. - 0.45 * inactive };
+@@ -1357,4 +1375 @@ impl Pane<PaneSlot> {
+-                    .child(crate::ui::pane_surface::backdrop(
+-                        chrome.dim_inactive && !focused,
+-                        cx,
+-                    ))
++                    .child(crate::ui::pane_surface::backdrop(inactive, cx))
+@@ -1407 +1422,4 @@ impl Pane<PaneSlot> {
+-                            .iter().find(|e| e.0 == id.as_u64()).map(|e| e.3).unwrap_or(1.);
++                            .iter()
++                            .find(|e| e.0 == id.as_u64())
++                            .map(|e| e.3)
++                            .unwrap_or(1.);
+@@ -1704 +1722,2 @@ mod tests {
+-        let pane = TestPane::split_node(Axis::Horizontal, 0.5, TestPane::leaf(0), TestPane::leaf(1));
++        let pane =
++            TestPane::split_node(Axis::Horizontal, 0.5, TestPane::leaf(0), TestPane::leaf(1));
+@@ -1720 +1739,3 @@ mod tests {
+-        assert!(!crate::terminal::element::grid_frozen(gpui::EntityId::from(0x_5F3_u64)));
++        assert!(!crate::terminal::element::grid_frozen(
++            gpui::EntityId::from(0x_5F3_u64)
++        ));
+diff --git a/src/ui/pane_surface.rs b/src/ui/pane_surface.rs
+index 81470cdf..8e773496 100644
+--- a/src/ui/pane_surface.rs
++++ b/src/ui/pane_surface.rs
+@@ -36 +36 @@ fn fitted_radius(radius: f32, width: f32, height: f32) -> f32 {
+-pub(crate) fn backdrop(inactive: bool, cx: &App) -> impl IntoElement {
++pub(crate) fn backdrop(inactive: f32, cx: &App) -> impl IntoElement {
+@@ -39 +39 @@ pub(crate) fn backdrop(inactive: bool, cx: &App) -> impl IntoElement {
+-    let tint = inactive.then(|| inactive_tint(cx));
++    let tint = (inactive > 0.001).then(|| inactive_tint(cx).opacity(inactive));
+@@ -88,7 +88,8 @@ pub(crate) fn frame(cx: &App) -> impl IntoElement {
+-    let edge = cx.theme().foreground.opacity(
+-        if cx.global::<crate::core::config::Config>().pane_shadow {
+-            0.12
+-        } else {
+-            0.22
+-        },
+-    );
++    let edge =
++        cx.theme()
++            .foreground
++            .opacity(if cx.global::<crate::core::config::Config>().pane_shadow {
++                0.12
++            } else {
++                0.22
++            });

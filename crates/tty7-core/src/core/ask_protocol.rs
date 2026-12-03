@@ -120,27 +120,22 @@ fn key(value: &str) -> Result<&str> {
 }
 
 pub fn request_path(request_id: &str) -> Result<PathBuf> {
-    Ok(crate::core::managed_pi::control_dir()?.join(format!(
-        "ask-request-{}.txt",
-        key(request_id)?
-    )))
+    Ok(crate::core::managed_pi::control_dir()?
+        .join(format!("ask-request-{}.txt", key(request_id)?)))
 }
 
 pub fn answer_path(request_id: &str) -> Result<PathBuf> {
-    Ok(crate::core::managed_pi::control_dir()?.join(format!(
-        "ask-answer-{}.txt",
-        key(request_id)?
-    )))
+    Ok(
+        crate::core::managed_pi::control_dir()?
+            .join(format!("ask-answer-{}.txt", key(request_id)?)),
+    )
 }
 
 /// Marker the UI writes when it actually has the card on screen. A blocking
 /// hook watches for it: if no UI claims the ask, the hook returns at once and
 /// the agent shows its own prompt instead of hanging on a popup nobody sees.
 pub fn claim_path(request_id: &str) -> Result<PathBuf> {
-    Ok(crate::core::managed_pi::control_dir()?.join(format!(
-        "ask-claim-{}.txt",
-        key(request_id)?
-    )))
+    Ok(crate::core::managed_pi::control_dir()?.join(format!("ask-claim-{}.txt", key(request_id)?)))
 }
 
 fn b64(value: &str) -> String {
@@ -237,9 +232,18 @@ impl AskRequest {
         );
         let body = if let Some(view) = &self.presentation {
             format!("{body}:view={}", b64(&serde_json::to_string(view)?))
-        } else { body };
-        let body = if let Some(permission) = self.permission.clone().and_then(PermissionDescription::sanitized) {
-            format!("{body}:permission={}", b64(&serde_json::to_string(&permission)?))
+        } else {
+            body
+        };
+        let body = if let Some(permission) = self
+            .permission
+            .clone()
+            .and_then(PermissionDescription::sanitized)
+        {
+            format!(
+                "{body}:permission={}",
+                b64(&serde_json::to_string(&permission)?)
+            )
         } else {
             body
         };
@@ -251,23 +255,42 @@ impl AskRequest {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > 256 * 1024 { bail!("ask request too large"); }
+        if bytes.len() > 256 * 1024 {
+            bail!("ask request too large");
+        }
         let body = std::str::from_utf8(bytes).context("ask request is not UTF-8")?;
         let pairs = parse_pairs(body);
         if get(&pairs, "v") != Some("1") {
             bail!("unsupported ask request version");
         }
-        let pane_id = get(&pairs, "pane").context("ask request has no pane")?.to_string();
-        let request_id = get(&pairs, "req").context("ask request has no req")?.to_string();
+        let pane_id = get(&pairs, "pane")
+            .context("ask request has no pane")?
+            .to_string();
+        let request_id = get(&pairs, "req")
+            .context("ask request has no req")?
+            .to_string();
         key(&pane_id)?;
         key(&request_id)?;
         let tool_call_id = unb64(get(&pairs, "tool").unwrap_or(""))?;
-        let title = unb64(get(&pairs, "q").or_else(|| get(&pairs, "title")).unwrap_or(""))?;
-        let presentation = get(&pairs, "view").map(|v| -> Result<_> {
-            Ok(serde_json::from_str::<crate::core::managed_pi::EmmaGateRequest>(&unb64(v)?)?)
-        }).transpose()?;
+        let title = unb64(
+            get(&pairs, "q")
+                .or_else(|| get(&pairs, "title"))
+                .unwrap_or(""),
+        )?;
+        let presentation = get(&pairs, "view")
+            .map(|v| -> Result<_> {
+                Ok(serde_json::from_str::<
+                    crate::core::managed_pi::EmmaGateRequest,
+                >(&unb64(v)?)?)
+            })
+            .transpose()?;
         if let Some(view) = &presentation {
-            if view.pane_id != pane_id || view.request_id != request_id || view.tool_call_id != tool_call_id { bail!("ask presentation identity mismatch"); }
+            if view.pane_id != pane_id
+                || view.request_id != request_id
+                || view.tool_call_id != tool_call_id
+            {
+                bail!("ask presentation identity mismatch");
+            }
         }
         let questions: Vec<EmmaAskQuestion> =
             serde_json::from_str(&unb64(get(&pairs, "opts").unwrap_or(""))?)
@@ -297,8 +320,8 @@ impl AskRequest {
 
     pub fn read(request_id: &str) -> Result<Self> {
         let path = request_path(request_id)?;
-        let bytes =
-            std::fs::read(&path).with_context(|| format!("reading ask request {}", path.display()))?;
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("reading ask request {}", path.display()))?;
         let request = Self::parse(&bytes)?;
         if request.request_id != request_id {
             bail!("ask request does not match its file name");
@@ -320,7 +343,9 @@ impl AskRequest {
 
     pub fn remove(&self) -> Result<()> {
         self.unclaim();
-        if let Ok(path) = answer_path(&self.request_id) { let _ = std::fs::remove_file(path); }
+        if let Ok(path) = answer_path(&self.request_id) {
+            let _ = std::fs::remove_file(path);
+        }
         let path = request_path(&self.request_id)?;
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -359,20 +384,43 @@ impl AskRequest {
 
 impl AskAnswer {
     pub fn validate(&self, request: &AskRequest) -> Result<()> {
-        if self.pane_id != request.pane_id || self.request_id != request.request_id || self.tool_call_id != request.tool_call_id {
+        if self.pane_id != request.pane_id
+            || self.request_id != request.request_id
+            || self.tool_call_id != request.tool_call_id
+        {
             bail!("ask answer identity mismatch");
         }
-        if self.cancel { return Ok(()); }
-        if self.answers.len() != request.questions.len() { bail!("incomplete ask answer"); }
+        if self.cancel {
+            return Ok(());
+        }
+        if self.answers.len() != request.questions.len() {
+            bail!("incomplete ask answer");
+        }
         let mut seen = std::collections::BTreeSet::new();
         for entry in &self.answers {
-            if !seen.insert(entry.question_index) { bail!("duplicate question"); }
-            let q = request.questions.iter().find(|q| q.index == entry.question_index).context("unknown question")?;
+            if !seen.insert(entry.question_index) {
+                bail!("duplicate question");
+            }
+            let q = request
+                .questions
+                .iter()
+                .find(|q| q.index == entry.question_index)
+                .context("unknown question")?;
             let text = entry.text.as_deref().is_some_and(|s| !s.trim().is_empty());
-            let selected: std::collections::BTreeSet<_> = entry.option_indexes.iter().copied().collect();
-            if selected.len() != entry.option_indexes.len() || (!text && selected.is_empty()) { bail!("invalid empty/duplicate answer"); }
-            if !q.multi_select && (selected.len() > 1 || (text && !selected.is_empty())) { bail!("invalid single select"); }
-            if selected.iter().any(|i| !q.options.iter().any(|o| o.index == *i)) { bail!("unknown option"); }
+            let selected: std::collections::BTreeSet<_> =
+                entry.option_indexes.iter().copied().collect();
+            if selected.len() != entry.option_indexes.len() || (!text && selected.is_empty()) {
+                bail!("invalid empty/duplicate answer");
+            }
+            if !q.multi_select && (selected.len() > 1 || (text && !selected.is_empty())) {
+                bail!("invalid single select");
+            }
+            if selected
+                .iter()
+                .any(|i| !q.options.iter().any(|o| o.index == *i))
+            {
+                bail!("unknown option");
+            }
         }
         Ok(())
     }
@@ -396,7 +444,9 @@ impl AskAnswer {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > 256 * 1024 { bail!("ask answer too large"); }
+        if bytes.len() > 256 * 1024 {
+            bail!("ask answer too large");
+        }
         let body = std::str::from_utf8(bytes).context("ask answer is not UTF-8")?;
         let pairs = parse_pairs(body);
         if get(&pairs, "v") != Some("1") {
@@ -430,22 +480,18 @@ impl AskAnswer {
         Ok(())
     }
 
-    /// Read and consume the answer file.
-    ///
-    /// `Ok(None)` means no answer yet; `Ok(Some)` a well-formed one; `Err` a
-    /// file that exists but cannot be parsed. The distinction matters: a
-    /// malformed answer must end the wait so the agent falls back, not be
-    /// swallowed as "still waiting" until the deadline.
+    /// Read the answer without removing it. The producer validates it against
+    /// the request before settling and cleaning up the request's files.
     pub fn read(request_id: &str) -> Result<Option<Self>> {
         let path = answer_path(request_id)?;
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
-                return Err(error).with_context(|| format!("reading ask answer {}", path.display()));
+                return Err(error)
+                    .with_context(|| format!("reading ask answer {}", path.display()));
             }
         };
-        let _ = std::fs::remove_file(&path);
         Ok(Some(Self::parse(&bytes)?))
     }
 }
@@ -553,7 +599,12 @@ mod tests {
         let old = request();
         let old_body = String::from_utf8(old.encode().unwrap()).unwrap();
         assert!(!old_body.contains(":permission="));
-        for optional in ["??", &b64("not JSON"), &b64(r#"{"summary":42}"#), &b64("{}")] {
+        for optional in [
+            "??",
+            &b64("not JSON"),
+            &b64(r#"{"summary":42}"#),
+            &b64("{}"),
+        ] {
             let body = format!("{old_body}:permission={optional}");
             assert_eq!(AskRequest::parse(body.as_bytes()).unwrap(), old);
         }
@@ -562,12 +613,30 @@ mod tests {
             summary: "printf 'hello:世界'".into(),
             detail: Some("é".repeat(1001)),
         };
-        let described = AskRequest { permission: Some(description), ..old.clone() };
+        let described = AskRequest {
+            permission: Some(description),
+            ..old.clone()
+        };
         let parsed = AskRequest::parse(&described.encode().unwrap()).unwrap();
-        assert_eq!(parsed.permission.as_ref().unwrap().tool.as_deref(), Some("Bash"));
-        assert_eq!(parsed.permission.as_ref().unwrap().summary, "printf 'hello:世界'");
-        assert_eq!(parsed.permission.as_ref().unwrap().detail.as_deref(), Some("é".repeat(1000).as_str()));
-        assert_eq!(AskRequest { permission: None, ..parsed }, old);
+        assert_eq!(
+            parsed.permission.as_ref().unwrap().tool.as_deref(),
+            Some("Bash")
+        );
+        assert_eq!(
+            parsed.permission.as_ref().unwrap().summary,
+            "printf 'hello:世界'"
+        );
+        assert_eq!(
+            parsed.permission.as_ref().unwrap().detail.as_deref(),
+            Some("é".repeat(1000).as_str())
+        );
+        assert_eq!(
+            AskRequest {
+                permission: None,
+                ..parsed
+            },
+            old
+        );
     }
 
     #[test]

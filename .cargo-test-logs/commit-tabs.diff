@@ -1,0 +1,542 @@
+diff --git a/src/ui/tab_sidebar.rs b/src/ui/tab_sidebar.rs
+index 25391602..115fd227 100644
+--- a/src/ui/tab_sidebar.rs
++++ b/src/ui/tab_sidebar.rs
+@@ -1,8 +1,7 @@
+ use gpui::{
+     AnimationExt as _, AnyElement, Axis, Bounds, Context, DispatchPhase, Div, ExternalPaths,
+     FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString,
+-    Stateful, Window, canvas, deferred, div, linear_color_stop, linear_gradient, prelude::*, px,
+-    radians,
++    Stateful, Window, canvas, deferred, div, prelude::*, px, radians,
+ };
+ use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+ use gpui_component::input::{Input, InputEvent};
+@@ -29,8 +28,9 @@ use crate::ui::sidebar_motion::{
+     MOVE, MOVE_MS, SELECTION_TRAVEL, STATE, STATE_MS, StickyValue, sticky, sticky_animation,
+ };
+ use crate::ui::sidebar_width::{
+-    FIT_SPRING, FitKey, SNAP_RADIUS, SNAP_SPRING, WidthDrag, WidthSpring, icon_only, icon_rest,
+-    ideal_px, magnet_strength, rail_max_px, should_collapse,
++    DRAG_FOLLOW_OMEGA, FIT_SPRING, FOLLOW_LAND, FOLLOW_SPRING, FitKey, SNAP_RADIUS, WidthDrag,
++    WidthFollower, WidthSpring, icon_only, icon_rest, ideal_px, magnet_strength, rail_max_px,
++    should_collapse,
+ };
+ use crate::ui::tab_strip::{
+     DragCard, DragTab, attention_badge_rgb, badge_motion_enabled, elide_keep_edges, elide_label,
+@@ -497,6 +497,19 @@ impl Tty7App {
+     /// have to come from the same instant of the spring.
+     pub(crate) fn sidebar_width_tick(&self, window: &mut Window) {
+         let now = Instant::now();
++        if self.sidebar_dragging.get() {
++            let Some(mut follower) = self.sidebar_width_follow.borrow_mut().take() else {
++                return;
++            };
++            let drawn = follower.advance(now);
++            let running = !follower.landed(now);
++            self.sidebar_width.set(drawn);
++            *self.sidebar_width_follow.borrow_mut() = Some(follower);
++            if running {
++                window.request_animation_frame();
++            }
++            return;
++        }
+         let Some(spring) = *self.sidebar_width_spring.borrow() else {
+             return;
+         };
+@@ -1324,6 +1337,15 @@ impl Tty7App {
+                         None => (fade.unwrap_or(1.), 0.),
+                     };
+                     let dot = div()
++                        // The close glyph replaces this mark without an opaque
++                        // backing. Crossfade the mark itself to keep them apart.
++                        .map(|dot| match motion_on {
++                            true => dot.opacity(1. - motion.close(row_id)),
++                            false => dot
++                                .group_hover(SharedString::from(format!("tab-row-{i}")), |s| {
++                                    s.opacity(0.)
++                                }),
++                        })
+                         .flex_shrink_0()
+                         .w(px(row_metrics::STATUS))
+                         .flex()
+@@ -1464,7 +1486,11 @@ impl Tty7App {
+                         .max(48.);
+                 let title_size = 0.78125 * rem;
+                 let meta_size = META_REM * rem;
+-                let title_font = if row_selected { &title_font_active } else { &font };
++                let title_font = if row_selected {
++                    &title_font_active
++                } else {
++                    &font
++                };
+                 let (row_title, second, _) = &titles[i];
+                 let title_text = SharedString::from(row_title.clone());
+                 let _ = match shared_git.is_some() {
+@@ -1644,7 +1670,9 @@ impl Tty7App {
+                                             .truncate()
+                                             .text_sm()
+                                             .line_height(px(17.))
+-                                            .when(row_selected, |d| d.font_weight(FontWeight::MEDIUM))
++                                            .when(row_selected, |d| {
++                                                d.font_weight(FontWeight::MEDIUM)
++                                            })
+                                             .child(shown_title),
+                                     ),
+                                 )
+@@ -2050,75 +2078,48 @@ impl Tty7App {
+                                     if let Some(confirm) = close_confirm {
+                                         return row.child(self.sidebar_row_confirm(i, confirm, cx));
+                                     }
+-                                    // The plate under the close mark is the row's
+-                                    // own surface as drawn this frame, press clock
+-                                    // and all. Picking the rung by hand left the
+-                                    // plate on the hover (or selected) colour while
+-                                    // the row under it squished, so a pressing row
+-                                    // showed a block of the old surface exactly where
+-                                    // the status mark sits.
+-                                    let backing: gpui::Hsla = gpui::rgb(stack_fill).into();
+-                                    let mut fade_from = backing;
+-                                    fade_from.a = 0.;
+-                                    // The close mark replaces the status mark on the
+-                                    // same axis, including while the sidebar is resized.
++                                    // The 7px status mark is justified to the end
++                                    // of its 20px column: 6px row pad, then 3px of
++                                    // trailing padding, so its centre sits 12.5px
++                                    // in from the row's right edge. Centre the 22px
++                                    // close target on that same point.
+                                     let close_size = 22.;
+                                     let close_right = row_metrics::ROW_PAD
+-                                        + (row_metrics::STATUS - close_size) / 2.;
+-                                    // How far the plate sits from the row's right
+-                                    // edge this frame: it slides the last 4px out
+-                                    // of the row as it arrives.
+-                                    let close_inset = match motion_on {
+-                                        true => close_right - 4. * (1. - close_reveal),
+-                                        false => close_right,
+-                                    };
+-                                    // The plate's right corners take the radius the
+-                                    // inset leaves over from the row's own, so they
+-                                    // sit inside that corner instead of squaring off
+-                                    // the part of it the row has rounded away.
+-                                    let plate_radius = crate::ui::rounding::inner_radius(
+-                                        crate::ui::rounding::SIDEBAR_ROW_RADIUS,
+-                                        px(close_inset),
+-                                    );
++                                        + 3.
++                                        + crate::ui::tab_strip::ROW_STATUS_DOT / 2.
++                                        - close_size / 2.;
++                                    // Neither the mark nor the button behind it paints
++                                    // a surface: a backing keyed to the row would carry
++                                    // one frame's colour while the selection pill is
++                                    // crossing and read as a grey square turning white.
+                                     row.child(
+-                                // The row's full height, not the button's: on a
+-                                // two-line row the diff count sits under the
+-                                // button's band, and a band-high backing left the
+-                                // bottom of "+2" showing beneath the ×.
+-                                h_flex()
++                                    h_flex()
+                                     .absolute()
+                                     .top_0()
+                                     .bottom_0()
+                                     .map(|d| match motion_on {
+                                         // Fades in while sliding 4px leftward.
+                                         true => d
+-                                            .right(px(close_inset))
++                                            .right(px(
++                                                close_right - 4. * (1. - close_reveal),
++                                            ))
+                                             .opacity(close_reveal),
+                                         false => d.right(px(close_right)).opacity(0.).group_hover(
+                                             SharedString::from(format!("tab-row-{i}")),
+                                             |s| s.opacity(1.),
+                                         ),
+                                     })
+-                                    .child(div().w(px(10.)).h_full().bg(linear_gradient(
+-                                        90.,
+-                                        linear_color_stop(fade_from, 0.),
+-                                        linear_color_stop(backing, 1.),
+-                                    )))
+                                     .child(
+                                         div()
+                                             .h_full()
+                                             .flex()
+                                             .items_center()
+-                                            .bg(backing)
+-                                            // The corner goes on the layer that
+-                                            // paints: a radius on the row above
+-                                            // clips nothing, it only rounds that
+-                                            // layer's own background.
+-                                            .rounded_r(plate_radius)
+                                             .child(
+                                             Button::new(("sidebar-close", i))
+                                                 .icon(Icon::new(IconName::Close).size(px(9.)))
+-                                                .ghost()
++                                                .custom(ButtonCustomVariant::new(cx).foreground(
++                                                    cx.theme().secondary_foreground,
++                                                ))
+                                                 .xsmall()
+                                                 // The hit target is wider than the
+                                                 // trailing slot, but shares its centre.
+@@ -3129,6 +3130,7 @@ impl Tty7App {
+                 let dragging = self.sidebar_dragging.clone();
+                 let ideal_cell = self.sidebar_ideal.clone();
+                 let spring = self.sidebar_width_spring.clone();
++                let follow = self.sidebar_width_follow.clone();
+                 let sample = drag_sample.clone();
+                 let app = cx.entity().downgrade();
+                 move |_bounds, _state, window, _cx| {
+@@ -3138,6 +3140,7 @@ impl Tty7App {
+                         let dragging = dragging.clone();
+                         let ideal_cell = ideal_cell.clone();
+                         let sample = sample.clone();
++                        let follow = follow.clone();
+                         let app = app.clone();
+                         move |ev: &MouseMoveEvent, phase, window, cx| {
+                             // `on_mouse_event` runs every listener once per
+@@ -3164,12 +3167,13 @@ impl Tty7App {
+                                 return;
+                             }
+                             let ideal = ideal_cell.get();
++                            let now = Instant::now();
+                             // The magnet compresses the pointer's travel as it
+-                            // comes near the fitted width — strongest under the
+-                            // centre, none at the edge of the field. The curve
+-                            // is continuous, so the width follows it directly:
+-                            // no follower, no latch, nothing to catch up with
+-                            // while the hand keeps moving.
++                            // comes near the fitted width. The drawn width
++                            // chases that target with a critically damped
++                            // follower (ω = 33), so a fast drag lags and then
++                            // eases in, while a slow drag stays almost under
++                            // the hand.
+                             let target = gesture.magnet_target(ideal);
+                             sample.set(Some(gesture));
+                             let max = rail_ceiling(window, others_floor);
+@@ -3177,9 +3181,11 @@ impl Tty7App {
+                             // magnet damps it; the rails are this layout's own,
+                             // so the drag stops where the window would refuse to
+                             // paint it anyway.
++                            let target = target.clamp(row_metrics::AVATAR * 1.2, max);
+                             if should_collapse(raw, row_metrics::AVATAR) {
+                                 dragging.set(false);
+                                 sample.set(None);
++                                follow.borrow_mut().take();
+                                 // Use the existing panel-close motion from the
+                                 // width currently on screen, without waiting for release.
+                                 let _ = app.update(cx, |this, cx| {
+@@ -3187,11 +3193,18 @@ impl Tty7App {
+                                 });
+                                 return;
+                             }
+-                            let target = target.clamp(row_metrics::AVATAR * 1.2, max);
+-                            // A held width is dragged, not animated: the magnet
+-                            // belongs to the gesture, so it runs with motion off
+-                            // too and never leaves a restore spring behind.
+-                            width_cell.set(target);
++                            let drawing = width_cell.get();
++                            {
++                                let mut slot = follow.borrow_mut();
++                                match slot.as_mut() {
++                                    Some(existing) => existing.retarget(now, target),
++                                    None => {
++                                        *slot = Some(WidthFollower::new(now, drawing, target));
++                                    }
++                                }
++                            }
++                            let drawn = follow.borrow_mut().as_mut().unwrap().advance(now);
++                            width_cell.set(drawn);
+                             window.refresh();
+                         }
+                     });
+@@ -3211,6 +3224,7 @@ impl Tty7App {
+                                 return;
+                             };
+                             let now = Instant::now();
++                            let follower = follow.borrow_mut().take();
+                             // Nothing follows a drag any more, but a release
+                             // spring from an earlier gesture could still be in
+                             // the cell. Take its live value so the rail does
+@@ -3219,6 +3233,7 @@ impl Tty7App {
+                                 .borrow_mut()
+                                 .take()
+                                 .map(|spring| spring.value(now))
++                                .or_else(|| follower.map(|follower| follower.value(now)))
+                                 .unwrap_or_else(|| width_cell.get());
+                             width_cell.set(w);
+                             if !gesture.moved {
+@@ -3228,10 +3243,14 @@ impl Tty7App {
+                             let speed = gesture.release_speed(now);
+                             let max = rail_ceiling(window, others_floor);
+                             let ideal = ideal_cell.get();
+-                            // The pointer's last width is where the divider is:
+-                            // the magnet's curve is continuous and stateless,
+-                            // so there is no lagging follower to consult.
+-                            let intended = w;
++                            // The follower's target is the width the pointer
++                            // asked for, not the lagging drawn value: on a
++                            // release the rail keeps chasing it to the same
++                            // place the hand was heading.
++                            let intended = follower
++                                .map(|follower| follower.target())
++                                .unwrap_or(w)
++                                .clamp(row_metrics::AVATAR * 1.2, max);
+                             let target = if icon_only(gesture.last, row_metrics::AVATAR) {
+                                 Some(icon_rest(row_metrics::AVATAR))
+                             } else if (intended - ideal).abs() <= SNAP_RADIUS {
+@@ -3251,13 +3270,42 @@ impl Tty7App {
+                             let resting = target
+                                 .unwrap_or(intended)
+                                 .clamp(row_metrics::AVATAR * 1.2, max);
++                            let chase_velocity = |target: f32| {
++                                let distance = target - w;
++                                if distance.abs() < FOLLOW_LAND {
++                                    return 0.;
++                                }
++                                if distance * speed > 0. {
++                                    speed.signum()
++                                        * speed.abs().min(DRAG_FOLLOW_OMEGA * distance.abs())
++                                } else {
++                                    speed
++                                }
++                            };
+                             if let Some(target) = target {
+                                 if rail_motion {
+-                                    *spring.borrow_mut() =
+-                                        Some(WidthSpring::new(now, w, target, speed, SNAP_SPRING));
++                                    *spring.borrow_mut() = Some(WidthSpring::new(
++                                        now,
++                                        w,
++                                        target,
++                                        chase_velocity(target),
++                                        FOLLOW_SPRING,
++                                    ));
+                                 } else {
+                                     width_cell.set(target);
+                                 }
++                            } else if rail_motion {
++                                // Keep the same damping as the drag even when
++                                // no magnet or rail edge asks for a snap.
++                                *spring.borrow_mut() = Some(WidthSpring::new(
++                                    now,
++                                    w,
++                                    intended,
++                                    chase_velocity(intended),
++                                    FOLLOW_SPRING,
++                                ));
++                            } else {
++                                width_cell.set(intended);
+                             }
+                             // A release that moved the rail is the only one
+                             // worth a write: `Config::save` rewrites the whole
+@@ -3322,6 +3370,7 @@ impl Tty7App {
+             .on_mouse_down(MouseButton::Left, {
+                 let dragging = self.sidebar_dragging.clone();
+                 let spring = self.sidebar_width_spring.clone();
++                let follow = self.sidebar_width_follow.clone();
+                 let sample = drag_sample.clone();
+                 let width_cell = self.sidebar_width.clone();
+                 let container = container.clone();
+@@ -3329,6 +3378,7 @@ impl Tty7App {
+                     // A fresh grab owns the width from this pixel, even if a
+                     // restore was still travelling.
+                     spring.borrow_mut().take();
++                    follow.borrow_mut().take();
+                     let Some(bounds) = container.get() else {
+                         return;
+                     };
+@@ -3592,7 +3642,6 @@ impl Tty7App {
+             .into_any_element()
+     }
+ 
+-
+     /// Where a tab being dragged in the sidebar would land if let go now,
+     /// when that is somewhere other than a new place in its own group.
+     ///
+@@ -4268,9 +4317,7 @@ impl Tty7App {
+             Some((owner, _)) => self.tabs.iter().position(|t| t.born == owner.tab)?,
+             None => self.active,
+         };
+-        self.tabs
+-            .get(index)
+-            .map(|t| (index, t.tree_id.get()))
++        self.tabs.get(index).map(|t| (index, t.tree_id.get()))
+     }
+ 
+     pub(crate) fn visual_tab_order(&self, cx: &gpui::App) -> Vec<usize> {
+@@ -7299,6 +7346,24 @@ mod nav_alignment_tests {
+             );
+         }
+ 
++        // The close target replaces the state mark. It is wider, so its box
++        // must extend further right for the glyph to share the mark's axis.
++        let row = vcx
++            .debug_bounds("sidebar-row-0")
++            .expect("the hovered row is drawn");
++        let close_now = vcx
++            .debug_bounds("sidebar-close-0")
++            .unwrap_or_else(|| panic!("the close button is revealed"));
++        // The 7px mark is justified to the end of the 20px slot: 6px row pad
++        // plus 3px trailing pad. Its centre is 12.5px in from the row edge.
++        let expected_axis =
++            row.right() - px(row_metrics::ROW_PAD + 3. + crate::ui::tab_strip::ROW_STATUS_DOT / 2.);
++        assert_eq!(
++            close_now.center().x,
++            expected_axis,
++            "the close target's centre must land on the mark's axis"
++        );
++
+         let add = vcx
+             .debug_bounds("sidebar-section-add")
+             .expect("the add action is drawn");
+@@ -7741,13 +7806,19 @@ mod preview_tests {
+         advance(&mut vcx, Duration::from_millis(179));
+         assert_eq!(vcx.debug_bounds("sidebar-preview"), Some(start));
+         advance(&mut vcx, Duration::from_millis(1));
+-        let followed = vcx.debug_bounds("sidebar-preview").expect("the card stays open");
++        let followed = vcx
++            .debug_bounds("sidebar-preview")
++            .expect("the card stays open");
+         assert!(followed.top() > start.top());
+         vcx.simulate_mouse_move(followed.center(), None, gpui::Modifiers::none());
+         vcx.run_until_parked();
+         advance(&mut vcx, PREVIEW_DELAY);
+         assert!(vcx.debug_bounds("sidebar-preview").is_some());
+-        vcx.simulate_mouse_move(gpui::point(px(640.), px(12.)), None, gpui::Modifiers::none());
++        vcx.simulate_mouse_move(
++            gpui::point(px(640.), px(12.)),
++            None,
++            gpui::Modifiers::none(),
++        );
+         vcx.run_until_parked();
+         advance(&mut vcx, Duration::from_millis(120));
+         assert!(vcx.debug_bounds("sidebar-preview").is_none());
+@@ -7796,15 +7867,21 @@ mod preview_tests {
+         // Dispatch through the same painted frame: no render can observe the
+         // intermediate window hover state or repair the old timer for us.
+         vcx.update(|window, cx| {
+-            window.dispatch_event(gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
+-                position: row,
+-                ..Default::default()
+-            }), cx);
+-            window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+-                position: row,
+-                pressed_button: None,
+-                modifiers: gpui::Modifiers::none(),
+-            }), cx);
++            window.dispatch_event(
++                gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
++                    position: row,
++                    ..Default::default()
++                }),
++                cx,
++            );
++            window.dispatch_event(
++                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
++                    position: row,
++                    pressed_button: None,
++                    modifiers: gpui::Modifiers::none(),
++                }),
++                cx,
++            );
+         });
+         vcx.run_until_parked();
+         let tick = Duration::from_millis(1);
+@@ -7822,11 +7899,13 @@ mod preview_tests {
+         let row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+         let preview = app.read_with(&vcx, |app, _| app.sidebar_preview.clone());
+         vcx.update(|window, cx| {
+-            let enter = || gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+-                position: row,
+-                pressed_button: None,
+-                modifiers: gpui::Modifiers::none(),
+-            });
++            let enter = || {
++                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
++                    position: row,
++                    pressed_button: None,
++                    modifiers: gpui::Modifiers::none(),
++                })
++            };
+             window.dispatch_event(enter(), cx);
+             assert!(preview.waiting());
+             window.dispatch_event(
+@@ -7855,7 +7934,11 @@ mod preview_tests {
+         assert!(vcx.debug_bounds("sidebar-preview").is_some());
+         vcx.simulate_click(row, gpui::Modifiers::none());
+         assert!(vcx.debug_bounds("sidebar-preview").is_none());
+-        vcx.simulate_mouse_move(row + gpui::point(px(2.), px(0.)), None, gpui::Modifiers::none());
++        vcx.simulate_mouse_move(
++            row + gpui::point(px(2.), px(0.)),
++            None,
++            gpui::Modifiers::none(),
++        );
+         assert!(app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+         advance(&mut vcx, PREVIEW_DELAY);
+         assert!(vcx.debug_bounds("sidebar-preview").is_some());
+@@ -7879,7 +7962,11 @@ mod preview_tests {
+         assert!(vcx.debug_bounds("sidebar-preview").is_none());
+ 
+         // Start another hover after the scroll, without moving the original row back.
+-        vcx.simulate_mouse_move(gpui::point(px(640.), px(12.)), None, gpui::Modifiers::none());
++        vcx.simulate_mouse_move(
++            gpui::point(px(640.), px(12.)),
++            None,
++            gpui::Modifiers::none(),
++        );
+         let row = vcx.debug_bounds("sidebar-row-2").unwrap().center();
+         vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+         vcx.run_until_parked();
+@@ -7899,7 +7986,11 @@ mod preview_tests {
+         let (app, mut vcx, _streams) = harness_with_tabs(cx, 3);
+         vcx.run_until_parked();
+         for close_tab in [true, false] {
+-            vcx.simulate_mouse_move(gpui::point(px(640.), px(12.)), None, gpui::Modifiers::none());
++            vcx.simulate_mouse_move(
++                gpui::point(px(640.), px(12.)),
++                None,
++                gpui::Modifiers::none(),
++            );
+             let row = vcx.debug_bounds("sidebar-row-1").unwrap().center();
+             vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+             vcx.run_until_parked();
+@@ -7924,7 +8015,11 @@ mod preview_tests {
+         let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+         vcx.run_until_parked();
+         for already_open in [false, true] {
+-            vcx.simulate_mouse_move(gpui::point(px(640.), px(12.)), None, gpui::Modifiers::none());
++            vcx.simulate_mouse_move(
++                gpui::point(px(640.), px(12.)),
++                None,
++                gpui::Modifiers::none(),
++            );
+             let row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
+             vcx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+             vcx.run_until_parked();
+@@ -7970,7 +8065,11 @@ mod preview_tests {
+         let ring = vcx
+             .debug_bounds("sidebar-shell-ring")
+             .expect("a row with no agent marks its own column");
+-        assert_eq!(ring.size, gpui::size(px(7.), px(7.)), "the size of a state dot");
++        assert_eq!(
++            ring.size,
++            gpui::size(px(7.), px(7.)),
++            "the size of a state dot"
++        );
+         assert!(
+             vcx.debug_bounds("sidebar-status-0").is_some(),
+             "and it sits in the row's status slot, where a state would"
+@@ -7991,7 +8090,11 @@ mod preview_tests {
+         vcx.run_until_parked();
+         advance(&mut vcx, Duration::from_millis(400));
+         assert!(app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+-        vcx.simulate_mouse_move(gpui::point(px(600.), px(12.)), None, gpui::Modifiers::none());
++        vcx.simulate_mouse_move(
++            gpui::point(px(600.), px(12.)),
++            None,
++            gpui::Modifiers::none(),
++        );
+         vcx.run_until_parked();
+         assert!(!app.update(&mut vcx, |app, _| app.sidebar_preview.waiting()));
+         advance(&mut vcx, PREVIEW_DELAY);

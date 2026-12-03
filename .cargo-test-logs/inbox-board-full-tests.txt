@@ -1,0 +1,283 @@
+warning: unused import: `Mutex`
+ --> crates\tty7-core\src\daemon\duplex.rs:2:22
+  |
+2 | use std::sync::{Arc, Mutex};
+  |                      ^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Path`
+ --> crates\tty7-core\src\host\server.rs:3:17
+  |
+3 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates\tty7-core\src\host\remote.rs:443:32
+    |
+443 |                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+443 -                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+443 +                 let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |
+
+warning: variable does not need to be mutable
+   --> crates\tty7-core\src\core\git\diff.rs:854:9
+    |
+854 |     let mut push_char = |bytes: &mut Vec<u8>, ch: char| {
+    |         ----^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `tail_size` is never used
+    --> crates\tty7-core\src\daemon\pane.rs:2822:8
+     |
+2782 | impl ReplayRing {
+     | --------------- method in this implementation
+...
+2822 |     fn tail_size(&self) -> WinSize {
+     |        ^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `SshInvocation` is never constructed
+ --> crates\tty7-core\src\daemon\remote.rs:6:19
+  |
+6 | pub(crate) struct SshInvocation {
+  |                   ^^^^^^^^^^^^^
+
+warning: function `parse_ssh_invocation` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:11:15
+   |
+11 | pub(crate) fn parse_ssh_invocation(argv: &[String]) -> Option<SshInvocation> {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `option_takes_value` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:98:4
+   |
+98 | fn option_takes_value(flag: char) -> bool {
+   |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:124:15
+    |
+124 | pub(crate) fn foreground_argv(pid: i32) -> Option<Vec<String>> {
+    |               ^^^^^^^^^^^^^^^
+
+warning: function `platform_foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:214:4
+    |
+214 | fn platform_foreground_argv(_pid: i32) -> Option<Vec<String>> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `claim_ids_past` is never used
+  --> crates\tty7-core\src\daemon\server.rs:34:8
+   |
+17 | impl Registry {
+   | ------------- method in this implementation
+...
+34 |     fn claim_ids_past(&self, next: u64) {
+   |        ^^^^^^^^^^^^^^
+
+warning: function `reaper` is never used
+   --> crates\tty7-core\src\daemon\server.rs:575:4
+    |
+575 | fn reaper(registry: Arc<Registry>, id: u64) -> impl FnOnce() + Send + 'static {
+    |    ^^^^^^
+
+warning: function `is_supported_shell` is never used
+    --> crates\tty7-core\src\daemon\spawn.rs:1427:4
+     |
+1427 | fn is_supported_shell(path: &Path) -> bool {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: `tty7-core` (lib) generated 13 warnings (run `cargo fix --lib -p tty7-core` to apply 4 suggestions)
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+  --> vendor\alacritty_terminal\src\grid\identity.rs:15:14
+   |
+15 |             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |              ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+15 -             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+15 +             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |
+
+warning: `alacritty_terminal` (lib) generated 1 warning (run `cargo fix --lib -p alacritty_terminal` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.40s
+     Running unittests src\main.rs (target\debug\deps\tty7-b593812b43d8e9d8.exe)
+
+running 162 tests
+test address::tests::a_bare_pane_id_addresses_the_same_pane_as_the_marked_one ... ok
+test address::tests::a_full_tab_id_is_also_an_address ... ok
+test address::tests::a_bare_tab_id_addresses_the_same_tab_as_the_marked_one ... ok
+test address::tests::a_broken_env_pane_is_reported_not_silently_ignored ... ok
+test address::tests::a_tab_ordinal_is_digits_and_nothing_else ... ok
+test address::tests::an_address_is_digits_and_nothing_else ... ok
+test address::tests::an_explicit_address_beats_the_context ... ok
+test address::tests::env_pane_values_may_carry_the_percent_or_not ... ok
+test address::tests::malformed_addresses_say_what_they_should_look_like ... ok
+test address::tests::omitted_addresses_fall_back_to_the_injected_context ... ok
+test address::tests::outside_a_tty7_shell_the_error_names_the_fix ... ok
+test address::tests::the_three_address_shapes_parse_apart ... ok
+test backend::real::tests::a_down_link_is_refused_instead_of_dialed_fresh ... ok
+test backend::real::tests::a_pane_that_never_printed_still_replays_as_nothing ... ok
+test backend::real::tests::chained_keys_are_refused_with_the_reason ... ok
+test backend::real::tests::output_after_the_resize_is_still_what_the_newest_screen_means ... ok
+test backend::real::tests::a_machine_resolves_by_full_key_or_bare_host ... ok
+test backend::real::tests::the_empty_segment_a_resize_leaves_is_not_the_newest_screen ... ok
+test backend::real::tests::a_resize_inside_a_full_screen_program_keeps_its_screen_off_the_capture ... ok
+test backend::real::tests::unknown_and_ambiguous_names_list_the_candidates ... ok
+test cli::tests::bare_tty7_is_the_gui_launcher ... ok
+test cli::tests::a_path_that_is_not_a_verb_still_launches_the_gui ... ok
+test cli::tests::a_gui_path_preserves_native_windows_arguments ... ok
+test cli::tests::capture_plain_is_its_own_flag_and_composes_with_scrollback ... ok
+test cli::tests::capture_tail_takes_a_count_and_refuses_zero ... ok
+test cli::tests::every_pane_verb_parses ... ok
+test cli::tests::every_tab_verb_parses ... ok
+test cli::tests::every_machine_and_server_verb_parses ... ok
+test cli::tests::every_top_level_verb_parses ... ok
+test cli::tests::global_flags_are_accepted_anywhere ... ok
+test cli::tests::every_ws_verb_parses ... ok
+test cli::tests::run_takes_the_command_after_a_double_dash ... ok
+test cli::tests::run_without_a_command_is_a_usage_error ... ok
+test cli::tests::pi_preserves_remaining_arguments ... ok
+test cli::tests::send_accepts_keys_with_or_without_text ... ok
+test cli::tests::send_takes_an_optional_address_then_text ... ok
+test cli::tests::split_requires_exactly_one_axis ... ok
+test cli::tests::usage_errors_exit_with_code_2 ... ok
+test commands::tests::a_broken_address_errors_instead_of_typing_into_the_callers_pane ... ok
+test commands::tests::a_bare_id_works_as_an_explicit_address ... ok
+test commands::tests::a_missing_exit_code_still_exits_nonzero_via_the_note_path ... ok
+test commands::tests::a_machine_flag_refuses_the_local_server_verbs ... ok
+test commands::tests::a_lone_bare_id_refuses_loudly_rather_than_retargeting ... ok
+test commands::tests::a_tail_counts_lines_the_way_tail_does ... ok
+test commands::tests::a_path_asks_the_running_gui_to_open_an_absolute_directory ... ok
+test commands::tests::a_mistyped_subcommand_is_named_as_one_not_offered_to_the_gui ... ok
+test commands::tests::agents_reports_missing_hooks_once_per_agent_without_failing ... ok
+test commands::tests::agents_distinguishes_no_agent_from_a_healthy_agent ... ok
+test commands::tests::agents_json_keeps_the_existing_agents_shape_when_there_is_no_diagnostic ... ok
+test commands::tests::agents_reports_outdated_hooks_with_the_update_action ... ok
+test commands::tests::an_invalid_gui_path_fails_before_touching_the_wire ... ok
+test commands::tests::capture_and_procs_are_wired_through_the_backend ... ok
+test commands::tests::capture_json_carries_whichever_form_was_asked_for ... ok
+test commands::tests::capture_plain_replays_the_bytes_through_a_grid ... ok
+test commands::tests::closing_a_pane_that_never_existed_is_a_failure_not_a_ghost_success ... ok
+test commands::tests::capture_json_counts_the_bytes_the_replay_carried ... ok
+test commands::tests::doctor_exits_nonzero_when_the_server_is_unreachable ... ok
+test commands::tests::closing_an_orphan_falls_back_to_hanging_the_pane_up ... ok
+test commands::tests::capture_tail_keeps_the_last_lines_of_either_form ... ok
+test commands::tests::doctor_reports_the_injected_context_and_the_server_half ... ok
+test commands::tests::doctor_reports_where_the_agent_status_hooks_stand ... ok
+test commands::tests::ls_and_ws_ls_are_the_same_request ... ok
+test commands::tests::pane_close_orphans_reaps_only_what_no_workspace_holds ... ok
+test commands::tests::new_spawns_first_and_seeds_the_tab_with_the_daemons_pane_id ... ok
+test commands::tests::enter_alone_presses_enter_at_the_address_it_was_given ... ok
+test commands::tests::pane_close_reports_failures_without_abandoning_the_batch ... ok
+test commands::tests::pane_close_traces_the_pane_to_its_workspace ... ok
+test commands::tests::pane_ls_all_points_at_the_way_back_as_well_as_the_way_out ... ok
+test commands::tests::pane_ls_without_all_cannot_see_an_orphan ... ok
+test commands::tests::pane_ls_all_surfaces_the_panes_no_workspace_holds ... ok
+test commands::tests::pane_split_builds_the_split_and_spawns_the_new_shell ... ok
+test commands::tests::run_answers_json_even_though_it_carries_an_exit_code ... ok
+test commands::tests::run_keep_spawns_first_then_files_the_pane_into_the_workspace ... ok
+test commands::tests::run_keep_without_a_workspace_names_the_fix ... ok
+test commands::tests::pi_rejects_missing_pane_and_nonterminal_cli_modes_before_startup ... ok
+test commands::tests::run_passes_the_command_and_its_exit_code_through ... ok
+test commands::tests::run_without_keep_files_nothing ... ok
+test commands::tests::send_outside_a_shell_without_an_address_names_the_fix ... ok
+test commands::tests::send_still_refuses_a_bare_address_when_there_is_nothing_to_press ... ok
+test commands::tests::split_without_an_address_uses_the_pane_from_the_environment ... ok
+test commands::tests::status_and_machine_ls_are_single_aggregate_requests ... ok
+test commands::tests::tab_close_attempts_every_hangup_before_reporting_failures ... ok
+test commands::tests::tab_close_hangs_up_every_pane_the_server_removed ... ok
+test commands::tests::tab_close_rejects_an_unexpected_server_reply ... ok
+test commands::tests::tab_ls_json_keeps_the_literal_name_beside_the_label ... ok
+test commands::tests::tab_ls_names_an_unnamed_tab_and_shows_the_leaf_of_its_group ... ok
+test commands::tests::tab_new_refuses_a_pane_a_tab_already_holds ... ok
+test commands::tests::tab_new_refuses_a_pane_that_is_not_running ... ok
+test commands::tests::tab_new_uses_the_workspace_from_the_environment ... ok
+test commands::tests::tab_new_with_a_pane_re_homes_an_orphan_instead_of_spawning ... ok
+test commands::tests::tab_new_with_a_pane_takes_an_explicit_workspace_and_cwd ... ok
+test commands::tests::tab_verbs_resolve_machine_wide_ordinals_to_real_ids ... ok
+test commands::tests::the_gui_launcher_is_local_only ... ok
+test commands::tests::the_still_missing_verbs_say_so_without_touching_the_wire ... ok
+test commands::tests::wait_changed_free_says_why_it_saw_nothing_run ... ok
+test commands::tests::wait_changed_free_waits_for_something_to_actually_run ... ok
+test commands::tests::wait_changed_refuses_the_state_it_arrived_in ... ok
+test commands::tests::wait_does_not_call_a_busy_shell_idle ... ok
+test commands::tests::percent_led_text_still_types_into_the_current_pane ... ok
+test commands::tests::send_reaches_the_pane_socket_seam_not_the_control_socket ... ok
+test commands::tests::wait_free_does_not_overrule_a_state_the_caller_asked_for ... ok
+test commands::tests::wait_free_does_not_read_an_empty_process_tree_as_finished ... ok
+test commands::tests::wait_free_answers_from_the_far_shells_prompt_on_an_ssh_pane ... ok
+test commands::tests::wait_free_lets_a_prompt_mark_outrank_a_deeper_process ... ok
+test commands::tests::wait_free_reads_a_routed_panes_prompt_mark ... ok
+test commands::tests::wait_ends_when_a_reporting_agents_pane_dies ... ok
+test commands::tests::wait_only_reads_the_process_tree_when_free_is_asked_for ... ok
+test commands::tests::wait_reads_agentless_panes_from_the_tree ... ok
+test commands::tests::wait_returns_the_moment_the_state_matches ... ok
+test commands::tests::wait_timeout_does_not_recommend_the_flag_that_just_failed ... ok
+test commands::tests::wait_timeout_exits_124 ... ok
+test commands::tests::wait_timeout_still_points_an_agentless_wait_at_free ... ok
+test commands::tests::wait_free_refuses_to_guess_on_a_remote_pane_with_no_integration ... ok
+test commands::tests::ws_new_carries_the_name ... ok
+test commands::tests::wait_free_ends_when_the_foreground_command_exits ... ok
+test commands::tests::ws_rename_rm_attach_detach_build_their_requests ... ok
+test commands::tests::ws_tree_asks_for_the_resolved_workspace ... ok
+test gui::tests::the_gui_executable_name_matches_the_platform ... ok
+test keys::tests::alt_is_a_prefixed_escape ... ok
+test keys::tests::alt_keeps_the_case_the_caller_wrote ... ok
+test keys::tests::an_unknown_key_is_refused_with_the_list ... ok
+test keys::tests::spelling_is_forgiving_but_the_bytes_are_not ... ok
+test keys::tests::the_control_range_follows_the_ascii_rule_not_a_lookup_table ... ok
+test keys::tests::the_help_text_lists_every_key_the_parser_takes ... ok
+test keys::tests::the_keys_an_orchestrator_actually_reaches_for ... ok
+test output::tests::a_probe_that_could_not_run_says_so_next_to_the_empty_table ... ok
+test output::tests::an_agents_status_age_reads_in_its_largest_whole_unit ... ok
+test output::tests::an_empty_machine_says_how_to_start ... ok
+test output::tests::an_unnamed_tab_borrows_its_title_then_an_agent_then_a_place_then_its_process ... ok
+test output::tests::columns_line_up_and_lines_carry_no_trailing_spaces ... ok
+test output::tests::owner_speaks_only_when_it_disagrees_with_the_workspace_holding_the_pane ... ok
+test output::tests::procs_render_as_a_process_tree_plus_ports ... ok
+test output::tests::the_pane_table_addresses_panes_and_tabs_the_way_commands_take_them ... ok
+test output::tests::the_tree_shows_tabs_splits_and_cwds_by_indentation ... ok
+test output::tests::the_workspace_table_is_one_line_per_workspace ... ok
+test output::tests::wide_characters_are_padded_by_display_width_not_byte_length ... ok
+test resolve::tests::a_pane_is_traced_to_the_workspace_holding_it ... ok
+test resolve::tests::a_tab_resolves_by_ordinal_or_full_id ... ok
+test resolve::tests::a_workspace_resolves_by_name_id_or_unique_id_prefix ... ok
+test resolve::tests::tab_ordinals_number_the_machine_in_tree_order ... ok
+test screen::tests::a_carriage_return_overwrites_instead_of_breaking ... ok
+test screen::tests::a_real_newline_still_breaks_the_line ... ok
+test screen::tests::a_redrawn_line_reads_as_its_final_state ... ok
+test screen::tests::a_wrapped_line_comes_back_as_one_line ... ok
+test screen::tests::an_empty_capture_renders_to_nothing ... ok
+test screen::tests::colour_and_cursor_escapes_leave_no_trace ... ok
+test screen::tests::combining_marks_stay_with_the_cell_they_modify ... ok
+test screen::tests::each_segment_is_replayed_at_its_own_width ... ok
+test screen::tests::invalid_utf8_does_not_derail_the_parse ... ok
+test screen::tests::osc_titles_and_shell_integration_marks_are_not_output ... ok
+test screen::tests::the_blank_rows_under_the_output_are_dropped_but_gaps_are_kept ... ok
+test screen::tests::wide_characters_keep_one_cell_pair_and_one_character ... ok
+test screen::tests::cursor_addressing_puts_text_where_it_was_addressed ... ok
+test server::tests::a_directory_by_that_name_does_not_shadow_the_real_binary ... ok
+test server::tests::a_nonexistent_override_is_still_returned ... ok
+test server::tests::a_sibling_beats_path ... ok
+test server::tests::no_own_directory_falls_through_to_path ... ok
+test server::tests::nothing_anywhere_is_a_miss_rather_than_a_guess ... ok
+test server::tests::path_is_searched_in_order_when_there_is_no_sibling ... ok
+test server::tests::the_override_wins_and_is_taken_at_its_word ... ok
+test commands::tests::send_key_presses_keys_in_order ... ok
+test commands::tests::wait_unknown_free_does_not_cancel_a_wait_on_an_agent_state ... ok
+
+test result: ok. 162 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+

@@ -83,18 +83,20 @@ pub(crate) fn open(
             cx.global_mut::<ActiveGate>().0 = Some(handle.into());
             // The bridge removes the request file when the answer is settled
             // or the session goes away. Reap the window instead of hanging.
-            cx.spawn(async move |cx| loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(4))
-                    .await;
-                if handle.update(cx, |_, _window, _| {}).is_err() {
-                    break;
-                }
-                if read_gate_request(&watched.pane_id, &watched.request_id).is_err()
-                    || touch_gate_request(&watched).is_err()
-                {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
-                    break;
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(4))
+                        .await;
+                    if handle.update(cx, |_, _window, _| {}).is_err() {
+                        break;
+                    }
+                    if read_gate_request(&watched.pane_id, &watched.request_id).is_err()
+                        || touch_gate_request(&watched).is_err()
+                    {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        break;
+                    }
                 }
             })
             .detach();
@@ -127,7 +129,11 @@ fn observe_owner_close(cx: &mut App) {
         }
         let state = active.read::<GateCard, _, _>(cx, |view, cx| {
             let card = view.read(cx);
-            (card.owner, card.request.clone(), card.decided.load(Ordering::SeqCst))
+            (
+                card.owner,
+                card.request.clone(),
+                card.decided.load(Ordering::SeqCst),
+            )
         });
         let Ok((owner, request, decided)) = state else {
             return;
@@ -347,9 +353,7 @@ mod tests {
     /// `no state of type ...ActiveGate exists`. Registering through `init` must
     /// make that path a no-op while no gate is open.
     #[gpui::test]
-    fn init_registers_the_global_so_window_closes_do_not_panic(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn init_registers_the_global_so_window_closes_do_not_panic(cx: &mut gpui::TestAppContext) {
         let owner = cx.add_window(|_, _| gpui::EmptyView);
         cx.update(|cx| {
             init(cx);

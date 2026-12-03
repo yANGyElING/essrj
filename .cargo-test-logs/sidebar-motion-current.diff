@@ -1,0 +1,201 @@
+diff --git a/src/ui/sidebar_motion.rs b/src/ui/sidebar_motion.rs
+index 89aace2f..076b254a 100644
+--- a/src/ui/sidebar_motion.rs
++++ b/src/ui/sidebar_motion.rs
+@@ -233,10 +233,11 @@ struct Inner {
+     /// The row under the pointer while the button is down, and the row that
+     /// was just released: the press squishes in and back out on [`PRESS`].
+     pressed: Option<(TabId, Instant)>,
+-    /// Which press is in hand. Every press takes a new number, so the hold
+-    /// timer that started on one cannot arm a later one.
+-    press_serial: u64,
+-    /// The row whose hold has completed: it can be dragged now.
++    /// Which press has completed its hold and may be dragged. gpui starts a
++    /// drag on the first move after a press, so instead of waiting out a hold
++    /// timer — which made a quick press-and-drag before the timer fired pick
++    /// nothing up — every row is draggable from the press. The hold is still
++    /// remembered so a later frame can distinguish a lift from a click.
+     armed: Option<TabId>,
+     released: Option<(TabId, Instant)>,
+     /// The same two slots for rows that are not tabs — Recent rows and group
+@@ -255,6 +256,12 @@ struct Inner {
+     /// the directory under a titled row fades in instead of appearing.
+     second: HashMap<TabId, bool>,
+     second_added: HashMap<TabId, Instant>,
++    /// How far each row is still drawn from its place while a drag reorders
++    /// the column. A row's place jumps the instant another row crosses it —
++    /// the list is laid out in the new order at once — so the jump is
++    /// cancelled here and let go on the spring: the row stays where the eye
++    /// last saw it and then travels into its new place.
++    shifts: HashMap<TabId, StickyValue>,
+ }
+ 
+ fn progress(start: Instant, length: Duration, now: Instant) -> Option<f32> {
+@@ -367,6 +374,11 @@ impl RowMotion {
+             .retain(|id, at| current.contains(id) && now - *at < MOVE);
+         m.second_added
+             .retain(|id, at| current.contains(id) && now - *at < STATE);
++        // A row held away from its place keeps travelling only while it is on
++        // screen and still has ground to cover; anything else would ask for
++        // frames with nothing left to move.
++        m.shifts
++            .retain(|id, value| current.contains(id) && value.travelling(now));
+         if m.hovered.is_some_and(|(id, _)| !current.contains(&id)) {
+             m.hovered = None;
+         }
+@@ -482,7 +494,6 @@ impl RowMotion {
+                 m.released = Some((prev, now));
+             }
+             m.pressed = Some((id, now));
+-            m.press_serial = m.press_serial.wrapping_add(1);
+             m.armed = None;
+             if m.released.is_some_and(|(prev, _)| prev == id) {
+                 m.released = None;
+@@ -494,30 +505,6 @@ impl RowMotion {
+         }
+     }
+ 
+-    /// The press in hand, as a number: a hold timer reads it when it starts
+-    /// and hands it back to [`Self::arm`], so a hold that outlives its press
+-    /// arms nothing.
+-    pub(crate) fn press_serial(&self) -> u64 {
+-        self.inner.borrow().press_serial
+-    }
+-
+-    /// The hold completed: the row may be dragged now. Arms only while the
+-    /// press that started the timer is still the one in hand.
+-    pub(crate) fn arm(&self, id: TabId, serial: u64) -> bool {
+-        let mut m = self.inner.borrow_mut();
+-        if m.press_serial != serial || !m.pressed.is_some_and(|(p, _)| p == id) {
+-            return false;
+-        }
+-        m.armed = Some(id);
+-        true
+-    }
+-
+-    /// Whether a hold on the row has completed, so the row drags on the next
+-    /// move instead of waiting for one more.
+-    pub(crate) fn is_armed(&self, id: TabId) -> bool {
+-        self.inner.borrow().armed == Some(id)
+-    }
+-
+     /// Lets the lift go: the drag has begun, or the gesture ended.
+     pub(crate) fn disarm(&self) {
+         self.inner.borrow_mut().armed = None;
+@@ -587,6 +574,34 @@ impl RowMotion {
+         spring_progress(at, STATE, Instant::now())
+     }
+ 
++    /// The row's place jumped by `delta` as another row crossed it: hold it
++    /// where it is drawn this frame and let it travel in from there.
++    ///
++    /// The jump is taken against what is drawn right now, not against a place
++    /// the row has already left, so a drag that reverses halfway turns around
++    /// from wherever the row had got to and never snaps back to a position it
++    /// was drawn at a moment ago. That is the whole difference between this
++    /// and restarting an animation on every crossing.
++    pub(crate) fn shift(&self, id: TabId, delta: f32) {
++        if delta == 0. {
++            return;
++        }
++        let now = Instant::now();
++        let mut m = self.inner.borrow_mut();
++        let value = m.shifts.entry(id).or_insert_with(|| StickyValue::new(0.));
++        let drawn = value.value(now);
++        value.land(drawn + delta);
++        value.set(0., now);
++    }
++
++    /// How far the row is still drawn from its place, while it travels in.
++    pub(crate) fn shifted(&self, id: TabId) -> Option<f32> {
++        let now = Instant::now();
++        let m = self.inner.borrow();
++        let value = m.shifts.get(&id)?;
++        value.travelling(now).then(|| value.value(now))
++    }
++
+     /// Whether any motion still needs frames.
+     pub(crate) fn running(&self) -> bool {
+         let now = Instant::now();
+@@ -610,6 +625,7 @@ impl RowMotion {
+             || !m.status_changed.is_empty()
+             || !m.appeared.is_empty()
+             || !m.second_added.is_empty()
++            || m.shifts.values().any(|value| value.travelling(now))
+     }
+ }
+ 
+@@ -671,6 +687,23 @@ mod tests {
+         assert!(m.running());
+     }
+ 
++    #[test]
++    fn a_crossing_keeps_drawing_the_row_after_the_preview_ends() {
++        let m = RowMotion::default();
++        let (a, b) = (TabId::new(), TabId::new());
++        m.observe(&[a, b], &[None, None], &[0, 0], &[false, false], &[], 46.);
++        // b crosses a: a's place jumps a row down, so it starts a pitch above
++        // it. The preview will be gone on the very next frame — the pointer
++        // left for another group, or the mouse was released mid-travel.
++        m.shift(a, -46.);
++        let start = m.shifted(a).expect("the row was drawn off its place");
++        assert!((start - -46.).abs() < 0.001, "drawn at {start}");
++        m.observe(&[b, a], &[None, None], &[0, 0], &[false, false], &[], 46.);
++        let mid = m.shifted(a).expect("ending the preview did not end the travel");
++        assert!(mid > start && mid < 0., "mid-crossing: {mid}");
++        assert!(m.running(), "the spring still needs frames");
++    }
++
+     #[test]
+     fn a_status_change_fades_in_but_the_first_status_does_not() {
+         let m = RowMotion::default();
+@@ -871,4 +904,49 @@ mod tests {
+         assert!((0.84..0.90).contains(&half), "half-way was {half}");
+         assert!(sticky(0.9) > 0.98, "the tail is still moving at 90%");
+     }
++
++    #[test]
++    fn a_crossed_row_holds_its_drawn_place_and_travels_in() {
++        let m = RowMotion::default();
++        let a = TabId::new();
++        assert!(
++            m.shifted(a).is_none(),
++            "a row at rest is drawn at its place"
++        );
++        // One slot up: the row is drawn a whole stride below where it now
++        // sits, then closes the gap on the rail's clock.
++        m.shift(a, 48.);
++        let drawn = m.shifted(a).expect("the crossing asks for frames");
++        assert!((drawn - 48.).abs() < 0.5, "it jumped: {drawn}");
++        assert!(m.running());
++        // A crossing of nothing is not a crossing.
++        let b = TabId::new();
++        m.shift(b, 0.);
++        assert!(m.shifted(b).is_none(), "a zero crossing asks for frames");
++    }
++
++    /// The row's place jumps when another row crosses it, and the offset it
++    /// carries into that frame is what keeps it drawn where it was. A drag
++    /// that reverses has to keep that promise too: the second jump is taken
++    /// against the drawn place, so the row turns around from wherever it had
++    /// got to instead of snapping back to the slot it just left.
++    #[test]
++    fn a_reversed_crossing_turns_around_where_the_row_is_drawn() {
++        let m = RowMotion::default();
++        let a = TabId::new();
++        let mut place = 100.;
++        m.shift(a, 48.);
++        place -= 48.;
++        std::thread::sleep(Duration::from_millis(90));
++        let before = place + m.shifted(a).expect("still travelling");
++        assert!(before > place, "the row had not left its place yet");
++        // The drag reverses: the place drops back to where it started.
++        m.shift(a, -48.);
++        place += 48.;
++        let after = place + m.shifted(a).expect("still travelling");
++        assert!(
++            (after - before).abs() < 0.5,
++            "the reversal jumped from {before} to {after}"
++        );
++    }
+ }

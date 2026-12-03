@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inbox 看板 · 修改前 / 修改后</title>
+<style>
+:root{
+  color-scheme:dark;
+  --page:#08090c;
+  --window:#0d0e12;
+  --column:#15161b;
+  --card:#1b1c22;
+  --hover:#202128;
+  --chip:#26272d;
+  --raised:#23242b;
+  --line:#25262d;
+  --line-strong:#343640;
+  --line-soft:#1e1f25;
+  --text:#e9eaef;
+  --sub:#8d8f9a;
+  --faint:#5d5f6a;
+  --blue:#7aa2ff;
+  --green:#45c48d;
+  --red:#ff7a85;
+  --feature:#79c79a;
+  --bug:#ff9aa2;
+  --enhance:#8fb4ff;
+  --refactor:#c3a6f0;
+  --docs:#d6c184;
+  --col:400px;
+  --gap:14px;
+  --page-w:calc(var(--col) * 4 + var(--gap) * 3 + 48px);
+  --spring:cubic-bezier(.2,.9,.25,1.06);
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{
+  background:var(--page);color:var(--text);
+  font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;
+}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+::selection{background:rgba(122,162,255,.22)}
+*{scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+
+.wrap{max-width:1880px;margin:0 auto;padding:18px 24px 56px}
+.top{display:flex;align-items:center;gap:12px;margin:0 2px 14px}
+.top h1{font-size:13px;font-weight:600;letter-spacing:.01em;color:var(--sub);margin:0}
+.seg{margin-left:auto;display:flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:var(--window);border:1px solid var(--line-soft)}
+.seg span{padding:0 8px;font-size:11px;color:var(--faint)}
+.seg button{height:24px;padding:0 10px;border-radius:6px;font-size:11.5px;color:var(--faint)}
+.seg button:hover{color:var(--text)}
+.seg button[aria-pressed=true]{background:var(--raised);color:var(--text)}
+
+.panel{margin-top:18px}
+.panel-head{display:flex;align-items:baseline;gap:10px;margin:0 2px 8px}
+.panel-head b{font-size:12px;font-weight:600;color:var(--sub)}
+.panel-head small{font-size:11px;color:var(--faint)}
+
+.viewport{position:relative;overflow:hidden;border-radius:16px;border:1px solid var(--line);background:var(--window);box-shadow:0 24px 70px rgba(0,0,0,.45)}
+.window{position:absolute;top:0;left:0;transform-origin:top left;background:var(--window);display:flex;flex-direction:column;overflow:hidden}
+
+/* ============ before: current Inbox board ============ */
+.before .head{display:flex;align-items:center;gap:10px;padding:18px 16px 12px;flex:none}
+.before .head h1{font-size:19px;font-weight:600;letter-spacing:-.01em;margin:0}
+.before .head .count{font-size:12px;font-weight:500;color:var(--faint)}
+.before .head .spacer{flex:1}
+.tabs{display:flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:var(--column);flex:none}
+.tabs button{height:26px;padding:0 10px;border-radius:7px;font-size:12px;color:var(--sub);white-space:nowrap}
+.tabs button:hover{color:var(--text)}
+.tabs button[aria-selected=true]{background:var(--card);color:var(--text);box-shadow:inset 0 0 0 1px var(--line-soft)}
+.views{display:flex;align-items:center;gap:1px;padding:3px;border-radius:9px;background:var(--column);flex:none}
+.views button{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:var(--faint)}
+.views button:hover{color:var(--sub)}
+.views button[aria-pressed=true]{background:var(--card);color:var(--text);box-shadow:inset 0 0 0 1px var(--line-soft)}
+
+.before .filters{display:flex;align-items:center;gap:1px;padding:0 16px 12px;flex:none;flex-wrap:wrap;row-gap:6px}
+.before .filters .label{font-size:11px;color:var(--faint);padding-right:4px}
+.before .chip{height:24px;padding:0 7px;border-radius:6px;display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--sub);white-space:nowrap}
+.before .chip:hover{background:var(--column);color:var(--text)}
+.before .chip[aria-selected=true]{background:var(--card);color:var(--text);box-shadow:inset 0 0 0 1px var(--line-soft)}
+.before .chip .dot{width:6px;height:6px;border-radius:50%;flex:none}
+.before .filters .gap{width:14px;flex:none}
+
+.before .composer{margin:0 16px 20px;padding:10px 12px 9px;border-radius:14px;border:1px solid var(--line);background:var(--column);flex:none}
+.before .compose-row{height:38px;padding:0 8px;border-radius:8px;display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--faint)}
+
+.before .board{flex:1;min-height:0;display:flex;align-items:stretch;gap:10px;padding:0 16px 16px;overflow-x:auto}
+.before .col{flex:1 1 0;min-width:200px;min-height:0;padding:7px;border-radius:12px;border:1px solid var(--line-soft);background:var(--column);display:flex;flex-direction:column}
+.before .col-head{height:28px;padding:0 6px;display:flex;align-items:center;gap:6px;font-size:11px;color:var(--sub);flex:none}
+.before .col-head .n{font-size:10.5px;color:var(--faint)}
+.before .cards{min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-bottom:72px}
+.before .card{padding:10px 11px;border-radius:9px;border:1px solid var(--line-soft);background:var(--card)}
+.before .card:hover{border-color:var(--line-strong)}
+.before .card.closed{opacity:.66}
+.before .card.closed:hover{opacity:1}
+.before .date{height:22px;padding:0 7px;margin-bottom:8px;border-radius:6px;border:1px solid var(--chip);display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--sub)}
+.before .card-title{font-size:12.5px;font-weight:500;line-height:18px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.before .card-note{margin-top:3px;font-size:11.5px;line-height:18px;color:var(--sub);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.before .card-foot{display:flex;align-items:center;gap:8px;margin-top:10px;min-width:0}
+.before .mark{width:15px;height:15px;border-radius:4px;display:grid;place-items:center;flex:none;font-size:7.5px;font-weight:700}
+.before .project{font-size:10.5px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.before .kind{margin-left:auto;height:18px;padding:0 6px;border-radius:5px;display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:500;flex:none}
+.before .kind::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+
+/* ============ after: fixed-width board, reference styling ============ */
+.after .page{width:100%;max-width:var(--page-w);height:100%;margin:0 auto;display:flex;flex-direction:column;min-height:0}
+.after .head{display:flex;align-items:flex-start;gap:16px;padding:22px 24px 0;flex:none}
+.after .head h1{font-size:22px;font-weight:650;letter-spacing:-.015em;margin:0}
+.after .summary{display:flex;align-items:center;gap:16px;margin-top:9px;font-size:12px;color:var(--sub)}
+.after .summary .dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:6px;vertical-align:1px}
+.after .search{margin-left:auto;display:flex;align-items:center;gap:8px;width:330px;height:36px;padding:0 13px;border-radius:10px;border:1px solid var(--line-soft);background:var(--card);color:var(--faint);font-size:12px;flex:none}
+.after .search:hover{border-color:var(--line)}
+.after .views{margin-left:2px}
+
+.after .filters{display:flex;align-items:center;gap:6px;padding:16px 24px 0;flex:none;flex-wrap:wrap;row-gap:8px}
+.after .pill{height:30px;padding:0 12px;border-radius:8px;display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--sub);white-space:nowrap}
+.after .pill:hover{color:var(--text);background:var(--column)}
+.after .pill[aria-selected=true]{background:var(--raised);color:var(--text)}
+.after .pill .dot{width:7px;height:7px;border-radius:50%;flex:none}
+.after .filters .gap{width:12px;flex:none}
+
+.after .composer{margin:16px 24px 0;padding:10px 12px 9px;border-radius:12px;border:1px solid var(--line);background:var(--column);flex:none}
+.after .compose-row{height:36px;padding:0 8px;border-radius:8px;display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--faint)}
+.after .compose-row:hover{background:var(--hover)}
+
+.after .board{flex:1;min-height:0;display:flex;align-items:stretch;gap:var(--gap);padding:16px 24px 20px;overflow-x:auto}
+.after .col{flex:0 0 var(--col);width:var(--col);min-height:0;padding:8px;border-radius:12px;border:1px solid var(--line-soft);background:var(--column);display:flex;flex-direction:column}
+.after .col-head{display:flex;align-items:center;gap:8px;padding:5px 6px 11px;flex:none;font-size:13px;font-weight:600;color:var(--text)}
+.after .col-head .n{min-width:20px;height:20px;padding:0 6px;border-radius:6px;background:var(--raised);color:var(--sub);font-size:11px;font-weight:500;display:grid;place-items:center}
+.after .cards{min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:6px}
+.after .card{padding:12px;border-radius:10px;border:1px solid var(--line-soft);background:var(--card)}
+.after .card:hover{border-color:var(--line-strong)}
+.after .date{height:24px;padding:0 8px;margin-bottom:10px;border-radius:6px;border:1px solid #2a2b32;display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--sub)}
+.after .card-title{font-size:13.5px;font-weight:600;line-height:1.5;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.after .card-note{margin-top:4px;font-size:12px;line-height:1.62;color:var(--sub);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.after .card-foot{display:flex;align-items:center;gap:7px;margin-top:12px;min-width:0;font-size:11px;color:var(--faint)}
+.after .mark{width:16px;height:16px;border-radius:4px;display:grid;place-items:center;flex:none;font-size:7.5px;font-weight:700}
+.after .project{color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.after .id{color:var(--faint);font-size:10.5px;letter-spacing:.01em}
+.after .done{margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--green);flex:none}
+
+.after .empty{padding:0}
+.after .empty-card{padding:14px;border-radius:10px;border:1px solid var(--line-soft);background:var(--card)}
+.after .skeleton{display:flex;align-items:flex-end;gap:8px;height:64px}
+.after .skeleton i{display:block;width:34px;border-radius:6px;background:#2a2b33}
+.after .skeleton i:nth-child(1){height:58px}
+.after .skeleton i:nth-child(2){height:46px}
+.after .skeleton i:nth-child(3){height:34px}
+.after .plus{margin-left:auto;align-self:center;width:30px;height:30px;border-radius:50%;background:rgba(122,162,255,.16);color:var(--blue);display:grid;place-items:center;flex:none}
+.after .plus:hover{background:rgba(122,162,255,.26)}
+.after .empty-title{margin-top:12px;font-size:13px;font-weight:550;color:var(--text)}
+.after .empty-hint{margin-top:4px;font-size:11.5px;line-height:1.6;color:var(--faint)}
+
+@media (max-width:640px){
+  .wrap{padding:12px 12px 40px}
+  .after .search{width:auto;flex:1;margin-left:16px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>Inbox 看板</h1>
+    <div class="seg" role="group" aria-label="窗口宽度">
+      <span>窗口</span>
+      <button data-w="1800" aria-pressed="false">1800</button>
+      <button data-w="2200" aria-pressed="true">2200</button>
+      <button data-w="2600" aria-pressed="false">2600</button>
+    </div>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><b>修改前</b><small>列宽随窗口拉伸</small></div>
+    <div class="viewport"><div class="window before" aria-label="修改前"></div></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><b>修改后</b><small>列宽固定 400</small></div>
+    <div class="viewport"><div class="window after" aria-label="修改后"></div></div>
+  </section>
+</div>
+
+<template id="tpl-before">
+  <div class="head">
+    <h1>Inbox</h1><span class="count">3</span>
+    <span class="spacer"></span>
+    <div class="tabs" role="tablist" aria-label="状态">
+      <button role="tab" aria-selected="true">全部</button>
+      <button role="tab" aria-selected="false">待办</button>
+      <button role="tab" aria-selected="false">进行中</button>
+      <button role="tab" aria-selected="false">已暂停</button>
+      <button role="tab" aria-selected="false">已关闭</button>
+    </div>
+    <div class="views" role="group" aria-label="布局">
+      <button aria-pressed="false" aria-label="列表"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <button aria-pressed="true" aria-label="看板"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="4.5" width="5" height="15" rx="1.5"/><rect x="9.5" y="4.5" width="5" height="10" rx="1.5"/><rect x="15.5" y="4.5" width="5" height="13" rx="1.5"/></svg></button>
+    </div>
+  </div>
+  <div class="filters">
+    <span class="label">项目</span>
+    <button class="chip" aria-selected="true">全部</button>
+    <button class="chip" aria-selected="false">tty7</button>
+    <span class="gap"></span>
+    <span class="label">类型</span>
+    <button class="chip" aria-selected="true">全部</button>
+    <button class="chip" aria-selected="false"><span class="dot" style="background:var(--feature)"></span>Feature</button>
+    <button class="chip" aria-selected="false"><span class="dot" style="background:var(--bug)"></span>Bug</button>
+    <button class="chip" aria-selected="false"><span class="dot" style="background:var(--enhance)"></span>Enhance</button>
+    <button class="chip" aria-selected="false"><span class="dot" style="background:var(--refactor)"></span>Refactor</button>
+    <button class="chip" aria-selected="false"><span class="dot" style="background:var(--docs)"></span>Docs</button>
+  </div>
+  <div class="composer"><div class="compose-row">＋ 记下想法…</div></div>
+  <div class="board"></div>
+</template>
+
+<template id="tpl-after">
+  <div class="page">
+    <div class="head">
+      <div>
+        <h1>Inbox</h1>
+        <div class="summary">
+          <span><span class="dot" style="background:var(--blue)"></span>0 进行中</span>
+          <span>2 待办</span>
+          <span>0 已暂停</span>
+        </div>
+      </div>
+      <div class="search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+        搜索任务、编号…
+      </div>
+      <div class="views" role="group" aria-label="布局">
+        <button aria-pressed="false" aria-label="列表"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+        <button aria-pressed="true" aria-label="看板"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="4.5" width="5" height="15" rx="1.5"/><rect x="9.5" y="4.5" width="5" height="10" rx="1.5"/><rect x="15.5" y="4.5" width="5" height="13" rx="1.5"/></svg></button>
+      </div>
+    </div>
+    <div class="filters">
+      <button class="pill" aria-selected="true">全部项目</button>
+      <button class="pill" aria-selected="false">tty7</button>
+      <span class="gap"></span>
+      <button class="pill" aria-selected="true">全部类型</button>
+      <button class="pill" aria-selected="false"><span class="dot" style="background:var(--feature)"></span>Feature</button>
+      <button class="pill" aria-selected="false"><span class="dot" style="background:var(--bug)"></span>Bug</button>
+      <button class="pill" aria-selected="false"><span class="dot" style="background:var(--enhance)"></span>Enhance</button>
+      <button class="pill" aria-selected="false"><span class="dot" style="background:var(--refactor)"></span>Refactor</button>
+      <button class="pill" aria-selected="false"><span class="dot" style="background:var(--docs)"></span>Docs</button>
+    </div>
+    <div class="composer"><div class="compose-row">＋ 记下想法…</div></div>
+    <div class="board"></div>
+  </div>
+</template>
+
+<script>
+const TASKS = [
+  { status:'todo', title:'项目选择收进输入框', note:'项目选择移到输入框左上角，点击浮出列表；草稿区不再被项目行占掉一行。', kind:'enhance', project:'tty7', id:'#9fe6ca54', date:'10月20日' },
+  { status:'todo', title:'Windows 悬浮窗遮住页面顶部', note:'窗口贴顶时悬浮工具条压住页面头部，需要给内容区留出安全距离。', kind:'bug', project:'tty7', id:'#67b19751', date:'10月20日' },
+  { status:'closed', title:'把列表状态收敛为四种', note:'状态只保留待办、进行中、已暂停、已关闭，其他阶段不再单独成列。', kind:'refactor', project:'tty7', id:'#3d4c1a9e', date:'10月19日' },
+];
+const COLUMNS = [
+  { status:'todo', label:'待办' },
+  { status:'running', label:'进行中', empty:['没有进行中的任务','待办交给 pi 之后，会在这里显示进度。'] },
+  { status:'paused', label:'已暂停', empty:['没有暂停的任务','暂停 = Emma stash: pi 写好 handoff 后现场被暂存，可以随时继续。'] },
+  { status:'closed', label:'已关闭' },
+];
+const KIND_INK = { feature:'var(--feature)', bug:'var(--bug)', enhance:'var(--enhance)', refactor:'var(--refactor)', docs:'var(--docs)' };
+const KIND_LABEL = { feature:'Feature', bug:'Bug', enhance:'Enhance', refactor:'Refactor', docs:'Docs' };
+const PROJECT_INK = { tty7:'#7aa2ff' };
+const CALENDAR = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>';
+const CHECK = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 12.5 5 5L19.5 7"/></svg>';
+
+function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function mark(name){return name.slice(0,2).toUpperCase()}
+function ink(name){return PROJECT_INK[name] || '#7aa2ff'}
+
+function beforeCard(t){
+  return `<div class="card ${t.status==='closed'?'closed':''}">
+    <span class="date">${CALENDAR}${t.date}</span>
+    <div class="card-title">${esc(t.title)}</div>
+    <div class="card-note">${esc(t.note)}</div>
+    <div class="card-foot">
+      <span class="mark" style="background:${ink(t.project)}38;color:${ink(t.project)}">${mark(t.project)}</span>
+      <span class="project">${t.project}</span>
+      <span class="kind" style="background:${KIND_INK[t.kind]}1f;color:${KIND_INK[t.kind]}">${KIND_LABEL[t.kind]}</span>
+    </div>
+  </div>`;
+}
+
+function afterCard(t){
+  return `<div class="card">
+    <span class="date">${CALENDAR}${t.date}</span>
+    <div class="card-title">${esc(t.title)}</div>
+    <div class="card-note">${esc(t.note)}</div>
+    <div class="card-foot">
+      <span class="mark" style="background:${ink(t.project)}38;color:${ink(t.project)}">${mark(t.project)}</span>
+      <span class="project">${t.project}</span>
+      <span class="id">${t.id}</span>
+      ${t.status==='closed'?`<span class="done">${CHECK}已完成</span>`:''}
+    </div>
+  </div>`;
+}
+
+function emptyState([title,hint]){
+  return `<div class="empty">
+    <div class="empty-card">
+      <div class="skeleton"><i></i><i></i><i></i>
+        <button class="plus" aria-label="新建任务"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      </div>
+    </div>
+    <div class="empty-title">${title}</div>
+    <div class="empty-hint">${hint}</div>
+  </div>`;
+}
+
+function build(which){
+  const win = document.querySelector('.window.'+which);
+  win.innerHTML = document.getElementById('tpl-'+which).innerHTML;
+  const board = win.querySelector('.board');
+  board.innerHTML = COLUMNS.map(c=>{
+    const items = TASKS.filter(t=>t.status===c.status);
+    const body = items.length
+      ? items.map(which==='before'?beforeCard:afterCard).join('')
+      : (which==='after' && c.empty ? emptyState(c.empty) : '');
+    return `<section class="col" aria-label="${c.label}">
+      <div class="col-head"><span>${c.label}</span><span class="n">${items.length}</span></div>
+      <div class="cards">${body}</div>
+    </section>`;
+  }).join('');
+}
+
+let WIN_W = 2200;
+const WIN_H = 760;
+function fit(){
+  document.querySelectorAll('.viewport').forEach(vp=>{
+    const win = vp.firstElementChild;
+    const s = vp.clientWidth / WIN_W;
+    win.style.width = WIN_W+'px';
+    win.style.height = WIN_H+'px';
+    win.style.transform = `scale(${s})`;
+    vp.style.height = Math.round(WIN_H*s)+'px';
+  });
+}
+
+build('before');
+build('after');
+document.querySelectorAll('.seg button').forEach(b=>{
+  b.addEventListener('click',()=>{
+    WIN_W = Number(b.dataset.w);
+    document.querySelectorAll('.seg button').forEach(x=>x.setAttribute('aria-pressed', String(x===b)));
+    fit();
+  });
+});
+addEventListener('resize', fit);
+fit();
+setTimeout(()=>{const out=[];['.after .page','.after .board','.after .col','.after .col .cards','.before .board','.before .col'].forEach(s=>{const el=document.querySelector(s);if(!el){out.push(s+': missing');return;}const r=el.getBoundingClientRect();const c=getComputedStyle(el);out.push(`${s}: rect ${r.width.toFixed(1)}x${r.height.toFixed(1)} css ${c.width} flex ${c.flex} basis ${c.flexBasis}`);});out.push('scale:'+document.querySelector('.after').style.transform);document.title=out.join(' | ');},100);
+</script>
+</body>
+</html>

@@ -1,0 +1,998 @@
+    Blocking waiting for file lock on build directory
+warning: use of deprecated module `std::usize`: all constants in this module replaced by associated constants on the type
+  --> vendor\gpui\src\elements\uniform_list.rs:14:51
+   |
+14 | use std::{cell::RefCell, cmp, ops::Range, rc::Rc, usize};
+   |                                                   ^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated constant `std::usize::MAX`: replaced by the `MAX` associated constant on this type
+   --> vendor\gpui\src\elements\uniform_list.rs:253:36
+    |
+253 |         self.scroll_to_item(usize::MAX, ScrollStrategy::Bottom);
+    |                                    ^^^
+
+warning: `gpui` (lib) generated 2 warnings
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+  --> vendor\alacritty_terminal\src\grid\identity.rs:15:14
+   |
+15 |             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |              ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+15 -             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+15 +             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |
+
+warning: unused import: `Mutex`
+ --> crates\tty7-core\src\daemon\duplex.rs:2:22
+  |
+2 | use std::sync::{Arc, Mutex};
+  |                      ^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Path`
+ --> crates\tty7-core\src\host\server.rs:3:17
+  |
+3 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates\tty7-core\src\host\remote.rs:443:32
+    |
+443 |                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+443 -                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+443 +                 let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |
+
+warning: variable does not need to be mutable
+   --> crates\tty7-core\src\core\git\diff.rs:854:9
+    |
+854 |     let mut push_char = |bytes: &mut Vec<u8>, ch: char| {
+    |         ----^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `tail_size` is never used
+    --> crates\tty7-core\src\daemon\pane.rs:2822:8
+     |
+2782 | impl ReplayRing {
+     | --------------- method in this implementation
+...
+2822 |     fn tail_size(&self) -> WinSize {
+     |        ^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `SshInvocation` is never constructed
+ --> crates\tty7-core\src\daemon\remote.rs:6:19
+  |
+6 | pub(crate) struct SshInvocation {
+  |                   ^^^^^^^^^^^^^
+
+warning: function `parse_ssh_invocation` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:11:15
+   |
+11 | pub(crate) fn parse_ssh_invocation(argv: &[String]) -> Option<SshInvocation> {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `option_takes_value` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:98:4
+   |
+98 | fn option_takes_value(flag: char) -> bool {
+   |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:124:15
+    |
+124 | pub(crate) fn foreground_argv(pid: i32) -> Option<Vec<String>> {
+    |               ^^^^^^^^^^^^^^^
+
+warning: function `platform_foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:214:4
+    |
+214 | fn platform_foreground_argv(_pid: i32) -> Option<Vec<String>> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `claim_ids_past` is never used
+  --> crates\tty7-core\src\daemon\server.rs:34:8
+   |
+17 | impl Registry {
+   | ------------- method in this implementation
+...
+34 |     fn claim_ids_past(&self, next: u64) {
+   |        ^^^^^^^^^^^^^^
+
+warning: function `reaper` is never used
+   --> crates\tty7-core\src\daemon\server.rs:575:4
+    |
+575 | fn reaper(registry: Arc<Registry>, id: u64) -> impl FnOnce() + Send + 'static {
+    |    ^^^^^^
+
+warning: function `is_supported_shell` is never used
+    --> crates\tty7-core\src\daemon\spawn.rs:1427:4
+     |
+1427 | fn is_supported_shell(path: &Path) -> bool {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: `alacritty_terminal` (lib) generated 1 warning (run `cargo fix --lib -p alacritty_terminal` to apply 1 suggestion)
+warning: `tty7-core` (lib) generated 13 warnings (run `cargo fix --lib -p tty7-core` to apply 4 suggestions)
+warning: unused imports: `RegQueryInfoKeyW` and `RegQueryValueExW`
+   --> src\core\explorer_context_menu.rs:161:57
+    |
+161 |         RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+    |                                                         ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Instant`
+     --> src\ui\app.rs:17211:31
+      |
+17211 |     use std::time::{Duration, Instant};
+      |                               ^^^^^^^
+
+warning: unused import: `std::time::Duration`
+    --> src\ui\tab_sidebar.rs:7068:9
+     |
+7068 |     use std::time::Duration;
+     |         ^^^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+   --> src\terminal\published.rs:911:18
+    |
+911 |                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |                  ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+911 -                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+911 +                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |
+
+warning: value assigned to `redraw_echo` is never read
+    --> src\terminal\remote.rs:1991:45
+     |
+1991 | ...                               redraw_echo = None;
+     |                                   ^^^^^^^^^^^^^^^^^^
+...
+2335 | ...                   flush_batch!();
+     |                       -------------- in this macro invocation
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+     = note: this warning originates in the macro `flush_batch` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: variable does not need to be mutable
+    --> src\ui\app.rs:4054:13
+     |
+4054 |         let mut failure = match self.place_forward(&route, rule.clone()) {
+     |             ----^^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `landed` is never read
+    --> src\ui\app.rs:6521:30
+     |
+6521 |             let mut landed = false;
+     |                              ^^^^^ this value is reassigned later and never used
+...
+6538 |                 landed = t >= 1.;
+     |                 ---------------- `landed` is overwritten here before the previous value is read
+
+warning: unused variable: `app`
+     --> src\ui\app.rs:15722:31
+      |
+15722 |         app.update(&mut vcx, |app, cx| {
+      |                               ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `active`
+   --> src\ui\right_panel.rs:819:13
+    |
+819 |         let active = self.right_panel_dragging.get();
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_active`
+
+warning: unused variable: `left`
+   --> src\ui\sidebar_preview.rs:508:14
+    |
+508 |         let (left, top) = place(bounds(580.), viewport);
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_left`
+
+warning: unused variable: `cx`
+    --> src\ui\subagent_side.rs:1372:53
+     |
+1372 |         let chip = app.update_in(&mut vcx, |app, _, cx| {
+     |                                                     ^^ help: if this is intentional, prefix it with an underscore: `_cx`
+
+warning: unused variable: `app`
+   --> src\ui\todo_board.rs:248:14
+    |
+248 |         let (app, mut vcx, _streams) = inbox_workbench(cx, ViewMode::Board, vec![inbox_task("a")]);
+    |              ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+
+warning: unused variable: `app`
+   --> src\ui\todo_board.rs:281:14
+    |
+281 |         let (app, mut vcx, _streams) =
+    |              ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+
+warning: unused variable: `app`
+   --> src\ui\todo_board.rs:317:14
+    |
+317 |         let (app, mut vcx, _streams) = inbox_workbench(cx, ViewMode::Board, tasks);
+    |              ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+
+warning: type `LoopbackPlan` is more private than the item `port_route_of`
+    --> src\terminal\view.rs:1038:1
+     |
+1038 | pub(crate) fn port_route_of(plan: &LoopbackPlan, local: bool) -> PortRoute {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `port_route_of` is reachable at visibility `pub(crate)`
+     |
+note: but type `LoopbackPlan` is only usable at visibility `pub(in crate::terminal)`
+    --> src\terminal\view.rs:1024:1
+     |
+1024 | pub(super) enum LoopbackPlan {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `ZoomMotion` is more private than the item `app::Tty7App::zoom_motion`
+    --> src\ui\app.rs:1161:5
+     |
+1161 |     pub(crate) zoom_motion: Option<ZoomMotion>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `app::Tty7App::zoom_motion` is reachable at visibility `pub(crate)`
+     |
+note: but type `ZoomMotion` is only usable at visibility `pub(self)`
+    --> src\ui\app.rs:1061:1
+     |
+1061 | struct ZoomMotion {
+     | ^^^^^^^^^^^^^^^^^
+
+warning: type `sidebar_width::WidthSpring` is more private than the item `app::Tty7App::sidebar_width_spring`
+    --> src\ui\app.rs:1251:5
+     |
+1251 |     pub(crate) sidebar_width_spring: Rc<RefCell<Option<crate::ui::sidebar_width::WidthSpring>>>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `app::Tty7App::sidebar_width_spring` is reachable at visibility `pub(crate)`
+     |
+note: but type `sidebar_width::WidthSpring` is only usable at visibility `pub(in crate::ui)`
+    --> src\ui\sidebar_width.rs:261:1
+     |
+ 261 | pub(super) struct WidthSpring {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `InstalledOffPath` and `Occupied` are never constructed
+  --> src\core\cli_install.rs:50:5
+   |
+37 | pub enum Outcome {
+   |          ------- variants in this enum
+...
+50 |     InstalledOffPath(PathBuf),
+   |     ^^^^^^^^^^^^^^^^
+...
+56 |     Occupied(PathBuf),
+   |     ^^^^^^^^
+   |
+   = note: `Outcome` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `select_model` is never used
+  --> src\core\provider_runtime.rs:36:8
+   |
+36 | pub fn select_model(provider: &AgentProvider, model: &str, pane_id: u64) -> Result<String> {
+   |        ^^^^^^^^^^^^
+
+warning: function `read_ack` is never used
+   --> src\core\provider_runtime.rs:227:8
+    |
+227 | pub fn read_ack(pane_id: u64) -> Result<Option<RouteAck>> {
+    |        ^^^^^^^^
+
+warning: method `probed` is never used
+   --> src\terminal\git_data.rs:392:12
+    |
+368 | impl ScmData {
+    | ------------ method in this implementation
+...
+392 |     pub fn probed(&self, host: HostId, root: &Path) -> bool {
+    |            ^^^^^^
+
+warning: variants `BarTry`, `SearchWait`, and `Search` are never constructed
+  --> src\terminal\interaction_trace.rs:17:5
+   |
+ 8 | pub(crate) enum Metric {
+   |                 ------ variants in this enum
+...
+17 |     BarTry,
+   |     ^^^^^^
+18 |     SearchWait,
+   |     ^^^^^^^^^^
+19 |     Search,
+   |     ^^^^^^
+   |
+   = note: `Metric` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: methods `summary_for_test` and `bar_deferred` are never used
+   --> src\terminal\interaction_trace.rs:204:19
+    |
+106 | impl InteractionTrace {
+    | --------------------- methods in this implementation
+...
+204 |     pub(super) fn summary_for_test(&self) -> String {
+    |                   ^^^^^^^^^^^^^^^^
+...
+208 |     pub(crate) fn bar_deferred(&self) {
+    |                   ^^^^^^^^^^^^
+
+warning: method `current` is never used
+   --> src\terminal\search.rs:234:12
+    |
+233 | impl SearchState {
+    | ---------------- method in this implementation
+234 |     pub fn current(&self) -> Option<&Match> {
+    |            ^^^^^^^
+
+warning: function `anchor_row` is never used
+   --> src\terminal\search.rs:297:4
+    |
+297 | fn anchor_row(history: usize, point: &Point) -> i64 {
+    |    ^^^^^^^^^^
+
+warning: variant `Search` is never constructed
+   --> src\terminal\view.rs:386:5
+    |
+361 | pub(super) enum ModelReply {
+    |                 ---------- variant in this enum
+...
+386 |     Search(u64, super::search::Scan),
+    |     ^^^^^^
+
+warning: variant `Search` is never constructed
+   --> src\terminal\view.rs:401:5
+    |
+391 | pub(super) enum ModelKind {
+    |                 --------- variant in this enum
+...
+401 |     Search,
+    |     ^^^^^^
+    |
+    = note: `ModelKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: associated items `mark_agent_auto_unread_for_test`, `native_ssh_cwd`, `end_reported_mouse_gesture`, and `grid_line` are never used
+     --> src\terminal\view.rs:4437:19
+      |
+ 3414 | impl TerminalView {
+      | ----------------- associated items in this implementation
+...
+ 4437 |     pub(crate) fn mark_agent_auto_unread_for_test(&mut self) {
+      |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 4481 |     pub fn native_ssh_cwd(&self) -> Option<std::path::PathBuf> {
+      |            ^^^^^^^^^^^^^^
+...
+ 6393 |     pub(super) fn end_reported_mouse_gesture(&mut self, button: MouseButton) {
+      |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10006 |     fn grid_line(
+      |        ^^^^^^^^^
+
+warning: function `show` is never used
+   --> src\ui\agent_ask_notification.rs:184:15
+    |
+184 | pub(crate) fn show(notification: Notification) {
+    |               ^^^^
+
+warning: constant `TITLE_STRIP_CENTRE` is never used
+   --> src\ui\app.rs:251:18
+    |
+251 | pub(crate) const TITLE_STRIP_CENTRE: f32 = (TITLE_BAR_HEIGHT - TITLE_BAR_BORDER) / 2.;
+    |                  ^^^^^^^^^^^^^^^^^^
+
+warning: function `title_strip_centre` is never used
+   --> src\ui\app.rs:253:15
+    |
+253 | pub(crate) fn title_strip_centre() -> gpui::Pixels {
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: function `title_strip_content_centre` is never used
+   --> src\ui\app.rs:267:4
+    |
+267 | fn title_strip_content_centre(rule: gpui::Pixels) -> gpui::Pixels {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `leaf_title_and_home` and `agent_working` are never used
+   --> src\ui\app.rs:706:19
+    |
+599 | impl Tab {
+    | -------- methods in this implementation
+...
+706 |     pub(crate) fn leaf_title_and_home(
+    |                   ^^^^^^^^^^^^^^^^^^^
+...
+844 |     pub(crate) fn agent_working(&self, cx: &App) -> bool {
+    |                   ^^^^^^^^^^^^^
+
+warning: struct `SidebarGroupRename` is never constructed
+    --> src\ui\app.rs:1470:19
+     |
+1470 | pub(crate) struct SidebarGroupRename {
+     |                   ^^^^^^^^^^^^^^^^^^
+
+warning: struct `SidebarGroupCloseConfirm` is never constructed
+    --> src\ui\app.rs:1477:19
+     |
+1477 | pub(crate) struct SidebarGroupCloseConfirm {
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `toggle_theme_panel`, `set_window_opacity`, `close_pane_of`, `active_ssh_pane`, and `active_connected_native_ssh_pane` are never used
+    --> src\ui\app.rs:3412:19
+     |
+1645 | impl Tty7App {
+     | ------------ methods in this implementation
+...
+3412 |     pub(crate) fn toggle_theme_panel(
+     |                   ^^^^^^^^^^^^^^^^^^
+...
+3625 |     pub(crate) fn set_window_opacity(
+     |                   ^^^^^^^^^^^^^^^^^^
+...
+5628 |     fn close_pane_of(
+     |        ^^^^^^^^^^^^^
+...
+9797 |     pub(crate) fn active_ssh_pane(
+     |                   ^^^^^^^^^^^^^^^
+...
+9812 |     pub(crate) fn active_connected_native_ssh_pane(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `open_in_windows_terminal` is never used
+     --> src\ui\app.rs:10416:15
+      |
+10416 | pub(crate) fn open_in_windows_terminal(path: &std::path::Path, window: &mut Window, cx: &mut App) {
+      |               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `take` is never used
+    --> src\ui\diff_overlay.rs:1175:19
+     |
+1175 |     pub(crate) fn take() -> u64 {
+     |                   ^^^^
+
+warning: method `cancel` is never used
+   --> src\ui\emma_gate.rs:190:8
+    |
+155 | impl GateCard {
+    | ------------- method in this implementation
+...
+190 |     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    |        ^^^^^^
+
+warning: associated function `run_or_notify` is never used
+   --> src\ui\host_ops.rs:254:12
+    |
+202 | impl HostOps {
+    | ------------ associated function in this implementation
+...
+254 |     pub fn run_or_notify<T, E, F, L>(
+    |            ^^^^^^^^^^^^^
+
+warning: associated functions `local` and `len` are never used
+  --> src\ui\host_registry.rs:34:12
+   |
+22 | impl HostRegistry {
+   | ----------------- associated functions in this implementation
+...
+34 |     pub fn local(cx: &mut App) -> SharedHost {
+   |            ^^^^^
+...
+61 |     pub fn len(cx: &mut App) -> usize {
+   |            ^^^
+
+warning: function `t_select` is never used
+    --> src\ui\i18n\mod.rs:1844:8
+     |
+1844 | pub fn t_select(key: L10nKey, branch: &'static str, args: &[(&str, &str)]) -> String {
+     |        ^^^^^^^^
+
+warning: associated items `from_key` and `ALL` are never used
+   --> src\ui\ideas.rs:88:19
+    |
+ 86 | impl IdeaPriority {
+    | ----------------- associated items in this implementation
+ 87 |     /// The kind behind a key, for one that arrived from outside the UI.
+ 88 |     pub(crate) fn from_key(key: &str) -> Option<Self> {
+    |                   ^^^^^^^^
+...
+101 |     pub(crate) const ALL: [Self; 3] = [Self::High, Self::Medium, Self::Low];
+    |                      ^^^
+
+warning: associated function `new` is never used
+    --> src\ui\palette.rs:1153:12
+     |
+1152 | impl PaletteView {
+     | ---------------- associated function in this implementation
+1153 |     pub fn new(commands: Vec<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+     |            ^^^
+
+warning: method `in_a` is never used
+   --> src\ui\pane.rs:275:12
+    |
+257 | impl SplitHandle {
+    | ---------------- method in this implementation
+...
+275 |     pub fn in_a(&self) -> bool {
+    |            ^^^^
+
+warning: field `0` is never read
+   --> src\ui\presets.rs:151:26
+    |
+151 | pub struct ActiveWorking(pub u32);
+    |            ------------- ^^^^^^^
+    |            |
+    |            field in this struct
+    |
+    = help: consider removing this field
+
+warning: fields `working` and `success` are never read
+   --> src\ui\presets.rs:162:9
+    |
+161 | pub struct ActiveFills {
+    |            ----------- fields in this struct
+162 |     pub working: u32,
+    |         ^^^^^^^
+163 |     pub warning: u32,
+164 |     pub success: u32,
+    |         ^^^^^^^
+    |
+    = note: `ActiveFills` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: constant `SUBAGENT_MARK_DONE` is never used
+   --> src\ui\presets.rs:203:11
+    |
+203 | pub const SUBAGENT_MARK_DONE: u32 = 0x279563;
+    |           ^^^^^^^^^^^^^^^^^^
+
+warning: constant `SUBAGENT_MARK_ERROR` is never used
+   --> src\ui\presets.rs:204:11
+    |
+204 | pub const SUBAGENT_MARK_ERROR: u32 = 0xCF4D4D;
+    |           ^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SUBAGENT_MARK_INTERRUPTED` is never used
+   --> src\ui\presets.rs:205:11
+    |
+205 | pub const SUBAGENT_MARK_INTERRUPTED: u32 = 0xBC861D;
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `shape`, `plan`, `build`, `hunt`, `direct`, and `stashed` are never read
+   --> src\ui\presets.rs:335:9
+    |
+334 | pub struct EmmaStages {
+    |            ---------- fields in this struct
+335 |     pub shape: u32,
+    |         ^^^^^
+336 |     pub plan: u32,
+    |         ^^^^
+337 |     pub build: u32,
+    |         ^^^^^
+338 |     pub hunt: u32,
+    |         ^^^^
+339 |     pub direct: u32,
+    |         ^^^^^^
+340 |     pub stashed: u32,
+    |         ^^^^^^^
+    |
+    = note: `EmmaStages` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `0` is never read
+   --> src\ui\presets.rs:343:29
+    |
+343 | pub struct ActiveEmmaStages(pub EmmaStages);
+    |            ---------------- ^^^^^^^^^^^^^^
+    |            |
+    |            field in this struct
+    |
+    = help: consider removing this field
+
+warning: function `fit_vertical_scroll` is never used
+  --> src\ui\scrollbar.rs:59:15
+   |
+59 | pub(crate) fn fit_vertical_scroll(
+   |               ^^^^^^^^^^^^^^^^^^^
+
+warning: function `capacity_field` is never used
+  --> src\ui\settings_providers\detail.rs:44:4
+   |
+44 | fn capacity_field(
+   |    ^^^^^^^^^^^^^^
+
+warning: method `provider_segments` is never used
+   --> src\ui\settings_providers\detail.rs:685:8
+    |
+ 68 | impl Tty7App {
+    | ------------ method in this implementation
+...
+685 |     fn provider_segments(
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: methods `domain` and `mask` are never used
+   --> src\ui\settings_providers\model.rs:242:12
+    |
+ 27 | impl Provider {
+    | ------------- methods in this implementation
+...
+242 |     pub fn domain(&self) -> Option<String> {
+    |            ^^^^^^
+...
+252 |     pub fn mask(&self) -> Option<String> {
+    |            ^^^^
+
+warning: method `target` is never used
+   --> src\ui\settings_providers\motion.rs:157:12
+    |
+133 | impl Segment {
+    | ------------ method in this implementation
+...
+157 |     pub fn target(&self) -> SegmentPose {
+    |            ^^^^^^
+
+warning: fields `ok`, `switch_off`, and `switch_thumb` are never read
+  --> src\ui\settings_providers\view.rs:48:9
+   |
+37 | pub(super) struct Colors {
+   |                   ------ fields in this struct
+...
+48 |     pub ok: Hsla,
+   |         ^^
+...
+62 |     pub switch_off: Hsla,
+   |         ^^^^^^^^^^
+63 |     pub switch_thumb: Hsla,
+   |         ^^^^^^^^^^^^
+   |
+   = note: `Colors` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: function `brand` is never used
+   --> src\ui\settings_providers\view.rs:225:15
+    |
+225 | pub(super) fn brand(provider: &Provider, size: f32, c: Colors) -> Div {
+    |               ^^^^^
+
+warning: function `field` is never used
+   --> src\ui\settings_providers\view.rs:296:15
+    |
+296 | pub(super) fn field(
+    |               ^^^^^
+
+warning: method `provider_row` is never used
+   --> src\ui\settings_providers\view.rs:556:8
+    |
+339 | impl Tty7App {
+    | ------------ method in this implementation
+...
+556 |     fn provider_row(
+    |        ^^^^^^^^^^^^
+
+warning: constant `TRAVEL` is never used
+  --> src\ui\sidebar_motion.rs:70:18
+   |
+70 | pub(crate) const TRAVEL: Duration = Duration::from_millis(TRAVEL_MS);
+   |                  ^^^^^^
+
+warning: function `session_icon` is never used
+  --> src\ui\sidebar_rows.rs:27:15
+   |
+27 | pub(crate) fn session_icon(
+   |               ^^^^^^^^^^^^
+
+warning: constant `LIST_PAD` is never used
+  --> src\ui\sidebar_rows.rs:14:22
+   |
+14 |     pub(crate) const LIST_PAD: f32 = 6.;
+   |                      ^^^^^^^^
+
+warning: constant `ROW_PAD` is never used
+  --> src\ui\sidebar_rows.rs:16:22
+   |
+16 |     pub(crate) const ROW_PAD: f32 = 6.;
+   |                      ^^^^^^^
+
+warning: constant `GAP` is never used
+  --> src\ui\sidebar_rows.rs:18:22
+   |
+18 |     pub(crate) const GAP: f32 = 8.;
+   |                      ^^^
+
+warning: variant `ThinkingPlaceholder` is never constructed
+  --> src\ui\subagent_view.rs:63:5
+   |
+47 | pub(crate) enum SubagentEvent {
+   |                 ------------- variant in this enum
+...
+63 |     ThinkingPlaceholder,
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `SubagentEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: constant `ROW_TITLE_FLOOR` is never used
+   --> src\ui\tab_sidebar.rs:319:7
+    |
+319 | const ROW_TITLE_FLOOR: f32 = 48.;
+    |       ^^^^^^^^^^^^^^^
+
+warning: methods `open_folder_as_group` and `tab_run` are never used
+    --> src\ui\tab_sidebar.rs:3848:19
+     |
+ 376 | impl Tty7App {
+     | ------------ methods in this implementation
+...
+3848 |     pub(crate) fn open_folder_as_group(&mut self, cx: &mut Context<Self>) {
+     |                   ^^^^^^^^^^^^^^^^^^^^
+...
+4241 |     pub(crate) fn tab_run(&self, index: usize, cx: &gpui::App) -> Vec<usize> {
+     |                   ^^^^^^^
+
+warning: function `last_segment_title` is never used
+   --> src\ui\tab_strip.rs:342:15
+    |
+342 | pub(crate) fn last_segment_title(raw: &str) -> String {
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: function `elide_end_clusters` is never used
+   --> src\ui\tab_strip.rs:483:15
+    |
+483 | pub(crate) fn elide_end_clusters(
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: constant `TAB_COUNT_GAP` is never used
+   --> src\ui\tab_strip.rs:973:7
+    |
+973 | const TAB_COUNT_GAP: f32 = 5.;
+    |       ^^^^^^^^^^^^^
+
+warning: function `attention_badge_width` is never used
+    --> src\ui\tab_strip.rs:1325:15
+     |
+1325 | pub(crate) fn attention_badge_width(count: usize, base: f32) -> f32 {
+     |               ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `hairline` is never used
+   --> src\ui\theme.rs:966:15
+    |
+966 | pub(crate) fn hairline(window: &Window) -> Pixels {
+    |               ^^^^^^^^
+
+warning: `tty7` (bin "tty7-app" test) generated 74 warnings (run `cargo fix --bin "tty7-app" -p tty7 --tests` to apply 12 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 13s
+    Blocking waiting for file lock on package cache
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src\main.rs (target\debug\deps\tty7_app-88d43ed22002c98e.exe)
+
+running 211 tests
+test ui::presets::tests::a_divider_is_lighter_than_a_border_in_every_theme ... ok
+test ui::presets::tests::a_low_contrast_theme_gets_a_gentler_wash_than_a_high_contrast_one ... ok
+test ui::presets::tests::a_match_wash_is_visible_on_a_white_theme_and_a_black_one ... ok
+test ui::presets::tests::a_match_wash_leaves_the_glyph_painted_on_top_of_it_readable ... ok
+test ui::presets::tests::a_wash_whose_tint_cannot_reach_the_target_still_lands_on_something_legible ... ok
+test ui::presets::tests::accents_are_conditioned_to_carry_ink ... ok
+test ui::presets::tests::bright_slots_clear_the_text_floor_on_their_background ... ok
+test ui::presets::tests::carets_stay_visible_on_the_background ... ok
+test ui::presets::tests::adjacent_lanes_are_never_the_same_colour ... ok
+test ui::presets::tests::badge_geometry_is_the_reference_geometry ... ok
+test ui::presets::tests::captions_are_readable_on_every_surface_they_are_used_on ... ok
+test ui::presets::tests::dark_bright_black_is_lifted_past_the_floor ... ok
+test ui::presets::tests::contrast_bisection_hits_its_target ... ok
+test ui::presets::tests::dark_is_inferred_from_background ... ok
+test ui::presets::tests::dracula_selection_matches_the_signed_off_greys ... ok
+test ui::presets::tests::foreground_is_legible_on_background ... ok
+test ui::presets::tests::hairlines_are_worth_the_same_in_every_theme ... ok
+test ui::presets::tests::interaction_roles_have_readable_labels_in_all_states ... ok
+test ui::presets::tests::label_channel_is_readable_and_stepped ... ok
+test ui::presets::tests::lane_colours_clear_the_floor_on_every_surface ... ok
+test ui::presets::tests::legible_bright_slots_keep_their_authored_values ... ok
+test ui::presets::tests::legible_foreground_rescues_unreadable_text ... ok
+test ui::presets::tests::lane_colours_are_deterministic ... ok
+test ui::presets::tests::mix_blends_channels ... ok
+test ui::presets::tests::palette_renders_as_authored_when_legibility_is_off ... ok
+test ui::presets::tests::resting_labels_stay_readable ... ok
+test ui::presets::tests::resting_semantic_ink_keeps_the_text_floor ... ok
+test ui::presets::tests::selected_label_is_stepped_off_the_resting_one ... ok
+test ui::presets::tests::selection_surface_stays_on_the_background_side ... ok
+test ui::presets::tests::semantic_colors_clear_their_floors ... ok
+test ui::presets::tests::semantic_conditioning_survives_a_midtone_background ... ok
+test ui::presets::tests::semantic_roles_are_independent_of_terminal_ansi ... ok
+test ui::presets::tests::sidebar_badge_matches_the_approved_demo_without_changing_strip_geometry ... ok
+test ui::presets::tests::sidebar_text_reads_on_the_fill_it_is_painted_on ... ok
+test ui::presets::tests::sidebar_title_is_stepped_off_its_caption ... ok
+test ui::presets::tests::state_ladder_is_separable_on_every_surface ... ok
+test ui::presets::tests::state_ladder_is_theme_independent ... ok
+test ui::presets::tests::switch_tracks_and_knob_stay_legible ... ok
+test ui::presets::tests::the_badge_palette_is_the_reference_palette ... ok
+test ui::presets::tests::the_current_tab_row_stays_legible_in_every_builtin_theme ... ok
+test ui::presets::tests::the_lane_seed_order_keeps_red_and_green_apart ... ok
+test ui::presets::tests::parse_hex_accepts_optional_hash_and_rejects_junk ... ok
+test ui::presets::tests::theme_names_stay_english_under_a_translated_gui ... ok
+test ui::presets::tests::yaml_gradient_background_parses ... ok
+test ui::presets::tests::yaml_theme_parses_normal_then_bright ... ok
+test ui::reorder::tests::a_drag_with_no_auto_group_never_pins ... ok
+test ui::reorder::tests::a_drag_with_no_tab_never_lands_in_a_group ... ok
+test ui::reorder::tests::a_hidden_slot_keeps_the_side_of_the_dragged_chip_it_started_on ... ok
+test ui::reorder::tests::a_landing_names_the_surface_its_order_is_for ... ok
+test ui::reorder::tests::a_pin_lasts_only_as_long_as_the_header_is_above_the_divider ... ok
+test ui::reorder::tests::a_regroup_lasts_only_as_long_as_the_pointer_is_over_the_group ... ok
+test ui::reorder::tests::a_strip_with_nothing_measured_yet_does_not_panic ... ok
+test ui::reorder::tests::an_unmeasured_slot_does_not_invert_the_held_clamp ... ok
+test ui::reorder::tests::begin_frame_bumps_the_generation_only_on_change ... ok
+test ui::reorder::tests::flip_offset_animates_only_the_slot_just_crossed ... ok
+test ui::reorder::tests::held_offset_tracks_the_pointer_across_a_crossing ... ok
+test ui::reorder::tests::horizontal_lists_measure_along_x ... ok
+test ui::reorder::tests::order_lifts_the_dragged_slot_into_the_target ... ok
+test ui::reorder::tests::pending_only_survives_the_frame_that_recorded_it ... ok
+test ui::reorder::tests::settling_a_paused_preview_measures_from_the_resting_order ... ok
+test ui::presets::tests::to_yaml_round_trips_window_and_image_fields ... ok
+test ui::presets::tests::id_and_name_titlecases_the_stem ... ok
+test ui::reorder::tests::target_follows_the_pointer_across_neighbours ... ok
+test ui::reorder::tests::unequal_sizes_swap_in_both_directions ... ok
+test ui::rounding::tests::a_lone_segment_takes_every_corner ... ok
+test ui::rounding::tests::an_empty_track_has_no_end_caps ... ok
+test ui::rounding::tests::end_segments_cap_the_track_and_the_middle_stays_square ... ok
+test ui::rounding::tests::inner_radius_insets_by_the_border ... ok
+test ui::rounding::tests::inner_radius_never_goes_negative ... ok
+test ui::sidebar_panes::tests::a_promoted_card_travels_from_the_rank_it_held ... ok
+test ui::sidebar_panes::tests::a_new_order_retargets_from_the_cards_as_drawn ... ok
+test ui::sidebar_panes::tests::a_reversed_fan_leaves_from_where_each_card_was_drawn ... ok
+test ui::sidebar_panes::tests::a_turned_rounded_rect_turns_around_its_own_centre ... ok
+test ui::reorder::tests::settling_ignores_another_surface ... ok
+test ui::presets::tests::iterm_theme_accepts_integer_components_and_no_alpha ... ok
+test ui::sidebar_panes::tests::direct_close_keeps_keyboard_in_the_picker ... ok
+test ui::sidebar_panes::tests::long_status_keeps_labels_and_close_buttons_inside_picker ... ok
+test ui::sidebar_panes::tests::background_picker_preserves_activation_and_tracks_identity_after_reorder ... ok
+test ui::sidebar_panes::tests::picker_stale_leaf_is_not_retargeted_and_escape_restores_trigger ... ok
+test ui::sidebar_panes::tests::clicking_a_card_behind_the_front_promotes_that_pane ... ok
+test ui::sidebar_panes::tests::the_cards_behind_settle_after_the_front_card ... ok
+test ui::sidebar_panes::tests::split_trigger_preserves_row_height_at_all_sidebar_sizes ... ok
+test ui::sidebar_panes::tests::the_front_card_leans_back_and_the_slivers_lean_out ... ok
+test ui::sidebar_panes::tests::the_move_clock_is_set_once_per_order ... ok
+test ui::sidebar_panes::tests::subagents_hang_off_the_pane_in_hand ... ok
+test ui::tab_sidebar::fold_tests::a_blank_rename_keeps_a_label_and_resets_a_folder ... ok
+test ui::tab_sidebar::fold_tests::a_directory_is_named_by_its_last_segment ... ok
+test ui::sidebar_panes::tests::the_stack_nests_its_cards_into_the_icon_slot ... ok
+test ui::tab_sidebar::fold_tests::a_drop_finds_its_tab_after_the_indexes_shift ... ok
+test ui::tab_sidebar::fold_tests::a_dropped_folder_is_pinned_and_a_dropped_file_is_not ... ok
+test ui::tab_sidebar::fold_tests::a_fold_hides_the_active_row_too ... ok
+test ui::sidebar_panes::tests::split_trigger_badges_only_the_panes_past_the_drawn_layers ... ok
+test ui::tab_sidebar::fold_tests::a_new_group_can_be_renamed_from_its_header ... ok
+test ui::tab_sidebar::fold_tests::a_new_group_is_named_on_creation ... ok
+test ui::tab_sidebar::fold_tests::a_pinned_drag_reorders_the_groups_not_the_tabs ... ok
+test ui::tab_sidebar::fold_tests::a_probe_files_an_auto_tab_and_never_a_pinned_one ... ok
+test ui::tab_sidebar::fold_tests::a_restored_tab_is_drawn_from_its_hint_until_a_probe_answers ... ok
+test ui::tab_sidebar::fold_tests::a_restored_tab_is_not_pulled_in_by_where_it_already_is ... ok
+test ui::tab_sidebar::fold_tests::a_search_outranks_a_fold ... ok
+test ui::tab_sidebar::fold_tests::a_second_new_group_does_not_land_on_the_first ... ok
+test ui::tab_sidebar::fold_tests::a_search_finds_a_row_by_the_directory_it_shows ... ok
+test ui::tab_sidebar::fold_tests::a_tab_dialling_a_host_is_filed_under_it ... ok
+test ui::tab_sidebar::fold_tests::a_tab_dragged_out_is_not_pulled_back_until_it_re_enters ... ok
+test ui::tab_sidebar::fold_tests::a_tab_filed_in_a_new_group_stays_there ... ok
+test ui::tab_sidebar::fold_tests::a_tab_handed_back_to_auto_follows_its_cwd_again ... ok
+test ui::tab_sidebar::fold_tests::a_tab_spawned_in_a_pinned_folder_joins_it ... ok
+test ui::tab_sidebar::fold_tests::a_tab_spawned_inside_a_pinned_group_joins_it ... ok
+test ui::tab_sidebar::fold_tests::a_tab_walking_into_a_pinned_folder_joins_it ... ok
+test ui::tab_sidebar::fold_tests::a_worktree_joins_the_folder_its_repo_home_is_pinned_as ... ok
+test ui::tab_sidebar::fold_tests::an_empty_pinned_group_is_drawn_and_takes_drops ... ok
+test ui::tab_sidebar::fold_tests::an_empty_pinned_group_still_has_a_section ... ok
+test ui::tab_sidebar::fold_tests::clearing_a_folder_keeps_the_name_it_was_showing ... ok
+test ui::tab_sidebar::fold_tests::clicking_the_default_group_fold_arrow_toggles_exactly_once ... ok
+test ui::tab_sidebar::fold_tests::auto_grouping_off_hides_auto_groups_and_keeps_pinned_ones ... ok
+test ui::tab_sidebar::fold_tests::clicking_the_default_group_header_does_nothing_once_ungrouped_has_its_own ... ok
+test ui::tab_sidebar::fold_tests::deleting_a_group_returns_its_tabs_to_auto_grouping ... ok
+test ui::tab_sidebar::fold_tests::clicking_the_default_group_header_does_nothing_without_ungrouped_rows ... ok
+test ui::tab_sidebar::fold_tests::clicking_the_default_group_header_toggles_its_fold ... ok
+test ui::tab_sidebar::fold_tests::groups_arriving_from_elsewhere_pull_no_tab_in ... ok
+test ui::tab_sidebar::fold_tests::moving_a_tab_into_an_auto_group_pins_it_with_the_tab ... ok
+test ui::tab_sidebar::fold_tests::moving_into_an_auto_group_whose_folder_is_kept_joins_the_kept_group ... ok
+test ui::tab_sidebar::fold_tests::folding_a_group_takes_its_rows_off_the_sidebar ... ok
+test ui::tab_sidebar::fold_tests::nested_pinned_folders_file_a_tab_under_the_deepest ... ok
+test ui::tab_sidebar::fold_tests::pinning_an_auto_group_keeps_its_tabs_and_its_folder ... ok
+test ui::tab_sidebar::fold_tests::naming_a_row_does_not_move_the_list ... ok
+test ui::tab_sidebar::fold_tests::sidebar_without_cwd_keeps_the_existing_label ... ok
+test ui::tab_sidebar::fold_tests::renaming_a_group_keeps_its_tabs_in_it ... ok
+test ui::tab_sidebar::fold_tests::sidebar_titles_follow_live_directories_and_keep_manual_names ... ok
+test ui::tab_sidebar::fold_tests::the_divider_is_drawn_once_something_is_pinned ... ok
+test ui::tab_sidebar::nav_alignment_tests::inbox_and_recent_icons_line_up_with_the_session_front_card ... ok
+test ui::tab_sidebar::pill_travel_tests::a_hidden_row_lands_the_crossing_and_reappears_in_place ... ok
+test ui::tab_sidebar::pill_travel_tests::a_landed_pill_snaps_when_its_row_moves ... ok
+test ui::tab_sidebar::pill_travel_tests::a_second_selection_starts_from_where_the_pill_was_drawn ... ok
+test ui::tab_sidebar::pill_travel_tests::the_first_selection_appears_without_a_crossing ... ok
+test ui::tab_sidebar::pill_travel_tests::the_pill_clock_is_set_once_per_crossing ... ok
+test ui::tab_sidebar::nav_alignment_tests::trailing_marks_share_one_axis ... ok
+test ui::tab_sidebar::pill_travel_tests::the_pill_sits_exactly_on_the_selected_row ... ok
+test ui::tab_sidebar::pill_travel_tests::without_motion_the_pill_snaps ... ok
+test ui::tab_sidebar::nav_alignment_tests::group_icon_matches_nav_icons_in_size_and_center ... ok
+test ui::tab_sidebar::pill_travel_tests::the_pill_keeps_its_row_when_the_list_scrolls ... ok
+test ui::tab_sidebar::preview_tests::a_shell_row_wears_a_hollow_ring ... ok
+test ui::tab_sidebar::rename_surface_tests::double_clicking_a_session_name_opens_the_box_in_the_rail ... ok
+test ui::tab_sidebar::tests::a_first_row_revealed_from_above_brings_its_header ... ok
+test ui::tab_sidebar::preview_tests::resting_on_a_row_opens_the_preview ... ok
+test ui::tab_sidebar::tests::a_row_badge_names_the_chord_that_opens_that_row ... ok
+test ui::tab_sidebar::tests::a_shell_that_sshd_onward_groups_by_host_and_wsl_does_not ... ok
+test ui::tab_sidebar::tests::a_stated_title_rides_above_the_directory_unless_it_is_only_a_path ... ok
+test ui::tab_sidebar::preview_tests::leaving_before_the_second_cancels_the_preview ... ok
+test ui::tab_sidebar::tests::below_pinned_groups_the_rest_needs_no_header_on_its_own ... ok
+test ui::tab_sidebar::fold_tests::a_label_group_can_be_filled_from_its_header ... ok
+test ui::tab_sidebar::tests::a_quick_press_and_move_lifts_the_row ... ok
+test ui::tab_sidebar::tests::move_targets_list_every_sidebar_group_in_order ... ok
+test ui::tab_sidebar::tests::pinned_groups_lead_in_their_own_order_empty_or_not ... ok
+test ui::tab_sidebar::tests::regrouped_order_ignores_self_and_unknown_roots ... ok
+test ui::tab_sidebar::tests::regrouped_order_moves_the_group_into_the_target_slot ... ok
+test ui::tab_sidebar::tests::reordered_pinned_moves_a_header_among_the_ones_shown ... ok
+test ui::tab_sidebar::tests::reveal_shift_moves_only_rows_out_of_view ... ok
+test ui::tab_sidebar::tests::reordered_rows_leaves_filtered_out_rows_alone ... ok
+test ui::tab_sidebar::tests::reordered_rows_moves_within_the_group_only ... ok
+test ui::tab_sidebar::tests::rows_reorder_inside_a_pinned_group_too ... ok
+test ui::tab_sidebar::tests::sections_order_groups_by_first_appearance_ungrouped_last ... ok
+test ui::tab_sidebar::tests::ssh_tabs_on_two_hosts_land_in_two_groups ... ok
+test ui::tab_strip::ssh_host_row_tests::a_host_deleted_under_a_live_tab_is_offered_back_as_a_new_one ... ok
+test ui::tab_strip::ssh_host_row_tests::saving_a_hand_dialled_tab_keeps_what_it_was_dialled_with ... ok
+test ui::tab_sidebar::tests::activating_a_visible_row_does_not_move_the_list ... ok
+test ui::tab_strip::ssh_host_row_tests::only_a_tab_on_an_ssh_host_is_offered_the_host_form ... ok
+test ui::tab_strip::tests::a_brand_disc_that_matches_the_window_gets_an_edge ... ok
+test ui::tab_strip::tests::a_host_named_after_its_own_address_does_not_say_it_twice ... ok
+test ui::tab_strip::tests::a_host_saved_without_a_name_still_says_where_it_goes ... ok
+test ui::tab_strip::tests::a_pane_showing_a_title_is_named_by_it_and_not_by_its_directory ... ok
+test ui::tab_strip::tests::a_pane_that_has_only_said_where_it_is_is_named_after_that ... ok
+test ui::tab_strip::tests::a_pane_with_nothing_to_say_falls_back_the_way_it_always_did ... ok
+test ui::tab_strip::tests::a_renamed_tab_keeps_its_name_over_every_other_answer ... ok
+test ui::tab_strip::tests::a_reordered_run_is_sliced_in_its_own_order ... ok
+test ui::tab_strip::tests::a_cwd_is_cut_in_its_own_spelling_whichever_client_is_reading_it ... ok
+test ui::tab_strip::tests::a_tab_named_after_a_directory_says_nothing_more_on_hover_unless_it_was_cut ... ok
+test ui::tab_strip::tests::a_title_that_shortens_away_never_puts_the_app_name_back_on_the_tab ... ok
+test ui::tab_strip::tests::badge_requires_a_session_or_unread_attention ... ok
+test ui::tab_strip::tests::configured_shell_arguments_remain_user_authored_in_the_menu ... ok
+test ui::tab_strip::tests::elide_edges_falls_back_to_a_tail_sliver_when_the_head_cannot_fit ... ok
+test ui::tab_strip::tests::elide_edges_gives_up_head_room_to_keep_a_tail ... ok
+test ui::tab_strip::tests::elide_edges_keeps_a_head_on_a_separatorless_token ... ok
+test ui::tab_strip::tests::elide_edges_keeps_both_ends_of_a_branch ... ok
+test ui::tab_strip::tests::elide_edges_leaves_short_branches_alone ... ok
+test ui::tab_strip::tests::elide_label_keeps_the_head_of_a_non_path ... ok
+test ui::tab_strip::tests::elide_label_still_keeps_the_tail_of_a_path ... ok
+test ui::tab_strip::tests::elide_path_cuts_windows_backslash_paths_on_segments ... ok
+test ui::tab_strip::tests::elide_path_fits_shallow_paths_untouched ... ok
+test ui::tab_strip::tests::elide_path_keeps_drive_tail_and_budget ... ok
+test ui::tab_strip::tests::elide_path_keeps_the_separator_the_path_arrived_with ... ok
+test ui::tab_strip::tests::elide_path_keeps_tilde_and_leading_slash ... ok
+test ui::tab_strip::tests::elide_edges_cuts_only_on_cluster_boundaries ... ok
+test ui::tab_strip::tests::elide_path_shows_the_whole_deep_path_when_the_budget_allows ... ok
+test ui::tab_strip::tests::elide_path_tears_only_the_last_segment_as_a_last_resort ... ok
+test ui::tab_strip::tests::every_chip_is_drawn_while_they_all_fit ... ok
+test ui::tab_strip::tests::every_visible_agent_state_has_words_for_it ... ok
+test ui::tab_strip::tests::only_alt_turns_a_new_tab_row_into_a_split ... ok
+test ui::tab_strip::tests::panel_width_follows_the_spring_and_reverses_in_place ... ok
+test ui::tab_strip::tests::short_title_blank_input_is_empty_and_long_names_are_clamped ... ok
+test ui::tab_strip::tests::short_title_clamps_on_cluster_boundaries ... ok
+test ui::tab_strip::tests::short_title_cuts_windows_paths_on_backslashes ... ok
+test ui::tab_strip::tests::short_title_keeps_an_ssh_address_whole ... ok
+test ui::tab_strip::tests::short_title_keeps_home_tilde_and_normalizes_trailing_slash ... ok
+test ui::tab_strip::tests::short_title_shortens_under_the_home_it_was_given ... ok
+test ui::tab_strip::tests::short_title_strips_user_host_and_shows_shallow_path_in_full ... ok
+test ui::tab_strip::tests::short_title_truncates_deep_paths_to_trailing_segments ... ok
+test ui::tab_strip::tests::the_active_chip_is_always_among_the_drawn_ones ... ok
+test ui::tab_strip::tests::the_new_tab_menu_stops_naming_hosts_before_it_becomes_a_list ... ok
+test ui::tab_strip::tests::the_run_stays_put_until_the_active_chip_would_fall_off ... ok
+test ui::tab_strip::tests::the_strip_names_a_titleless_pane_exactly_as_the_switcher_does ... ok
+test ui::tab_strip::tests::elide_path_tears_its_last_segment_on_cluster_boundaries ... ok
+
+test result: ok. 211 passed; 0 failed; 0 ignored; 0 measured; 2301 filtered out; finished in 8.39s
+

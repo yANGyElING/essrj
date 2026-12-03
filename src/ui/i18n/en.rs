@@ -461,8 +461,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsConnection => "Connection",
         L10nKey::SettingsCreate => "New",
         L10nKey::SettingsAllHostsDefaults => "Defaults for every host",
-        L10nKey::SettingsAllHostsDefaultsDesc =>
-            "Applied to all hosts; a host can override them in its advanced options.",
+        L10nKey::SettingsAllHostsDefaultsDesc => {
+            "Applied to all hosts; a host can override them in its advanced options."
+        }
         L10nKey::SettingsDiscardChangesTitle => "Discard unsaved changes?",
         L10nKey::SettingsDiscardChangesBody => {
             "The connection you are editing has changes that were never saved."
@@ -2319,7 +2320,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::TabContextWake => "Wake",
         L10nKey::TabTooltipAsleep => "Hibernated — select to wake",
         L10nKey::TabWakeFailed => "Could not wake the tab: none of its panes could be started",
-        L10nKey::TabCloseWakeRetry => "Could not wake the next tab. Try closing this tab again in a moment.",
+        L10nKey::TabCloseWakeRetry => {
+            "Could not wake the next tab. Try closing this tab again in a moment."
+        }
     }
 }
 

@@ -1,0 +1,314 @@
+    Checking tokio v1.53.1
+    Checking windows-sys v0.59.0
+warning: use of deprecated module `std::usize`: all constants in this module replaced by associated constants on the type
+  --> vendor\gpui\src\elements\uniform_list.rs:14:51
+   |
+14 | use std::{cell::RefCell, cmp, ops::Range, rc::Rc, usize};
+   |                                                   ^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated constant `std::usize::MAX`: replaced by the `MAX` associated constant on this type
+   --> vendor\gpui\src\elements\uniform_list.rs:253:36
+    |
+253 |         self.scroll_to_item(usize::MAX, ScrollStrategy::Bottom);
+    |                                    ^^^
+
+warning: `gpui` (lib) generated 2 warnings
+    Checking anstyle-wincon v3.0.11
+    Checking anstyle-query v1.1.5
+   Compiling gpui_windows v0.1.0 (D:\Personal\vibe-coding\essrj\vendor\gpui_windows)
+    Checking anstream v1.0.0
+   Compiling clap_derive v4.6.7
+    Checking clap_builder v4.6.7
+    Checking clap v4.6.7
+   Compiling tty7 v26.9.3 (D:\Personal\vibe-coding\essrj)
+    Checking tokio-util v0.7.19
+    Checking russh-util v0.52.0 (https://github.com/ayamir/russh?rev=0d1d073350ed823069252075cbf3db9672d5b490#0d1d0733)
+    Checking pageant v0.2.1 (https://github.com/ayamir/russh?rev=0d1d073350ed823069252075cbf3db9672d5b490#0d1d0733)
+    Checking russh v0.62.2 (https://github.com/ayamir/russh?rev=0d1d073350ed823069252075cbf3db9672d5b490#0d1d0733)
+    Checking tokio-rustls v0.26.4
+    Checking russh-sftp v2.4.0
+    Checking h2 v0.4.15
+    Checking tokio-socks v0.5.3
+    Checking tower v0.5.3
+    Checking alacritty_terminal v0.26.1-dev (D:\Personal\vibe-coding\essrj\vendor\alacritty_terminal)
+    Checking rustls-platform-verifier v0.5.3
+    Checking hyper v1.11.0
+    Checking http_client_tls v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+  --> vendor\alacritty_terminal\src\grid\identity.rs:15:14
+   |
+15 |             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |              ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+15 -             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+15 +             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |
+
+    Checking gpui_platform v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+    Checking hyper-util v0.1.20
+warning: `alacritty_terminal` (lib) generated 1 warning (run `cargo fix --lib -p alacritty_terminal` to apply 1 suggestion)
+    Checking tty7-core v26.9.3 (D:\Personal\vibe-coding\essrj\crates\tty7-core)
+    Checking hyper-rustls v0.27.9
+    Checking zed-reqwest v0.12.15-zed (https://github.com/zed-industries/reqwest.git?rev=c15662463bda39148ba154100dd44d3fba5873a4#c1566246)
+    Checking reqwest_client v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+warning: unused import: `Mutex`
+ --> crates\tty7-core\src\daemon\duplex.rs:2:22
+  |
+2 | use std::sync::{Arc, Mutex};
+  |                      ^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Path`
+ --> crates\tty7-core\src\host\server.rs:3:17
+  |
+3 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: unused import: `super::*`
+   --> crates\tty7-core\src\daemon\duplex.rs:175:9
+    |
+175 |     use super::*;
+    |         ^^^^^^^^
+
+warning: unused imports: `Read as _` and `Write as _`
+   --> crates\tty7-core\src\daemon\duplex.rs:176:19
+    |
+176 |     use std::io::{Read as _, Write as _};
+    |                   ^^^^^^^^^  ^^^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates\tty7-core\src\host\remote.rs:443:32
+    |
+443 |                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+443 -                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+443 +                 let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |
+
+warning: variable does not need to be mutable
+   --> crates\tty7-core\src\core\git\diff.rs:854:9
+    |
+854 |     let mut push_char = |bytes: &mut Vec<u8>, ch: char| {
+    |         ----^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `tail_size` is never used
+    --> crates\tty7-core\src\daemon\pane.rs:2822:8
+     |
+2782 | impl ReplayRing {
+     | --------------- method in this implementation
+...
+2822 |     fn tail_size(&self) -> WinSize {
+     |        ^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `SshInvocation` is never constructed
+ --> crates\tty7-core\src\daemon\remote.rs:6:19
+  |
+6 | pub(crate) struct SshInvocation {
+  |                   ^^^^^^^^^^^^^
+
+warning: function `parse_ssh_invocation` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:11:15
+   |
+11 | pub(crate) fn parse_ssh_invocation(argv: &[String]) -> Option<SshInvocation> {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `option_takes_value` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:98:4
+   |
+98 | fn option_takes_value(flag: char) -> bool {
+   |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:124:15
+    |
+124 | pub(crate) fn foreground_argv(pid: i32) -> Option<Vec<String>> {
+    |               ^^^^^^^^^^^^^^^
+
+warning: function `platform_foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:214:4
+    |
+214 | fn platform_foreground_argv(_pid: i32) -> Option<Vec<String>> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `claim_ids_past` is never used
+  --> crates\tty7-core\src\daemon\server.rs:34:8
+   |
+17 | impl Registry {
+   | ------------- method in this implementation
+...
+34 |     fn claim_ids_past(&self, next: u64) {
+   |        ^^^^^^^^^^^^^^
+
+warning: function `reaper` is never used
+   --> crates\tty7-core\src\daemon\server.rs:575:4
+    |
+575 | fn reaper(registry: Arc<Registry>, id: u64) -> impl FnOnce() + Send + 'static {
+    |    ^^^^^^
+
+warning: function `is_supported_shell` is never used
+    --> crates\tty7-core\src\daemon\spawn.rs:1427:4
+     |
+1427 | fn is_supported_shell(path: &Path) -> bool {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: `tty7-core` (lib) generated 13 warnings (run `cargo fix --lib -p tty7-core` to apply 4 suggestions)
+    Checking tty7-server v26.9.3 (D:\Personal\vibe-coding\essrj\crates\tty7-server)
+warning: function `log_stderr` is never used
+   --> crates\tty7-server\src\main.rs:253:4
+    |
+253 | fn log_stderr(args: std::fmt::Arguments<'_>) {
+    |    ^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `may_start_daemon` is never used
+   --> crates\tty7-server\src\main.rs:235:4
+    |
+235 | fn may_start_daemon(args: &[String]) -> bool {
+    |    ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `log_stderr` is never used
+   --> crates\tty7-server\src\main.rs:253:4
+    |
+253 | fn log_stderr(args: std::fmt::Arguments<'_>) {
+    |    ^^^^^^^^^^
+
+warning: `tty7-server` (bin "tty7-server" test) generated 1 warning
+    Checking tty7-cli v26.9.3 (D:\Personal\vibe-coding\essrj\crates\tty7-cli)
+warning: `tty7-server` (bin "tty7-server") generated 2 warnings
+error[E0425]: cannot find value `rename_prefill` in this scope
+    --> src\ui\tab_sidebar.rs:1600:37
+     |
+1600 | ...                   rename_prefill.clone(),
+     |                       ^^^^^^^^^^^^^^ not found in this scope
+
+warning: unused imports: `RegQueryInfoKeyW` and `RegQueryValueExW`
+   --> src\core\explorer_context_menu.rs:161:57
+    |
+161 |         RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+    |                                                         ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Instant`
+     --> src\ui\app.rs:16711:31
+      |
+16711 |     use std::time::{Duration, Instant};
+      |                               ^^^^^^^
+
+warning: unused import: `std::time::Duration`
+    --> src\ui\tab_sidebar.rs:7150:9
+     |
+7150 |     use std::time::Duration;
+     |         ^^^^^^^^^^^^^^^^^^^
+
+warning: function `responder_lock` is never used
+    --> crates\tty7-core\src\daemon\router.rs:1021:8
+     |
+1021 |     fn responder_lock() -> std::sync::MutexGuard<'static, ()> {
+     |        ^^^^^^^^^^^^^^
+
+warning: function `reported_title` is never used
+    --> crates\tty7-core\src\daemon\shell_integration.rs:1801:8
+     |
+1801 |     fn reported_title(text: &str) -> String {
+     |        ^^^^^^^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+   --> src\terminal\published.rs:911:18
+    |
+911 |                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |                  ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+911 -                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+911 +                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |
+
+warning: `tty7-core` (lib test) generated 13 warnings (9 duplicates) (run `cargo fix --lib -p tty7-core --tests` to apply 2 suggestions)
+warning: value assigned to `redraw_echo` is never read
+    --> src\terminal\remote.rs:1991:45
+     |
+1991 | ...                               redraw_echo = None;
+     |                                   ^^^^^^^^^^^^^^^^^^
+...
+2335 | ...                   flush_batch!();
+     |                       -------------- in this macro invocation
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+     = note: this warning originates in the macro `flush_batch` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: variable does not need to be mutable
+    --> src\ui\app.rs:3957:13
+     |
+3957 |         let mut failure = match self.place_forward(&route, rule.clone()) {
+     |             ----^^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `landed` is never read
+    --> src\ui\app.rs:6390:30
+     |
+6390 |             let mut landed = false;
+     |                              ^^^^^ this value is reassigned later and never used
+...
+6403 |                 landed = t >= 1.;
+     |                 ---------------- `landed` is overwritten here before the previous value is read
+
+warning: unused variable: `active`
+   --> src\ui\right_panel.rs:819:13
+    |
+819 |         let active = self.right_panel_dragging.get();
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_active`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+For more information about this error, try `rustc --explain E0425`.
+warning: `tty7` (bin "tty7-app") generated 6 warnings
+error: could not compile `tty7` (bin "tty7-app") due to 1 previous error; 6 warnings emitted
+warning: build failed, waiting for other jobs to finish...
+warning: unused variable: `app`
+     --> src\ui\app.rs:15246:31
+      |
+15246 |         app.update(&mut vcx, |app, cx| {
+      |                               ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `active`
+   --> src\ui\right_panel.rs:819:13
+    |
+819 |         let active = self.right_panel_dragging.get();
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_active`
+
+warning: unused variable: `cx`
+    --> src\ui\subagent_side.rs:1333:53
+     |
+1333 |         let chip = app.update_in(&mut vcx, |app, _, cx| {
+     |                                                     ^^ help: if this is intentional, prefix it with an underscore: `_cx`
+
+warning: `tty7` (bin "tty7-app" test) generated 10 warnings (5 duplicates)
+error: could not compile `tty7` (bin "tty7-app" test) due to 1 previous error; 10 warnings emitted

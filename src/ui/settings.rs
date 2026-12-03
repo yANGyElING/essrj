@@ -13,8 +13,8 @@ use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_component::slider::{Slider, SliderState};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
-    WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -1466,8 +1466,7 @@ impl SettingsState {
     /// own, and the back button brings the list back where it was left.
     pub(crate) fn enter_subpage(&mut self) {
         self.list_offset = self.content_scroll.offset();
-        self.content_scroll
-            .set_offset(gpui::point(px(0.), px(0.)));
+        self.content_scroll.set_offset(gpui::point(px(0.), px(0.)));
     }
 
     pub(crate) fn leave_subpage(&mut self) {
@@ -2552,8 +2551,7 @@ impl Tty7App {
                     continue;
                 }
                 if group != Some(SettingsSection::Keybindings) {
-                    page = page
-                        .child(self.section_header(t(L10nKey::SettingsNavKeybindings), cx));
+                    page = page.child(self.section_header(t(L10nKey::SettingsNavKeybindings), cx));
                     group = Some(SettingsSection::Keybindings);
                 }
                 let (_, label) = crate::ui::keymap::action_entry(&action);
@@ -2689,9 +2687,7 @@ impl Tty7App {
             .then(|| (std::time::Instant::now(), section.profile_label()));
 
         let chrome = settings_style::chrome(cx);
-        let modified_only = self
-            .active_settings()
-            .is_some_and(|s| s.modified_only);
+        let modified_only = self.active_settings().is_some_and(|s| s.modified_only);
 
         // A nav row: a colour tile, the section name, and — while a search is
         // running — how many settings inside it match.
@@ -2761,10 +2757,7 @@ impl Tty7App {
                 SettingsSection::Appearance,
                 SettingsSection::Terminal,
             ],
-            &[
-                SettingsSection::KeyboardMouse,
-                SettingsSection::WindowTabs,
-            ],
+            &[SettingsSection::KeyboardMouse, SettingsSection::WindowTabs],
             &[
                 SettingsSection::Ssh,
                 SettingsSection::Agents,
@@ -2802,7 +2795,9 @@ impl Tty7App {
             .rounded(px(7.))
             .cursor_pointer()
             .when(modified_only, |chip| {
-                chip.bg(chrome.well).border_1().border_color(chrome.card_edge)
+                chip.bg(chrome.well)
+                    .border_1()
+                    .border_color(chrome.card_edge)
             })
             .hover(|chip| chip.bg(chrome.nav_hover))
             .on_click(cx.listener(|this, _, _window, cx| {
@@ -2858,9 +2853,10 @@ impl Tty7App {
                                     .text_color(header_muted),
                             )
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&search).appearance(false).pl_0(),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&search).appearance(false).pl_0()),
                             ),
                     ),
             )
@@ -2877,9 +2873,7 @@ impl Tty7App {
 
         let themes_page = !searching
             && section == SettingsSection::Appearance
-            && self
-                .active_settings()
-                .is_some_and(|s| s.theme_page_open);
+            && self.active_settings().is_some_and(|s| s.theme_page_open);
         let ssh_page = !searching
             && section == SettingsSection::Ssh
             && self
@@ -3031,97 +3025,103 @@ impl Tty7App {
                         .pt(px(24.))
                         .pb(px(48.))
                         .child(
-                        div()
-                            .w_full()
-                            .max_w(px(READING_COLUMN * ui_scale))
-                            .mx_auto()
-                            .children(no_match_note)
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .min_h(px(24.))
-                                    .when_some(back_button, |head, back| head.child(back))
-                                    .child(
-                                        div()
-                                            .mb(px(2.))
-                                            .text_size(px(settings_style::PAGE_TITLE_SIZE))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(foreground)
-                                            .child(page_title.clone()),
-                                    ),
-                            )
-                            .when(self.theme_draft_dirty(), |v| {
-                                v.child(
-                                    v_flex()
-                                        .mb_4()
-                                        .gap_2()
+                            div()
+                                .w_full()
+                                .max_w(px(READING_COLUMN * ui_scale))
+                                .mx_auto()
+                                .children(no_match_note)
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .min_h(px(24.))
+                                        .when_some(back_button, |head, back| head.child(back))
                                         .child(
-                                            div().text_sm().child(t(L10nKey::SettingsThemeDraft)),
-                                        )
-                                        .when_some(
-                                            self.active_settings()
-                                                .and_then(|s| s.theme_draft_error.clone()),
-                                            |v, error| {
-                                                v.child(div().text_sm().child(t_fmt(
-                                                    L10nKey::SettingsSaveError,
-                                                    &[("error", &error)],
-                                                )))
-                                            },
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .gap_2()
-                                                .child(
-                                                    Button::new("save-theme-draft")
-                                                        .label(t(L10nKey::SettingsSaveChanges))
-                                                        .small()
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.save_theme_draft(window, cx);
-                                                            },
-                                                        )),
-                                                )
-                                                .child(
-                                                    Button::new("cancel-theme-draft")
-                                                        .label(t(L10nKey::Cancel))
-                                                        .ghost()
-                                                        .small()
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.cancel_theme_draft(window, cx)
-                                                            },
-                                                        )),
-                                                ),
+                                            div()
+                                                .mb(px(2.))
+                                                .text_size(px(settings_style::PAGE_TITLE_SIZE))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(foreground)
+                                                .child(page_title.clone()),
                                         ),
                                 )
-                            })
-                            .when_some(
-                                self.active_settings().and_then(|s| s.save_error.clone()),
-                                |v, error| {
+                                .when(self.theme_draft_dirty(), |v| {
                                     v.child(
                                         v_flex()
                                             .mb_4()
                                             .gap_2()
-                                            .child(div().text_sm().child(t_fmt(
-                                                L10nKey::SettingsSaveError,
-                                                &[("error", &error)],
-                                            )))
                                             .child(
-                                                Button::new("retry-settings-save")
-                                                    .label(t(L10nKey::SettingsRetrySave))
-                                                    .small()
-                                                    .on_click(cx.listener(
-                                                        |this, _, _window, cx| {
-                                                            this.persist_settings_config(cx)
-                                                        },
-                                                    )),
+                                                div()
+                                                    .text_sm()
+                                                    .child(t(L10nKey::SettingsThemeDraft)),
+                                            )
+                                            .when_some(
+                                                self.active_settings()
+                                                    .and_then(|s| s.theme_draft_error.clone()),
+                                                |v, error| {
+                                                    v.child(div().text_sm().child(t_fmt(
+                                                        L10nKey::SettingsSaveError,
+                                                        &[("error", &error)],
+                                                    )))
+                                                },
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap_2()
+                                                    .child(
+                                                        Button::new("save-theme-draft")
+                                                            .label(t(L10nKey::SettingsSaveChanges))
+                                                            .small()
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.save_theme_draft(
+                                                                        window, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        Button::new("cancel-theme-draft")
+                                                            .label(t(L10nKey::Cancel))
+                                                            .ghost()
+                                                            .small()
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.cancel_theme_draft(
+                                                                        window, cx,
+                                                                    )
+                                                                },
+                                                            )),
+                                                    ),
                                             ),
                                     )
-                                },
-                            )
-                            .child(content),
-                    ),
+                                })
+                                .when_some(
+                                    self.active_settings().and_then(|s| s.save_error.clone()),
+                                    |v, error| {
+                                        v.child(
+                                            v_flex()
+                                                .mb_4()
+                                                .gap_2()
+                                                .child(div().text_sm().child(t_fmt(
+                                                    L10nKey::SettingsSaveError,
+                                                    &[("error", &error)],
+                                                )))
+                                                .child(
+                                                    Button::new("retry-settings-save")
+                                                        .label(t(L10nKey::SettingsRetrySave))
+                                                        .small()
+                                                        .on_click(cx.listener(
+                                                            |this, _, _window, cx| {
+                                                                this.persist_settings_config(cx)
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                    },
+                                )
+                                .child(content),
+                        ),
                 );
             v_flex()
                 .flex_1()
@@ -3279,17 +3279,15 @@ impl Tty7App {
                                 .text_color(header_muted)
                                 .child("tty7"),
                         )
-                        .child(
-                            div().text_xs().text_color(header_muted).child(format!(
-                                "{} · {}",
-                                t(L10nKey::SettingsHeader),
-                                t(if searching {
-                                    L10nKey::SettingsSearchResults
-                                } else {
-                                    section.title()
-                                })
-                            )),
-                        ),
+                        .child(div().text_xs().text_color(header_muted).child(format!(
+                            "{} · {}",
+                            t(L10nKey::SettingsHeader),
+                            t(if searching {
+                                L10nKey::SettingsSearchResults
+                            } else {
+                                section.title()
+                            })
+                        ))),
                     "settings-titlebar-drag",
                     window,
                     cx,
@@ -3513,7 +3511,16 @@ impl Tty7App {
         selected: bool,
         cx: &Context<Self>,
     ) -> settings_style::SettingsRow {
-        self.settings_row_built(label, desc, control, false, Some(id), Some(open), selected, cx)
+        self.settings_row_built(
+            label,
+            desc,
+            control,
+            false,
+            Some(id),
+            Some(open),
+            selected,
+            cx,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3607,48 +3614,49 @@ impl Tty7App {
                     .child(t(L10nKey::SettingsModified)),
             )
         });
-        let row = div()
-            .flex()
-            .when(stacked, |row| row.flex_col().items_start().gap_2())
-            .when(!stacked, |row| {
-                row.flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(settings_style::ROW_GAP))
-            })
-            // A row paints no surface of its own: the card it was collected
-            // into is the surface, and consecutive rows share it.
-            .min_h(px(settings_style::ROW_MIN_H))
-            .py(px(9.))
-            .px(px(settings_style::ROW_PAD_X))
-            .when(!hit, |row| row.hover(|row| row.bg(chrome.hover)))
-            .when(hit, |row| row.bg(theme.accent))
-            .when(miss, |row| row.opacity(0.45))
-            .child(labels)
-            // Stacked, the control column takes the row: that is what gives a
-            // `max_w_full` control a definite width to shrink against, and on
-            // the SSH page the widest of them is 260 in a column that can be
-            // `CONTENT_MIN_W`.
-            .child(
-                h_flex()
-                    .when(stacked, |c| c.w_full())
-                    .when(!stacked, |c| c.flex_shrink_0())
-                    .child(control),
-            )
-            .when(selected, |row| row.bg(theme.accent.opacity(0.16)))
-            // The identity comes once, and the click and the anchor hang off
-            // it: a second `.id()` on the stateful element would nest the row's
-            // state and the page would stop taking it.
-            .id(element_id)
-            .when_some(opens, |row, open| {
-                row.cursor_pointer().on_click(cx.listener(
-                    move |this, _: &gpui::ClickEvent, window, cx| open(this, window, cx),
-                ))
-            })
-            // Only the first hit on the page carries the anchor: it is the one
-            // the page scrolls to, and a later row claiming it would drag the
-            // view past the matches above.
-            .anchor_scroll(first_hit_anchor);
+        let row =
+            div()
+                .flex()
+                .when(stacked, |row| row.flex_col().items_start().gap_2())
+                .when(!stacked, |row| {
+                    row.flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(settings_style::ROW_GAP))
+                })
+                // A row paints no surface of its own: the card it was collected
+                // into is the surface, and consecutive rows share it.
+                .min_h(px(settings_style::ROW_MIN_H))
+                .py(px(9.))
+                .px(px(settings_style::ROW_PAD_X))
+                .when(!hit, |row| row.hover(|row| row.bg(chrome.hover)))
+                .when(hit, |row| row.bg(theme.accent))
+                .when(miss, |row| row.opacity(0.45))
+                .child(labels)
+                // Stacked, the control column takes the row: that is what gives a
+                // `max_w_full` control a definite width to shrink against, and on
+                // the SSH page the widest of them is 260 in a column that can be
+                // `CONTENT_MIN_W`.
+                .child(
+                    h_flex()
+                        .when(stacked, |c| c.w_full())
+                        .when(!stacked, |c| c.flex_shrink_0())
+                        .child(control),
+                )
+                .when(selected, |row| row.bg(theme.accent.opacity(0.16)))
+                // The identity comes once, and the click and the anchor hang off
+                // it: a second `.id()` on the stateful element would nest the row's
+                // state and the page would stop taking it.
+                .id(element_id)
+                .when_some(opens, |row, open| {
+                    row.cursor_pointer().on_click(cx.listener(
+                        move |this, _: &gpui::ClickEvent, window, cx| open(this, window, cx),
+                    ))
+                })
+                // Only the first hit on the page carries the anchor: it is the one
+                // the page scrolls to, and a later row claiming it would drag the
+                // view past the matches above.
+                .anchor_scroll(first_hit_anchor);
         if capture {
             if let Some(entry) = entry {
                 self.active_settings()
@@ -3756,9 +3764,7 @@ impl Tty7App {
                     .rounded(px(settings_style::SEG_CELL_RADIUS))
                     .text_size(px(settings_style::SEG_FONT_SIZE))
                     .text_color(cx.theme().foreground)
-                    .when(active, |s| {
-                        s.bg(chrome.seg_on).shadow_sm()
-                    })
+                    .when(active, |s| s.bg(chrome.seg_on).shadow_sm())
                     .when(!active, |s| s.hover(|h| h.bg(chrome.hover)))
                     .child(label);
                 match bucket {
@@ -4155,24 +4161,24 @@ impl Tty7App {
         let opacity = Tty7App::effective_window_opacity(cx);
 
         let opacity_control = h_flex()
-    .items_center()
-    .gap(px(8.))
-    .child(
-        div()
-            .w(px(132.))
-            .flex_shrink_0()
-            .child(Slider::new(&slider)),
-    )
-    .child(
-        div()
-            .min_w(px(34.))
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .text_right()
-            .text_size(px(12.5))
-            .text_color(cx.theme().muted_foreground)
-            .child(format!("{:.0}%", opacity * 100.)),
-    )
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .w(px(132.))
+                    .flex_shrink_0()
+                    .child(Slider::new(&slider)),
+            )
+            .child(
+                div()
+                    .min_w(px(34.))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_right()
+                    .text_size(px(12.5))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{:.0}%", opacity * 100.)),
+            )
             .into_any_element();
         // Windows exposes the native backdrop materials directly; macOS keeps
         // the simple blur toggle, which drives its vibrancy.
@@ -4527,7 +4533,12 @@ impl Tty7App {
 
         let mut page = settings_style::Page::new(cx)
             .child(self.section_header(t(L10nKey::SettingsHosts), cx))
-            .child(div().w_full().mb(px(settings_style::CARD_SPACING)).child(search));
+            .child(
+                div()
+                    .w_full()
+                    .mb(px(settings_style::CARD_SPACING))
+                    .child(search),
+            );
         if profiles.is_empty() {
             page = page.child(self.settings_row(
                 t(L10nKey::SettingsNoSavedHosts),
@@ -4608,64 +4619,64 @@ impl Tty7App {
                     desc.push_str(" · ");
                     desc.push_str(&t(L10nKey::SettingsConnected));
                 }
-            // The row opens the host, so the menu that manages it sits beside
-            // the chevron and swallows its own clicks; right-clicking anywhere
-            // on the row opens the same menu, as it did on the old list.
-            let menu_app = cx.entity().downgrade();
-            let ctx_app = cx.entity().downgrade();
-            let row_idx = id.as_u128() as usize;
-            let control = h_flex()
-                .items_center()
-                .gap(px(6.))
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            Button::new(("ssh-host-menu", row_idx))
-                                .icon(Icon::empty().path("stock/icons/ellipsis.svg"))
-                                .ghost()
-                                .small()
-                                .tooltip(t(L10nKey::TabTooltipMore))
-                                .dropdown_menu_with_anchor(
-                                    gpui::Anchor::TopRight,
-                                    move |menu, _window, cx| {
-                                        Self::ssh_profile_row_menu(
-                                            menu,
-                                            id,
-                                            cx.theme().danger,
-                                            &menu_app,
-                                        )
-                                    },
-                                ),
-                        ),
-                )
-                .child(chevron())
-                .into_any_element();
-            let opens: RowAction = std::rc::Rc::new(move |this: &mut Tty7App, window, cx| {
-                let profile = cx
-                    .global::<Config>()
-                    .ssh_profiles
-                    .iter()
-                    .find(|p| p.id == id)
-                    .cloned();
-                if let Some(profile) = profile {
-                    this.ssh_form_load(&profile, window, cx);
-                }
-                if let Some(s) = this.active_settings_mut() {
-                    s.enter_subpage();
-                }
-            });
-            let row = self.settings_result_row(
-                label,
-                desc,
-                control,
-                SharedString::from(format!("ssh-host-{id}")),
-                opens,
-                false,
-                cx,
-            );
+                // The row opens the host, so the menu that manages it sits beside
+                // the chevron and swallows its own clicks; right-clicking anywhere
+                // on the row opens the same menu, as it did on the old list.
+                let menu_app = cx.entity().downgrade();
+                let ctx_app = cx.entity().downgrade();
+                let row_idx = id.as_u128() as usize;
+                let control = h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Button::new(("ssh-host-menu", row_idx))
+                                    .icon(Icon::empty().path("stock/icons/ellipsis.svg"))
+                                    .ghost()
+                                    .small()
+                                    .tooltip(t(L10nKey::TabTooltipMore))
+                                    .dropdown_menu_with_anchor(
+                                        gpui::Anchor::TopRight,
+                                        move |menu, _window, cx| {
+                                            Self::ssh_profile_row_menu(
+                                                menu,
+                                                id,
+                                                cx.theme().danger,
+                                                &menu_app,
+                                            )
+                                        },
+                                    ),
+                            ),
+                    )
+                    .child(chevron())
+                    .into_any_element();
+                let opens: RowAction = std::rc::Rc::new(move |this: &mut Tty7App, window, cx| {
+                    let profile = cx
+                        .global::<Config>()
+                        .ssh_profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .cloned();
+                    if let Some(profile) = profile {
+                        this.ssh_form_load(&profile, window, cx);
+                    }
+                    if let Some(s) = this.active_settings_mut() {
+                        s.enter_subpage();
+                    }
+                });
+                let row = self.settings_result_row(
+                    label,
+                    desc,
+                    control,
+                    SharedString::from(format!("ssh-host-{id}")),
+                    opens,
+                    false,
+                    cx,
+                );
                 page = page.child(row.0.context_menu(move |menu, _window, cx| {
                     Self::ssh_profile_row_menu(menu, id, cx.theme().danger, &ctx_app)
                 }));
@@ -4673,17 +4684,21 @@ impl Tty7App {
         }
 
         let page = page
-            .child(self.settings_row(
-                t(L10nKey::SettingsNewHost),
-                "",
-                Button::new("ssh-new-host")
-                    .label(t(L10nKey::SettingsCreate))
-                    .primary()
-                    .small()
-                    .on_click(cx.listener(|this, _, window, cx| this.add_new_profile(window, cx)))
-                    .into_any_element(),
-                cx,
-            ))
+            .child(
+                self.settings_row(
+                    t(L10nKey::SettingsNewHost),
+                    "",
+                    Button::new("ssh-new-host")
+                        .label(t(L10nKey::SettingsCreate))
+                        .primary()
+                        .small()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.add_new_profile(window, cx)),
+                        )
+                        .into_any_element(),
+                    cx,
+                ),
+            )
             .child(self.section_header(t(L10nKey::SettingsDefaults), cx))
             .child(self.settings_result_row(
                 t(L10nKey::SettingsAllHostsDefaults),
@@ -4704,30 +4719,28 @@ impl Tty7App {
         // The import reads one file and acts on no setting, so the demo keeps
         // it in a card of its own at the end of the page.
         let import = settings_style::Page::new(cx)
-            .child(self.settings_row(
-                t(L10nKey::SettingsImportFromSshConfig),
-                t(L10nKey::SettingsImportAliasesDesc),
-                Button::new("ssh-import-config")
-                    .label(t(L10nKey::SettingsImportNow))
-                    .small()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.import_ssh_config_profiles(window, cx)
-                    }))
-                    .into_any_element(),
-                cx,
-            ))
+            .child(
+                self.settings_row(
+                    t(L10nKey::SettingsImportFromSshConfig),
+                    t(L10nKey::SettingsImportAliasesDesc),
+                    Button::new("ssh-import-config")
+                        .label(t(L10nKey::SettingsImportNow))
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.import_ssh_config_profiles(window, cx)
+                        }))
+                        .into_any_element(),
+                    cx,
+                ),
+            )
             .done()
             .into_any_element();
 
         // `page` is already a finished `Div` here, so the 12 point gap a card
         // gets from `Page::push_block` has to be spelled out: without it the
         // two cards' 1px edges sit on top of each other.
-        page.child(
-            div()
-                .mt(px(settings_style::CARD_SPACING))
-                .child(import),
-        )
-        .into_any_element()
+        page.child(div().mt(px(settings_style::CARD_SPACING)).child(import))
+            .into_any_element()
     }
 
     /// The title the page header shows while a host, the defaults or a provider
@@ -4769,7 +4782,8 @@ impl Tty7App {
 
     /// Leaving a host drops the editor — but only after the form has stopped
     /// being dirty, the same guard the old list used.
-    pub(crate) fn close_ssh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {        if self.ssh_form_dirty(cx) {
+    pub(crate) fn close_ssh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ssh_form_dirty(cx) {
             self.with_settings_edits_resolved(window, cx, |this, window, cx| {
                 this.close_ssh_page(window, cx)
             });
@@ -6271,22 +6285,24 @@ impl Tty7App {
                 vec![],
                 cx,
             ))
-            .child(self.ssh_field_row(
-                t(L10nKey::SettingsHost),
-                "",
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(Input::new(&form.host).small().flex_1().min_w_0())
-                    .child(Input::new(&form.port).small().w(px(64. * ui_scale(cx))))
-                    .into_any_element(),
-                host_error
-                    .into_iter()
-                    .chain(port_error)
-                    .map(IntoElement::into_any_element)
-                    .collect(),
-                cx,
-            ))
+            .child(
+                self.ssh_field_row(
+                    t(L10nKey::SettingsHost),
+                    "",
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Input::new(&form.host).small().flex_1().min_w_0())
+                        .child(Input::new(&form.port).small().w(px(64. * ui_scale(cx))))
+                        .into_any_element(),
+                    host_error
+                        .into_iter()
+                        .chain(port_error)
+                        .map(IntoElement::into_any_element)
+                        .collect(),
+                    cx,
+                ),
+            )
             .child(self.ssh_field_row(
                 t(L10nKey::SettingsUser),
                 "",
@@ -6365,66 +6381,74 @@ impl Tty7App {
             // Six methods is more than a segmented control can label without
             // squeezing, so a dropdown carries the choice — the way the other
             // long-form pickers on this page do.
-            .child(self.ssh_field_row(
-                t(L10nKey::SettingsAuth),
-                t(L10nKey::SettingsAuthDesc),
-                Select::new(&form.auth_select)
-                    .small()
-                    .w_full()
-                    .into_any_element(),
-                vec![],
-                cx,
-            ));
+            .child(
+                self.ssh_field_row(
+                    t(L10nKey::SettingsAuth),
+                    t(L10nKey::SettingsAuthDesc),
+                    Select::new(&form.auth_select)
+                        .small()
+                        .w_full()
+                        .into_any_element(),
+                    vec![],
+                    cx,
+                ),
+            );
         if form.wants_password() {
-            page = page.child(self.ssh_field_row(
-                t(L10nKey::SettingsPassword),
-                t(L10nKey::SettingsPasswordDesc),
-                Input::new(&form.password)
-                    .small()
-                    .mask_toggle()
-                    .w_full()
-                    .into_any_element(),
-                vec![],
-                cx,
-            ));
+            page = page.child(
+                self.ssh_field_row(
+                    t(L10nKey::SettingsPassword),
+                    t(L10nKey::SettingsPasswordDesc),
+                    Input::new(&form.password)
+                        .small()
+                        .mask_toggle()
+                        .w_full()
+                        .into_any_element(),
+                    vec![],
+                    cx,
+                ),
+            );
         }
         if form.wants_key() {
             page = page
-                .child(self.ssh_field_row(
-                    t(L10nKey::SettingsIdentityFiles),
-                    t(L10nKey::SettingsIdentityFilesDesc),
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap_2()
-                        .child(Input::new(&form.identity_files).small().flex_1().min_w_0())
-                        .child(
-                            Button::new("ssh-form-browse-key")
-                                .label(t(L10nKey::SettingsBrowseKey))
-                                .small()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.pick_ssh_identity_file(window, cx)
-                                })),
-                        )
-                        .into_any_element(),
-                    vec![],
-                    cx,
-                ))
-                .child(self.ssh_field_row(
-                    t(L10nKey::SettingsKeyPassphrase),
-                    match has_key {
-                        true => t(L10nKey::SettingsKeyPassphraseDesc),
-                        false => t(L10nKey::SettingsPassphraseNeedsKey),
-                    },
-                    Input::new(&form.passphrase)
-                        .small()
-                        .mask_toggle()
-                        .disabled(!has_key)
-                        .w_full()
-                        .into_any_element(),
-                    vec![],
-                    cx,
-                ));
+                .child(
+                    self.ssh_field_row(
+                        t(L10nKey::SettingsIdentityFiles),
+                        t(L10nKey::SettingsIdentityFilesDesc),
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .gap_2()
+                            .child(Input::new(&form.identity_files).small().flex_1().min_w_0())
+                            .child(
+                                Button::new("ssh-form-browse-key")
+                                    .label(t(L10nKey::SettingsBrowseKey))
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pick_ssh_identity_file(window, cx)
+                                    })),
+                            )
+                            .into_any_element(),
+                        vec![],
+                        cx,
+                    ),
+                )
+                .child(
+                    self.ssh_field_row(
+                        t(L10nKey::SettingsKeyPassphrase),
+                        match has_key {
+                            true => t(L10nKey::SettingsKeyPassphraseDesc),
+                            false => t(L10nKey::SettingsPassphraseNeedsKey),
+                        },
+                        Input::new(&form.passphrase)
+                            .small()
+                            .mask_toggle()
+                            .disabled(!has_key)
+                            .w_full()
+                            .into_any_element(),
+                        vec![],
+                        cx,
+                    ),
+                );
         }
         page.done().into_any_element()
     }
@@ -8317,7 +8341,11 @@ impl Tty7App {
         // One block per group keeps the cards inside it 12 points apart, the
         // way the demo's grid does; the rows themselves carry no margin.
         let grid = |rows: Vec<AnyElement>| {
-            v_flex().w_full().gap(px(12.)).children(rows).into_any_element()
+            v_flex()
+                .w_full()
+                .gap(px(12.))
+                .children(rows)
+                .into_any_element()
         };
         let dark_grid = grid(self.theme_grid_rows(&dark, follow, &config, cx));
         let light_grid = grid(self.theme_grid_rows(&light, follow, &config, cx));
@@ -9543,18 +9571,20 @@ impl Tty7App {
             .child(
                 settings_style::Page::new(cx)
                     .mt(px(settings_style::GROUP_PAD_TOP))
-                    .child(self.settings_row(
-                        t(L10nKey::SettingsRestoreAllDefaults),
-                        t(L10nKey::SettingsResetAllDesc),
-                        Button::new("settings-restore-all")
-                            .label(t(L10nKey::SettingsRestoreAction))
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.restore_all_settings_defaults(window, cx)
-                            }))
-                            .into_any_element(),
-                        cx,
-                    ))
+                    .child(
+                        self.settings_row(
+                            t(L10nKey::SettingsRestoreAllDefaults),
+                            t(L10nKey::SettingsResetAllDesc),
+                            Button::new("settings-restore-all")
+                                .label(t(L10nKey::SettingsRestoreAction))
+                                .small()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.restore_all_settings_defaults(window, cx)
+                                }))
+                                .into_any_element(),
+                            cx,
+                        ),
+                    )
                     .done(),
             )
             .into_any_element()

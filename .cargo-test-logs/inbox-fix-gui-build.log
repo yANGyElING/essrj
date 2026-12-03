@@ -1,0 +1,1544 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling cfg-if v1.0.4
+   Compiling getrandom v0.4.3
+   Compiling find-msvc-tools v0.1.10
+   Compiling shlex v2.0.1
+   Compiling jobserver v0.1.35
+   Compiling serde_core v1.0.229
+   Compiling windows-link v0.2.1
+   Compiling zeroize v1.9.0
+   Compiling cc v1.2.67
+   Compiling syn v2.0.119
+   Compiling syn v3.0.3
+   Compiling typeid v1.0.3
+   Compiling erased-serde v0.4.10
+   Compiling subtle v2.6.1
+   Compiling autocfg v1.5.1
+   Compiling typenum v1.20.1
+   Compiling tree-sitter-language v0.1.7
+   Compiling rand_core v0.10.1
+   Compiling cmov v0.5.4
+   Compiling windows-sys v0.61.2
+   Compiling ctutils v0.4.2
+   Compiling hybrid-array v0.4.14
+   Compiling memchr v2.8.3
+   Compiling serde_fmt v1.1.0
+   Compiling libm v0.2.16
+   Compiling crypto-common v0.2.2
+   Compiling value-bag-serde1 v1.13.2
+   Compiling value-bag v1.13.2
+   Compiling log v0.4.34
+   Compiling num-traits v0.2.19
+   Compiling block-buffer v0.12.1
+   Compiling pin-project-lite v0.2.17
+   Compiling serde_derive v1.0.229
+   Compiling const-oid v0.10.2
+   Compiling crossbeam-utils v0.8.22
+   Compiling futures-core v0.3.33
+   Compiling smallvec v1.15.2
+   Compiling digest v0.11.3
+   Compiling futures-io v0.3.33
+   Compiling cpufeatures v0.3.0
+   Compiling version_check v0.9.5
+   Compiling serde v1.0.229
+   Compiling bitflags v2.13.1
+   Compiling equivalent v1.0.2
+   Compiling once_cell v1.21.4
+   Compiling stable_deref_trait v1.2.1
+   Compiling slab v0.4.12
+   Compiling bytes v1.12.1
+   Compiling block-padding v0.4.2
+   Compiling inout v0.2.2
+   Compiling crossbeam-epoch v0.9.20
+   Compiling cipher v0.5.2
+   Compiling sha2 v0.11.0
+   Compiling fastrand v2.5.0
+   Compiling libc v0.2.189
+   Compiling crossbeam-deque v0.8.7
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling parking v2.2.1
+   Compiling hashbrown v0.17.1
+   Compiling anyhow v1.0.104
+   Compiling zmij v1.0.23
+   Compiling futures-sink v0.3.33
+   Compiling indexmap v2.14.0
+   Compiling synstructure v0.13.2
+   Compiling itoa v1.0.18
+   Compiling crc32fast v1.5.0
+   Compiling arrayvec v0.7.8
+   Compiling futures-channel v0.3.33
+   Compiling futures-macro v0.3.33
+   Compiling cpubits v0.1.1
+   Compiling scopeguard v1.2.0
+   Compiling futures-task v0.3.33
+   Compiling futures-util v0.3.33
+   Compiling zerofrom-derive v0.1.7
+   Compiling simd-adler32 v0.3.10
+   Compiling atomic-waker v1.1.2
+   Compiling yoke-derive v0.8.2
+   Compiling concurrent-queue v2.5.0
+   Compiling zerofrom v0.1.8
+   Compiling thiserror v2.0.20
+   Compiling base64ct v1.8.3
+   Compiling yoke v0.8.3
+   Compiling lock_api v0.4.14
+   Compiling thiserror-impl v2.0.20
+   Compiling adler2 v2.0.1
+   Compiling rustversion v1.0.23
+   Compiling miniz_oxide v0.8.9
+   Compiling pem-rfc7468 v1.0.0
+   Compiling futures-lite v2.6.1
+   Compiling aho-corasick v1.1.5
+   Compiling windows-implement v0.60.2
+   Compiling windows-interface v0.59.3
+   Compiling zerovec-derive v0.11.3
+   Compiling regex-syntax v0.8.11
+   Compiling either v1.17.0
+   Compiling parking_lot_core v0.9.12
+   Compiling zerovec v0.11.6
+   Compiling regex-automata v0.4.18
+   Compiling winapi-util v0.1.11
+   Compiling event-listener v5.4.2
+   Compiling displaydoc v0.2.7
+   Compiling windows-link v0.1.3
+   Compiling siphasher v1.0.3
+   Compiling event-listener-strategy v0.5.4
+   Compiling same-file v1.0.6
+   Compiling flate2 v1.1.9
+   Compiling hmac v0.13.0
+   Compiling bstr v1.13.0
+   Compiling universal-hash v0.6.1
+   Compiling getrandom v0.2.17
+   Compiling async-task v4.7.1
+   Compiling globset v0.4.20
+   Compiling walkdir v2.5.0
+   Compiling piper v0.2.5
+   Compiling byteorder v1.5.0
+   Compiling rustix v1.1.4
+   Compiling new_debug_unreachable v1.0.6
+   Compiling polyval v0.7.3
+   Compiling async-channel v2.5.0
+   Compiling tinystr v0.8.3
+   Compiling der v0.8.1
+   Compiling polling v3.11.0
+   Compiling http v1.5.0
+   Compiling errno v0.3.14
+   Compiling async-io v2.6.0
+   Compiling cmake v0.1.58
+   Compiling litemap v0.8.2
+   Compiling fs_extra v1.3.0
+   Compiling unicase v2.9.0
+   Compiling writeable v0.6.3
+   Compiling bytemuck v1.25.2
+   Compiling dunce v1.0.5
+   Compiling aws-lc-sys v0.44.0
+   Compiling icu_locale_core v2.2.0
+   Compiling blocking v1.6.2
+   Compiling ghash v0.6.0
+   Compiling pbkdf2 v0.13.0
+   Compiling zerotrie v0.2.4
+   Compiling windows-result v0.3.4
+   Compiling potential_utf v0.1.5
+   Compiling crypto-bigint v0.7.5
+   Compiling aes v0.9.2
+   Compiling socket2 v0.6.5
+   Compiling mio v1.2.2
+   Compiling ctr v0.10.1
+   Compiling aead v0.6.1
+   Compiling tracing-core v0.1.36
+   Compiling generic-array v0.14.7
+   Compiling tokio-macros v2.7.2
+   Compiling icu_properties_data v2.2.0
+   Compiling serde_json v1.0.151
+   Compiling rayon-core v1.13.0
+   Compiling icu_normalizer_data v2.2.0
+   Compiling semver v1.0.28
+   Compiling utf8_iter v1.0.4
+   Compiling zerocopy v0.8.56
+   Compiling icu_collections v2.2.0
+   Compiling rustc_version v0.4.1
+   Compiling tokio v1.53.1
+   Compiling aes-gcm v0.11.0
+   Compiling icu_provider v2.2.0
+   Compiling spki v0.8.0
+   Compiling parking_lot v0.12.5
+   Compiling salsa20 v0.11.0
+   Compiling num-integer v0.1.46
+   Compiling zerocopy-derive v0.8.56
+   Compiling scrypt v0.12.0
+   Compiling async-lock v3.4.2
+   Compiling futures-executor v0.3.33
+   Compiling cbc v0.2.1
+   Compiling tracing-attributes v0.1.31
+   Compiling no_std_io2 v0.9.4
+   Compiling mac v0.1.1
+   Compiling pkg-config v0.3.33
+   Compiling percent-encoding v2.3.2
+   Compiling getrandom v0.3.4
+   Compiling aws-lc-rs v1.18.0
+   Compiling thiserror v1.0.69
+   Compiling tracing v0.1.44
+   Compiling zstd-sys v2.0.16+zstd.1.5.7
+   Compiling futf v0.1.5
+   Compiling pkcs5 v0.8.1
+   Compiling windows-targets v0.52.6
+   Compiling futures v0.3.33
+   Compiling icu_normalizer v2.2.0
+   Compiling icu_properties v2.2.0
+   Compiling num-bigint v0.4.8
+   Compiling async-executor v1.14.0
+   Compiling windows-strings v0.4.2
+   Compiling equator-macro v0.4.2
+   Compiling pin-project-internal v1.1.13
+   Compiling thiserror-impl v1.0.69
+   Compiling ring v0.17.14
+   Compiling rustls-pki-types v1.15.1
+   Compiling fnv v1.0.7
+   Compiling rustc-hash v2.1.3
+   Compiling object v0.39.1
+   Compiling unicode-segmentation v1.13.3
+   Compiling utf-8 v0.7.6
+   Compiling winnow v1.0.4
+   Compiling option-ext v0.2.0
+   Compiling dirs-sys v0.5.0
+   Compiling toml_parser v1.1.3+spec-1.1.0
+   Compiling tendril v0.4.3
+   Compiling pin-project v1.1.13
+   Compiling equator v0.4.2
+   Compiling idna_adapter v1.2.2
+   Compiling pkcs8 v0.11.0
+   Compiling form_urlencoded v1.2.2
+   Compiling rayon v1.12.0
+   Compiling async-process v2.5.0
+   Compiling mime_guess v2.0.5
+   Compiling http-body v1.1.0
+   Compiling regex v1.13.1
+   Compiling gpui_util v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling toml_datetime v1.1.1+spec-1.1.0
+   Compiling serde_spanned v1.1.1
+   Compiling ff v0.14.0
+   Compiling pin-utils v0.1.0
+   Compiling lazy_static v1.5.0
+   Compiling paste v1.0.15
+   Compiling ryu v1.0.23
+   Compiling libbz2-rs-sys v0.2.5
+   Compiling untrusted v0.7.1
+   Compiling ref-cast v1.0.26
+   Compiling toml_writer v1.1.2+spec-1.1.0
+   Compiling toml v1.1.4+spec-1.1.0
+   Compiling bzip2 v0.6.1
+   Compiling collections v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling idna v1.1.0
+   Compiling aligned-vec v0.6.4
+   Compiling dirs v6.0.0
+   Compiling windows-core v0.61.2
+   Compiling encoding_rs v0.8.42
+   Compiling itertools v0.14.0
+   Compiling chrono v0.4.45
+   Compiling slotmap v1.1.1
+   Compiling euclid v0.22.14
+   Compiling ref-cast-impl v1.0.26
+   Compiling serde_derive_internals v0.30.0
+   Compiling vswhom-sys v0.1.3
+   Compiling windows-strings v0.5.1
+   Compiling windows-result v0.4.1
+   Compiling compression-core v0.4.32
+   Compiling rand_core v0.6.4
+   Compiling base64 v0.22.1
+   Compiling untrusted v0.9.0
+   Compiling base16ct v1.0.0
+   Compiling deflate64 v0.1.12
+   Compiling mime v0.3.17
+   Compiling compression-codecs v0.4.38
+   Compiling rand v0.8.7
+   Compiling schemars_derive v1.2.2
+   Compiling windows-core v0.62.2
+   Compiling ar_archive_writer v0.5.3
+   Compiling shellexpand v3.1.2
+   Compiling url v2.5.8
+   Compiling v_frame v0.3.9
+   Compiling rust-embed-utils v8.12.0
+   Compiling group v0.14.0
+   Compiling rand_core v0.9.5
+   Compiling num-rational v0.4.2
+   Compiling async-fs v2.2.0
+   Compiling async-net v2.0.0
+   Compiling phf_shared v0.11.3
+   Compiling tempfile v3.27.0
+   Compiling home v0.5.12
+   Compiling as-slice v0.2.1
+   Compiling signature v3.0.0
+   Compiling core_maths v0.1.1
+   Compiling allocator-api2 v0.2.21
+   Compiling event-listener v2.5.3
+   Compiling foldhash v0.2.0
+   Compiling av-scenechange v0.14.1
+   Compiling built v0.8.1
+   Compiling quick-error v2.0.1
+   Compiling serde_json_lenient v0.2.4
+   Compiling rustls v0.23.43
+   Compiling multiversion_no_op v1.0.0
+   Compiling zstd-safe v7.2.4
+   Compiling sha1_smol v1.0.1
+   Compiling float-cmp v0.9.0
+   Compiling httparse v1.10.1
+   Compiling dyn-clone v1.0.20
+   Compiling schemars v1.2.2
+   Compiling strict-num v0.1.1
+   Compiling uuid v1.26.1
+   Compiling rav1e v0.8.1
+   Compiling hashbrown v0.16.1
+   Compiling async-channel v1.9.0
+   Compiling ttf-parser v0.25.1
+   Compiling aligned v0.4.3
+   Compiling phf_generator v0.11.3
+   Compiling smol v2.0.2
+   Compiling rust-embed-impl v8.12.0
+   Compiling psm v0.1.32
+   Compiling windows-sys v0.59.0
+   Compiling async-compression v0.4.43
+   Compiling sec1 v0.8.1
+   Compiling lyon_geom v1.0.19
+   Compiling convert_case v0.10.0
+   Compiling async-global-executor v2.4.1
+   Compiling ppv-lite86 v0.2.21
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling hkdf v0.13.0
+   Compiling windows-threading v0.1.0
+   Compiling fdeflate v0.3.7
+   Compiling polycool v0.4.0
+   Compiling pulp v0.22.3
+   Compiling kv-log-macro v1.0.7
+   Compiling arg_enum_proc_macro v0.3.4
+   Compiling profiling-procmacros v1.0.18
+   Compiling nom v8.0.0
+   Compiling filetime v0.2.29
+   Compiling tinyvec_macros v0.1.1
+   Compiling weezl v0.1.12
+   Compiling y4m v0.8.0
+   Compiling zune-core v0.5.3
+   Compiling unicode-xid v0.2.6
+   Compiling windows_x86_64_msvc v0.53.1
+   Compiling waker-fn v1.2.0
+   Compiling fastrand v1.9.0
+   Compiling winsafe v0.0.19
+   Compiling pastey v0.1.1
+   Compiling arrayref v0.3.9
+   Compiling tiny-skia-path v0.12.0
+   Compiling av1-grain v0.2.5
+   Compiling futures-lite v1.13.0
+   Compiling which v6.0.3
+   Compiling zune-jpeg v0.5.15
+   Compiling derive_more-impl v2.1.1
+   Compiling tinyvec v1.12.0
+   Compiling profiling v1.0.18
+   Compiling async-std v1.13.2
+   Compiling png v0.18.1
+   Compiling kurbo v0.13.1
+   Compiling elliptic-curve v0.14.1
+   Compiling windows-future v0.2.1
+   Compiling digest v0.10.7
+   Compiling rand_chacha v0.9.0
+   Compiling rust-embed v8.12.0
+   Compiling lyon_path v1.0.19
+   Compiling winreg v0.55.0
+   Compiling async_zip v0.0.18
+   Compiling vswhom v0.1.0
+   Compiling windows-numerics v0.2.0
+   Compiling windows-collections v0.2.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling sharded-slab v0.1.7
+   Compiling maybe-rayon v0.1.1
+   Compiling half v2.7.1
+   Compiling bitstream-io v4.10.0
+   Compiling tokio-util v0.7.19
+   Compiling tracing-log v0.2.0
+   Compiling rgb v0.8.53
+   Compiling num-complex v0.4.6
+   Compiling nu-ansi-term v0.50.3
+   Compiling raw-cpuid v11.6.0
+   Compiling num-derive v0.4.2
+   Compiling stacker v0.1.25
+   Compiling proc-macro-error-attr2 v2.0.0
+   Compiling simd_helpers v0.1.0
+   Compiling windows-threading v0.2.1
+   Compiling thread_local v1.1.10
+   Compiling heck v0.5.0
+   Compiling noop_proc_macro v0.3.0
+   Compiling winapi v0.3.9
+   Compiling unicode-bidi-mirroring v0.4.0
+   Compiling memmap2 v0.9.11
+   Compiling unicode-ccc v0.4.0
+   Compiling shlex v1.3.0
+   Compiling reborrow v0.5.5
+   Compiling heapless v0.9.3
+   Compiling unicode-script v0.5.8
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling cpufeatures v0.2.17
+   Compiling take-until v0.2.0
+   Compiling unicode-properties v0.1.4
+   Compiling color_quant v1.1.0
+   Compiling imgref v1.12.2
+   Compiling ztracing v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling byteorder-lite v0.1.0
+   Compiling image-webp v0.2.4
+   Compiling loop9 v0.1.5
+   Compiling gif v0.14.2
+   Compiling rustybuzz v0.20.1
+   Compiling util v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling sha2 v0.10.9
+   Compiling fontdb v0.23.0
+   Compiling tracing-subscriber v0.3.23
+   Compiling windows-future v0.3.2
+   Compiling proc-macro-error2 v2.0.1
+   Compiling windows v0.61.3
+   Compiling ignore v0.4.33
+   Compiling embed-resource v3.0.11
+   Compiling rand v0.9.5
+   Compiling svgtypes v0.16.1
+   Compiling derive_more v2.1.1
+   Compiling async-tar v0.5.1
+   Compiling string_cache_codegen v0.5.4
+   Compiling phf_codegen v0.11.3
+   Compiling accesskit v0.24.1
+   Compiling wnaf v0.14.0
+   Compiling windows-collections v0.3.2
+   Compiling windows-numerics v0.3.1
+   Compiling zlog v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling primefield v0.14.0
+   Compiling convert_case v0.11.0
+   Compiling rfc6979 v0.6.0
+   Compiling hash32 v0.3.1
+   Compiling nanorand v0.7.0
+   Compiling spin v0.9.9
+   Compiling zune-inflate v0.2.54
+   Compiling avif-serialize v0.8.9
+   Compiling chacha20 v0.10.1
+   Compiling ahash v0.8.12
+   Compiling simplecss v0.2.2
+   Compiling roxmltree v0.21.1
+   Compiling ztracing_macro v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling core_detect v1.0.0
+   Compiling lebe v0.5.3
+   Compiling bit-vec v0.8.0
+   Compiling xmlwriter v0.1.0
+   Compiling unicode-bidi v0.3.18
+   Compiling static_assertions v1.1.0
+   Compiling unicode-vo v0.1.0
+   Compiling data-url v0.3.2
+   Compiling quick-error v1.2.3
+   Compiling simdutf8 v0.1.5
+   Compiling float_next_after v1.0.0
+   Compiling wait-timeout v0.2.1
+   Compiling pxfm v0.1.30
+   Compiling bitflags v1.3.2
+   Compiling pico-args v0.5.0
+   Compiling rustc-demangle v0.1.28
+   Compiling bit_field v0.10.3
+   Compiling imagesize v0.14.0
+   Compiling fax v0.2.7
+   Compiling tiff v0.11.3
+   Compiling usvg v0.47.0
+   Compiling moxcms v0.8.1
+   Compiling exr v1.74.2
+   Compiling backtrace v0.3.76
+   Compiling globwalk v0.8.1
+   Compiling rusty-fork v0.3.1
+   Compiling lyon_tessellation v1.0.20
+   Compiling bit-set v0.8.0
+   Compiling ravif v0.13.0
+   Compiling flume v0.11.1
+   Compiling ecdsa v0.17.0
+   Compiling proptest-macro v0.5.0 (https://github.com/proptest-rs/proptest?rev=3dca198a8fef1b32e3a66f1e1897c955b4dc5b5b#3dca198a)
+   Compiling primeorder v0.14.0
+   Compiling windows v0.62.2
+   Compiling markup5ever v0.12.1
+   Compiling http_client v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling windows-targets v0.53.5
+   Compiling gpui v0.2.2 (D:\Personal\vibe-coding\essrj\vendor\gpui)
+   Compiling stacksafe-macro v0.1.4
+   Compiling perf v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling strum_macros v0.27.2
+   Compiling lyon_algorithms v1.0.20
+   Compiling tiny-skia v0.12.0
+   Compiling rand_xorshift v0.4.0
+   Compiling toml_datetime v0.6.11
+   Compiling serde_spanned v0.6.9
+   Compiling curve25519-dalek v5.0.0-rc.1
+   Compiling qoi v0.4.1
+   Compiling crossbeam-queue v0.3.13
+   Compiling derive_refineable v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling rustls-webpki v0.103.13
+   Compiling windows_x86_64_msvc v0.48.5
+   Compiling precomputed-hash v0.1.1
+   Compiling grid v1.0.1
+   Compiling link-section v0.19.2
+   Compiling rle-decode-fast v1.0.3
+   Compiling svg_fmt v0.4.5
+   Compiling linktime-proc-macro v0.2.2
+   Compiling unarray v0.1.4
+   Compiling try-lock v0.2.5
+   Compiling fixedbitset v0.5.7
+   Compiling winnow v0.7.15
+   Compiling web-time v1.1.0
+   Compiling arraydeque v0.5.1
+   Compiling anstyle v1.0.14
+   Compiling pollster v0.2.5
+   Compiling atomic v0.5.3
+   Compiling unicode-width v0.2.2
+   Compiling toml_write v0.1.2
+   Compiling smol_str v0.3.6
+   Compiling annotate-snippets v0.12.16
+   Compiling gpui_shared_string v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling toml_edit v0.22.27
+   Compiling postage v0.5.0
+   Compiling granit-parser v0.0.7
+   Compiling scheduler v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling ctor v1.0.12
+   Compiling futures-concurrency v7.7.1
+   Compiling want v0.3.1
+   Compiling proptest v1.10.0 (https://github.com/proptest-rs/proptest?rev=3dca198a8fef1b32e3a66f1e1897c955b4dc5b5b#3dca198a)
+   Compiling etagere v0.2.15
+   Compiling libflate_lz77 v2.3.0
+   Compiling taffy v0.10.1
+   Compiling string_cache v0.8.9
+   Compiling refineable v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling image v0.25.10
+   Compiling resvg v0.47.0
+   Compiling lyon v1.0.19
+   Compiling strum v0.27.2
+   Compiling util_macros v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling stacksafe v0.1.4
+   Compiling sum_tree v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling encoding_rs_io v0.1.8
+   Compiling phf v0.11.3
+   Compiling gpui_macros v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling h2 v0.4.15
+   Compiling ssh-encoding v0.3.0
+   Compiling arc-swap v1.9.2
+   Compiling spin v0.10.1
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling memoffset v0.6.5
+   Compiling gpui-component-assets v0.5.1 (https://github.com/l0ng-ai/gpui-component?branch=tty7#51a69259)
+   Compiling nohash-hasher v0.2.0
+   Compiling tower-service v0.3.3
+   Compiling pollster v0.4.0
+   Compiling seahash v4.1.0
+   Compiling dary_heap v0.3.9
+   Compiling inventory v0.3.24
+   Compiling adler32 v1.2.0
+   Compiling num_cpus v1.17.0
+   Compiling raw-window-handle v0.6.2
+   Compiling libflate v2.3.1
+   Compiling serde-saphyr v0.0.29
+   Compiling itertools v0.11.0
+   Compiling triomphe v0.1.16
+   Compiling hyper v1.11.0
+   Compiling windows-registry v0.5.3
+   Compiling zstd v0.13.3
+   Compiling toml v0.8.23
+   Compiling rand v0.10.2
+   Compiling ed25519 v3.0.0
+   Compiling windows-result v0.2.0
+   Compiling tree-sitter v0.26.11
+   Compiling pkcs1 v0.8.0-rc.4
+   Compiling crypto-primes v0.7.2
+   Compiling blowfish v0.10.0
+   Compiling phf_shared v0.13.1
+   Compiling poly1305 v0.9.1
+   Compiling normpath v1.5.1
+   Compiling serial-core v0.4.0
+   Compiling schannel v0.1.29
+   Compiling blake2 v0.11.0-rc.6
+   Compiling html5ever v0.27.0
+   Compiling proc-macro-error-attr3 v3.1.0
+   Compiling keccak v0.2.1
+   Compiling base62 v2.2.4
+   Compiling winreg v0.10.1
+   Compiling base64 v0.23.1
+   Compiling proc-macro-error3 v3.1.0
+   Compiling phf_generator v0.13.1
+   Compiling rust-i18n-support v4.2.1
+   Compiling sha3 v0.11.0
+   Compiling rustls-native-certs v0.8.4
+   Compiling argon2 v0.6.0-rc.8
+   Compiling serial-windows v0.4.0
+   Compiling rust-i18n v4.2.1
+   Compiling ssh-cipher v0.3.0
+   Compiling rsa v0.10.0-rc.18
+   Compiling bcrypt-pbkdf v0.11.0
+   Compiling windows-strings v0.1.0
+   Compiling ed25519-dalek v3.0.0-rc.1
+   Compiling windows-targets v0.48.5
+   Compiling include-flate-compress v0.3.4
+   Compiling gpui_windows v0.1.0 (D:\Personal\vibe-coding\essrj\vendor\gpui_windows)
+   Compiling hyper-util v0.1.20
+   Compiling tokio-rustls v0.26.4
+   Compiling p256 v0.14.0-rc.15
+   Compiling p384 v0.14.0-rc.15
+warning: use of deprecated module `std::usize`: all constants in this module replaced by associated constants on the type
+  --> vendor\gpui\src\elements\uniform_list.rs:14:51
+   |
+14 | use std::{cell::RefCell, cmp, ops::Range, rc::Rc, usize};
+   |                                                   ^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated constant `std::usize::MAX`: replaced by the `MAX` associated constant on this type
+   --> vendor\gpui\src\elements\uniform_list.rs:253:36
+    |
+253 |         self.scroll_to_item(usize::MAX, ScrollStrategy::Bottom);
+    |                                    ^^^
+
+   Compiling p521 v0.14.0-rc.15
+   Compiling accesskit_consumer v0.35.0
+   Compiling windows-strings v0.3.1
+   Compiling sha1 v0.11.0
+   Compiling sync_wrapper v1.0.2
+   Compiling module-lattice v0.2.3
+   Compiling kem v0.3.0
+   Compiling delegate v0.13.5
+   Compiling windows-implement v0.58.0
+   Compiling windows-interface v0.58.0
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-scala v0.23.4
+   Compiling tree-sitter-html v0.23.2
+   Compiling tree-sitter-yaml v0.7.2
+   Compiling tree-sitter-zig v1.1.2
+   Compiling tree-sitter-python v0.23.6
+   Compiling tree-sitter-astro-next v0.1.1
+   Compiling tree-sitter-javascript v0.23.1
+   Compiling tree-sitter-make v1.1.1
+   Compiling tree-sitter-cpp v0.23.4
+   Compiling tree-sitter-graphql v0.1.0
+   Compiling tree-sitter-elixir v0.3.5
+   Compiling tree-sitter-sequel v0.3.11
+   Compiling tree-sitter-proto v0.2.0
+   Compiling tree-sitter-toml-ng v0.7.0
+   Compiling tree-sitter-jsdoc v0.23.2
+   Compiling tree-sitter-ruby v0.23.1
+   Compiling tree-sitter-bash v0.23.3
+   Compiling tree-sitter-cmake v0.7.4
+   Compiling tree-sitter-php v0.24.2
+   Compiling tree-sitter-c-sharp v0.23.5
+   Compiling tree-sitter-java v0.23.5
+   Compiling tree-sitter-go v0.23.4
+   Compiling tree-sitter-c v0.24.2
+   Compiling tree-sitter-md v0.5.3
+   Compiling tree-sitter-css v0.23.2
+   Compiling tree-sitter-lua v0.4.1
+   Compiling tree-sitter-kotlin-sg v0.4.1
+   Compiling tree-sitter-rust v0.24.2
+   Compiling tree-sitter-svelte-next v0.1.1
+   Compiling tree-sitter-embedded-template v0.23.2
+   Compiling tree-sitter-diff v0.1.0
+   Compiling tree-sitter-json v0.24.8
+   Compiling tree-sitter-swift v0.7.3
+   Compiling instant v0.1.13
+   Compiling hashbrown v0.14.5
+   Compiling tower-layer v0.3.3
+   Compiling hex v0.4.3
+   Compiling glob v0.3.4
+   Compiling rust-i18n-macro v4.2.1
+   Compiling ssh-key v0.7.0-rc.11
+   Compiling tower v0.5.3
+   Compiling dashmap v6.2.1
+   Compiling notify-types v1.0.1
+   Compiling pageant v0.2.1 (https://github.com/ayamir/russh?rev=0d1d073350ed823069252075cbf3db9672d5b490#0d1d0733)
+   Compiling windows-core v0.58.0
+   Compiling ml-kem v0.3.2
+   Compiling windows-registry v0.4.0
+   Compiling accesskit_windows v0.32.1
+   Compiling hyper-rustls v0.27.9
+   Compiling nix v0.25.1
+   Compiling include-flate-codegen v0.3.4
+   Compiling windows-sys v0.48.0
+   Compiling serial v0.4.0
+   Compiling phf_codegen v0.13.1
+   Compiling keyboard-types v0.7.0
+   Compiling ureq-proto v0.6.4
+   Compiling internal-russh-num-bigint v0.5.0
+   Compiling xml5ever v0.18.1
+   Compiling rustls-platform-verifier v0.5.3
+   Compiling russh-cryptovec v0.62.0 (https://github.com/ayamir/russh?rev=0d1d073350ed823069252075cbf3db9672d5b490#0d1d0733)
+   Compiling fluent-uri v0.1.4
+   Compiling filedescriptor v0.8.3
+   Compiling socks v0.3.4
+   Compiling windows-sys v0.60.2
+   Compiling enum_dispatch v0.3.13
+   Compiling winresource v0.1.31
+   Compiling shared_library v0.1.9
+   Compiling http-body-util v0.1.4
+   Compiling tokio-socks v0.5.3
+   Compiling webpki-roots v1.0.9
+   Compiling rustls-pemfile v2.2.0
+   Compiling windows-sys v0.52.0
+   Compiling generic-array v1.4.4
+   Compiling russh-util v0.52.0 (https://github.com/ayamir/russh?rev=0d1d073350ed823069252075cbf3db9672d5b490#0d1d0733)
+   Compiling winreg v0.56.0
+   Compiling notify-types v2.1.0
+   Compiling crossbeam-channel v0.5.16
+   Compiling keyring-core v1.0.0
+   Compiling enum-iterator-derive v1.5.0
+   Compiling serde_repr v0.1.21
+   Compiling serde_bytes v0.11.19
+   Compiling windows-version v0.1.7
+   Compiling utf8-zero v0.8.1
+   Compiling hex-literal v1.1.0
+   Compiling cursor-icon v1.2.0
+   Compiling powerfmt v0.2.0
+   Compiling ipnet v2.12.1
+   Compiling gpui-component v0.5.2 (https://github.com/l0ng-ai/gpui-component?branch=tty7#51a69259)
+   Compiling num-conv v0.2.2
+   Compiling workspace-hack v0.1.0
+   Compiling unicode-id v0.3.6
+   Compiling str_indices v0.4.4
+   Compiling downcast-rs v1.2.1
+   Compiling data-encoding v2.11.1
+   Compiling shell-words v1.1.1
+   Compiling streaming-iterator v0.1.9
+   Compiling md5 v0.8.1
+   Compiling dpi v0.1.2
+   Compiling deranged v0.5.8
+   Compiling time-core v0.1.9
+   Compiling muda v0.19.3
+   Compiling toml_edit v0.25.15+spec-1.1.0
+   Compiling time v0.3.55
+   Compiling russh v0.62.2 (https://github.com/ayamir/russh?rev=0d1d073350ed823069252075cbf3db9672d5b490#0d1d0733)
+   Compiling portable-pty v0.8.1
+   Compiling ropey v2.0.0-beta.1
+   Compiling markdown v1.0.0
+   Compiling zed-sum-tree v0.2.0
+   Compiling zed-reqwest v0.12.15-zed (https://github.com/zed-industries/reqwest.git?rev=c15662463bda39148ba154100dd44d3fba5873a4#c1566246)
+   Compiling vte v0.15.0 (D:\Personal\vibe-coding\essrj\vendor\vte)
+   Compiling ureq v3.4.2
+   Compiling enum-iterator v2.3.0
+   Compiling tauri-winrt-notification v0.7.3
+   Compiling lsp-types v0.97.0
+   Compiling russh-sftp v2.4.0
+   Compiling windows-native-keyring-store v1.1.0
+   Compiling notify v8.2.0
+   Compiling notify v7.0.0
+   Compiling phf v0.13.1
+   Compiling tty7 v26.9.3 (D:\Personal\vibe-coding\essrj)
+   Compiling http_client_tls v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling markup5ever_rcdom v0.3.0
+   Compiling winreg v0.52.0
+   Compiling jieba-macros v0.10.3
+   Compiling include-flate v0.3.4
+   Compiling windows v0.58.0
+   Compiling itertools v0.13.0
+   Compiling miow v0.6.1
+   Compiling cedarwood v0.5.0
+   Compiling gpui-component-macros v0.5.1 (https://github.com/l0ng-ai/gpui-component?branch=tty7#51a69259)
+   Compiling quick-xml v0.42.0
+   Compiling bytecount v0.6.9
+   Compiling unsafe-libyaml v0.2.11
+   Compiling jieba-rs v0.10.3
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling alacritty_terminal v0.26.1-dev (D:\Personal\vibe-coding\essrj\vendor\alacritty_terminal)
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+  --> vendor\alacritty_terminal\src\grid\identity.rs:15:14
+   |
+15 |             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |              ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+15 -             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+15 +             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |
+
+   Compiling plist v1.10.1
+   Compiling tty7-core v26.9.3 (D:\Personal\vibe-coding\essrj\crates\tty7-core)
+warning: unused import: `Mutex`
+ --> crates\tty7-core\src\daemon\duplex.rs:2:22
+  |
+2 | use std::sync::{Arc, Mutex};
+  |                      ^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Path`
+ --> crates\tty7-core\src\host\server.rs:3:17
+  |
+3 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: `alacritty_terminal` (lib) generated 1 warning (run `cargo fix --lib -p alacritty_terminal` to apply 1 suggestion)
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates\tty7-core\src\host\remote.rs:443:32
+    |
+443 |                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+443 -                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+443 +                 let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |
+
+warning: variable does not need to be mutable
+   --> crates\tty7-core\src\core\git\diff.rs:854:9
+    |
+854 |     let mut push_char = |bytes: &mut Vec<u8>, ch: char| {
+    |         ----^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling gpui_platform v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling reqwest_client v0.1.0 (https://github.com/l0ng-ai/zed?branch=tty7#ece710e3)
+   Compiling keyring v4.2.0
+   Compiling notify-rust v4.18.0
+   Compiling tray-icon v0.24.2
+warning: method `tail_size` is never used
+    --> crates\tty7-core\src\daemon\pane.rs:2822:8
+     |
+2782 | impl ReplayRing {
+     | --------------- method in this implementation
+...
+2822 |     fn tail_size(&self) -> WinSize {
+     |        ^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `SshInvocation` is never constructed
+ --> crates\tty7-core\src\daemon\remote.rs:6:19
+  |
+6 | pub(crate) struct SshInvocation {
+  |                   ^^^^^^^^^^^^^
+
+warning: function `parse_ssh_invocation` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:11:15
+   |
+11 | pub(crate) fn parse_ssh_invocation(argv: &[String]) -> Option<SshInvocation> {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `option_takes_value` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:98:4
+   |
+98 | fn option_takes_value(flag: char) -> bool {
+   |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:124:15
+    |
+124 | pub(crate) fn foreground_argv(pid: i32) -> Option<Vec<String>> {
+    |               ^^^^^^^^^^^^^^^
+
+warning: function `platform_foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:214:4
+    |
+214 | fn platform_foreground_argv(_pid: i32) -> Option<Vec<String>> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `claim_ids_past` is never used
+  --> crates\tty7-core\src\daemon\server.rs:34:8
+   |
+17 | impl Registry {
+   | ------------- method in this implementation
+...
+34 |     fn claim_ids_past(&self, next: u64) {
+   |        ^^^^^^^^^^^^^^
+
+warning: function `reaper` is never used
+   --> crates\tty7-core\src\daemon\server.rs:575:4
+    |
+575 | fn reaper(registry: Arc<Registry>, id: u64) -> impl FnOnce() + Send + 'static {
+    |    ^^^^^^
+
+warning: function `is_supported_shell` is never used
+    --> crates\tty7-core\src\daemon\spawn.rs:1427:4
+     |
+1427 | fn is_supported_shell(path: &Path) -> bool {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: `gpui` (lib) generated 2 warnings
+warning: `tty7-core` (lib) generated 13 warnings (run `cargo fix --lib -p tty7-core` to apply 4 suggestions)
+warning: unused imports: `RegQueryInfoKeyW` and `RegQueryValueExW`
+   --> src\core\explorer_context_menu.rs:161:57
+    |
+161 |         RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+    |                                                         ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Instant`
+     --> src\ui\app.rs:16989:31
+      |
+16989 |     use std::time::{Duration, Instant};
+      |                               ^^^^^^^
+
+warning: unused import: `std::time::Duration`
+    --> src\ui\tab_sidebar.rs:7153:9
+     |
+7153 |     use std::time::Duration;
+     |         ^^^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+   --> src\terminal\published.rs:911:18
+    |
+911 |                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |                  ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+911 -                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+911 +                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |
+
+warning: value assigned to `redraw_echo` is never read
+    --> src\terminal\remote.rs:1991:45
+     |
+1991 | ...                               redraw_echo = None;
+     |                                   ^^^^^^^^^^^^^^^^^^
+...
+2335 | ...                   flush_batch!();
+     |                       -------------- in this macro invocation
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+     = note: this warning originates in the macro `flush_batch` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: variable does not need to be mutable
+    --> src\ui\app.rs:4034:13
+     |
+4034 |         let mut failure = match self.place_forward(&route, rule.clone()) {
+     |             ----^^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `landed` is never read
+    --> src\ui\app.rs:6483:30
+     |
+6483 |             let mut landed = false;
+     |                              ^^^^^ this value is reassigned later and never used
+...
+6500 |                 landed = t >= 1.;
+     |                 ---------------- `landed` is overwritten here before the previous value is read
+
+warning: unused variable: `app`
+     --> src\ui\app.rs:15524:31
+      |
+15524 |         app.update(&mut vcx, |app, cx| {
+      |                               ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `active`
+   --> src\ui\right_panel.rs:819:13
+    |
+819 |         let active = self.right_panel_dragging.get();
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_active`
+
+warning: unused variable: `cx`
+    --> src\ui\subagent_side.rs:1351:53
+     |
+1351 |         let chip = app.update_in(&mut vcx, |app, _, cx| {
+     |                                                     ^^ help: if this is intentional, prefix it with an underscore: `_cx`
+
+warning: type `LoopbackPlan` is more private than the item `port_route_of`
+    --> src\terminal\view.rs:1038:1
+     |
+1038 | pub(crate) fn port_route_of(plan: &LoopbackPlan, local: bool) -> PortRoute {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `port_route_of` is reachable at visibility `pub(crate)`
+     |
+note: but type `LoopbackPlan` is only usable at visibility `pub(in crate::terminal)`
+    --> src\terminal\view.rs:1024:1
+     |
+1024 | pub(super) enum LoopbackPlan {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `ZoomMotion` is more private than the item `app::Tty7App::zoom_motion`
+    --> src\ui\app.rs:1161:5
+     |
+1161 |     pub(crate) zoom_motion: Option<ZoomMotion>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `app::Tty7App::zoom_motion` is reachable at visibility `pub(crate)`
+     |
+note: but type `ZoomMotion` is only usable at visibility `pub(self)`
+    --> src\ui\app.rs:1061:1
+     |
+1061 | struct ZoomMotion {
+     | ^^^^^^^^^^^^^^^^^
+
+warning: type `sidebar_width::WidthSpring` is more private than the item `app::Tty7App::sidebar_width_spring`
+    --> src\ui\app.rs:1245:5
+     |
+1245 |     pub(crate) sidebar_width_spring: Rc<RefCell<Option<crate::ui::sidebar_width::WidthSpring>>>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `app::Tty7App::sidebar_width_spring` is reachable at visibility `pub(crate)`
+     |
+note: but type `sidebar_width::WidthSpring` is only usable at visibility `pub(in crate::ui)`
+    --> src\ui\sidebar_width.rs:261:1
+     |
+ 261 | pub(super) struct WidthSpring {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `InstalledOffPath` and `Occupied` are never constructed
+  --> src\core\cli_install.rs:50:5
+   |
+37 | pub enum Outcome {
+   |          ------- variants in this enum
+...
+50 |     InstalledOffPath(PathBuf),
+   |     ^^^^^^^^^^^^^^^^
+...
+56 |     Occupied(PathBuf),
+   |     ^^^^^^^^
+   |
+   = note: `Outcome` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `select_model` is never used
+  --> src\core\provider_runtime.rs:36:8
+   |
+36 | pub fn select_model(provider: &AgentProvider, model: &str, pane_id: u64) -> Result<String> {
+   |        ^^^^^^^^^^^^
+
+warning: function `read_ack` is never used
+   --> src\core\provider_runtime.rs:227:8
+    |
+227 | pub fn read_ack(pane_id: u64) -> Result<Option<RouteAck>> {
+    |        ^^^^^^^^
+
+warning: method `probed` is never used
+   --> src\terminal\git_data.rs:392:12
+    |
+368 | impl ScmData {
+    | ------------ method in this implementation
+...
+392 |     pub fn probed(&self, host: HostId, root: &Path) -> bool {
+    |            ^^^^^^
+
+warning: variants `BarTry`, `SearchWait`, and `Search` are never constructed
+  --> src\terminal\interaction_trace.rs:17:5
+   |
+ 8 | pub(crate) enum Metric {
+   |                 ------ variants in this enum
+...
+17 |     BarTry,
+   |     ^^^^^^
+18 |     SearchWait,
+   |     ^^^^^^^^^^
+19 |     Search,
+   |     ^^^^^^
+   |
+   = note: `Metric` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: methods `summary_for_test` and `bar_deferred` are never used
+   --> src\terminal\interaction_trace.rs:204:19
+    |
+106 | impl InteractionTrace {
+    | --------------------- methods in this implementation
+...
+204 |     pub(super) fn summary_for_test(&self) -> String {
+    |                   ^^^^^^^^^^^^^^^^
+...
+208 |     pub(crate) fn bar_deferred(&self) {
+    |                   ^^^^^^^^^^^^
+
+warning: method `viewport_line` is never used
+   --> src\terminal\published.rs:322:12
+    |
+268 | impl PublishedSnapshot {
+    | ---------------------- method in this implementation
+...
+322 |     pub fn viewport_line(&self, row: usize, display_offset: usize) -> Option<&Arc<PublishedRow>> {
+    |            ^^^^^^^^^^^^^
+
+warning: method `current` is never used
+   --> src\terminal\search.rs:234:12
+    |
+233 | impl SearchState {
+    | ---------------- method in this implementation
+234 |     pub fn current(&self) -> Option<&Match> {
+    |            ^^^^^^^
+
+warning: function `anchor_row` is never used
+   --> src\terminal\search.rs:297:4
+    |
+297 | fn anchor_row(history: usize, point: &Point) -> i64 {
+    |    ^^^^^^^^^^
+
+warning: variant `Search` is never constructed
+   --> src\terminal\view.rs:386:5
+    |
+361 | pub(super) enum ModelReply {
+    |                 ---------- variant in this enum
+...
+386 |     Search(u64, super::search::Scan),
+    |     ^^^^^^
+
+warning: variant `Search` is never constructed
+   --> src\terminal\view.rs:401:5
+    |
+391 | pub(super) enum ModelKind {
+    |                 --------- variant in this enum
+...
+401 |     Search,
+    |     ^^^^^^
+    |
+    = note: `ModelKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: associated items `mark_agent_auto_unread_for_test`, `native_ssh_cwd`, `end_reported_mouse_gesture`, and `grid_line` are never used
+     --> src\terminal\view.rs:4437:19
+      |
+ 3414 | impl TerminalView {
+      | ----------------- associated items in this implementation
+...
+ 4437 |     pub(crate) fn mark_agent_auto_unread_for_test(&mut self) {
+      |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 4481 |     pub fn native_ssh_cwd(&self) -> Option<std::path::PathBuf> {
+      |            ^^^^^^^^^^^^^^
+...
+ 6393 |     pub(super) fn end_reported_mouse_gesture(&mut self, button: MouseButton) {
+      |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10006 |     fn grid_line(
+      |        ^^^^^^^^^
+
+warning: function `show` is never used
+  --> src\ui\agent_ask_center.rs:80:15
+   |
+80 | pub(crate) fn show(notification: Notification) {
+   |               ^^^^
+
+warning: function `show` is never used
+   --> src\ui\agent_ask_notification.rs:184:15
+    |
+184 | pub(crate) fn show(notification: Notification) {
+    |               ^^^^
+
+warning: constant `TITLE_STRIP_CENTRE` is never used
+   --> src\ui\app.rs:251:18
+    |
+251 | pub(crate) const TITLE_STRIP_CENTRE: f32 = (TITLE_BAR_HEIGHT - TITLE_BAR_BORDER) / 2.;
+    |                  ^^^^^^^^^^^^^^^^^^
+
+warning: function `title_strip_centre` is never used
+   --> src\ui\app.rs:253:15
+    |
+253 | pub(crate) fn title_strip_centre() -> gpui::Pixels {
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: function `title_strip_content_centre` is never used
+   --> src\ui\app.rs:267:4
+    |
+267 | fn title_strip_content_centre(rule: gpui::Pixels) -> gpui::Pixels {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `leaf_title_and_home` and `agent_working` are never used
+   --> src\ui\app.rs:706:19
+    |
+599 | impl Tab {
+    | -------- methods in this implementation
+...
+706 |     pub(crate) fn leaf_title_and_home(
+    |                   ^^^^^^^^^^^^^^^^^^^
+...
+844 |     pub(crate) fn agent_working(&self, cx: &App) -> bool {
+    |                   ^^^^^^^^^^^^^
+
+warning: struct `SidebarGroupRename` is never constructed
+    --> src\ui\app.rs:1455:19
+     |
+1455 | pub(crate) struct SidebarGroupRename {
+     |                   ^^^^^^^^^^^^^^^^^^
+
+warning: struct `SidebarGroupCloseConfirm` is never constructed
+    --> src\ui\app.rs:1462:19
+     |
+1462 | pub(crate) struct SidebarGroupCloseConfirm {
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `toggle_theme_panel`, `set_window_opacity`, `close_pane_of`, `active_ssh_pane`, and `active_connected_native_ssh_pane` are never used
+    --> src\ui\app.rs:3392:19
+     |
+1630 | impl Tty7App {
+     | ------------ methods in this implementation
+...
+3392 |     pub(crate) fn toggle_theme_panel(
+     |                   ^^^^^^^^^^^^^^^^^^
+...
+3605 |     pub(crate) fn set_window_opacity(
+     |                   ^^^^^^^^^^^^^^^^^^
+...
+5608 |     fn close_pane_of(
+     |        ^^^^^^^^^^^^^
+...
+9761 |     pub(crate) fn active_ssh_pane(
+     |                   ^^^^^^^^^^^^^^^
+...
+9776 |     pub(crate) fn active_connected_native_ssh_pane(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `open_in_windows_terminal` is never used
+     --> src\ui\app.rs:10380:15
+      |
+10380 | pub(crate) fn open_in_windows_terminal(path: &std::path::Path, window: &mut Window, cx: &mut App) {
+      |               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `take` is never used
+    --> src\ui\diff_overlay.rs:1175:19
+     |
+1175 |     pub(crate) fn take() -> u64 {
+     |                   ^^^^
+
+warning: method `cancel` is never used
+   --> src\ui\emma_gate.rs:190:8
+    |
+155 | impl GateCard {
+    | ------------- method in this implementation
+...
+190 |     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    |        ^^^^^^
+
+warning: associated function `run_or_notify` is never used
+   --> src\ui\host_ops.rs:254:12
+    |
+202 | impl HostOps {
+    | ------------ associated function in this implementation
+...
+254 |     pub fn run_or_notify<T, E, F, L>(
+    |            ^^^^^^^^^^^^^
+
+warning: associated functions `local` and `len` are never used
+  --> src\ui\host_registry.rs:34:12
+   |
+22 | impl HostRegistry {
+   | ----------------- associated functions in this implementation
+...
+34 |     pub fn local(cx: &mut App) -> SharedHost {
+   |            ^^^^^
+...
+61 |     pub fn len(cx: &mut App) -> usize {
+   |            ^^^
+
+warning: function `t_select` is never used
+    --> src\ui\i18n\mod.rs:1834:8
+     |
+1834 | pub fn t_select(key: L10nKey, branch: &'static str, args: &[(&str, &str)]) -> String {
+     |        ^^^^^^^^
+
+warning: associated items `from_key` and `ALL` are never used
+   --> src\ui\ideas.rs:88:19
+    |
+ 86 | impl IdeaPriority {
+    | ----------------- associated items in this implementation
+ 87 |     /// The kind behind a key, for one that arrived from outside the UI.
+ 88 |     pub(crate) fn from_key(key: &str) -> Option<Self> {
+    |                   ^^^^^^^^
+...
+101 |     pub(crate) const ALL: [Self; 3] = [Self::High, Self::Medium, Self::Low];
+    |                      ^^^
+
+warning: associated function `new` is never used
+    --> src\ui\palette.rs:1153:12
+     |
+1152 | impl PaletteView {
+     | ---------------- associated function in this implementation
+1153 |     pub fn new(commands: Vec<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+     |            ^^^
+
+warning: method `in_a` is never used
+   --> src\ui\pane.rs:275:12
+    |
+257 | impl SplitHandle {
+    | ---------------- method in this implementation
+...
+275 |     pub fn in_a(&self) -> bool {
+    |            ^^^^
+
+warning: field `0` is never read
+   --> src\ui\presets.rs:144:26
+    |
+144 | pub struct ActiveWorking(pub u32);
+    |            ------------- ^^^^^^^
+    |            |
+    |            field in this struct
+    |
+    = help: consider removing this field
+
+warning: fields `working` and `success` are never read
+   --> src\ui\presets.rs:155:9
+    |
+154 | pub struct ActiveFills {
+    |            ----------- fields in this struct
+155 |     pub working: u32,
+    |         ^^^^^^^
+156 |     pub warning: u32,
+157 |     pub success: u32,
+    |         ^^^^^^^
+    |
+    = note: `ActiveFills` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: constant `SUBAGENT_MARK_DONE` is never used
+   --> src\ui\presets.rs:193:11
+    |
+193 | pub const SUBAGENT_MARK_DONE: u32 = 0x279563;
+    |           ^^^^^^^^^^^^^^^^^^
+
+warning: constant `SUBAGENT_MARK_ERROR` is never used
+   --> src\ui\presets.rs:194:11
+    |
+194 | pub const SUBAGENT_MARK_ERROR: u32 = 0xCF4D4D;
+    |           ^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SUBAGENT_MARK_INTERRUPTED` is never used
+   --> src\ui\presets.rs:195:11
+    |
+195 | pub const SUBAGENT_MARK_INTERRUPTED: u32 = 0xBC861D;
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `shape`, `plan`, `build`, `hunt`, `direct`, and `stashed` are never read
+   --> src\ui\presets.rs:325:9
+    |
+324 | pub struct EmmaStages {
+    |            ---------- fields in this struct
+325 |     pub shape: u32,
+    |         ^^^^^
+326 |     pub plan: u32,
+    |         ^^^^
+327 |     pub build: u32,
+    |         ^^^^^
+328 |     pub hunt: u32,
+    |         ^^^^
+329 |     pub direct: u32,
+    |         ^^^^^^
+330 |     pub stashed: u32,
+    |         ^^^^^^^
+    |
+    = note: `EmmaStages` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `0` is never read
+   --> src\ui\presets.rs:333:29
+    |
+333 | pub struct ActiveEmmaStages(pub EmmaStages);
+    |            ---------------- ^^^^^^^^^^^^^^
+    |            |
+    |            field in this struct
+    |
+    = help: consider removing this field
+
+warning: function `fit_vertical_scroll` is never used
+  --> src\ui\scrollbar.rs:59:15
+   |
+59 | pub(crate) fn fit_vertical_scroll(
+   |               ^^^^^^^^^^^^^^^^^^^
+
+warning: function `capacity_field` is never used
+  --> src\ui\settings_providers\detail.rs:44:4
+   |
+44 | fn capacity_field(
+   |    ^^^^^^^^^^^^^^
+
+warning: method `provider_segments` is never used
+   --> src\ui\settings_providers\detail.rs:685:8
+    |
+ 68 | impl Tty7App {
+    | ------------ method in this implementation
+...
+685 |     fn provider_segments(
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: methods `domain` and `mask` are never used
+   --> src\ui\settings_providers\model.rs:242:12
+    |
+ 27 | impl Provider {
+    | ------------- methods in this implementation
+...
+242 |     pub fn domain(&self) -> Option<String> {
+    |            ^^^^^^
+...
+252 |     pub fn mask(&self) -> Option<String> {
+    |            ^^^^
+
+warning: method `target` is never used
+   --> src\ui\settings_providers\motion.rs:157:12
+    |
+133 | impl Segment {
+    | ------------ method in this implementation
+...
+157 |     pub fn target(&self) -> SegmentPose {
+    |            ^^^^^^
+
+warning: fields `ok`, `switch_off`, and `switch_thumb` are never read
+  --> src\ui\settings_providers\view.rs:48:9
+   |
+37 | pub(super) struct Colors {
+   |                   ------ fields in this struct
+...
+48 |     pub ok: Hsla,
+   |         ^^
+...
+62 |     pub switch_off: Hsla,
+   |         ^^^^^^^^^^
+63 |     pub switch_thumb: Hsla,
+   |         ^^^^^^^^^^^^
+   |
+   = note: `Colors` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: function `brand` is never used
+   --> src\ui\settings_providers\view.rs:225:15
+    |
+225 | pub(super) fn brand(provider: &Provider, size: f32, c: Colors) -> Div {
+    |               ^^^^^
+
+warning: function `field` is never used
+   --> src\ui\settings_providers\view.rs:296:15
+    |
+296 | pub(super) fn field(
+    |               ^^^^^
+
+warning: method `provider_row` is never used
+   --> src\ui\settings_providers\view.rs:556:8
+    |
+339 | impl Tty7App {
+    | ------------ method in this implementation
+...
+556 |     fn provider_row(
+    |        ^^^^^^^^^^^^
+
+warning: constant `TRAVEL` is never used
+  --> src\ui\sidebar_motion.rs:70:18
+   |
+70 | pub(crate) const TRAVEL: Duration = Duration::from_millis(TRAVEL_MS);
+   |                  ^^^^^^
+
+warning: function `session_icon` is never used
+  --> src\ui\sidebar_rows.rs:27:15
+   |
+27 | pub(crate) fn session_icon(
+   |               ^^^^^^^^^^^^
+
+warning: constant `LIST_PAD` is never used
+  --> src\ui\sidebar_rows.rs:14:22
+   |
+14 |     pub(crate) const LIST_PAD: f32 = 6.;
+   |                      ^^^^^^^^
+
+warning: constant `ROW_PAD` is never used
+  --> src\ui\sidebar_rows.rs:16:22
+   |
+16 |     pub(crate) const ROW_PAD: f32 = 6.;
+   |                      ^^^^^^^
+
+warning: constant `GAP` is never used
+  --> src\ui\sidebar_rows.rs:18:22
+   |
+18 |     pub(crate) const GAP: f32 = 8.;
+   |                      ^^^
+
+warning: variant `ThinkingPlaceholder` is never constructed
+  --> src\ui\subagent_view.rs:63:5
+   |
+47 | pub(crate) enum SubagentEvent {
+   |                 ------------- variant in this enum
+...
+63 |     ThinkingPlaceholder,
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `SubagentEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: constant `ROW_TITLE_FLOOR` is never used
+   --> src\ui\tab_sidebar.rs:319:7
+    |
+319 | const ROW_TITLE_FLOOR: f32 = 48.;
+    |       ^^^^^^^^^^^^^^^
+
+warning: methods `open_folder_as_group` and `tab_run` are never used
+    --> src\ui\tab_sidebar.rs:3933:19
+     |
+ 401 | impl Tty7App {
+     | ------------ methods in this implementation
+...
+3933 |     pub(crate) fn open_folder_as_group(&mut self, cx: &mut Context<Self>) {
+     |                   ^^^^^^^^^^^^^^^^^^^^
+...
+4326 |     pub(crate) fn tab_run(&self, index: usize, cx: &gpui::App) -> Vec<usize> {
+     |                   ^^^^^^^
+
+warning: function `last_segment_title` is never used
+   --> src\ui\tab_strip.rs:342:15
+    |
+342 | pub(crate) fn last_segment_title(raw: &str) -> String {
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: function `elide_end_clusters` is never used
+   --> src\ui\tab_strip.rs:483:15
+    |
+483 | pub(crate) fn elide_end_clusters(
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: constant `TAB_COUNT_GAP` is never used
+   --> src\ui\tab_strip.rs:952:7
+    |
+952 | const TAB_COUNT_GAP: f32 = 5.;
+    |       ^^^^^^^^^^^^^
+
+warning: function `attention_badge_width` is never used
+    --> src\ui\tab_strip.rs:1304:15
+     |
+1304 | pub(crate) fn attention_badge_width(count: usize, base: f32) -> f32 {
+     |               ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `hairline` is never used
+   --> src\ui\theme.rs:965:15
+    |
+965 | pub(crate) fn hairline(window: &Window) -> Pixels {
+    |               ^^^^^^^^
+
+warning: method `todo_group` is never used
+   --> src\ui\todo.rs:313:19
+    |
+ 88 | impl Tty7App {
+    | ------------ method in this implementation
+...
+313 |     pub(crate) fn todo_group<'a>(&self, visible: &[&'a Task], stages: &[Stage]) -> Vec<&'a Task> {
+    |                   ^^^^^^^^^^
+
+warning: function `priority_bars` is never used
+   --> src\ui\todo.rs:611:15
+    |
+611 | pub(crate) fn priority_bars(priority: IdeaPriority, ink: Hsla) -> impl IntoElement + use<> {
+    |               ^^^^^^^^^^^^^
+
+warning: function `project_mark` is never used
+   --> src\ui\todo.rs:668:15
+    |
+668 | pub(crate) fn project_mark(name: &str) -> String {
+    |               ^^^^^^^^^^^^
+
+warning: function `project_ink` is never used
+   --> src\ui\todo.rs:685:15
+    |
+685 | pub(crate) fn project_ink(name: &str, cx: &App) -> Hsla {
+    |               ^^^^^^^^^^^
+
+warning: fields `show_done` and `show_discarded` are never read
+  --> src\ui\todo_state.rs:81:16
+   |
+62 | pub(crate) struct TodoUi {
+   |                   ------ fields in this struct
+...
+81 |     pub(crate) show_done: bool,
+   |                ^^^^^^^^^
+82 |     pub(crate) show_discarded: bool,
+   |                ^^^^^^^^^^^^^^
+
+warning: `tty7` (bin "tty7-app" test) generated 77 warnings (run `cargo fix --bin "tty7-app" -p tty7 --tests` to apply 8 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14m 54s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+  Executable unittests src\main.rs (target/gui-test-verify\debug\deps\tty7_app-88d43ed22002c98e.exe)

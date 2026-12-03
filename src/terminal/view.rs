@@ -14653,7 +14653,17 @@ pub(crate) fn quiet_test_shell_parts(
     let (client_side, daemon_side) = test_stream_pair();
     let terminal = RemoteTerminal::from_stream_reattached(client_side, TermSize::new(80, 24))
         .expect("quiet test terminal");
-    (ShellParts { terminal, pane_id, shell_spec: None, workspace, restored, owner: Some(owner) }, daemon_side)
+    (
+        ShellParts {
+            terminal,
+            pane_id,
+            shell_spec: None,
+            workspace,
+            restored,
+            owner: Some(owner),
+        },
+        daemon_side,
+    )
 }
 
 /// The same pane, but reattached rather than spawned — what restoring last
@@ -24332,9 +24342,15 @@ mod gpui_tests {
         };
         vcx.update(|window, cx| {
             window.dispatch_event(press(), cx);
-            assert!(!terminal.read(cx).pointer_routed_selection, "the drawn card still blocks the click that dismisses it");
+            assert!(
+                !terminal.read(cx).pointer_routed_selection,
+                "the drawn card still blocks the click that dismisses it"
+            );
             window.dispatch_event(press(), cx);
-            assert!(terminal.read(cx).pointer_routed_selection, "the cancelled card must stop blocking subsequent presses before any repaint");
+            assert!(
+                terminal.read(cx).pointer_routed_selection,
+                "the cancelled card must stop blocking subsequent presses before any repaint"
+            );
         });
         vcx.simulate_mouse_up(click, MouseButton::Left, Modifiers::none());
 
@@ -24345,13 +24361,19 @@ mod gpui_tests {
         assert_eq!(vcx.debug_bounds("sidebar-preview").unwrap().center(), click);
         vcx.update(|window, cx| {
             window.dispatch_event(PlatformInput::MouseExited(MouseExitEvent::default()), cx);
-            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
-                position: click,
-                pressed_button: None,
-                modifiers: Modifiers::none(),
-            }), cx);
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: click,
+                    pressed_button: None,
+                    modifiers: Modifiers::none(),
+                }),
+                cx,
+            );
             window.dispatch_event(press(), cx);
-            assert!(terminal.read(cx).pointer_routed_selection, "the first click after reentry reaches the terminal using the old frame");
+            assert!(
+                terminal.read(cx).pointer_routed_selection,
+                "the first click after reentry reaches the terminal using the old frame"
+            );
         });
         vcx.simulate_mouse_up(click, MouseButton::Left, Modifiers::none());
     }

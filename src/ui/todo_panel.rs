@@ -51,12 +51,17 @@ impl Tty7App {
                     .text_color(colors.sub)
                     .child(path),
             )
-            .child(self.todo_link(format!("{key}-copy"), "复制路径", cx, move |this, cx| {
-                this.todo_copy(copy.clone(), cx)
-            }))
-            .child(self.todo_link(format!("{key}-open"), "打开", cx, move |_, _| {
-                crate::ui::app::open_in_file_manager(std::path::Path::new(&reveal))
-            }))
+            .child(self.todo_link(
+                format!("{key}-copy"),
+                "复制路径",
+                cx,
+                move |this, cx| this.todo_copy(copy.clone(), cx),
+            ))
+            .child(
+                self.todo_link(format!("{key}-open"), "打开", cx, move |_, _| {
+                    crate::ui::app::open_in_file_manager(std::path::Path::new(&reveal))
+                }),
+            )
             .into_any_element()
     }
 
@@ -79,7 +84,10 @@ impl Tty7App {
                 .children(self.todo_known_projects(cx).into_iter().map(|project| {
                     let id = id.clone();
                     pill(project.0.clone(), false, cx)
-                        .id(SharedString::from(format!("todo-panel-project-{}", project.1)))
+                        .id(SharedString::from(format!(
+                            "todo-panel-project-{}",
+                            project.1
+                        )))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.todo_assign_project(id.clone(), project.clone(), cx)
                         }))
@@ -226,12 +234,7 @@ impl Tty7App {
                                 cx,
                                 move |this, cx| this.todo_copy(hash.clone(), cx),
                             ))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(colors.sub)
-                                    .child(short),
-                            )
+                            .child(div().flex_shrink_0().text_color(colors.sub).child(short))
                             .child(
                                 div()
                                     .flex_1()
@@ -255,27 +258,28 @@ impl Tty7App {
                     (Some(branch), None) => Some(branch.clone()),
                     _ => None,
                 };
-                body = body.child(section("PR")).child(
-                    h_flex()
-                        .gap(px(10.))
-                        .items_center()
-                        .text_size(px(12.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!("#{} {}", pr.number, pr.title)),
-                        )
-                        .children(pr.state.clone().map(|state| {
-                            div().flex_shrink_0().text_color(colors.sub).child(state)
-                        }))
-                        .children(pr.url.clone().map(|url| {
-                            self.todo_link("todo-pr-open".into(), "打开", cx, move |_, cx| {
-                                cx.open_url(&url)
-                            })
-                        })),
-                );
+                body =
+                    body.child(section("PR")).child(
+                        h_flex()
+                            .gap(px(10.))
+                            .items_center()
+                            .text_size(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("#{} {}", pr.number, pr.title)),
+                            )
+                            .children(pr.state.clone().map(|state| {
+                                div().flex_shrink_0().text_color(colors.sub).child(state)
+                            }))
+                            .children(pr.url.clone().map(|url| {
+                                self.todo_link("todo-pr-open".into(), "打开", cx, move |_, cx| {
+                                    cx.open_url(&url)
+                                })
+                            })),
+                    );
                 if let Some(branches) = branches {
                     body = body.child(
                         div()
@@ -367,13 +371,11 @@ impl Tty7App {
                     })
                     .child(div().flex_1())
                     .when(can_discard, |footer| {
-                        footer.child(
-                            pill("舍弃", false, cx)
-                                .id("todo-panel-discard")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.todo_discard(vec![discard.clone()], cx)
-                                })),
-                        )
+                        footer.child(pill("舍弃", false, cx).id("todo-panel-discard").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.todo_discard(vec![discard.clone()], cx)
+                            }),
+                        ))
                     }),
             )
             .into_any_element()

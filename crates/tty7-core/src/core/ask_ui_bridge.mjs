@@ -377,9 +377,12 @@ export function installAskUiBridge(ui, options = {}) {
       const body = readText(answerPath(id));
       if (body !== null) {
         const answer = parseAnswer(body, { id, paneKey, toolCallId, questions });
-        // An invalid answer is dropped, never interpreted.
         if (answer?.cancel) return { status: "cancelled", claimed: true };
         if (answer) return { status: "answered", claimed: true, answers: answer.answers };
+        // A malformed or misrouted answer is a bug, not the user thinking
+        // longer: hand back to Pi's native prompt instead of re-reading the
+        // same file until the deadline. Nothing here is ever an allow.
+        return { status: "unclaimed", claimed: true };
       }
       // The UI refreshes the request lease while its card is up. A lease that
       // stopped moving means the window is gone, so stop waiting and let Pi

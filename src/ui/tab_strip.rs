@@ -3202,92 +3202,93 @@ impl Tty7App {
                             .is_some_and(|n| n < 9))
                         || confirming_close,
                     |chip| {
-                    let backing = if is_active {
-                        cx.theme().secondary
-                    } else {
-                        cx.theme().muted
-                    };
-                    if confirming_close {
-                        let danger = cx.theme().danger;
-                        let variant = ButtonCustomVariant::new(cx)
-                            .color(cx.theme().transparent)
-                            .foreground(danger)
-                            .hover(danger.opacity(0.14))
-                            .active(danger.opacity(0.2));
-                        return chip.child(
+                        let backing = if is_active {
+                            cx.theme().secondary
+                        } else {
+                            cx.theme().muted
+                        };
+                        if confirming_close {
+                            let danger = cx.theme().danger;
+                            let variant = ButtonCustomVariant::new(cx)
+                                .color(cx.theme().transparent)
+                                .foreground(danger)
+                                .hover(danger.opacity(0.14))
+                                .active(danger.opacity(0.2));
+                            return chip.child(
+                                h_flex()
+                                    .absolute()
+                                    .top(px(5.))
+                                    .right(px(6.))
+                                    .bg(backing)
+                                    .gap(px(2.))
+                                    .child(
+                                        hit_target(
+                                            Button::new(("tab-close-confirm", i))
+                                                .icon(Icon::new(IconName::Check).size(px(12.)))
+                                                .custom(variant)
+                                                .xsmall(),
+                                        )
+                                        .tooltip(t(L10nKey::TabContextCloseTab))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.confirm_top_tab_close(close_id, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        hit_target(
+                                            Button::new(("tab-close-cancel", i))
+                                                .icon(Icon::new(IconName::Close).size(px(12.)))
+                                                .ghost()
+                                                .xsmall(),
+                                        )
+                                        .tooltip(t(L10nKey::Keep))
+                                        .on_click(
+                                            cx.listener(|this, _, _window, cx| {
+                                                cx.stop_propagation();
+                                                this.cancel_top_tab_close(cx);
+                                            }),
+                                        ),
+                                    ),
+                            );
+                        }
+                        let mut fade_from = backing;
+                        fade_from.a = 0.;
+                        chip.child(
                             h_flex()
                                 .absolute()
                                 .top(px(5.))
                                 .right(px(6.))
-                                .bg(backing)
-                                .gap(px(2.))
+                                .opacity(0.)
+                                .group_hover(SharedString::from(format!("tab-chip-{i}")), |s| {
+                                    s.opacity(1.)
+                                })
+                                .child(div().w(px(10.)).h(px(MIN_TARGET)).bg(linear_gradient(
+                                    90.,
+                                    linear_color_stop(fade_from, 0.),
+                                    linear_color_stop(backing, 1.),
+                                )))
                                 .child(
-                                    hit_target(
-                                        Button::new(("tab-close-confirm", i))
-                                            .icon(Icon::new(IconName::Check).size(px(12.)))
-                                            .custom(variant)
-                                            .xsmall(),
-                                    )
-                                    .tooltip(t(L10nKey::TabContextCloseTab))
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.confirm_top_tab_close(close_id, window, cx);
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    hit_target(
-                                        Button::new(("tab-close-cancel", i))
-                                            .icon(Icon::new(IconName::Close).size(px(12.)))
-                                            .ghost()
-                                            .xsmall(),
-                                    )
-                                    .tooltip(t(L10nKey::Keep))
-                                    .on_click(cx.listener(
-                                        |this, _, _window, cx| {
-                                            cx.stop_propagation();
-                                            this.cancel_top_tab_close(cx);
-                                        },
-                                    )),
+                                    div().bg(backing).child(
+                                        hit_target(
+                                            Button::new(("tab-close", i))
+                                                .icon(Icon::new(IconName::Close).size(px(12.)))
+                                                .ghost()
+                                                .xsmall(),
+                                        )
+                                        .tooltip(t(L10nKey::TabContextCloseTab))
+                                        .on_click(
+                                            cx.listener(move |this, _, _window, cx| {
+                                                cx.stop_propagation();
+                                                this.ask_before_closing_top_tab(i, cx);
+                                            }),
+                                        ),
+                                    ),
                                 ),
-                        );
-                    }
-                    let mut fade_from = backing;
-                    fade_from.a = 0.;
-                    chip.child(
-                        h_flex()
-                            .absolute()
-                            .top(px(5.))
-                            .right(px(6.))
-                            .opacity(0.)
-                            .group_hover(SharedString::from(format!("tab-chip-{i}")), |s| {
-                                s.opacity(1.)
-                            })
-                            .child(div().w(px(10.)).h(px(MIN_TARGET)).bg(linear_gradient(
-                                90.,
-                                linear_color_stop(fade_from, 0.),
-                                linear_color_stop(backing, 1.),
-                            )))
-                            .child(
-                                div().bg(backing).child(
-                                    hit_target(
-                                        Button::new(("tab-close", i))
-                                            .icon(Icon::new(IconName::Close).size(px(12.)))
-                                            .ghost()
-                                            .xsmall(),
-                                    )
-                                    .tooltip(t(L10nKey::TabContextCloseTab))
-                                    .on_click(cx.listener(
-                                        move |this, _, _window, cx| {
-                                            cx.stop_propagation();
-                                            this.ask_before_closing_top_tab(i, cx);
-                                        },
-                                    )),
-                                ),
-                            ),
-                    )
-                });
+                        )
+                    },
+                );
 
             let menu_app = cx.entity().downgrade();
             let menu_tab = tab.tree_id.get();

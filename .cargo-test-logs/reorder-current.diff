@@ -1,0 +1,88 @@
+diff --git a/src/ui/reorder.rs b/src/ui/reorder.rs
+index c5f8f940..e31c2bdd 100644
+--- a/src/ui/reorder.rs
++++ b/src/ui/reorder.rs
+@@ -53,6 +53,31 @@ pub(crate) fn preview(
+     })
+ }
+ 
++/// How far each slot is still drawn from the order the sidebar is about
++/// pointer is over another group, or out over the layout — so nothing is
++/// about to reorder them. Answers, per slot, how far it is still drawn from
++/// that resting place, and makes the resting order the baseline the next
++/// preview measures from. A row carries its crossing out of a drag on the
++/// motion clock: a frame with no reorder preview still has to hand that
++/// distance over, or it draws the row at its destination while its spring is
++/// still travelling. `prev` is the baseline the offsets were measured against
++/// and moves home only after they have been read; a second call with no
++/// preview returns zeroes.
++pub(crate) fn settle(state: &ReorderState, surface: &Surface, len: usize) -> Option<Vec<Pixels>> {
++    let state = state.borrow();
++    let r = match state.as_ref() {
++        Some(r) if r.covers(surface, len) => r,
++        _ => return None,
++    };
++    // Only the first no-preview frame has a crossing to give back. Once
++    let previous = r.prev.get();
++    let drawn = (0..len)
++        .map(|slot| r.displacement(slot, previous))
++        .collect();
++    r.prev.set(r.from);
++    Some(drawn)
++}
++
+ pub(crate) fn set_pending(state: &ReorderState, surface: &Surface, order: Vec<usize>) {
+     if let Some(r) = state.borrow().as_ref().filter(|r| r.surface == *surface) {
+         *r.pending.borrow_mut() = Some(order);
+@@ -586,6 +611,51 @@ mod tests {
+         assert_eq!(r.begin_frame(2), (2, 1));
+     }
+ 
++    /// A preview that pauses — the pointer over another group — and comes
++    /// back has to measure its offsets from where the rows are drawn during
++    /// the pause, their resting order. Measured from the slot the drag had
++    /// reached before the pause, the first frame back hands out only the step
++    /// between the two slots and the rows jump the rest of the crossing.
++    #[test]
++    fn settling_a_paused_preview_measures_from_the_resting_order() {
++        let state: ReorderState = Rc::new(RefCell::new(Some(column(4, 30., 2., 0))));
++        let surface = Surface::Strip;
++        // Two slots in: the crossing drew the dragged slot two slots down
++        // and lifted the two it passed a slot each.
++        let p = preview(&state, &surface, 4, point(px(100.), px(70.))).expect("a preview");
++        assert_eq!(p.target, 2);
++        assert_eq!(p.offsets, vec![px(-64.), px(32.), px(32.), px(0.)]);
++
++        // The rows are drawn back home, so what they still carry is the
++        // whole crossing — what the motion clock needs to settle them.
++        let drawn = settle(&state, &surface, 4).expect("the drag is still in flight");
++        assert_eq!(drawn, vec![px(64.), px(-32.), px(-32.), px(0.)]);
++
++        // Back one slot past where the pause happened: the offsets are the
++        // whole way from the resting order. Left at the stale slot they
++        // would be the step from 2 to 3 — a jump the rest of the way.
++        let p = preview(&state, &surface, 4, point(px(100.), px(102.))).expect("a preview");
++        assert_eq!(p.target, 3);
++        assert_eq!(p.offsets, vec![px(-96.), px(32.), px(32.), px(32.)]);
++
++        // The same call with no preview still carries the crossing until a
++        // preview consumes it: motion keeps drawing the rows from the place
++        // they were at; it is not fed the same offset twice.
++    }
++
++    /// Settling answers only for the surface the drag is actually on: the
++    /// other groups of the sidebar settle nothing while one of them is
++    /// previewing.
++    #[test]
++    fn settling_ignores_another_surface() {
++        let state: ReorderState = Rc::new(RefCell::new(Some(column(4, 30., 2., 0))));
++        assert_eq!(
++            settle(&state, &Surface::SidebarRows(None), 4),
++            None,
++            "the drag is on the strip"
++        );
++    }
++
+     /// A strip that overflows renders a window of chips and leaves the rest of
+     /// the slots at the `Bounds::default()` they were seeded with. Those have
+     /// no origin and no extent, so taking the span from slot 0 and the last

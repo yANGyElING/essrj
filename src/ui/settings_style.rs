@@ -6,8 +6,8 @@
 //! this module knows about a specific setting.
 
 use gpui::{
-    AnyElement, AnimationExt as _, App, Div, Hsla, IntoElement, ParentElement as _, Rgba, Stateful,
-    InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, div,
+    AnimationExt as _, AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Rgba, Stateful, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -282,7 +282,6 @@ impl Page {
         self
     }
 
-
     pub(crate) fn child(mut self, child: impl PageChild) -> Self {
         child.push_onto(&mut self);
         self
@@ -302,11 +301,7 @@ impl Page {
         }
     }
 
-    pub(crate) fn when_some<T>(
-        self,
-        value: Option<T>,
-        f: impl FnOnce(Self, T) -> Self,
-    ) -> Self {
+    pub(crate) fn when_some<T>(self, value: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
         match value {
             Some(value) => f(self, value),
             None => self,
@@ -439,20 +434,19 @@ impl gpui::RenderOnce for Switch {
             .bg(rgb(KNOB))
             .shadow_md();
         let knob: AnyElement = if !disabled && paint.painted != checked {
-            knob
-                .with_animation(
-                    gpui::ElementId::NamedInteger("settings-switch-knob".into(), checked as u64),
-                    gpui::Animation::new(SWITCH_SLIDE),
-                    move |knob, delta| {
-                        let x = if checked {
-                            max_x * delta
-                        } else {
-                            max_x - max_x * delta
-                        };
-                        knob.left(px(x))
-                    },
-                )
-                .into_any_element()
+            knob.with_animation(
+                gpui::ElementId::NamedInteger("settings-switch-knob".into(), checked as u64),
+                gpui::Animation::new(SWITCH_SLIDE),
+                move |knob, delta| {
+                    let x = if checked {
+                        max_x * delta
+                    } else {
+                        max_x - max_x * delta
+                    };
+                    knob.left(px(x))
+                },
+            )
+            .into_any_element()
         } else {
             knob.left(px(if checked { max_x } else { 0. }))
                 .into_any_element()
@@ -476,19 +470,16 @@ impl gpui::RenderOnce for Switch {
         let bar = match on_click.filter(|_| !disabled) {
             Some(on_click) => {
                 let paint_state = paint_state.clone();
-                bar.on_mouse_down(
-                    gpui::MouseButton::Left,
-                    move |_, window, cx| {
-                        cx.stop_propagation();
-                        _ = paint_state.update(cx, |state, _| {
-                            *state = SwitchPaint {
-                                painted: checked,
-                                since: std::time::Instant::now(),
-                            }
-                        });
-                        on_click(&!checked, window, cx);
-                    },
-                )
+                bar.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    _ = paint_state.update(cx, |state, _| {
+                        *state = SwitchPaint {
+                            painted: checked,
+                            since: std::time::Instant::now(),
+                        }
+                    });
+                    on_click(&!checked, window, cx);
+                })
                 // A switch inside a row that opens a page must not open it:
                 // the press is already stopped, and the release would still
                 // reach the row's click.

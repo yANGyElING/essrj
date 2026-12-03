@@ -699,7 +699,9 @@ mod tests {
         let start = m.shifted(a).expect("the row was drawn off its place");
         assert!((start - -46.).abs() < 0.001, "drawn at {start}");
         m.observe(&[b, a], &[None, None], &[0, 0], &[false, false], &[], 46.);
-        let mid = m.shifted(a).expect("ending the preview did not end the travel");
+        let mid = m
+            .shifted(a)
+            .expect("ending the preview did not end the travel");
         assert!(mid > start && mid < 0., "mid-crossing: {mid}");
         assert!(m.running(), "the spring still needs frames");
     }

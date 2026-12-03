@@ -85,13 +85,14 @@ pub(crate) fn frame(cx: &App) -> impl IntoElement {
     // it alone, so it is drawn a step stronger. Reading the switch rather than
     // calling [`pane_edge`] keeps this off the frame's hot path: that allocates
     // nothing, but it is still work the frame has no use for.
-    let edge = cx.theme().foreground.opacity(
-        if cx.global::<crate::core::config::Config>().pane_shadow {
-            0.12
-        } else {
-            0.22
-        },
-    );
+    let edge =
+        cx.theme()
+            .foreground
+            .opacity(if cx.global::<crate::core::config::Config>().pane_shadow {
+                0.12
+            } else {
+                0.22
+            });
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

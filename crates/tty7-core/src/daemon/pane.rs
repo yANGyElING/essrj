@@ -6255,10 +6255,14 @@ mod tests {
         use crate::core::cli_agent::AgentStatus;
         let mut state = test_state(true);
         let mut sniffer = OscSniffer::new();
-        apply_signals(&mut state, sniffer.feed(b"\x1b]7501;state=working:app=pi\x07"));
         apply_signals(
             &mut state,
-            sniffer.feed(b"\x1b]7501;state=blocked:kind=question:app=claude-code:id=ask-abc123\x07"),
+            sniffer.feed(b"\x1b]7501;state=working:app=pi\x07"),
+        );
+        apply_signals(
+            &mut state,
+            sniffer
+                .feed(b"\x1b]7501;state=blocked:kind=question:app=claude-code:id=ask-abc123\x07"),
         );
         assert!(
             state.program_status.records.pending_ask().is_none(),

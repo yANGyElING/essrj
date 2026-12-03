@@ -1,0 +1,231 @@
+warning: use of deprecated module `std::usize`: all constants in this module replaced by associated constants on the type
+  --> vendor\gpui\src\elements\uniform_list.rs:14:51
+   |
+14 | use std::{cell::RefCell, cmp, ops::Range, rc::Rc, usize};
+   |                                                   ^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated constant `std::usize::MAX`: replaced by the `MAX` associated constant on this type
+   --> vendor\gpui\src\elements\uniform_list.rs:253:36
+    |
+253 |         self.scroll_to_item(usize::MAX, ScrollStrategy::Bottom);
+    |                                    ^^^
+
+warning: `gpui` (lib) generated 2 warnings
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+  --> vendor\alacritty_terminal\src\grid\identity.rs:15:14
+   |
+15 |             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |              ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+15 -             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+15 +             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |
+
+warning: unused import: `Mutex`
+ --> crates\tty7-core\src\daemon\duplex.rs:2:22
+  |
+2 | use std::sync::{Arc, Mutex};
+  |                      ^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Path`
+ --> crates\tty7-core\src\host\server.rs:3:17
+  |
+3 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates\tty7-core\src\host\remote.rs:443:32
+    |
+443 |                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+443 -                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+443 +                 let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |
+
+warning: variable does not need to be mutable
+   --> crates\tty7-core\src\core\git\diff.rs:854:9
+    |
+854 |     let mut push_char = |bytes: &mut Vec<u8>, ch: char| {
+    |         ----^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `tail_size` is never used
+    --> crates\tty7-core\src\daemon\pane.rs:2822:8
+     |
+2782 | impl ReplayRing {
+     | --------------- method in this implementation
+...
+2822 |     fn tail_size(&self) -> WinSize {
+     |        ^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `SshInvocation` is never constructed
+ --> crates\tty7-core\src\daemon\remote.rs:6:19
+  |
+6 | pub(crate) struct SshInvocation {
+  |                   ^^^^^^^^^^^^^
+
+warning: function `parse_ssh_invocation` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:11:15
+   |
+11 | pub(crate) fn parse_ssh_invocation(argv: &[String]) -> Option<SshInvocation> {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `option_takes_value` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:98:4
+   |
+98 | fn option_takes_value(flag: char) -> bool {
+   |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:124:15
+    |
+124 | pub(crate) fn foreground_argv(pid: i32) -> Option<Vec<String>> {
+    |               ^^^^^^^^^^^^^^^
+
+warning: function `platform_foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:214:4
+    |
+214 | fn platform_foreground_argv(_pid: i32) -> Option<Vec<String>> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `claim_ids_past` is never used
+  --> crates\tty7-core\src\daemon\server.rs:34:8
+   |
+17 | impl Registry {
+   | ------------- method in this implementation
+...
+34 |     fn claim_ids_past(&self, next: u64) {
+   |        ^^^^^^^^^^^^^^
+
+warning: function `reaper` is never used
+   --> crates\tty7-core\src\daemon\server.rs:575:4
+    |
+575 | fn reaper(registry: Arc<Registry>, id: u64) -> impl FnOnce() + Send + 'static {
+    |    ^^^^^^
+
+warning: function `is_supported_shell` is never used
+    --> crates\tty7-core\src\daemon\spawn.rs:1427:4
+     |
+1427 | fn is_supported_shell(path: &Path) -> bool {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: `alacritty_terminal` (lib) generated 1 warning (run `cargo fix --lib -p alacritty_terminal` to apply 1 suggestion)
+warning: `tty7-core` (lib) generated 13 warnings (run `cargo fix --lib -p tty7-core` to apply 4 suggestions)
+    Checking tty7 v26.9.3 (D:\Personal\vibe-coding\essrj)
+src\core\explorer_context_menu.rs:161:57: warning: unused imports: `RegQueryInfoKeyW` and `RegQueryValueExW`
+src\terminal\published.rs:911:18: warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+src\terminal\remote.rs:1991:45: warning: value assigned to `redraw_echo` is never read
+src\ui\app.rs:4054:13: warning: variable does not need to be mutable
+src\ui\app.rs:6521:30: warning: value assigned to `landed` is never read: this value is reassigned later and never used
+src\ui\right_panel.rs:819:13: warning: unused variable: `active`: help: if this is intentional, prefix it with an underscore: `_active`
+src\terminal\view.rs:1038:1: warning: type `LoopbackPlan` is more private than the item `port_route_of`: function `port_route_of` is reachable at visibility `pub(crate)`
+src\ui\app.rs:1161:5: warning: type `ZoomMotion` is more private than the item `Tty7App::zoom_motion`: field `Tty7App::zoom_motion` is reachable at visibility `pub(crate)`
+src\ui\app.rs:1251:5: warning: type `WidthSpring` is more private than the item `Tty7App::sidebar_width_spring`: field `Tty7App::sidebar_width_spring` is reachable at visibility `pub(crate)`
+src\core\cli_install.rs:50:5: warning: variants `InstalledOffPath` and `Occupied` are never constructed
+src\core\provider_runtime.rs:36:8: warning: function `select_model` is never used
+src\core\provider_runtime.rs:40:8: warning: function `select_model_at` is never used
+src\core\provider_runtime.rs:56:8: warning: function `select_model_for_instance_at` is never used
+src\core\provider_runtime.rs:227:8: warning: function `read_ack` is never used
+src\core\update.rs:2126:8: warning: associated function `plain` is never used
+src\terminal\clipboard_budget.rs:82:5: warning: fields `budget` and `cancelled` are never read
+src\terminal\clipboard_budget.rs:189:12: warning: methods `bytes` and `resize` are never used
+src\terminal\clipboard_budget.rs:240:12: warning: method `cancel` is never used
+src\terminal\element.rs:2290:19: warning: method `build_grid` is never used
+src\terminal\git_data.rs:382:12: warning: methods `known_status` and `probed` are never used
+src\terminal\interaction_trace.rs:13:5: warning: variants `WheelWait`, `SelectWait`, `BarTry`, `SearchWait`, and `Search` are never constructed
+src\terminal\interaction_trace.rs:208:19: warning: methods `bar_deferred`, `begin_wait`, and `end_wait` are never used
+src\terminal\prompt_reflow.rs:72:10: warning: enum `PromptMark` is never used
+src\terminal\prompt_reflow.rs:81:12: warning: associated function `parse` is never used
+src\terminal\prompt_reflow.rs:113:12: warning: struct `PromptBreak` is never constructed
+src\terminal\prompt_reflow.rs:122:12: warning: method `apply` is never used
+src\terminal\published.rs:245:9: warning: fields `inspected_rows` and `copied_rows` are never read
+src\terminal\published.rs:437:12: warning: method `enqueue` is never used
+src\terminal\retirement.rs:24:19: warning: method `pool` is never used
+src\terminal\scrollbar.rs:93:19: warning: method `restore_pending` is never used
+src\terminal\search.rs:114:4: warning: function `validated_step` is never used
+src\terminal\search.rs:234:12: warning: method `current` is never used
+src\terminal\search.rs:297:4: warning: function `anchor_row` is never used
+src\terminal\search.rs:1371:4: warning: function `navigate_match_if_current` is never used
+src\terminal\search.rs:1625:12: warning: associated function `local` is never used
+src\terminal\view.rs:296:4: warning: function `native_ssh_cwd` is never used
+src\terminal\view.rs:384:5: warning: variants `Wheel` and `Search` are never constructed
+src\terminal\view.rs:401:5: warning: variant `Search` is never constructed
+src\terminal\view.rs:747:5: warning: field `bell_epoch` is never read
+src\terminal\view.rs:4481:12: warning: associated items `native_ssh_cwd`, `end_reported_mouse_gesture`, `scroll`, `sync_frame_facts`, and `grid_line` are never used
+src\ui\app.rs:251:18: warning: constant `TITLE_STRIP_CENTRE` is never used
+src\ui\app.rs:253:15: warning: function `title_strip_centre` is never used
+src\ui\app.rs:706:19: warning: methods `leaf_title_and_home` and `agent_working` are never used
+src\ui\app.rs:1470:19: warning: struct `SidebarGroupRename` is never constructed
+src\ui\app.rs:1477:19: warning: struct `SidebarGroupCloseConfirm` is never constructed
+src\ui\app.rs:1778:19: warning: associated items `with_session`, `toggle_theme_panel`, `set_window_opacity`, `close_pane_of`, `active_ssh_pane`, and `active_connected_native_ssh_pane` are never used
+src\ui\app.rs:10416:15: warning: function `open_in_windows_terminal` is never used
+src\ui\emma_gate.rs:190:8: warning: method `cancel` is never used
+src\ui\host_ops.rs:254:12: warning: associated function `run_or_notify` is never used
+src\ui\host_ops.rs:383:12: warning: method `len` is never used
+src\ui\host_ops.rs:439:12: warning: method `len` is never used
+src\ui\host_registry.rs:34:12: warning: associated functions `local` and `len` are never used
+src\ui\i18n\mod.rs:1844:8: warning: function `t_select` is never used
+src\ui\ideas.rs:88:19: warning: associated items `from_key` and `ALL` are never used
+src\ui\palette.rs:1153:12: warning: associated function `new` is never used
+src\ui\pane.rs:275:12: warning: method `in_a` is never used
+src\ui\presets.rs:151:26: warning: field `0` is never read
+src\ui\presets.rs:162:9: warning: fields `working` and `success` are never read
+src\ui\presets.rs:196:11: warning: constant `BADGE_WORKING_DIM` is never used
+src\ui\presets.rs:203:11: warning: constant `SUBAGENT_MARK_DONE` is never used
+src\ui\presets.rs:204:11: warning: constant `SUBAGENT_MARK_ERROR` is never used
+src\ui\presets.rs:205:11: warning: constant `SUBAGENT_MARK_INTERRUPTED` is never used
+src\ui\presets.rs:249:11: warning: constant `SIDEBAR_BADGE_GEOMETRY` is never used
+src\ui\presets.rs:255:11: warning: constant `SIDEBAR_BADGE_RING` is never used
+src\ui\presets.rs:259:8: warning: function `sidebar_badge_alpha` is never used
+src\ui\presets.rs:335:9: warning: fields `shape`, `plan`, `build`, `hunt`, `direct`, and `stashed` are never read
+src\ui\presets.rs:343:29: warning: field `0` is never read
+src\ui\presets.rs:933:15: warning: function `resting_ink` is never used
+src\ui\presets.rs:939:4: warning: function `pack` is never used
+src\ui\reorder.rs:133:16: warning: fields `surface`, `regroup`, and `pin` are never read
+src\ui\scrollbar.rs:59:15: warning: function `fit_vertical_scroll` is never used
+src\ui\settings_providers\detail.rs:44:4: warning: function `capacity_field` is never used
+src\ui\settings_providers\detail.rs:685:8: warning: method `provider_segments` is never used
+src\ui\settings_providers\model.rs:242:12: warning: methods `domain` and `mask` are never used
+src\ui\settings_providers\motion.rs:134:12: warning: associated items `settled`, `sample`, `retarget`, and `target` are never used
+src\ui\settings_providers\view.rs:48:9: warning: fields `ok`, `switch_off`, and `switch_thumb` are never read
+src\ui\settings_providers\view.rs:225:15: warning: function `brand` is never used
+src\ui\settings_providers\view.rs:296:15: warning: function `field` is never used
+src\ui\settings_providers\view.rs:556:8: warning: method `provider_row` is never used
+src\ui\sidebar_motion.rs:70:18: warning: constant `TRAVEL` is never used
+src\ui\sidebar_rows.rs:27:15: warning: function `session_icon` is never used
+src\ui\sidebar_rows.rs:14:22: warning: constant `LIST_PAD` is never used
+src\ui\sidebar_rows.rs:16:22: warning: constant `ROW_PAD` is never used
+src\ui\sidebar_rows.rs:18:22: warning: constant `GAP` is never used
+src\ui\subagent_view.rs:63:5: warning: variant `ThinkingPlaceholder` is never constructed
+src\ui\subagent_view.rs:99:8: warning: associated function `new` is never used
+src\ui\subagent_view.rs:152:19: warning: method `open_subagent_view` is never used
+src\ui\tab_sidebar.rs:319:7: warning: constant `ROW_TITLE_FLOOR` is never used
+src\ui\tab_sidebar.rs:3671:19: warning: multiple methods are never used
+src\ui\tab_sidebar.rs:4465:19: warning: method `on_host` is never used
+src\ui\tab_sidebar.rs:4595:19: warning: struct `MoveTarget` is never constructed
+src\ui\tab_sidebar.rs:4603:15: warning: function `move_targets` is never used
+src\ui\tab_strip.rs:342:15: warning: function `last_segment_title` is never used
+src\ui\tab_strip.rs:483:15: warning: function `elide_end_clusters` is never used
+src\ui\tab_strip.rs:973:7: warning: constant `TAB_COUNT_GAP` is never used
+src\ui\tab_strip.rs:1325:15: warning: function `attention_badge_width` is never used
+src\ui\theme.rs:966:15: warning: function `hairline` is never used
+warning: `tty7` (bin "tty7-app") generated 97 warnings (run `cargo fix --bin "tty7-app" -p tty7` to apply 4 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 21.34s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`

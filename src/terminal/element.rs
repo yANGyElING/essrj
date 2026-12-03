@@ -9,11 +9,11 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, Font,
-    FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, Hsla, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
-    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, Window, EntityId, fill, outline,
-    point, px, relative, size,
+    App, BorderStyle, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, EntityId,
+    Font, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, Hsla,
+    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Rgba, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, Window, fill,
+    outline, point, px, relative, size,
 };
 use gpui_component::ActiveTheme as _;
 

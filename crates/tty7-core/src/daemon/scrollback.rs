@@ -180,13 +180,20 @@ pub fn save(pane_id: u64, segments: &[Segment], title: Option<&str>) {
     }
 }
 
-pub(super) fn save_checked(pane_id: u64, segments: &[Segment], title: Option<&str>) -> std::io::Result<()> {
+pub(super) fn save_checked(
+    pane_id: u64,
+    segments: &[Segment],
+    title: Option<&str>,
+) -> std::io::Result<()> {
     let path = path_for(pane_id).ok_or_else(|| std::io::Error::other("no scrollback directory"))?;
     let parent = path.parent().unwrap();
     std::fs::create_dir_all(parent)?;
     let temp = parent.join(format!("{pane_id}.{}.tmp", std::process::id()));
-    let result = write_private(&temp, &encode(segments, title)).and_then(|_| std::fs::rename(&temp, path));
-    if result.is_err() { let _ = std::fs::remove_file(temp); }
+    let result =
+        write_private(&temp, &encode(segments, title)).and_then(|_| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
     result
 }
 

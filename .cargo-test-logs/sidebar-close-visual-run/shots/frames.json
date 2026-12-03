@@ -1,0 +1,290 @@
+[
+  {
+    "switch": 0,
+    "frame": 0,
+    "ms": 15.57,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-0-0.bmp"
+  },
+  {
+    "switch": 0,
+    "frame": 1,
+    "ms": 40.9,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-0-1.bmp"
+  },
+  {
+    "switch": 0,
+    "frame": 2,
+    "ms": 63.83,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-0-2.bmp"
+  },
+  {
+    "switch": 0,
+    "frame": 3,
+    "ms": 90.08,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-0-3.bmp"
+  },
+  {
+    "switch": 0,
+    "frame": 4,
+    "ms": 122.46,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-0-4.bmp"
+  },
+  {
+    "switch": 0,
+    "frame": 5,
+    "ms": 148.64,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-0-5.bmp"
+  },
+  {
+    "switch": 0,
+    "frame": 6,
+    "ms": 172.44,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-0-6.bmp"
+  },
+  {
+    "switch": 0,
+    "frame": 7,
+    "ms": 208.11,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-0-7.bmp"
+  },
+  {
+    "switch": 1,
+    "frame": 0,
+    "ms": 13.75,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-1-0.bmp"
+  },
+  {
+    "switch": 1,
+    "frame": 1,
+    "ms": 41.35,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-1-1.bmp"
+  },
+  {
+    "switch": 1,
+    "frame": 2,
+    "ms": 63.74,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-1-2.bmp"
+  },
+  {
+    "switch": 1,
+    "frame": 3,
+    "ms": 89.43,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-1-3.bmp"
+  },
+  {
+    "switch": 1,
+    "frame": 4,
+    "ms": 115.26,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-1-4.bmp"
+  },
+  {
+    "switch": 1,
+    "frame": 5,
+    "ms": 139.08,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-1-5.bmp"
+  },
+  {
+    "switch": 1,
+    "frame": 6,
+    "ms": 165.23,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-1-6.bmp"
+  },
+  {
+    "switch": 1,
+    "frame": 7,
+    "ms": 189.25,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-1-7.bmp"
+  },
+  {
+    "switch": 2,
+    "frame": 0,
+    "ms": 11.58,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-2-0.bmp"
+  },
+  {
+    "switch": 2,
+    "frame": 1,
+    "ms": 36.06,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-2-1.bmp"
+  },
+  {
+    "switch": 2,
+    "frame": 2,
+    "ms": 61.86,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-2-2.bmp"
+  },
+  {
+    "switch": 2,
+    "frame": 3,
+    "ms": 85.52,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-2-3.bmp"
+  },
+  {
+    "switch": 2,
+    "frame": 4,
+    "ms": 113.5,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-2-4.bmp"
+  },
+  {
+    "switch": 2,
+    "frame": 5,
+    "ms": 135.78,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-2-5.bmp"
+  },
+  {
+    "switch": 2,
+    "frame": 6,
+    "ms": 162.65,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-2-6.bmp"
+  },
+  {
+    "switch": 2,
+    "frame": 7,
+    "ms": 185.82,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-2-7.bmp"
+  },
+  {
+    "switch": 3,
+    "frame": 0,
+    "ms": 19.73,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-3-0.bmp"
+  },
+  {
+    "switch": 3,
+    "frame": 1,
+    "ms": 42.54,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-3-1.bmp"
+  },
+  {
+    "switch": 3,
+    "frame": 2,
+    "ms": 68.76,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-3-2.bmp"
+  },
+  {
+    "switch": 3,
+    "frame": 3,
+    "ms": 93.85,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-3-3.bmp"
+  },
+  {
+    "switch": 3,
+    "frame": 4,
+    "ms": 117.25,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-3-4.bmp"
+  },
+  {
+    "switch": 3,
+    "frame": 5,
+    "ms": 142.62,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-3-5.bmp"
+  },
+  {
+    "switch": 3,
+    "frame": 6,
+    "ms": 167.33,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-3-6.bmp"
+  },
+  {
+    "switch": 3,
+    "frame": 7,
+    "ms": 200.58,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-3-7.bmp"
+  },
+  {
+    "switch": 4,
+    "frame": 0,
+    "ms": 15.8,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-4-0.bmp"
+  },
+  {
+    "switch": 4,
+    "frame": 1,
+    "ms": 38.93,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-4-1.bmp"
+  },
+  {
+    "switch": 4,
+    "frame": 2,
+    "ms": 66.65,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-4-2.bmp"
+  },
+  {
+    "switch": 4,
+    "frame": 3,
+    "ms": 90.32,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-4-3.bmp"
+  },
+  {
+    "switch": 4,
+    "frame": 4,
+    "ms": 117.11,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-4-4.bmp"
+  },
+  {
+    "switch": 4,
+    "frame": 5,
+    "ms": 140.27,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-4-5.bmp"
+  },
+  {
+    "switch": 4,
+    "frame": 6,
+    "ms": 166.48,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-4-6.bmp"
+  },
+  {
+    "switch": 4,
+    "frame": 7,
+    "ms": 189.6,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-4-7.bmp"
+  },
+  {
+    "switch": 5,
+    "frame": 0,
+    "ms": 13.17,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-5-0.bmp"
+  },
+  {
+    "switch": 5,
+    "frame": 1,
+    "ms": 37.58,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-5-1.bmp"
+  },
+  {
+    "switch": 5,
+    "frame": 2,
+    "ms": 64.68,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-5-2.bmp"
+  },
+  {
+    "switch": 5,
+    "frame": 3,
+    "ms": 89.63,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-5-3.bmp"
+  },
+  {
+    "switch": 5,
+    "frame": 4,
+    "ms": 118.16,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-5-4.bmp"
+  },
+  {
+    "switch": 5,
+    "frame": 5,
+    "ms": 151.86,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-5-5.bmp"
+  },
+  {
+    "switch": 5,
+    "frame": 6,
+    "ms": 181.31,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-5-6.bmp"
+  },
+  {
+    "switch": 5,
+    "frame": 7,
+    "ms": 205.62,
+    "file": ".cargo-test-logs\\sidebar-close-visual-run\\shots\\switch-5-7.bmp"
+  }
+]

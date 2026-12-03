@@ -227,8 +227,7 @@ impl SubRows {
             .share
             .map(|spring| spring.value(now))
             .unwrap_or(1. - target);
-        let mut spring =
-            StickyValue::new(from).with_length(if self.open { MOVE } else { STATE });
+        let mut spring = StickyValue::new(from).with_length(if self.open { MOVE } else { STATE });
         spring.set(target, now);
         self.share = Some(spring);
     }
@@ -765,9 +764,13 @@ fn sub_mark(
     // place instead of sliding as it appears.
     let centre = (STACK_TILE - 1., STACK_HEIGHT - 3.);
     let glyph = match agent {
-        Some(agent) => Icon::empty()
-            .path(agent.icon_path())
-            .transform(gpui::Transformation::scale(gpui::size(paint.mark, paint.mark))),
+        Some(agent) => {
+            Icon::empty()
+                .path(agent.icon_path())
+                .transform(gpui::Transformation::scale(gpui::size(
+                    paint.mark, paint.mark,
+                )))
+        }
         None => Icon::empty().path("icons/tty7-terminal-card.svg"),
     };
     div()
@@ -814,11 +817,9 @@ pub(crate) fn sub_rows_state(
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<SubRows> {
-    window.use_keyed_state(
-        SharedString::from(format!("sub-rows-{tab}")),
-        cx,
-        |_, _| SubRows::default(),
-    )
+    window.use_keyed_state(SharedString::from(format!("sub-rows-{tab}")), cx, |_, _| {
+        SubRows::default()
+    })
 }
 
 impl Tty7App {
@@ -1051,12 +1052,13 @@ impl Tty7App {
             });
             let tip = format!("{} · {state} · {elapsed}", run.name);
             let run_id = run.id.clone();
-            let glyph = match front.agent {
-                Some(agent) => Icon::empty()
-                    .path(agent.icon_path())
-                    .transform(gpui::Transformation::scale(gpui::size(paint.mark, paint.mark))),
-                None => Icon::empty().path("icons/tty7-terminal-card.svg"),
-            };
+            let glyph =
+                match front.agent {
+                    Some(agent) => Icon::empty().path(agent.icon_path()).transform(
+                        gpui::Transformation::scale(gpui::size(paint.mark, paint.mark)),
+                    ),
+                    None => Icon::empty().path("icons/tty7-terminal-card.svg"),
+                };
             div()
                 .relative()
                 .w_full()
@@ -1846,6 +1848,11 @@ mod tests {
                 app.tabs[0].focus_target().unwrap().entity_id(),
                 wanted.entity_id()
             );
+        });
+        // The keyboard lands with the handover, on the frame that draws the
+        // pane the picker chose.
+        crate::ui::app::test_window::draw_frames(&mut vcx, 1);
+        app.update_in(&mut vcx, |app, window, cx| {
             assert!(wanted.contains_focused(window, cx));
         });
     }
@@ -2210,13 +2217,18 @@ mod tests {
             }) {
                 break;
             }
-            assert!(Instant::now() < deadline, "the pane never took the snapshot");
+            assert!(
+                Instant::now() < deadline,
+                "the pane never took the snapshot"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         app.update_in(&mut vcx, |_, _, cx| cx.notify());
         vcx.run_until_parked();
 
-        let mark = vcx.debug_bounds(sub).expect("the pane in hand has subagents");
+        let mark = vcx
+            .debug_bounds(sub)
+            .expect("the pane in hand has subagents");
         let stack = mark;
         assert!(mark.size.width > px(0.));
         assert!(
@@ -2240,19 +2252,30 @@ mod tests {
             click_count: 2,
         });
         vcx.run_until_parked();
-        let one = vcx.debug_bounds(first_row).expect("the first subagent's row");
-        let two = vcx.debug_bounds(second_row).expect("the second subagent's row");
+        let one = vcx
+            .debug_bounds(first_row)
+            .expect("the first subagent's row");
+        let two = vcx
+            .debug_bounds(second_row)
+            .expect("the second subagent's row");
         assert_eq!(one.size.height, px(SUB_ROW_HEIGHT));
         assert_eq!(two.top() - one.bottom(), px(SUB_ROW_GAP));
-        assert!(one.left() > mark.left(), "the rows are indented under the card");
+        assert!(
+            one.left() > mark.left(),
+            "the rows are indented under the card"
+        );
 
         // A second pane without subagents takes the screen: mark and rows go.
         app.update_in(&mut vcx, |app, window, cx| {
             let first = app.tabs[0].pane.first_leaf().unwrap();
             let other = pending_for_test(cx, "no-subagents".into(), false);
             let leaf = other.entity_id();
-            app.tabs[0].pane =
-                Pane::split_node(gpui::Axis::Horizontal, 0.5, Pane::leaf(first), Pane::leaf(other));
+            app.tabs[0].pane = Pane::split_node(
+                gpui::Axis::Horizontal,
+                0.5,
+                Pane::leaf(first),
+                Pane::leaf(other),
+            );
             app.choose_picker_pane(tab, leaf, window, cx);
             cx.notify();
         });
@@ -2263,7 +2286,10 @@ mod tests {
                 .map(|face| face.subagents)
         });
         assert_eq!(front, Some(false), "the pane in hand has no subagents");
-        assert!(vcx.debug_bounds(sub).is_none(), "the mark left with the pane");
+        assert!(
+            vcx.debug_bounds(sub).is_none(),
+            "the mark left with the pane"
+        );
         assert!(vcx.debug_bounds(first_row).is_none(), "and so did its rows");
     }
 

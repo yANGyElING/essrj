@@ -1,0 +1,842 @@
+warning: use of deprecated module `std::usize`: all constants in this module replaced by associated constants on the type
+  --> vendor\gpui\src\elements\uniform_list.rs:14:51
+   |
+14 | use std::{cell::RefCell, cmp, ops::Range, rc::Rc, usize};
+   |                                                   ^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated constant `std::usize::MAX`: replaced by the `MAX` associated constant on this type
+   --> vendor\gpui\src\elements\uniform_list.rs:253:36
+    |
+253 |         self.scroll_to_item(usize::MAX, ScrollStrategy::Bottom);
+    |                                    ^^^
+
+warning: `gpui` (lib) generated 2 warnings
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+  --> vendor\alacritty_terminal\src\grid\identity.rs:15:14
+   |
+15 |             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |              ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+15 -             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+15 +             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |
+
+warning: unused import: `Mutex`
+ --> crates\tty7-core\src\daemon\duplex.rs:2:22
+  |
+2 | use std::sync::{Arc, Mutex};
+  |                      ^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Path`
+ --> crates\tty7-core\src\host\server.rs:3:17
+  |
+3 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates\tty7-core\src\host\remote.rs:443:32
+    |
+443 |                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+443 -                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+443 +                 let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |
+
+warning: variable does not need to be mutable
+   --> crates\tty7-core\src\core\git\diff.rs:854:9
+    |
+854 |     let mut push_char = |bytes: &mut Vec<u8>, ch: char| {
+    |         ----^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `tail_size` is never used
+    --> crates\tty7-core\src\daemon\pane.rs:2822:8
+     |
+2782 | impl ReplayRing {
+     | --------------- method in this implementation
+...
+2822 |     fn tail_size(&self) -> WinSize {
+     |        ^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `SshInvocation` is never constructed
+ --> crates\tty7-core\src\daemon\remote.rs:6:19
+  |
+6 | pub(crate) struct SshInvocation {
+  |                   ^^^^^^^^^^^^^
+
+warning: function `parse_ssh_invocation` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:11:15
+   |
+11 | pub(crate) fn parse_ssh_invocation(argv: &[String]) -> Option<SshInvocation> {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `option_takes_value` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:98:4
+   |
+98 | fn option_takes_value(flag: char) -> bool {
+   |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:124:15
+    |
+124 | pub(crate) fn foreground_argv(pid: i32) -> Option<Vec<String>> {
+    |               ^^^^^^^^^^^^^^^
+
+warning: function `platform_foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:214:4
+    |
+214 | fn platform_foreground_argv(_pid: i32) -> Option<Vec<String>> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `claim_ids_past` is never used
+  --> crates\tty7-core\src\daemon\server.rs:34:8
+   |
+17 | impl Registry {
+   | ------------- method in this implementation
+...
+34 |     fn claim_ids_past(&self, next: u64) {
+   |        ^^^^^^^^^^^^^^
+
+warning: function `reaper` is never used
+   --> crates\tty7-core\src\daemon\server.rs:575:4
+    |
+575 | fn reaper(registry: Arc<Registry>, id: u64) -> impl FnOnce() + Send + 'static {
+    |    ^^^^^^
+
+warning: function `is_supported_shell` is never used
+    --> crates\tty7-core\src\daemon\spawn.rs:1427:4
+     |
+1427 | fn is_supported_shell(path: &Path) -> bool {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: `alacritty_terminal` (lib) generated 1 warning (run `cargo fix --lib -p alacritty_terminal` to apply 1 suggestion)
+warning: `tty7-core` (lib) generated 13 warnings (run `cargo fix --lib -p tty7-core` to apply 4 suggestions)
+   Compiling tty7 v26.9.3 (D:\Personal\vibe-coding\essrj)
+warning: unused imports: `RegQueryInfoKeyW` and `RegQueryValueExW`
+   --> src\core\explorer_context_menu.rs:161:57
+    |
+161 |         RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+    |                                                         ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Instant`
+     --> src\ui\app.rs:16884:31
+      |
+16884 |     use std::time::{Duration, Instant};
+      |                               ^^^^^^^
+
+warning: unused import: `std::time::Duration`
+    --> src\ui\tab_sidebar.rs:7154:9
+     |
+7154 |     use std::time::Duration;
+     |         ^^^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+   --> src\terminal\published.rs:911:18
+    |
+911 |                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |                  ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+911 -                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+911 +                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |
+
+warning: value assigned to `redraw_echo` is never read
+    --> src\terminal\remote.rs:1991:45
+     |
+1991 | ...                               redraw_echo = None;
+     |                                   ^^^^^^^^^^^^^^^^^^
+...
+2335 | ...                   flush_batch!();
+     |                       -------------- in this macro invocation
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+     = note: this warning originates in the macro `flush_batch` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: variable does not need to be mutable
+    --> src\ui\app.rs:4032:13
+     |
+4032 |         let mut failure = match self.place_forward(&route, rule.clone()) {
+     |             ----^^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `landed` is never read
+    --> src\ui\app.rs:6465:30
+     |
+6465 |             let mut landed = false;
+     |                              ^^^^^ this value is reassigned later and never used
+...
+6478 |                 landed = t >= 1.;
+     |                 ---------------- `landed` is overwritten here before the previous value is read
+
+warning: unused variable: `app`
+     --> src\ui\app.rs:15419:31
+      |
+15419 |         app.update(&mut vcx, |app, cx| {
+      |                               ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `active`
+   --> src\ui\right_panel.rs:819:13
+    |
+819 |         let active = self.right_panel_dragging.get();
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_active`
+
+warning: unused variable: `cx`
+    --> src\ui\subagent_side.rs:1351:53
+     |
+1351 |         let chip = app.update_in(&mut vcx, |app, _, cx| {
+     |                                                     ^^ help: if this is intentional, prefix it with an underscore: `_cx`
+
+warning: type `LoopbackPlan` is more private than the item `port_route_of`
+    --> src\terminal\view.rs:1038:1
+     |
+1038 | pub(crate) fn port_route_of(plan: &LoopbackPlan, local: bool) -> PortRoute {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `port_route_of` is reachable at visibility `pub(crate)`
+     |
+note: but type `LoopbackPlan` is only usable at visibility `pub(in crate::terminal)`
+    --> src\terminal\view.rs:1024:1
+     |
+1024 | pub(super) enum LoopbackPlan {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `ZoomMotion` is more private than the item `app::Tty7App::zoom_motion`
+    --> src\ui\app.rs:1161:5
+     |
+1161 |     pub(crate) zoom_motion: Option<ZoomMotion>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `app::Tty7App::zoom_motion` is reachable at visibility `pub(crate)`
+     |
+note: but type `ZoomMotion` is only usable at visibility `pub(self)`
+    --> src\ui\app.rs:1061:1
+     |
+1061 | struct ZoomMotion {
+     | ^^^^^^^^^^^^^^^^^
+
+warning: type `sidebar_width::WidthSpring` is more private than the item `app::Tty7App::sidebar_width_spring`
+    --> src\ui\app.rs:1245:5
+     |
+1245 |     pub(crate) sidebar_width_spring: Rc<RefCell<Option<crate::ui::sidebar_width::WidthSpring>>>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `app::Tty7App::sidebar_width_spring` is reachable at visibility `pub(crate)`
+     |
+note: but type `sidebar_width::WidthSpring` is only usable at visibility `pub(in crate::ui)`
+    --> src\ui\sidebar_width.rs:261:1
+     |
+ 261 | pub(super) struct WidthSpring {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `InstalledOffPath` and `Occupied` are never constructed
+  --> src\core\cli_install.rs:50:5
+   |
+37 | pub enum Outcome {
+   |          ------- variants in this enum
+...
+50 |     InstalledOffPath(PathBuf),
+   |     ^^^^^^^^^^^^^^^^
+...
+56 |     Occupied(PathBuf),
+   |     ^^^^^^^^
+   |
+   = note: `Outcome` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `select_model` is never used
+  --> src\core\provider_runtime.rs:36:8
+   |
+36 | pub fn select_model(provider: &AgentProvider, model: &str, pane_id: u64) -> Result<String> {
+   |        ^^^^^^^^^^^^
+
+warning: function `read_ack` is never used
+   --> src\core\provider_runtime.rs:227:8
+    |
+227 | pub fn read_ack(pane_id: u64) -> Result<Option<RouteAck>> {
+    |        ^^^^^^^^
+
+warning: method `probed` is never used
+   --> src\terminal\git_data.rs:392:12
+    |
+368 | impl ScmData {
+    | ------------ method in this implementation
+...
+392 |     pub fn probed(&self, host: HostId, root: &Path) -> bool {
+    |            ^^^^^^
+
+warning: variants `BarTry`, `SearchWait`, and `Search` are never constructed
+  --> src\terminal\interaction_trace.rs:17:5
+   |
+ 8 | pub(crate) enum Metric {
+   |                 ------ variants in this enum
+...
+17 |     BarTry,
+   |     ^^^^^^
+18 |     SearchWait,
+   |     ^^^^^^^^^^
+19 |     Search,
+   |     ^^^^^^
+   |
+   = note: `Metric` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: methods `summary_for_test` and `bar_deferred` are never used
+   --> src\terminal\interaction_trace.rs:204:19
+    |
+106 | impl InteractionTrace {
+    | --------------------- methods in this implementation
+...
+204 |     pub(super) fn summary_for_test(&self) -> String {
+    |                   ^^^^^^^^^^^^^^^^
+...
+208 |     pub(crate) fn bar_deferred(&self) {
+    |                   ^^^^^^^^^^^^
+
+warning: method `viewport_line` is never used
+   --> src\terminal\published.rs:322:12
+    |
+268 | impl PublishedSnapshot {
+    | ---------------------- method in this implementation
+...
+322 |     pub fn viewport_line(&self, row: usize, display_offset: usize) -> Option<&Arc<PublishedRow>> {
+    |            ^^^^^^^^^^^^^
+
+warning: method `current` is never used
+   --> src\terminal\search.rs:234:12
+    |
+233 | impl SearchState {
+    | ---------------- method in this implementation
+234 |     pub fn current(&self) -> Option<&Match> {
+    |            ^^^^^^^
+
+warning: function `anchor_row` is never used
+   --> src\terminal\search.rs:297:4
+    |
+297 | fn anchor_row(history: usize, point: &Point) -> i64 {
+    |    ^^^^^^^^^^
+
+warning: variant `Search` is never constructed
+   --> src\terminal\view.rs:386:5
+    |
+361 | pub(super) enum ModelReply {
+    |                 ---------- variant in this enum
+...
+386 |     Search(u64, super::search::Scan),
+    |     ^^^^^^
+
+warning: variant `Search` is never constructed
+   --> src\terminal\view.rs:401:5
+    |
+391 | pub(super) enum ModelKind {
+    |                 --------- variant in this enum
+...
+401 |     Search,
+    |     ^^^^^^
+    |
+    = note: `ModelKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: associated items `mark_agent_auto_unread_for_test`, `native_ssh_cwd`, `end_reported_mouse_gesture`, and `grid_line` are never used
+     --> src\terminal\view.rs:4437:19
+      |
+ 3414 | impl TerminalView {
+      | ----------------- associated items in this implementation
+...
+ 4437 |     pub(crate) fn mark_agent_auto_unread_for_test(&mut self) {
+      |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 4481 |     pub fn native_ssh_cwd(&self) -> Option<std::path::PathBuf> {
+      |            ^^^^^^^^^^^^^^
+...
+ 6393 |     pub(super) fn end_reported_mouse_gesture(&mut self, button: MouseButton) {
+      |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10006 |     fn grid_line(
+      |        ^^^^^^^^^
+
+warning: function `show` is never used
+  --> src\ui\agent_ask_center.rs:76:15
+   |
+76 | pub(crate) fn show(notification: Notification) {
+   |               ^^^^
+
+warning: function `show` is never used
+   --> src\ui\agent_ask_notification.rs:184:15
+    |
+184 | pub(crate) fn show(notification: Notification) {
+    |               ^^^^
+
+warning: method `cancel` is never used
+   --> src\ui\emma_gate.rs:190:8
+    |
+155 | impl GateCard {
+    | ------------- method in this implementation
+...
+190 |     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    |        ^^^^^^
+
+warning: constant `TITLE_STRIP_CENTRE` is never used
+   --> src\ui\app.rs:251:18
+    |
+251 | pub(crate) const TITLE_STRIP_CENTRE: f32 = (TITLE_BAR_HEIGHT - TITLE_BAR_BORDER) / 2.;
+    |                  ^^^^^^^^^^^^^^^^^^
+
+warning: function `title_strip_centre` is never used
+   --> src\ui\app.rs:253:15
+    |
+253 | pub(crate) fn title_strip_centre() -> gpui::Pixels {
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: function `title_strip_content_centre` is never used
+   --> src\ui\app.rs:267:4
+    |
+267 | fn title_strip_content_centre(rule: gpui::Pixels) -> gpui::Pixels {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `leaf_title_and_home` and `agent_working` are never used
+   --> src\ui\app.rs:706:19
+    |
+599 | impl Tab {
+    | -------- methods in this implementation
+...
+706 |     pub(crate) fn leaf_title_and_home(
+    |                   ^^^^^^^^^^^^^^^^^^^
+...
+844 |     pub(crate) fn agent_working(&self, cx: &App) -> bool {
+    |                   ^^^^^^^^^^^^^
+
+warning: struct `SidebarGroupRename` is never constructed
+    --> src\ui\app.rs:1456:19
+     |
+1456 | pub(crate) struct SidebarGroupRename {
+     |                   ^^^^^^^^^^^^^^^^^^
+
+warning: struct `SidebarGroupCloseConfirm` is never constructed
+    --> src\ui\app.rs:1463:19
+     |
+1463 | pub(crate) struct SidebarGroupCloseConfirm {
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `set_window_opacity`, `close_pane_of`, `active_ssh_pane`, and `active_connected_native_ssh_pane` are never used
+    --> src\ui\app.rs:3603:19
+     |
+1631 | impl Tty7App {
+     | ------------ methods in this implementation
+...
+3603 |     pub(crate) fn set_window_opacity(
+     |                   ^^^^^^^^^^^^^^^^^^
+...
+5606 |     fn close_pane_of(
+     |        ^^^^^^^^^^^^^
+...
+9649 |     pub(crate) fn active_ssh_pane(
+     |                   ^^^^^^^^^^^^^^^
+...
+9664 |     pub(crate) fn active_connected_native_ssh_pane(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `open_in_windows_terminal` is never used
+     --> src\ui\app.rs:10267:15
+      |
+10267 | pub(crate) fn open_in_windows_terminal(path: &std::path::Path, window: &mut Window, cx: &mut App) {
+      |               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `take` is never used
+    --> src\ui\diff_overlay.rs:1175:19
+     |
+1175 |     pub(crate) fn take() -> u64 {
+     |                   ^^^^
+
+warning: associated function `run_or_notify` is never used
+   --> src\ui\host_ops.rs:254:12
+    |
+202 | impl HostOps {
+    | ------------ associated function in this implementation
+...
+254 |     pub fn run_or_notify<T, E, F, L>(
+    |            ^^^^^^^^^^^^^
+
+warning: associated functions `local` and `len` are never used
+  --> src\ui\host_registry.rs:34:12
+   |
+22 | impl HostRegistry {
+   | ----------------- associated functions in this implementation
+...
+34 |     pub fn local(cx: &mut App) -> SharedHost {
+   |            ^^^^^
+...
+61 |     pub fn len(cx: &mut App) -> usize {
+   |            ^^^
+
+warning: function `t_select` is never used
+    --> src\ui\i18n\mod.rs:1815:8
+     |
+1815 | pub fn t_select(key: L10nKey, branch: &'static str, args: &[(&str, &str)]) -> String {
+     |        ^^^^^^^^
+
+warning: associated items `from_key` and `ALL` are never used
+   --> src\ui\ideas.rs:88:19
+    |
+ 86 | impl IdeaPriority {
+    | ----------------- associated items in this implementation
+ 87 |     /// The kind behind a key, for one that arrived from outside the UI.
+ 88 |     pub(crate) fn from_key(key: &str) -> Option<Self> {
+    |                   ^^^^^^^^
+...
+101 |     pub(crate) const ALL: [Self; 3] = [Self::High, Self::Medium, Self::Low];
+    |                      ^^^
+
+warning: associated function `new` is never used
+    --> src\ui\palette.rs:1153:12
+     |
+1152 | impl PaletteView {
+     | ---------------- associated function in this implementation
+1153 |     pub fn new(commands: Vec<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+     |            ^^^
+
+warning: method `in_a` is never used
+   --> src\ui\pane.rs:275:12
+    |
+257 | impl SplitHandle {
+    | ---------------- method in this implementation
+...
+275 |     pub fn in_a(&self) -> bool {
+    |            ^^^^
+
+warning: field `0` is never read
+   --> src\ui\presets.rs:144:26
+    |
+144 | pub struct ActiveWorking(pub u32);
+    |            ------------- ^^^^^^^
+    |            |
+    |            field in this struct
+    |
+    = help: consider removing this field
+
+warning: fields `working` and `success` are never read
+   --> src\ui\presets.rs:155:9
+    |
+154 | pub struct ActiveFills {
+    |            ----------- fields in this struct
+155 |     pub working: u32,
+    |         ^^^^^^^
+156 |     pub warning: u32,
+157 |     pub success: u32,
+    |         ^^^^^^^
+    |
+    = note: `ActiveFills` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: constant `SUBAGENT_MARK_DONE` is never used
+   --> src\ui\presets.rs:193:11
+    |
+193 | pub const SUBAGENT_MARK_DONE: u32 = 0x279563;
+    |           ^^^^^^^^^^^^^^^^^^
+
+warning: constant `SUBAGENT_MARK_ERROR` is never used
+   --> src\ui\presets.rs:194:11
+    |
+194 | pub const SUBAGENT_MARK_ERROR: u32 = 0xCF4D4D;
+    |           ^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SUBAGENT_MARK_INTERRUPTED` is never used
+   --> src\ui\presets.rs:195:11
+    |
+195 | pub const SUBAGENT_MARK_INTERRUPTED: u32 = 0xBC861D;
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `shape`, `plan`, `build`, `hunt`, `direct`, and `stashed` are never read
+   --> src\ui\presets.rs:325:9
+    |
+324 | pub struct EmmaStages {
+    |            ---------- fields in this struct
+325 |     pub shape: u32,
+    |         ^^^^^
+326 |     pub plan: u32,
+    |         ^^^^
+327 |     pub build: u32,
+    |         ^^^^^
+328 |     pub hunt: u32,
+    |         ^^^^
+329 |     pub direct: u32,
+    |         ^^^^^^
+330 |     pub stashed: u32,
+    |         ^^^^^^^
+    |
+    = note: `EmmaStages` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `0` is never read
+   --> src\ui\presets.rs:333:29
+    |
+333 | pub struct ActiveEmmaStages(pub EmmaStages);
+    |            ---------------- ^^^^^^^^^^^^^^
+    |            |
+    |            field in this struct
+    |
+    = help: consider removing this field
+
+warning: function `fit_vertical_scroll` is never used
+  --> src\ui\scrollbar.rs:59:15
+   |
+59 | pub(crate) fn fit_vertical_scroll(
+   |               ^^^^^^^^^^^^^^^^^^^
+
+warning: method `mask` is never used
+   --> src\ui\settings_providers\model.rs:252:12
+    |
+ 27 | impl Provider {
+    | ------------- method in this implementation
+...
+252 |     pub fn mask(&self) -> Option<String> {
+    |            ^^^^
+
+warning: field `ok` is never read
+  --> src\ui\settings_providers\view.rs:26:9
+   |
+15 | pub(super) struct Colors {
+   |                   ------ field in this struct
+...
+26 |     pub ok: Hsla,
+   |         ^^
+   |
+   = note: `Colors` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: constant `TRAVEL` is never used
+  --> src\ui\sidebar_motion.rs:70:18
+   |
+70 | pub(crate) const TRAVEL: Duration = Duration::from_millis(TRAVEL_MS);
+   |                  ^^^^^^
+
+warning: function `session_icon` is never used
+  --> src\ui\sidebar_rows.rs:27:15
+   |
+27 | pub(crate) fn session_icon(
+   |               ^^^^^^^^^^^^
+
+warning: constant `LIST_PAD` is never used
+  --> src\ui\sidebar_rows.rs:14:22
+   |
+14 |     pub(crate) const LIST_PAD: f32 = 6.;
+   |                      ^^^^^^^^
+
+warning: constant `ROW_PAD` is never used
+  --> src\ui\sidebar_rows.rs:16:22
+   |
+16 |     pub(crate) const ROW_PAD: f32 = 6.;
+   |                      ^^^^^^^
+
+warning: constant `GAP` is never used
+  --> src\ui\sidebar_rows.rs:18:22
+   |
+18 |     pub(crate) const GAP: f32 = 8.;
+   |                      ^^^
+
+warning: variant `ThinkingPlaceholder` is never constructed
+  --> src\ui\subagent_view.rs:63:5
+   |
+47 | pub(crate) enum SubagentEvent {
+   |                 ------------- variant in this enum
+...
+63 |     ThinkingPlaceholder,
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `SubagentEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: constant `ROW_TITLE_FLOOR` is never used
+   --> src\ui\tab_sidebar.rs:319:7
+    |
+319 | const ROW_TITLE_FLOOR: f32 = 48.;
+    |       ^^^^^^^^^^^^^^^
+
+warning: methods `open_folder_as_group` and `tab_run` are never used
+    --> src\ui\tab_sidebar.rs:3934:19
+     |
+ 401 | impl Tty7App {
+     | ------------ methods in this implementation
+...
+3934 |     pub(crate) fn open_folder_as_group(&mut self, cx: &mut Context<Self>) {
+     |                   ^^^^^^^^^^^^^^^^^^^^
+...
+4327 |     pub(crate) fn tab_run(&self, index: usize, cx: &gpui::App) -> Vec<usize> {
+     |                   ^^^^^^^
+
+warning: function `last_segment_title` is never used
+   --> src\ui\tab_strip.rs:342:15
+    |
+342 | pub(crate) fn last_segment_title(raw: &str) -> String {
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: function `elide_end_clusters` is never used
+   --> src\ui\tab_strip.rs:483:15
+    |
+483 | pub(crate) fn elide_end_clusters(
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: constant `TAB_COUNT_GAP` is never used
+   --> src\ui\tab_strip.rs:952:7
+    |
+952 | const TAB_COUNT_GAP: f32 = 5.;
+    |       ^^^^^^^^^^^^^
+
+warning: function `attention_badge_width` is never used
+    --> src\ui\tab_strip.rs:1304:15
+     |
+1304 | pub(crate) fn attention_badge_width(count: usize, base: f32) -> f32 {
+     |               ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `hairline` is never used
+   --> src\ui\theme.rs:965:15
+    |
+965 | pub(crate) fn hairline(window: &Window) -> Pixels {
+    |               ^^^^^^^^
+
+warning: method `todo_group` is never used
+   --> src\ui\todo.rs:308:19
+    |
+ 81 | impl Tty7App {
+    | ------------ method in this implementation
+...
+308 |     pub(crate) fn todo_group<'a>(&self, visible: &[&'a Task], stages: &[Stage]) -> Vec<&'a Task> {
+    |                   ^^^^^^^^^^
+
+warning: function `priority_bars` is never used
+   --> src\ui\todo.rs:598:15
+    |
+598 | pub(crate) fn priority_bars(priority: IdeaPriority, ink: Hsla) -> impl IntoElement + use<> {
+    |               ^^^^^^^^^^^^^
+
+warning: fields `show_done` and `show_discarded` are never read
+  --> src\ui\todo_state.rs:71:16
+   |
+51 | pub(crate) struct TodoUi {
+   |                   ------ fields in this struct
+...
+71 |     pub(crate) show_done: bool,
+   |                ^^^^^^^^^
+72 |     pub(crate) show_discarded: bool,
+   |                ^^^^^^^^^^^^^^
+
+warning: call to `.clone()` on a reference in this situation does nothing
+    --> src\ui\settings.rs:2511:48
+     |
+2511 | ...                   let action = action.clone();
+     |                                          ^^^^^^^^ help: remove this redundant call
+     |
+     = note: the type `str` does not implement `Clone`, so calling `clone` on `&str` copies the reference, which does not do anything and can be removed
+     = note: `#[warn(noop_method_call)]` on by default
+
+warning: call to `.clone()` on a reference in this situation does nothing
+    --> src\ui\settings.rs:3008:76
+     |
+3008 | ...                   let action = actions[index - entries.len()].clone();
+     |                                                                  ^^^^^^^^ help: remove this redundant call
+     |
+     = note: the type `str` does not implement `Clone`, so calling `clone` on `&str` copies the reference, which does not do anything and can be removed
+
+warning: `tty7` (bin "tty7-app" test) generated 71 warnings (run `cargo fix --bin "tty7-app" -p tty7 --tests` to apply 10 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 09s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src\main.rs (target\debug\deps\tty7_app-7b0477637ad84dca.exe)
+
+running 11 tests
+test ui::todo_chrome::header_layout_tests::filters_intersect_project_kind_status_and_search ... FAILED
+test ui::todo_chrome::header_layout_tests::header_controls_stop_short_of_the_floating_window_chrome ... FAILED
+test ui::todo_chrome::header_layout_tests::header_controls_survive_the_narrowest_window ... FAILED
+test ui::todo_chrome::header_layout_tests::polish_sits_beside_add_once_the_composer_is_open ... FAILED
+test ui::todo_chrome::header_layout_tests::polish_stays_out_of_the_collapsed_composer ... FAILED
+test ui::todo_chrome::header_layout_tests::polishing_an_empty_draft_asks_for_words ... FAILED
+test ui::todo_chrome::header_layout_tests::the_composer_asks_for_a_project_not_a_type ... FAILED
+test ui::todo_chrome::header_layout_tests::the_rewrite_lands_in_the_same_line ... FAILED
+test ui::todo_chrome::header_layout_tests::closing_the_composer_cancels_a_polish_in_flight ... FAILED
+test ui::todo_chrome::header_layout_tests::clicking_the_input_keeps_its_height ... FAILED
+test ui::todo_chrome::header_layout_tests::a_single_click_opens_the_project_list ... ok
+
+failures:
+
+---- ui::todo_chrome::header_layout_tests::filters_intersect_project_kind_status_and_search stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::filters_intersect_project_kind_status_and_search' (25696) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- ui::todo_chrome::header_layout_tests::header_controls_stop_short_of_the_floating_window_chrome stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::header_controls_stop_short_of_the_floating_window_chrome' (4892) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+
+---- ui::todo_chrome::header_layout_tests::header_controls_survive_the_narrowest_window stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::header_controls_survive_the_narrowest_window' (3192) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+
+---- ui::todo_chrome::header_layout_tests::polish_sits_beside_add_once_the_composer_is_open stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::polish_sits_beside_add_once_the_composer_is_open' (26364) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+
+---- ui::todo_chrome::header_layout_tests::polish_stays_out_of_the_collapsed_composer stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::polish_stays_out_of_the_collapsed_composer' (27188) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+
+---- ui::todo_chrome::header_layout_tests::polishing_an_empty_draft_asks_for_words stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::polishing_an_empty_draft_asks_for_words' (29316) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+
+---- ui::todo_chrome::header_layout_tests::the_composer_asks_for_a_project_not_a_type stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::the_composer_asks_for_a_project_not_a_type' (20032) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+
+---- ui::todo_chrome::header_layout_tests::the_rewrite_lands_in_the_same_line stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::the_rewrite_lands_in_the_same_line' (29504) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+
+---- ui::todo_chrome::header_layout_tests::closing_the_composer_cancels_a_polish_in_flight stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::closing_the_composer_cancels_a_polish_in_flight' (24724) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+
+---- ui::todo_chrome::header_layout_tests::clicking_the_input_keeps_its_height stdout ----
+
+thread 'ui::todo_chrome::header_layout_tests::clicking_the_input_keeps_its_height' (15532) panicked at vendor\gpui\src\app.rs:1837:32:
+no state of type tty7_app::ui::agent_ask_center::CenterGlobal exists
+
+
+failures:
+    ui::todo_chrome::header_layout_tests::clicking_the_input_keeps_its_height
+    ui::todo_chrome::header_layout_tests::closing_the_composer_cancels_a_polish_in_flight
+    ui::todo_chrome::header_layout_tests::filters_intersect_project_kind_status_and_search
+    ui::todo_chrome::header_layout_tests::header_controls_stop_short_of_the_floating_window_chrome
+    ui::todo_chrome::header_layout_tests::header_controls_survive_the_narrowest_window
+    ui::todo_chrome::header_layout_tests::polish_sits_beside_add_once_the_composer_is_open
+    ui::todo_chrome::header_layout_tests::polish_stays_out_of_the_collapsed_composer
+    ui::todo_chrome::header_layout_tests::polishing_an_empty_draft_asks_for_words
+    ui::todo_chrome::header_layout_tests::the_composer_asks_for_a_project_not_a_type
+    ui::todo_chrome::header_layout_tests::the_rewrite_lands_in_the_same_line
+
+test result: FAILED. 1 passed; 10 failed; 0 ignored; 0 measured; 2479 filtered out; finished in 2.09s
+
+error: test failed, to rerun pass `-p tty7 --bin tty7-app`

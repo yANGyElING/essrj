@@ -233,9 +233,7 @@ impl Store {
     /// `id=ask-*` record.
     pub fn pending_ask(&self) -> Option<&Report> {
         self.records.iter().rev().find(|r| {
-            r.state == State::Blocked
-                && r.id.starts_with("ask-")
-                && r.app.as_deref() == Some("pi")
+            r.state == State::Blocked && r.id.starts_with("ask-") && r.app.as_deref() == Some("pi")
         })
     }
 

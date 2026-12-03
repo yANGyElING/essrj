@@ -1,0 +1,830 @@
+    Blocking waiting for file lock on build directory
+warning: use of deprecated module `std::usize`: all constants in this module replaced by associated constants on the type
+  --> vendor\gpui\src\elements\uniform_list.rs:14:51
+   |
+14 | use std::{cell::RefCell, cmp, ops::Range, rc::Rc, usize};
+   |                                                   ^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated constant `std::usize::MAX`: replaced by the `MAX` associated constant on this type
+   --> vendor\gpui\src\elements\uniform_list.rs:253:36
+    |
+253 |         self.scroll_to_item(usize::MAX, ScrollStrategy::Bottom);
+    |                                    ^^^
+
+warning: `gpui` (lib) generated 2 warnings
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+  --> vendor\alacritty_terminal\src\grid\identity.rs:15:14
+   |
+15 |             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |              ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+15 -             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+15 +             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+   |
+
+warning: unused import: `Mutex`
+ --> crates\tty7-core\src\daemon\duplex.rs:2:22
+  |
+2 | use std::sync::{Arc, Mutex};
+  |                      ^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Path`
+ --> crates\tty7-core\src\host\server.rs:3:17
+  |
+3 | use std::path::{Path, PathBuf};
+  |                 ^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+   --> crates\tty7-core\src\host\remote.rs:443:32
+    |
+443 |                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |                                ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+443 -                 let _ = queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+443 +                 let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+    |
+
+warning: variable does not need to be mutable
+   --> crates\tty7-core\src\core\git\diff.rs:854:9
+    |
+854 |     let mut push_char = |bytes: &mut Vec<u8>, ch: char| {
+    |         ----^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `tail_size` is never used
+    --> crates\tty7-core\src\daemon\pane.rs:2822:8
+     |
+2782 | impl ReplayRing {
+     | --------------- method in this implementation
+...
+2822 |     fn tail_size(&self) -> WinSize {
+     |        ^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `SshInvocation` is never constructed
+ --> crates\tty7-core\src\daemon\remote.rs:6:19
+  |
+6 | pub(crate) struct SshInvocation {
+  |                   ^^^^^^^^^^^^^
+
+warning: function `parse_ssh_invocation` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:11:15
+   |
+11 | pub(crate) fn parse_ssh_invocation(argv: &[String]) -> Option<SshInvocation> {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `option_takes_value` is never used
+  --> crates\tty7-core\src\daemon\remote.rs:98:4
+   |
+98 | fn option_takes_value(flag: char) -> bool {
+   |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:124:15
+    |
+124 | pub(crate) fn foreground_argv(pid: i32) -> Option<Vec<String>> {
+    |               ^^^^^^^^^^^^^^^
+
+warning: function `platform_foreground_argv` is never used
+   --> crates\tty7-core\src\daemon\remote.rs:214:4
+    |
+214 | fn platform_foreground_argv(_pid: i32) -> Option<Vec<String>> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `claim_ids_past` is never used
+  --> crates\tty7-core\src\daemon\server.rs:34:8
+   |
+17 | impl Registry {
+   | ------------- method in this implementation
+...
+34 |     fn claim_ids_past(&self, next: u64) {
+   |        ^^^^^^^^^^^^^^
+
+warning: function `reaper` is never used
+   --> crates\tty7-core\src\daemon\server.rs:575:4
+    |
+575 | fn reaper(registry: Arc<Registry>, id: u64) -> impl FnOnce() + Send + 'static {
+    |    ^^^^^^
+
+warning: function `is_supported_shell` is never used
+    --> crates\tty7-core\src\daemon\spawn.rs:1427:4
+     |
+1427 | fn is_supported_shell(path: &Path) -> bool {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: `alacritty_terminal` (lib) generated 1 warning (run `cargo fix --lib -p alacritty_terminal` to apply 1 suggestion)
+warning: `tty7-core` (lib) generated 13 warnings (run `cargo fix --lib -p tty7-core` to apply 4 suggestions)
+   Compiling tty7 v26.9.3 (D:\Personal\vibe-coding\essrj)
+warning: unused imports: `RegQueryInfoKeyW` and `RegQueryValueExW`
+   --> src\core\explorer_context_menu.rs:161:57
+    |
+161 |         RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+    |                                                         ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Instant`
+     --> src\ui\app.rs:16989:31
+      |
+16989 |     use std::time::{Duration, Instant};
+      |                               ^^^^^^^
+
+warning: unused import: `std::time::Duration`
+    --> src\ui\tab_sidebar.rs:7153:9
+     |
+7153 |     use std::time::Duration;
+     |         ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `scroll::ScrollableElement as _`
+  --> src\ui\todo_chrome.rs:10:57
+   |
+10 |     Icon, IconName, Sizable as _, h_flex, input::Input, scroll::ScrollableElement as _,
+   |                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+   --> src\terminal\published.rs:911:18
+    |
+911 |                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |                  ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+    |
+911 -                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+911 +                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+    |
+
+warning: value assigned to `redraw_echo` is never read
+    --> src\terminal\remote.rs:1991:45
+     |
+1991 | ...                               redraw_echo = None;
+     |                                   ^^^^^^^^^^^^^^^^^^
+...
+2335 | ...                   flush_batch!();
+     |                       -------------- in this macro invocation
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+     = note: this warning originates in the macro `flush_batch` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: variable does not need to be mutable
+    --> src\ui\app.rs:4034:13
+     |
+4034 |         let mut failure = match self.place_forward(&route, rule.clone()) {
+     |             ----^^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `landed` is never read
+    --> src\ui\app.rs:6483:30
+     |
+6483 |             let mut landed = false;
+     |                              ^^^^^ this value is reassigned later and never used
+...
+6500 |                 landed = t >= 1.;
+     |                 ---------------- `landed` is overwritten here before the previous value is read
+
+warning: unused variable: `app`
+     --> src\ui\app.rs:15524:31
+      |
+15524 |         app.update(&mut vcx, |app, cx| {
+      |                               ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `active`
+   --> src\ui\right_panel.rs:819:13
+    |
+819 |         let active = self.right_panel_dragging.get();
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_active`
+
+warning: unused variable: `cx`
+    --> src\ui\subagent_side.rs:1351:53
+     |
+1351 |         let chip = app.update_in(&mut vcx, |app, _, cx| {
+     |                                                     ^^ help: if this is intentional, prefix it with an underscore: `_cx`
+
+warning: type `LoopbackPlan` is more private than the item `port_route_of`
+    --> src\terminal\view.rs:1038:1
+     |
+1038 | pub(crate) fn port_route_of(plan: &LoopbackPlan, local: bool) -> PortRoute {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ function `port_route_of` is reachable at visibility `pub(crate)`
+     |
+note: but type `LoopbackPlan` is only usable at visibility `pub(in crate::terminal)`
+    --> src\terminal\view.rs:1024:1
+     |
+1024 | pub(super) enum LoopbackPlan {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `ZoomMotion` is more private than the item `app::Tty7App::zoom_motion`
+    --> src\ui\app.rs:1161:5
+     |
+1161 |     pub(crate) zoom_motion: Option<ZoomMotion>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `app::Tty7App::zoom_motion` is reachable at visibility `pub(crate)`
+     |
+note: but type `ZoomMotion` is only usable at visibility `pub(self)`
+    --> src\ui\app.rs:1061:1
+     |
+1061 | struct ZoomMotion {
+     | ^^^^^^^^^^^^^^^^^
+
+warning: type `sidebar_width::WidthSpring` is more private than the item `app::Tty7App::sidebar_width_spring`
+    --> src\ui\app.rs:1245:5
+     |
+1245 |     pub(crate) sidebar_width_spring: Rc<RefCell<Option<crate::ui::sidebar_width::WidthSpring>>>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `app::Tty7App::sidebar_width_spring` is reachable at visibility `pub(crate)`
+     |
+note: but type `sidebar_width::WidthSpring` is only usable at visibility `pub(in crate::ui)`
+    --> src\ui\sidebar_width.rs:261:1
+     |
+ 261 | pub(super) struct WidthSpring {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `InstalledOffPath` and `Occupied` are never constructed
+  --> src\core\cli_install.rs:50:5
+   |
+37 | pub enum Outcome {
+   |          ------- variants in this enum
+...
+50 |     InstalledOffPath(PathBuf),
+   |     ^^^^^^^^^^^^^^^^
+...
+56 |     Occupied(PathBuf),
+   |     ^^^^^^^^
+   |
+   = note: `Outcome` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `select_model` is never used
+  --> src\core\provider_runtime.rs:36:8
+   |
+36 | pub fn select_model(provider: &AgentProvider, model: &str, pane_id: u64) -> Result<String> {
+   |        ^^^^^^^^^^^^
+
+warning: function `read_ack` is never used
+   --> src\core\provider_runtime.rs:227:8
+    |
+227 | pub fn read_ack(pane_id: u64) -> Result<Option<RouteAck>> {
+    |        ^^^^^^^^
+
+warning: method `probed` is never used
+   --> src\terminal\git_data.rs:392:12
+    |
+368 | impl ScmData {
+    | ------------ method in this implementation
+...
+392 |     pub fn probed(&self, host: HostId, root: &Path) -> bool {
+    |            ^^^^^^
+
+warning: variants `BarTry`, `SearchWait`, and `Search` are never constructed
+  --> src\terminal\interaction_trace.rs:17:5
+   |
+ 8 | pub(crate) enum Metric {
+   |                 ------ variants in this enum
+...
+17 |     BarTry,
+   |     ^^^^^^
+18 |     SearchWait,
+   |     ^^^^^^^^^^
+19 |     Search,
+   |     ^^^^^^
+   |
+   = note: `Metric` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: methods `summary_for_test` and `bar_deferred` are never used
+   --> src\terminal\interaction_trace.rs:204:19
+    |
+106 | impl InteractionTrace {
+    | --------------------- methods in this implementation
+...
+204 |     pub(super) fn summary_for_test(&self) -> String {
+    |                   ^^^^^^^^^^^^^^^^
+...
+208 |     pub(crate) fn bar_deferred(&self) {
+    |                   ^^^^^^^^^^^^
+
+warning: method `viewport_line` is never used
+   --> src\terminal\published.rs:322:12
+    |
+268 | impl PublishedSnapshot {
+    | ---------------------- method in this implementation
+...
+322 |     pub fn viewport_line(&self, row: usize, display_offset: usize) -> Option<&Arc<PublishedRow>> {
+    |            ^^^^^^^^^^^^^
+
+warning: method `current` is never used
+   --> src\terminal\search.rs:234:12
+    |
+233 | impl SearchState {
+    | ---------------- method in this implementation
+234 |     pub fn current(&self) -> Option<&Match> {
+    |            ^^^^^^^
+
+warning: function `anchor_row` is never used
+   --> src\terminal\search.rs:297:4
+    |
+297 | fn anchor_row(history: usize, point: &Point) -> i64 {
+    |    ^^^^^^^^^^
+
+warning: variant `Search` is never constructed
+   --> src\terminal\view.rs:386:5
+    |
+361 | pub(super) enum ModelReply {
+    |                 ---------- variant in this enum
+...
+386 |     Search(u64, super::search::Scan),
+    |     ^^^^^^
+
+warning: variant `Search` is never constructed
+   --> src\terminal\view.rs:401:5
+    |
+391 | pub(super) enum ModelKind {
+    |                 --------- variant in this enum
+...
+401 |     Search,
+    |     ^^^^^^
+    |
+    = note: `ModelKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: associated items `mark_agent_auto_unread_for_test`, `native_ssh_cwd`, `end_reported_mouse_gesture`, and `grid_line` are never used
+     --> src\terminal\view.rs:4437:19
+      |
+ 3414 | impl TerminalView {
+      | ----------------- associated items in this implementation
+...
+ 4437 |     pub(crate) fn mark_agent_auto_unread_for_test(&mut self) {
+      |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 4481 |     pub fn native_ssh_cwd(&self) -> Option<std::path::PathBuf> {
+      |            ^^^^^^^^^^^^^^
+...
+ 6393 |     pub(super) fn end_reported_mouse_gesture(&mut self, button: MouseButton) {
+      |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10006 |     fn grid_line(
+      |        ^^^^^^^^^
+
+warning: function `show` is never used
+  --> src\ui\agent_ask_center.rs:80:15
+   |
+80 | pub(crate) fn show(notification: Notification) {
+   |               ^^^^
+
+warning: function `show` is never used
+   --> src\ui\agent_ask_notification.rs:184:15
+    |
+184 | pub(crate) fn show(notification: Notification) {
+    |               ^^^^
+
+warning: constant `TITLE_STRIP_CENTRE` is never used
+   --> src\ui\app.rs:251:18
+    |
+251 | pub(crate) const TITLE_STRIP_CENTRE: f32 = (TITLE_BAR_HEIGHT - TITLE_BAR_BORDER) / 2.;
+    |                  ^^^^^^^^^^^^^^^^^^
+
+warning: function `title_strip_centre` is never used
+   --> src\ui\app.rs:253:15
+    |
+253 | pub(crate) fn title_strip_centre() -> gpui::Pixels {
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: function `title_strip_content_centre` is never used
+   --> src\ui\app.rs:267:4
+    |
+267 | fn title_strip_content_centre(rule: gpui::Pixels) -> gpui::Pixels {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `leaf_title_and_home` and `agent_working` are never used
+   --> src\ui\app.rs:706:19
+    |
+599 | impl Tab {
+    | -------- methods in this implementation
+...
+706 |     pub(crate) fn leaf_title_and_home(
+    |                   ^^^^^^^^^^^^^^^^^^^
+...
+844 |     pub(crate) fn agent_working(&self, cx: &App) -> bool {
+    |                   ^^^^^^^^^^^^^
+
+warning: struct `SidebarGroupRename` is never constructed
+    --> src\ui\app.rs:1455:19
+     |
+1455 | pub(crate) struct SidebarGroupRename {
+     |                   ^^^^^^^^^^^^^^^^^^
+
+warning: struct `SidebarGroupCloseConfirm` is never constructed
+    --> src\ui\app.rs:1462:19
+     |
+1462 | pub(crate) struct SidebarGroupCloseConfirm {
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `toggle_theme_panel`, `set_window_opacity`, `close_pane_of`, `active_ssh_pane`, and `active_connected_native_ssh_pane` are never used
+    --> src\ui\app.rs:3392:19
+     |
+1630 | impl Tty7App {
+     | ------------ methods in this implementation
+...
+3392 |     pub(crate) fn toggle_theme_panel(
+     |                   ^^^^^^^^^^^^^^^^^^
+...
+3605 |     pub(crate) fn set_window_opacity(
+     |                   ^^^^^^^^^^^^^^^^^^
+...
+5608 |     fn close_pane_of(
+     |        ^^^^^^^^^^^^^
+...
+9761 |     pub(crate) fn active_ssh_pane(
+     |                   ^^^^^^^^^^^^^^^
+...
+9776 |     pub(crate) fn active_connected_native_ssh_pane(
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `open_in_windows_terminal` is never used
+     --> src\ui\app.rs:10380:15
+      |
+10380 | pub(crate) fn open_in_windows_terminal(path: &std::path::Path, window: &mut Window, cx: &mut App) {
+      |               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `take` is never used
+    --> src\ui\diff_overlay.rs:1175:19
+     |
+1175 |     pub(crate) fn take() -> u64 {
+     |                   ^^^^
+
+warning: method `cancel` is never used
+   --> src\ui\emma_gate.rs:190:8
+    |
+155 | impl GateCard {
+    | ------------- method in this implementation
+...
+190 |     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    |        ^^^^^^
+
+warning: associated function `run_or_notify` is never used
+   --> src\ui\host_ops.rs:254:12
+    |
+202 | impl HostOps {
+    | ------------ associated function in this implementation
+...
+254 |     pub fn run_or_notify<T, E, F, L>(
+    |            ^^^^^^^^^^^^^
+
+warning: associated functions `local` and `len` are never used
+  --> src\ui\host_registry.rs:34:12
+   |
+22 | impl HostRegistry {
+   | ----------------- associated functions in this implementation
+...
+34 |     pub fn local(cx: &mut App) -> SharedHost {
+   |            ^^^^^
+...
+61 |     pub fn len(cx: &mut App) -> usize {
+   |            ^^^
+
+warning: function `t_select` is never used
+    --> src\ui\i18n\mod.rs:1834:8
+     |
+1834 | pub fn t_select(key: L10nKey, branch: &'static str, args: &[(&str, &str)]) -> String {
+     |        ^^^^^^^^
+
+warning: associated items `from_key` and `ALL` are never used
+   --> src\ui\ideas.rs:88:19
+    |
+ 86 | impl IdeaPriority {
+    | ----------------- associated items in this implementation
+ 87 |     /// The kind behind a key, for one that arrived from outside the UI.
+ 88 |     pub(crate) fn from_key(key: &str) -> Option<Self> {
+    |                   ^^^^^^^^
+...
+101 |     pub(crate) const ALL: [Self; 3] = [Self::High, Self::Medium, Self::Low];
+    |                      ^^^
+
+warning: associated function `new` is never used
+    --> src\ui\palette.rs:1153:12
+     |
+1152 | impl PaletteView {
+     | ---------------- associated function in this implementation
+1153 |     pub fn new(commands: Vec<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+     |            ^^^
+
+warning: method `in_a` is never used
+   --> src\ui\pane.rs:275:12
+    |
+257 | impl SplitHandle {
+    | ---------------- method in this implementation
+...
+275 |     pub fn in_a(&self) -> bool {
+    |            ^^^^
+
+warning: field `0` is never read
+   --> src\ui\presets.rs:144:26
+    |
+144 | pub struct ActiveWorking(pub u32);
+    |            ------------- ^^^^^^^
+    |            |
+    |            field in this struct
+    |
+    = help: consider removing this field
+
+warning: fields `working` and `success` are never read
+   --> src\ui\presets.rs:155:9
+    |
+154 | pub struct ActiveFills {
+    |            ----------- fields in this struct
+155 |     pub working: u32,
+    |         ^^^^^^^
+156 |     pub warning: u32,
+157 |     pub success: u32,
+    |         ^^^^^^^
+    |
+    = note: `ActiveFills` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: constant `SUBAGENT_MARK_DONE` is never used
+   --> src\ui\presets.rs:193:11
+    |
+193 | pub const SUBAGENT_MARK_DONE: u32 = 0x279563;
+    |           ^^^^^^^^^^^^^^^^^^
+
+warning: constant `SUBAGENT_MARK_ERROR` is never used
+   --> src\ui\presets.rs:194:11
+    |
+194 | pub const SUBAGENT_MARK_ERROR: u32 = 0xCF4D4D;
+    |           ^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SUBAGENT_MARK_INTERRUPTED` is never used
+   --> src\ui\presets.rs:195:11
+    |
+195 | pub const SUBAGENT_MARK_INTERRUPTED: u32 = 0xBC861D;
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `shape`, `plan`, `build`, `hunt`, `direct`, and `stashed` are never read
+   --> src\ui\presets.rs:325:9
+    |
+324 | pub struct EmmaStages {
+    |            ---------- fields in this struct
+325 |     pub shape: u32,
+    |         ^^^^^
+326 |     pub plan: u32,
+    |         ^^^^
+327 |     pub build: u32,
+    |         ^^^^^
+328 |     pub hunt: u32,
+    |         ^^^^
+329 |     pub direct: u32,
+    |         ^^^^^^
+330 |     pub stashed: u32,
+    |         ^^^^^^^
+    |
+    = note: `EmmaStages` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `0` is never read
+   --> src\ui\presets.rs:333:29
+    |
+333 | pub struct ActiveEmmaStages(pub EmmaStages);
+    |            ---------------- ^^^^^^^^^^^^^^
+    |            |
+    |            field in this struct
+    |
+    = help: consider removing this field
+
+warning: function `fit_vertical_scroll` is never used
+  --> src\ui\scrollbar.rs:59:15
+   |
+59 | pub(crate) fn fit_vertical_scroll(
+   |               ^^^^^^^^^^^^^^^^^^^
+
+warning: function `capacity_field` is never used
+  --> src\ui\settings_providers\detail.rs:44:4
+   |
+44 | fn capacity_field(
+   |    ^^^^^^^^^^^^^^
+
+warning: method `provider_segments` is never used
+   --> src\ui\settings_providers\detail.rs:685:8
+    |
+ 68 | impl Tty7App {
+    | ------------ method in this implementation
+...
+685 |     fn provider_segments(
+    |        ^^^^^^^^^^^^^^^^^
+
+warning: methods `domain` and `mask` are never used
+   --> src\ui\settings_providers\model.rs:242:12
+    |
+ 27 | impl Provider {
+    | ------------- methods in this implementation
+...
+242 |     pub fn domain(&self) -> Option<String> {
+    |            ^^^^^^
+...
+252 |     pub fn mask(&self) -> Option<String> {
+    |            ^^^^
+
+warning: method `target` is never used
+   --> src\ui\settings_providers\motion.rs:157:12
+    |
+133 | impl Segment {
+    | ------------ method in this implementation
+...
+157 |     pub fn target(&self) -> SegmentPose {
+    |            ^^^^^^
+
+warning: fields `ok`, `switch_off`, and `switch_thumb` are never read
+  --> src\ui\settings_providers\view.rs:48:9
+   |
+37 | pub(super) struct Colors {
+   |                   ------ fields in this struct
+...
+48 |     pub ok: Hsla,
+   |         ^^
+...
+62 |     pub switch_off: Hsla,
+   |         ^^^^^^^^^^
+63 |     pub switch_thumb: Hsla,
+   |         ^^^^^^^^^^^^
+   |
+   = note: `Colors` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: function `brand` is never used
+   --> src\ui\settings_providers\view.rs:225:15
+    |
+225 | pub(super) fn brand(provider: &Provider, size: f32, c: Colors) -> Div {
+    |               ^^^^^
+
+warning: function `field` is never used
+   --> src\ui\settings_providers\view.rs:296:15
+    |
+296 | pub(super) fn field(
+    |               ^^^^^
+
+warning: method `provider_row` is never used
+   --> src\ui\settings_providers\view.rs:556:8
+    |
+339 | impl Tty7App {
+    | ------------ method in this implementation
+...
+556 |     fn provider_row(
+    |        ^^^^^^^^^^^^
+
+warning: constant `TRAVEL` is never used
+  --> src\ui\sidebar_motion.rs:70:18
+   |
+70 | pub(crate) const TRAVEL: Duration = Duration::from_millis(TRAVEL_MS);
+   |                  ^^^^^^
+
+warning: function `session_icon` is never used
+  --> src\ui\sidebar_rows.rs:27:15
+   |
+27 | pub(crate) fn session_icon(
+   |               ^^^^^^^^^^^^
+
+warning: constant `LIST_PAD` is never used
+  --> src\ui\sidebar_rows.rs:14:22
+   |
+14 |     pub(crate) const LIST_PAD: f32 = 6.;
+   |                      ^^^^^^^^
+
+warning: constant `ROW_PAD` is never used
+  --> src\ui\sidebar_rows.rs:16:22
+   |
+16 |     pub(crate) const ROW_PAD: f32 = 6.;
+   |                      ^^^^^^^
+
+warning: constant `GAP` is never used
+  --> src\ui\sidebar_rows.rs:18:22
+   |
+18 |     pub(crate) const GAP: f32 = 8.;
+   |                      ^^^
+
+warning: variant `ThinkingPlaceholder` is never constructed
+  --> src\ui\subagent_view.rs:63:5
+   |
+47 | pub(crate) enum SubagentEvent {
+   |                 ------------- variant in this enum
+...
+63 |     ThinkingPlaceholder,
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `SubagentEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: constant `ROW_TITLE_FLOOR` is never used
+   --> src\ui\tab_sidebar.rs:319:7
+    |
+319 | const ROW_TITLE_FLOOR: f32 = 48.;
+    |       ^^^^^^^^^^^^^^^
+
+warning: methods `open_folder_as_group` and `tab_run` are never used
+    --> src\ui\tab_sidebar.rs:3933:19
+     |
+ 401 | impl Tty7App {
+     | ------------ methods in this implementation
+...
+3933 |     pub(crate) fn open_folder_as_group(&mut self, cx: &mut Context<Self>) {
+     |                   ^^^^^^^^^^^^^^^^^^^^
+...
+4326 |     pub(crate) fn tab_run(&self, index: usize, cx: &gpui::App) -> Vec<usize> {
+     |                   ^^^^^^^
+
+warning: function `last_segment_title` is never used
+   --> src\ui\tab_strip.rs:342:15
+    |
+342 | pub(crate) fn last_segment_title(raw: &str) -> String {
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: function `elide_end_clusters` is never used
+   --> src\ui\tab_strip.rs:483:15
+    |
+483 | pub(crate) fn elide_end_clusters(
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: constant `TAB_COUNT_GAP` is never used
+   --> src\ui\tab_strip.rs:952:7
+    |
+952 | const TAB_COUNT_GAP: f32 = 5.;
+    |       ^^^^^^^^^^^^^
+
+warning: function `attention_badge_width` is never used
+    --> src\ui\tab_strip.rs:1304:15
+     |
+1304 | pub(crate) fn attention_badge_width(count: usize, base: f32) -> f32 {
+     |               ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `hairline` is never used
+   --> src\ui\theme.rs:965:15
+    |
+965 | pub(crate) fn hairline(window: &Window) -> Pixels {
+    |               ^^^^^^^^
+
+warning: method `todo_group` is never used
+   --> src\ui\todo.rs:313:19
+    |
+ 88 | impl Tty7App {
+    | ------------ method in this implementation
+...
+313 |     pub(crate) fn todo_group<'a>(&self, visible: &[&'a Task], stages: &[Stage]) -> Vec<&'a Task> {
+    |                   ^^^^^^^^^^
+
+warning: function `priority_bars` is never used
+   --> src\ui\todo.rs:611:15
+    |
+611 | pub(crate) fn priority_bars(priority: IdeaPriority, ink: Hsla) -> impl IntoElement + use<> {
+    |               ^^^^^^^^^^^^^
+
+warning: function `project_mark` is never used
+   --> src\ui\todo.rs:668:15
+    |
+668 | pub(crate) fn project_mark(name: &str) -> String {
+    |               ^^^^^^^^^^^^
+
+warning: function `project_ink` is never used
+   --> src\ui\todo.rs:685:15
+    |
+685 | pub(crate) fn project_ink(name: &str, cx: &App) -> Hsla {
+    |               ^^^^^^^^^^^
+
+warning: fields `show_done` and `show_discarded` are never read
+  --> src\ui\todo_state.rs:81:16
+   |
+62 | pub(crate) struct TodoUi {
+   |                   ------ fields in this struct
+...
+81 |     pub(crate) show_done: bool,
+   |                ^^^^^^^^^
+82 |     pub(crate) show_discarded: bool,
+   |                ^^^^^^^^^^^^^^
+
+warning: call to `.clone()` on a reference in this situation does nothing
+   --> src\ui\todo_board.rs:104:49
+    |
+104 | ...                   .child(agent.clone()),
+    |                                   ^^^^^^^^ help: remove this redundant call
+    |
+    = note: the type `str` does not implement `Clone`, so calling `clone` on `&str` copies the reference, which does not do anything and can be removed
+    = note: `#[warn(noop_method_call)]` on by default
+
+error: linking with `link.exe` failed: exit code: 1104
+  |
+  = note: "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe" "/NOLOGO" "D:\\Personal\\vibe-coding\\essrj\\target\\debug\\deps\\rustc45MAo4\\symbols.o" "<17 object files omitted>" "D:\\Personal\\vibe-coding\\essrj\\target\\debug\\deps/{libgpui_platform-b35ea68fe7c33daf,libgpui_windows-fa4e859bc5d8e646,libwindows_registry-b68ae3844d1fc2bf,libaccesskit_windows-108ea0f6128d3da8,libaccesskit_consumer-28420fdf991a0114,libhashbrown-b6293da5da6f50f8,liballocator_api2-e0bdd56066ca7726,libfoldhash-ef734e5b1e3a19d7,libplist-8d4e37af323b3bcd,libtime-e71509beafb5fb93,libpowerfmt-f6f94fe73e3fb10b,libnum_conv-bcb0e39193864376,libderanged-22e8c5b6f8c0e41f,libtime_core-a566075169066875,libquick_xml-6cf02a79aca0638d,libserde_yaml-7920e2b7fab62b8a,libunsafe_libyaml-0f47ab83cdbfb69c,libgpui_component_assets-70d5953b10be2e21,libjieba_rs-619efd736e54a253,libbytecount-00dee8a0f68780e1,libphf-44acc81153f20610,libphf_shared-dc134c96f43642c6,libinclude_flate-c34b460f1e21e825,libinclude_flate_compress-6b12a97649bd3f5e,libzstd-80063bfcb974c853,libzstd_safe-38bfdea383beed48,libzstd_sys-f5c3dfe4030a8a55,liblibflate-a17cda34d4e32414,libdary_heap-ad777a4546d6a2bb,libadler32-541f20ecdebcdeb3,liblibflate_lz77-79f493fb4fd7b3f5,librle_decode_fast-9897f44c2d106a0c,libno_std_io2-93af6b736b9b644e,libcedarwood-6b3647d4bd6d4b37,libnotify_rust-221b1890e4901bf9,libtauri_winrt_notification-830448286d80d019,libwindows_version-428da3508308ea34,libkeyring-9826391a3990012a,libwindows_native_keyring_store-34066785719bf7d9,libkeyring_core-d3068629d49726a0}.rlib" "<sysroot>\\lib\\rustlib\\x86_64-pc-windows-msvc\\lib/{libtest-*,libgetopts-*,librustc_std_workspace_std-*}.rlib" "D:\\Personal\\vibe-coding\\essrj\\target\\debug\\deps/{libtray_icon-27c03ba440599ba5,libmuda-de5f2f604e6124f1,libdpi-b5deb2d92d136f9f,libkeyboard_types-6c1e42b5082f1c95,libcrossbeam_channel-2402c7ffe98b8926,libgpui_component-94cbd233e20a1030,libtree_sitter_svelte_next-020cd7ab791299b8,libtree_sitter_lua-54dac64b34aba5dd,libtree_sitter_kotlin_sg-b1d936f7287d2a4d,libtree_sitter_astro_next-720313d84187b2af,libtree_sitter_php-d1d3a3d4d0b1ddb1,libtree_sitter_embedded_template-fa803f78551b0bb8,libtree_sitter_elixir-63e654f6c3722c40,libtree_sitter_diff-dde447919a566d6c,libtree_sitter_typescript-d2805428711eb570,libtree_sitter_cmake-7f72912a391cdbb1,libtree_sitter_make-153178a461551b46,libtree_sitter_proto-5a8796ff0cb4f5cf,libtree_sitter_graphql-2ba2a2b4cb9bd909,libtree_sitter_c_sharp-af29f5b5c9f40829,libtree_sitter_sequel-3740ab10f8bf7b02,libtree_sitter_scala-1363ea25d711c4aa,libtree_sitter_swift-f6c7eb02b40e513d,libtree_sitter_css-00391ccc698e5bd0,libtree_sitter_html-53169d7507ad4dbe,libtree_sitter_bash-2d36051fb64bc89d,libtree_sitter_ruby-236effb90c110c1f,libtree_sitter_python-5dd0a888b314f69f,libtree_sitter_java-ec9077190ad87870,libtree_sitter_zig-bd0de8e53c2a32be,libtree_sitter_jsdoc-c8ff26c04cbe5d3b,libtree_sitter_javascript-a5b80be3e873aa05,libtree_sitter_cpp-7fa83bea11304152,libtree_sitter_c-19a9d96387ea6dbd,libtree_sitter_go-190572a5dfb508f6,libtree_sitter_rust-dbd753af035a4f1e,libtree_sitter_yaml-f51e66fbef7b4876,libtree_sitter_toml_ng-2abfa32f5589265a,libtree_sitter_md-52e5a5e49bad9c3d,libtree_sitter_json-afc399cda3f0d494,libenum_iterator-2b82c22885ca65fc,libnotify-2db378a16eb3446e,libwindows_sys-0d4dc8e6ddb83da0,libnotify_types-c15334a505c4df78,libmarkdown-7db4dbaeee487af9,libunicode_id-c630f5e8e95bb84e,libmarkup5ever_rcdom-f79feefee2c7e24d,libhtml5ever-34a7169da80c6c00,libmarkup5ever-e48547d7aa796a2f,libstring_cache-a60fdee8ee050e2c,libprecomputed_hash-7d7f182b0574b46f,libphf-2997261d6253f6ce,libphf_shared-30e4542270262b1d,libunicode_segmentation-5836bfc95fc66f64,libinstant-e1b42492993fefe6,libtree_sitter-b10b0a7c36f73584,libtree_sitter_language-5bec4a619122f6fa,libstreaming_iterator-19cbe9b602af3c41,libzed_sum_tree-818558e7b3290ad1,libitertools-3fbd95453cd085ee,librust_i18n-3e04604d073fad65,librust_i18n_support-b3e7b68723791e10,libbase62-72a14a9ad7668694,libtriomphe-9839ba2bfc9b74a5,libarc_swap-5f18c2d266ea8084,libropey-db3aa99d59ac0632,libstr_indices-021e9f1c524c8d1a,liblsp_types-c336aeb4755fec3d,libfluent_uri-c4b8df5b9b71bb9f,libbitflags-a832de7d1a146dc3,libalacritty_terminal-1afdfda61bcf8375,libmiow-c4ccc8f5282599a1,libunicode_width-dc896a5a3b1000ba,libvte-95d9e8d832bd8e40,libcursor_icon-cc9c0f1148dca18a,libreqwest_client-22cd5b1b8e318646,libhttp_client_tls-1926f012cd866aa2,librustls_platform_verifier-bb4f8eade4d2ef08,libzed_reqwest-469198a1c1cc7d55,librustls_pemfile-349aa00c6e2cc794,libwindows_registry-56d07ada0b53a54e,libwindows_strings-d71796f0176d568d,libipnet-7ac07dbb7e966180,libtokio_socks-f8b2fa394e4281c6,libhyper_rustls-1a0d22ba7f2c8307,librustls_native_certs-6c2946a354e4f9ae,libschannel-a3bd60f053f30d24,libtokio_rustls-a81a99f1e4f4412a,libencoding_rs-c5d076c013f0b841,libsimdutf8-f9d878293e0b551a,libcore_detect-2a7ac79db03cf095,libmime_guess-a4334ab20275c266,libmime-7b78e6d17f21aade,libtower-83ccd479b55d2ecc,libsync_wrapper-d904b50af50f76dc,libtower_layer-cf12b30aba3de34d,libhyper_util-18d29d6d3f03009a,libtower_service-0947ec402c57eb22,libhyper-9650339c54d25b5e,libwant-9a28a23a0f96094d,libtry_lock-2625a326d21abf24,libh2-c5c8184a72b7caff,libhttp_body_util-6290f3abc4799d69,libwindows-775aacfd6f5c8870,libwindows_core-d222a7e76ee1ee4a,libwindows_strings-4d8ade392a5ab0fb,libwindows_result-d0a787be71b8071b,libgpui-921c8aa838e01a95,libspin-cf18bb2fc22d5816,libwindows-287ff3211b332a96,libwindows_numerics-3f34342a00ff19c9,libwindows_collections-479f5e0bdcb213c2,libwindows_future-ce9add9f9cdf9064,libwindows_core-836c084a199b3bfc,libwindows_strings-f06609421826104e,libwindows_result-b97abffe453ff4dd,libwindows_link-e957499f70bc8bec,libnum_cpus-7b8ba9971af5171b,libpollster-822de0bf4a4ebc87,libgpui_shared_string-53ccdc2e57fab9ce,libsmol_str-fb1008a17b2d04fc,libctor-89b89782a6b1cc0c,libinventory-b22d61457c0d3be1,libaccesskit-44ce1cd5f80e7baa,libresvg-f1eddeab106666ef,libusvg-4be43e7c8fdaefe9,libunicode_bidi-deb3958e32050100,libunicode_vo-6c2ceb63bbaf303f,libimagesize-ca3c09811f614e21,libdata_url-551a054b1faa5384,libxmlwriter-9a0a644d09dd3921,libsimplecss-5dc1b7f5cc948da8,libroxmltree-3f116e15582f1f44,libsvgtypes-9f799b36e8a66cef,libkurbo-0eb0b0711c7456db,libpolycool-6535db009012cdde,libsiphasher-54d44b177a371183,librustybuzz-866135b3f556b299,libunicode_bidi_mirroring-2cd763ea929924b9,libunicode_script-8fc1c173d217c4ff,libunicode_properties-d840d6f3d74533f6,libunicode_ccc-f709e56eaea2fb2e,libfontdb-a04c84f1af0ea14b,libmemmap2-9f26d484716b0904,libtinyvec-c92aeaf99dc3f3bf,libtinyvec_macros-8bafc86f8776e277,libttf_parser-1fb8637c143e2829,libtiny_skia-37bad62def8776dd,libtiny_skia_path-799cc82901940ff3,libstrict_num-7d2204e15a3ce7f7,libfloat_cmp-9bf1e148d244b052,libarrayref-293ebebc745b7b1b,libstrum-b5b2bc0d216e9b08,libseahash-0166794b7fcfdeaf,libraw_window_handle-0bab2364ce1db85c,liblyon-828bb7109d3b1dc9,liblyon_tessellation-00a7bb926a9318e9,libfloat_next_after-5022ba12183019bd,liblyon_algorithms-13d2fffc0d384fc8,liblyon_path-bfc313135fa2893b,liblyon_geom-a3931af12922edc8,libetagere-4276adaad8526f5c,libsvg_fmt-5d47e80dc4dac9f4,libeuclid-630bddf7d4e0b835,libtaffy-6280cc88e585ba81,libgrid-1925155ed36e2bb5,libsum_tree-16e7346b64e08b91,libztracing-70132edc736cb7dc,libtracing-8f28bb96e68105df,libtracing_core-70b162206ed17574,libheapless-1edb8f965947de27,libhash32-ab16e05b08f047e6,libstacksafe-99806a21be511247,libstacker-52e15c0543ddb911,libpsm-10b9b721def74936,librefineable-3503eb8a4a540c3a,libproptest-e9977690fc1c7b3c,libunarray-062b214c370cb2cd,librand_xorshift-6386177526e5ee63,librusty_fork-53b92f4e0b9fa7b4,libwait_timeout-fabb3be461307bbd,libfnv-5758b60e06a32c3d,libquick_error-c919fec0e34a07ae,libbit_set-d626e720ce7e8f40,libbit_vec-8bddcdcabc585baf,libpostage-8fd58f3176f287e7,libpollster-749a4b6d1e735073,libcrossbeam_queue-5afd14f1d4f6a79d,libstatic_assertions-0f312509b58c1ab1,libatomic-bee68dd8200a325c,libfutures_concurrency-9bd1ee29ef00243d,libfixedbitset-29a7aa7373be6deb,libimage-518d838db7fb9706,libqoi-a2776318c016e9f3,libmoxcms-8e81a75aa0bc3127,libpxfm-605097decb0fad52,libimage_webp-1355f9e21790b1ba,libtiff-44cace8d415a197c,libfax-893dbfb11834c3f2,libpng-d4ec8629df641b93,libfdeflate-d4cc576a9ae01d4e,libexr-675dfa15214f8700,libzune_inflate-225f9a829eaea74b,libbit_field-00b36ef51c65a903,libpulp-31358ad40ad47fd1,libnum_complex-d83894dd02e0007c,liblebe-23f5af56d6ec759e,libhalf-ed2af44a3ff90d28,libzune_jpeg-11a99b09b57630e6,libzune_core-eacb4b8c52e61e01,libgif-4eea4f52d9eda1b6,libcolor_quant-cca974814503d9cf,libweezl-4b8a9ac2ae8b7a30,libbyteorder_lite-3e1cce3051dc6ded,libravif-5699f863062ff498,libloop9-5f1ff0e38b16db61,libavif_serialize-ce1e0461c3043ea7,libquick_error-72f215eac26b5788,librgb-818e708d452e3571,librav1e-5238e194b1d09941,libprofiling-b4a9ae730f2ddf6a,libav_scenechange-2d61072dc5401abb,liby4m-2b1997a9073c1501,libaligned-433d88981cdf299d,libas_slice-6a9cc91a49b646d4,libav1_grain-67dc87caef44d52f,libnom-98ee688f65331ada,libnum_rational-5519eefac0488137,libnum_bigint-c2960cb0e412e9af,libmaybe_rayon-2459c5560844f422,librayon-3a47817dff3f5b82,librayon_core-332e3f54c002f7dc,libv_frame-07dd9d1bb318d75c,libarrayvec-2dbfa77e6c6090e5,libaligned_vec-b5223da003a1579d,libequator-08328ab3f75fd6de,libbitstream_io-cae4adf39e1af3bc,libimgref-e952eeeb9c875430,libbytemuck-35d832022eca8a80,libhttp_client-773ff483cf9e65bc,libserde_urlencoded-559c4972e3e15c97,libasync_tar-b92b60129bb1657e,libfiletime-1894890814107bb0,libasync_std-9a155e67974f5ba3,libasync_global_executor-bb9b48e199d26bdb,libasync_channel-001ed6a26624b2ac,libevent_listener-520578af38458328,libpin_utils-6784c610765b499d,libkv_log_macro-8839d64d7fe87625,libtempfile-ff4ae1127c1c4e22,libutil-f1f34599254a9dd2,librust_embed-26669050082505ce,librust_embed_utils-568f21d2a3adb15f,libserde_json_lenient-cc5dcc76a3b67d60,libryu-adcbca6ce87758f5,libshlex-feac68dfb7e88753,libwhich-0cede50c7fbc7e7f,libwinsafe-b3a085352be75012,libhome-ed7786f9245a9977,libdunce-ba72e87430e4c3e9,libdirs-51f206f49d202c2e,libdirs_sys-e7debc89bbaca154,liboption_ext-9277656ae8d467a0,libtake_until-f7cfc6e8a3bee060,libunicase-e0fb48bb07bf082a,libtendril-d739d5f4949af88d,libutf8-23c199af8f281936,libfutf-4e036d580c9d92d3,libdebug_unreachable-f91a75a8d2930852,libmac-400a89a5c4e398e6,libregex-132b1c13b49210ab,libfutures_lite-26c89efe973c09bb,libfastrand-7b2f1049b25c07a9,libwaker_fn-9c3716cafafecc6e,libasync_zip-4139ed61242301ec,libpin_project-84f5483b07fd9952,libsha2-4bf30ca48c961c9c,libcpufeatures-dd8cdf9b96e3214a,libdigest-a56589f167b9bdc6,libblock_buffer-1f84f59e0b03d544,libcrypto_common-ce4f76ee87632235,libasync_compression-388db244ca1aaf46,libcompression_codecs-8b7ae2bb66653d4e,libdeflate64-b7e0cdaf68dc3a9d,libbzip2-7ad39953d962e75d,liblibbz2_rs_sys-f3d1d53434b77d92,libcompression_core-78ecac7042872b22,libhttp_body-a73f06fa215d6d09,libslotmap-6ce5834026195637,libitertools-e1b50af2ff3b8ef9,libeither-06296bcec6d92fe2,libderive_more-19e9a2b6504d424d,libscheduler-04ec3571166e7985,libflume-aa9a7ce0b654d567,libnanorand-6776b6c44095401b,libspin-70cb95e0f1bccf7d,librand-578b3351ade754a0,librand_chacha-0e8e0f88a5d57698,libppv_lite86-db405c182b9c84b9,libzerocopy-120921b5833bb48c,librand_core-98b3125628f63c04,libbacktrace-ecf704f2f7811b27,librustc_demangle-444c41985d92b64c,libweb_time-2a86fb421b83ad13,libparking_lot-da0beb6fe694a434,libschemars-9652e6c56ba282aa,libdyn_clone-a302a7a17f310f40,libref_cast-e361df64a45ad6dd,libcollections-2c2f352ce07aac96,libgpui_util-2e1d863ae0ffde09,librustc_hash-2ec01f00dfdcb0c6,libtty7_core-819bb467b2e78f81,libsmol-5555577b2fce8394,libasync_process-df6b5ade228e024c,libasync_net-f0164d8b481f7921,libasync_fs-2b41b2726627f374,libasync_lock-e9e62f4077e030f6,libblocking-efeebc8348463920,libpiper-249369598a9a2227,libatomic_waker-22ca9093bb7f4089,libasync_channel-7409bf2090f4b529,libevent_listener_strategy-5da2d8a412f236cd,libevent_listener-04ac65d1f4eb67b3,libasync_io-c93626be1c17c1c3,libpolling-34bacbfdf0489748,librustix-6d1ab089691509f6,liberrno-892580006fb8c760,libasync_executor-e04d2e7fcc0a02d3,libfutures_lite-f4be1db23649d701,libparking-fa2c61d2279e2327,libfastrand-9ca1e996e2936e2f,libconcurrent_queue-d4803307d400ff48,libasync_task-ff32af2cea237b3a,libgetrandom-5046db389955d0ff,liburl-a60232e2daf2f4b4,libidna-4de25b5d49e24c4c,libidna_adapter-5152330e99454f2f,libicu_properties-0ba90cd4e3838875,libicu_properties_data-ccd202f39272585a,libicu_normalizer-f4fe20540ad71a16,libicu_normalizer_data-db39b1d7abde209c,libicu_collections-96c84170928e0a21,libutf8_iter-dfee03544e33a556,libpotential_utf-260b32158a636783,libicu_provider-adccbd38426ada58,libicu_locale_core-7bd5b15926a30092,libtinystr-a8626f26b2f2352a,liblitemap-10f165dbb360587f,libwriteable-b46ca6303be801a9,libzerovec-da86357efeb99f3f,libzerotrie-a97db628387a434e,libyoke-16021864e8a858d7,libstable_deref_trait-39d21eab90e9ec4e,libzerofrom-fa9de84ef52ed824,libform_urlencoded-227cf9d50dcd4e6d,libtoml_edit-dc6649f8bbe1d07c,libtoml_parser-b80c4928c9f77a2b,libwinnow-39b870e92a059c51,libtoml_writer-f426852d895df823,libtoml_datetime-d73fc7e32ef8c508,libnotify-e31bda6abbb0dec9,libwindows_sys-ccc9cda783ca6b76,libwindows_targets-e7a15aafc36723f0,libnotify_types-f795ccdfaf2ec443,librussh_sftp-19ace1cb9f72165d,libserde_bytes-ac86dbf4ff00f5d1,libchrono-c3e2d0778075cfe5,libtokio_util-3c5cb87ebdf1b574,libdashmap-b041578d345a998a,liblock_api-a9f735fbacf6764a,libscopeguard-b3a474e112b9f69a,libhashbrown-674351b4eb1898ea,libonce_cell-1652d00e0a7f6a81,libparking_lot_core-e8a7778454d6186e,libbitflags-1e89321a83789a94,libportable_pty-fcaac4f9c91f755d,libshell_words-0462a95d527a5974,libserial-c6b086ecdeb5e64f,libserial_windows-e8c8cf525bf86c94,libserial_core-eda3092f84e0a3e7,libshared_library-91afc36fc1bae0e3,liblazy_static-64bc780b1e03a4da,libfiledescriptor-7629560368b7e84b,liblibc-192da7db3aeae397,libthiserror-be0582365c4a2b69,libwinreg-87c7034ba7fd4651,libdowncast_rs-786ca170e1000f30,librussh-8c417938cd7ce602,libpageant-b1da1c18f87b1ee9,libwindows-34fb3d17ed2d21b4,libwindows_core-f0e2606198131f0f,libwindows_strings-37ae0b91df5a5a3f,libwindows_result-dfc1e135a14b277d,libmd5-1d37a11b0df3991f,libflate2-4eb4044ff82ade77,libminiz_oxide-8987c658e80132ff,libsimd_adler32-cc370a10ba8f0979,libcrc32fast-943c51a09d326720,librussh_util-a4634d61c1c5f20a,libdata_encoding-bea67296c7c1dc39,libgeneric_array-bab31f3612848eb9,libgeneric_array-41c0261a4bea54f9,libml_kem-760712fb46883d5e,libkem-e03fa08a9ab34af7,libsha3-0232b5cc8bcd8076,libkeccak-4b228f5fcb3c0bfe,libmodule_lattice-3c465ab5b43c2770,libinternal_russh_num_bigint-9feb7301e3c20f32,librand-f50e55d502d39ca3,libnum_integer-e2fc99e53887031a,libhex_literal-7a3ed865872757d9,libssh_key-f8f648f830f2d1d2,libed25519_dalek-b0b891e919951c3c,libcurve25519_dalek-5896c607eeab5ed1,libed25519-766482963521f03a,libp521-ef44ec56d1458d17,libp384-ba0bb06aff2839c5,libp256-655b196670b2f0d4,libprimeorder-392a0985b3866a85,libwnaf-4c64139f89ad5419,libprimefield-d490b6e7ced6fc43,libecdsa-2bbd61e7917c3702,librfc6979-3c889c1c74d2cf76,libelliptic_curve-e59dc4a2d425a834,libgroup-fdc8254ef4642c9c,libff-72cb350e6164b786,libhkdf-6e9349fae2991795,libsha1-992c6a19aab70f09,libhex-6066fb53042dc1e0,libargon2-a41dee93ff9220a2,libblake2-648719e0a21cfb6c,libbcrypt_pbkdf-39e74267d55368bf,libblowfish-ff77fcfcc54dffce,librsa-dd8271c8002e4b51,libpkcs1-d1ca7cb11dc6e349,libpkcs8-45f9b19653de2a2e,libpkcs5-f65afaac11f34a0f,libscrypt-cc914312aec9e905,libpbkdf2-3280ac67bdc36639,libhmac-78fa9e2a513632f7,libcbc-54d9f5ac8db93418,libspki-7e60f59870b704c7,libcrypto_primes-f361cdf2e7ebcb92,libsignature-7bf8cbf13f8b77ab,libssh_cipher-64a05152b617b084,libaes_gcm-017f60b7a5e698a4,libctr-3f393f15a4d526b4,libghash-deab7e3c82e82e13,libpolyval-2176418f9b069363,libpoly1305-35875c4328cd991c,libuniversal_hash-e80305d14a075c00,libaead-756396703256a6dd,libchacha20-db2eb80a03bb6627,libaes-7477d9eba7568d94,libcipher-3c04ce8a74106811,libinout-ff2146e3846376bc,libblock_padding-35963ef172fb2d40,libsec1-ea838b630610e34d,libder-acbbe0b4a4e0e96a,libbase16ct-bbcd777a0d57ce5f,libthiserror-d51d21fd4af3ef5e,librussh_cryptovec-4d7380bb61bb4b9b,libssh_encoding-8bbeba4fe5b10948,libcrypto_bigint-3f65b53771ead865,libnum_traits-6f74e3792af66f6a,libcpubits-ba48af0419f7d536,libpem_rfc7468-dcab859edf1f63c0,libbase64ct-93d8e57a6018ad67,libfutures-9237a3996aceb325,libfutures_executor-c09796fd845cc4a9,libfutures_util-5c68849df8a3da7e,libfutures_io-c856e8fe335bec6b,libslab-7c5bcbcb454906ed,libfutures_channel-8170d250da24bae8,libfutures_sink-790b64849bc52784,libfutures_task-9ddbebe88ebbd9c0,libfutures_core-e949ee5fc1d2721c,libtokio-4825c0da9e49310f,libsocket2-64d3e0f7302c1b2e,libmio-ff530bcb3648aa70,libpin_project_lite-e28a1653c8a9bca6,libwinreg-8a8ece007cf3e9c8,libwindows_sys-9b46440d48939c80,libwindows_targets-9f7793b3ea9ede08,libureq-ef970c03f998d0e2,libwebpki_roots-cd5c6c46d183e685,librustls-ab87a508e5a66c2b,libwebpki-c646bde94dfd4f17,libaws_lc_rs-eae2adaf707514f3,libuntrusted-d7d76a8751a5ef0c,libaws_lc_sys-11383c68b7b0f953,libring-627486f5a7383885,libgetrandom-95e4e53a7c2f13ef,libuntrusted-c3699cd2ecd80f6a,librustls_pki_types-974defb81634a527,libsocks-b10c49d59a4fc92a,libwinapi-205bf50a7b334b8b,libbyteorder-02d6c4bd4c066e0f,libpercent_encoding-f108acc224760247,libwinreg-1195865715b3f4e3,libutf8_zero-c4121c843ac3c8ba,libureq_proto-2fb3b6b91bfa9dd3,libhttparse-767b4dea15a67b8e,libbase64-2e442d3546ae2750,libhttp-f4525ca5805364cc,libbytes-859bfe5ffe4642b2,libserde_json-8a2e2021dd88b57f,libitoa-c69ed3afc9dc5bf0,libzmij-ab330df2d1c53c09,libindexmap-73d03a3fb07f9f97,libequivalent-11dd4535433ca5f9,libhashbrown-767028be9bdb4e5b,libsha2-b10041f92624066c,libcpufeatures-f5baa3bb8c014370,libdigest-7ed5a701a63c0595,libconst_oid-4a0e9d8d30361302,libcrypto_common-ac0f598a881249eb,libblock_buffer-1d86d70cae6f7c3e,libhybrid_array-1124367035b549ce,libctutils-3c188980ea49dc7a,libsubtle-9b9883ac76f9d431,libcmov-d23a3cb5d5282b22,libzeroize-62ef30c906f4a6a7,libtypenum-9561da4e815f071a,libignore-8a62de822c74c399,libwalkdir-bee729f081a648da,libsame_file-64ef801208a02913,libcrossbeam_deque-731a3e49278c47e8,libcrossbeam_epoch-5886550762a78cce,libcrossbeam_utils-18cd21a10b0a2b7d,libwinapi_util-68d44f99984ee67e,libwindows_sys-7e9dd947b50598dd,libwindows_link-92f58980b6d34ad4,libglobset-c0589dbe51a280bb,liblog-867eb46746dbc744,libvalue_bag-1e0cde7f88b3eb39,libvalue_bag_serde1-172d9a15fd3eb100,libserde_fmt-2c23ae7d44270144,liberased_serde-f6c1d7d4785d193c,libtypeid-f73c71c8a09ab008,libregex_automata-e46f3fbb017f4536,libregex_syntax-950e39929e553b03,libbstr-3460e7526a6e90e1,libaho_corasick-e0a86c4afa904b01,libmemchr-d1445b357c28867d,libsmallvec-ad9f722eca6dae34,libbase64-27e5ecba6b5f398d,libanyhow-b139f1f2e4863421,libuuid-69d47fec003c3200,libgetrandom-95fa7392e56e64dc,librand_core-934d4c269473297c,libcfg_if-a0d95b7eaa748af6,libsha1_smol-021284201683540e,libserde-cdd45fdb60233850,libserde_core-fe4fd0d3404913b9,libwindows_sys-fa236d40872589ce,libwindows_targets-d570cab1de2819d9}.rlib" "<sysroot>\\lib\\rustlib\\x86_64-pc-windows-msvc\\lib/{libstd-*,libpanic_unwind-*,libcfg_if-*,libwindows_link-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libunwind-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "kernel32.lib" "D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.53.1\\lib\\windows.0.53.0.lib" "D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\gpui-159b233fd3c6c35e\\out\\gpui.lib" "advapi32.lib" "kernel32.lib" "ktmw32.lib" "user32.lib" "ntdll.lib" "shell32.lib" "kernel32.lib" "D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.53.1\\lib\\windows.0.53.0.lib" "legacy_stdio_definitions.lib" "D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.48.5\\lib\\windows.0.48.5.lib" "bcrypt.lib" "advapi32.lib" "advapi32.lib" "cfgmgr32.lib" "gdi32.lib" "kernel32.lib" "msimg32.lib" "opengl32.lib" "synchronization.lib" "user32.lib" "winspool.lib" "ws2_32.lib" "D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib\\windows.0.52.0.lib" "kernel32.lib" "kernel32.lib" "kernel32.lib" "ntdll.lib" "userenv.lib" "ws2_32.lib" "dbghelp.lib" "/defaultlib:libcmt" "/NXCOMPAT" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\gpui-159b233fd3c6c35e\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\stacker-35bfdafcbfad1ad7\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\psm-4110817eb48af73c\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-d54f7d662d9629af\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-astro-next-9f401014b6d83b5d\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-bash-a655b3bde5285f88\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-c-26ee8a16084b126e\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-c-sharp-828deb4768b063a7\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-cmake-0ca91a69278d5fec\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-cpp-7ce079d0af865a7c\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-css-8da566c38bcce397\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-diff-f412b97dc70ad4dd\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-elixir-c195a4cdfe53346e\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-embedded-template-9cb5f2b707fd7aa4\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-go-f091f99a62ad2286\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-graphql-2ba387a3b678aa1d\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-html-c24572255138c883\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-java-813fa7cb9a58e5af\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-javascript-1f21697c2ef17bcd\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-jsdoc-17c8d69dde7fb8da\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-json-fd4fb1ad87bc4c64\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-kotlin-sg-855864117475ed40\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-lua-d720b04eaaa4a969\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-make-52721d788a5abe95\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-md-adad2f63d626e1e4\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-php-6aa85fa10e59ed19\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-proto-a0e2114dc883c47a\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-python-336d986668345431\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-ruby-db4ad122e5848cf1\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-rust-ccfa3b2c1cc0d524\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-scala-80b4f9f17dcaf21e\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-sequel-ed6414095ba408aa\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-svelte-next-01661e4cd9565cce\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-swift-2a8aaa0580468739\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-toml-ng-9ab51f27eaff89fc\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-typescript-e3657d272ad7971c\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-yaml-f0de6483df8c2687\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tree-sitter-zig-0ed17b0e631719dc\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\zstd-sys-f1f04acfb06055e3\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\aws-lc-sys-aff6b48b207c7ac8\\out" "/LIBPATH:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\ring-18199610f00825b7\\out" "/LIBPATH:D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.52.6\\lib" "/LIBPATH:D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.53.1\\lib" "/LIBPATH:D:\\Apps\\Scoop\\persist\\rustup-msvc\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\windows_x86_64_msvc-0.48.5\\lib" "/OUT:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\deps\\tty7_app-88d43ed22002c98e.exe" "/OPT:REF,NOICF" "/DEBUG" "/PDBALTPATH:%_PDB%" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\intrinsic.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\liballoc.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\libcore.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\libstd.natvis" "/NATVIS:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\deps\\rustc45MAo4\\tty7_app-0.natvis" "/NATVIS:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\deps\\rustc45MAo4\\tty7_app-1.natvis" "/NATVIS:D:\\Personal\\vibe-coding\\essrj\\target\\debug\\deps\\rustc45MAo4\\tty7_app-2.natvis" "/STACK:8388608" "D:\\Personal\\vibe-coding\\essrj\\target\\debug\\build\\tty7-006e9db8a5da55cf\\out\\resource.res"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: LINK : fatal error LNK1104: 无法打开文件“D:\Personal\vibe-coding\essrj\target\debug\deps\tty7_app-88d43ed22002c98e.exe”
+          
+
+warning: `tty7` (bin "tty7-app" test) generated 79 warnings
+error: could not compile `tty7` (bin "tty7-app" test) due to 1 previous error; 79 warnings emitted

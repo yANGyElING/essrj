@@ -1,0 +1,25 @@
+
+running 20 tests
+test ui::todo::tests::a_title_leads_the_original_note ... ok
+test ui::todo::tests::polish_failures_say_what_to_do ... ok
+test ui::todo::tests::relative_time_steps_through_units ... ok
+test ui::todo_board::tests::board_columns_share_the_page_width ... ok
+test ui::todo_board::tests::board_keeps_one_compose_entry ... ok
+test ui::todo_board::tests::board_never_exceeds_the_available_page_width ... ok
+test ui::todo_chrome::header_layout_tests::a_single_click_opens_the_project_list ... ok
+test ui::todo_chrome::header_layout_tests::clicking_the_input_keeps_its_height ... ok
+test ui::todo_chrome::header_layout_tests::closing_the_composer_cancels_a_polish_in_flight ... ok
+test ui::todo_chrome::header_layout_tests::filters_intersect_project_kind_and_search ... ok
+test ui::todo_chrome::header_layout_tests::header_controls_stop_short_of_the_floating_window_chrome ... ok
+test ui::todo_chrome::header_layout_tests::header_controls_survive_the_narrowest_window ... ok
+test ui::todo_chrome::header_layout_tests::polish_sits_beside_add_once_the_composer_is_open ... ok
+test ui::todo_chrome::header_layout_tests::polish_stays_out_of_the_collapsed_composer ... ok
+test ui::todo_chrome::header_layout_tests::polishing_an_empty_draft_asks_for_words ... ok
+test ui::todo_chrome::header_layout_tests::the_composer_asks_for_a_project_not_a_type ... ok
+test ui::todo_chrome::header_layout_tests::the_rewrite_lands_in_the_same_line ... ok
+test ui::todo_chrome::header_padding_tests::floating_chrome_is_reserved_on_the_edge_it_occupies ... ok
+test ui::todo_chrome::header_padding_tests::plain_title_rows_keep_the_page_margin ... ok
+test ui::todo_list::tests::list_titles_keep_generated_subjects_and_limit_plain_drafts ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 2472 filtered out; finished in 2.44s
+

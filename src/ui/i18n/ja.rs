@@ -465,7 +465,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsConnection => "接続",
         L10nKey::SettingsCreate => "新規作成",
         L10nKey::SettingsAllHostsDefaults => "すべてのホストの既定値",
-        L10nKey::SettingsAllHostsDefaultsDesc => "すべてのホストに適用されます。ホストごとの詳細設定で上書きできます。",
+        L10nKey::SettingsAllHostsDefaultsDesc => {
+            "すべてのホストに適用されます。ホストごとの詳細設定で上書きできます。"
+        }
         L10nKey::SettingsDiscardChangesTitle => "保存していない変更を破棄しますか？",
         L10nKey::SettingsDiscardChangesBody => "編集中の接続に、まだ保存していない変更があります。",
         L10nKey::SettingsKeepEditing => "編集を続ける",
@@ -2406,7 +2408,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabContextWake => "復帰",
         L10nKey::TabTooltipAsleep => "休止中 — 選択すると復帰",
         L10nKey::TabWakeFailed => "タブを復帰できませんでした：どのペインも起動できません",
-        L10nKey::TabCloseWakeRetry => "次のタブを復帰できません。しばらくしてから閉じ直してください。",
+        L10nKey::TabCloseWakeRetry => {
+            "次のタブを復帰できません。しばらくしてから閉じ直してください。"
+        }
     })
 }
 

@@ -1,0 +1,11 @@
+{
+  "gui_language": "zh-CN",
+  "tab_bar_position": "left",
+  "sidebar_auto_grouping": false,
+  "sidebar_width": 280,
+  "restore_session": false,
+  "show_tray_icon": false,
+  "install_cli_on_path": false,
+  "check_for_updates": false,
+  "auto_download_updates": false
+}

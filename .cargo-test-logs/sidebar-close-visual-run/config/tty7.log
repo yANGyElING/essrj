@@ -1,0 +1,273 @@
+2026-12-02T08:51:06.036Z INFO  gui pid=8924 [tty7_core::core::logfile] process started; version=26.9.3 level=INFO
+2026-12-02T08:51:06.179Z WARN  gui pid=8924 [tty7_core::daemon::spawn] daemon restart requested; recorded_pid=None caller=src\main.rs:661:9; sessions will end
+2026-12-02T08:51:06.180Z WARN  gui pid=8924 [tty7_core::daemon::spawn] daemon connection failed; recorded_pid=None: no daemon port file
+2026-12-02T08:51:06.184Z INFO  gui pid=8924 [tty7_core::daemon::spawn] recovering stale daemon endpoint; recorded_pid=None
+2026-12-02T08:51:06.233Z INFO  gui pid=8924 [tty7_core::daemon::spawn] daemon child spawned; child_pid=14132
+2026-12-02T08:51:06.267Z INFO  daemon pid=14132 [tty7_core::core::logfile] process started; version=26.9.3 level=INFO
+2026-12-02T08:51:06.277Z INFO  daemon pid=14132 [tty7_core::daemon::server] daemon starting; version=26.9.3
+2026-12-02T08:51:06.284Z INFO  daemon pid=14132 [tty7_core::daemon::server] daemon listening on 127.0.0.1:54553
+2026-12-02T08:51:06.284Z INFO  daemon pid=14132 [tty7_core::daemon::server] panes use the bundled ConPTY at D:\Personal\vibe-coding\essrj\target\debug\conpty.dll
+2026-12-02T08:51:06.294Z INFO  gui pid=8924 [tty7_core::daemon::spawn] daemon restart completed; recorded_pid=Some(14132)
+2026-12-02T08:51:06.326Z INFO  gui pid=8924 [gpui_windows::directx_devices] Using GPU: NVIDIA GeForce GTX 1050 Ti
+2026-12-02T08:51:06.593Z INFO  gui pid=8924 [gpui_windows::directx_devices] Created device with Direct3D 11.1 feature level.
+2026-12-02T08:51:06.624Z INFO  gui pid=8924 [gpui_windows::direct_write] Use Microsoft YaHei UI as UI font.
+2026-12-02T08:51:07.399Z INFO  daemon pid=14132 [tty7_core::daemon::server] pane 1 spawn requested; restore_from=None screen_restored=false
+2026-12-02T08:51:07.468Z INFO  daemon pid=14132 [tty7_core::daemon::pane] pane 1 child started; child_pid=Some(17192)
+2026-12-02T08:51:07.469Z INFO  daemon pid=14132 [tty7_core::daemon::server] pane 1 spawned
+2026-12-02T08:51:07.628Z INFO  gui pid=8924 [tty7_app::ui::local_link] control link to the local daemon is up
+2026-12-02T08:55:07.753Z INFO  gui pid=8924 [gpui::window] Accessibility activated
+2026-12-02T08:55:07.765Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:55:07.818Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:55:07.876Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:55:07.934Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:55:08.010Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:55:37.775Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 509 repeats]
+2026-12-02T08:55:37.776Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:55:37.817Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:55:37.828Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:55:37.892Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:55:37.961Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:07.805Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 519 repeats]
+2026-12-02T08:56:07.805Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:07.864Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:07.930Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:07.988Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:08.054Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:37.821Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 526 repeats]
+2026-12-02T08:56:37.822Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:37.837Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:37.878Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:37.946Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:56:38.013Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:07.886Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 523 repeats]
+2026-12-02T08:57:07.887Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:07.952Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:08.010Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:08.069Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:08.135Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:37.901Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 476 repeats]
+2026-12-02T08:57:37.902Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:37.960Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:38.019Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:38.086Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:57:38.144Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:07.917Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 477 repeats]
+2026-12-02T08:58:07.918Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:07.984Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:08.043Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:08.109Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:08.167Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:37.949Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 479 repeats]
+2026-12-02T08:58:37.951Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:38.007Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:38.074Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:38.132Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:58:38.191Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:08.007Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 478 repeats]
+2026-12-02T08:59:08.008Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:08.074Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:08.132Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:08.198Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:08.256Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:38.046Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 478 repeats]
+2026-12-02T08:59:38.047Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:38.105Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:38.171Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:38.231Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T08:59:38.297Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:08.062Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 478 repeats]
+2026-12-02T09:00:08.062Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:08.129Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:08.189Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:08.254Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:08.313Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:38.077Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 477 repeats]
+2026-12-02T09:00:38.078Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:38.136Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:38.202Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:38.262Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:00:38.327Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:08.084Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 476 repeats]
+2026-12-02T09:01:08.085Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:08.143Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:08.210Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:08.268Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:08.334Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:38.134Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 477 repeats]
+2026-12-02T09:01:38.134Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:38.201Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:38.259Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:38.325Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:01:38.384Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:08.175Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 478 repeats]
+2026-12-02T09:02:08.176Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:08.242Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:08.308Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:08.366Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:08.432Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:38.207Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 477 repeats]
+2026-12-02T09:02:38.207Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:38.265Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:38.323Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:38.389Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:38.448Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:47.275Z INFO  daemon pid=14132 [tty7_core::daemon::server] pane 2 spawn requested; restore_from=None screen_restored=false
+2026-12-02T09:02:47.310Z INFO  daemon pid=14132 [tty7_core::daemon::pane] pane 2 child started; child_pid=Some(8716)
+2026-12-02T09:02:47.311Z INFO  daemon pid=14132 [tty7_core::daemon::server] pane 2 spawned
+2026-12-02T09:02:47.324Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 3 nodes; Zed has no accessible UI elements yet [suppressed 142 repeats]
+2026-12-02T09:02:47.325Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 4 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:47.338Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 4 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:47.350Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 4 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:47.361Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 4 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:47.371Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 4 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:48.714Z INFO  daemon pid=14132 [tty7_core::daemon::server] pane 3 spawn requested; restore_from=None screen_restored=false
+2026-12-02T09:02:48.769Z INFO  daemon pid=14132 [tty7_core::daemon::pane] pane 3 child started; child_pid=Some(10668)
+2026-12-02T09:02:48.777Z INFO  daemon pid=14132 [tty7_core::daemon::server] pane 3 spawned
+2026-12-02T09:02:48.845Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 4 nodes; Zed has no accessible UI elements yet [suppressed 48 repeats]
+2026-12-02T09:02:48.846Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:48.856Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:48.865Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:48.876Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:02:48.886Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:18.906Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 573 repeats]
+2026-12-02T09:03:18.906Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:18.964Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:19.013Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:19.024Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:19.090Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:48.954Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 522 repeats]
+2026-12-02T09:03:48.955Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:49.014Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:49.071Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:49.089Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:03:49.102Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:19.012Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 676 repeats]
+2026-12-02T09:04:19.012Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:19.070Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:19.138Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:19.195Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:19.262Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:49.028Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 518 repeats]
+2026-12-02T09:04:49.029Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:49.086Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:49.153Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:49.211Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:04:49.279Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:19.052Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 518 repeats]
+2026-12-02T09:05:19.052Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:19.110Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:19.144Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:19.176Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:19.243Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:49.075Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 514 repeats]
+2026-12-02T09:05:49.076Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:49.134Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:49.201Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:49.259Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:05:49.325Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:19.082Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 510 repeats]
+2026-12-02T09:06:19.083Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:19.141Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:19.207Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:19.266Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:19.332Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:49.101Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 514 repeats]
+2026-12-02T09:06:49.102Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:49.139Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:49.197Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:49.265Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:06:49.322Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:19.148Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 515 repeats]
+2026-12-02T09:07:19.148Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:19.206Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:19.271Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:19.330Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:19.399Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:49.203Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 519 repeats]
+2026-12-02T09:07:49.204Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:49.271Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:49.330Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:49.396Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:07:49.454Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:08:19.237Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 518 repeats]
+2026-12-02T09:08:19.237Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:08:19.294Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:08:19.361Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:08:19.419Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:08:19.486Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet
+2026-12-02T09:08:48.967Z WARN  gui pid=8924 [gpui::window::a11y] expected an empty a11y tree update (only the root node), but got 5 nodes; Zed has no accessible UI elements yet [suppressed 510 repeats]
+2026-12-02T09:08:48.968Z ERROR gui pid=8924 [] window not found
+2026-12-02T09:08:48.974Z ERROR gui pid=8924 [] 无效的窗口句柄 (0x80040102)
+2026-12-02T09:08:48.975Z ERROR gui pid=8924 [] 无效的窗口句柄。 (0x80070578)
+2026-12-02T09:10:43.125Z INFO  gui pid=12052 [tty7_core::core::logfile] process started; version=26.9.3 level=INFO
+2026-12-02T09:10:43.131Z INFO  daemon pid=14132 [tty7_core::daemon::server] daemon shutting down on client request
+2026-12-02T09:10:43.398Z INFO  daemon pid=14132 [tty7_core::daemon::pane] pane 2 child exited; child_pid=Some(8716) status=Exited with code 1
+2026-12-02T09:10:43.487Z INFO  daemon pid=14132 [tty7_core::daemon::pane] pane 2 exited; exit_code=Some(1) shutdown_requested=true
+2026-12-02T09:10:43.510Z INFO  daemon pid=14132 [tty7_core::daemon::pane] pane 1 child exited; child_pid=Some(17192) status=Exited with code 1
+2026-12-02T09:10:43.577Z INFO  daemon pid=14132 [tty7_core::daemon::pane] pane 1 exited; exit_code=Some(1) shutdown_requested=true
+2026-12-02T09:10:43.595Z INFO  daemon pid=14132 [tty7_core::daemon::pane] pane 3 child exited; child_pid=Some(10668) status=Exited with code 1
+2026-12-02T09:10:43.653Z INFO  daemon pid=14132 [tty7_core::daemon::pane] pane 3 exited; exit_code=Some(1) shutdown_requested=true
+2026-12-02T09:10:43.703Z INFO  daemon pid=14132 [tty7_core::daemon::server] daemon exiting; code=0
+2026-12-02T09:11:44.971Z INFO  gui pid=7612 [tty7_core::core::logfile] process started; version=26.9.3 level=INFO
+2026-12-02T09:11:45.053Z WARN  gui pid=7612 [tty7_core::daemon::spawn] daemon restart requested; recorded_pid=None caller=src\main.rs:661:9; sessions will end
+2026-12-02T09:11:45.054Z WARN  gui pid=7612 [tty7_core::daemon::spawn] daemon connection failed; recorded_pid=None: no daemon port file
+2026-12-02T09:11:45.055Z INFO  gui pid=7612 [tty7_core::daemon::spawn] recovering stale daemon endpoint; recorded_pid=None
+2026-12-02T09:11:45.097Z INFO  gui pid=7612 [tty7_core::daemon::spawn] daemon child spawned; child_pid=17916
+2026-12-02T09:11:45.110Z INFO  daemon pid=17916 [tty7_core::core::logfile] process started; version=26.9.3 level=INFO
+2026-12-02T09:11:45.111Z INFO  daemon pid=17916 [tty7_core::daemon::server] daemon starting; version=26.9.3
+2026-12-02T09:11:45.163Z INFO  daemon pid=17916 [tty7_core::daemon::server] daemon listening on 127.0.0.1:56612
+2026-12-02T09:11:45.163Z INFO  daemon pid=17916 [tty7_core::daemon::server] panes use the bundled ConPTY at D:\Personal\vibe-coding\essrj\target\debug\conpty.dll
+2026-12-02T09:11:45.164Z INFO  daemon pid=17916 [tty7_core::daemon::server] pane ids start at 4 (the tree names panes up to 3)
+2026-12-02T09:11:45.205Z INFO  gui pid=7612 [tty7_core::daemon::spawn] daemon restart completed; recorded_pid=Some(17916)
+2026-12-02T09:11:45.340Z INFO  gui pid=7612 [gpui_windows::directx_devices] Using GPU: NVIDIA GeForce GTX 1050 Ti
+2026-12-02T09:11:45.649Z INFO  gui pid=7612 [gpui_windows::directx_devices] Created device with Direct3D 11.1 feature level.
+2026-12-02T09:11:45.668Z INFO  gui pid=7612 [gpui_windows::direct_write] Use Microsoft YaHei UI as UI font.
+2026-12-02T09:11:45.878Z INFO  gui pid=7612 [tty7_app::core::session] launch: no window was open at quit; reattaching the last one closed
+2026-12-02T09:11:46.920Z INFO  daemon pid=17916 [tty7_core::daemon::server] pane 4 spawn requested; restore_from=None screen_restored=false
+2026-12-02T09:11:46.968Z INFO  daemon pid=17916 [tty7_core::daemon::pane] pane 4 child started; child_pid=Some(3688)
+2026-12-02T09:11:46.970Z INFO  daemon pid=17916 [tty7_core::daemon::server] pane 4 spawned
+2026-12-02T09:11:47.172Z INFO  gui pid=7612 [tty7_app::ui::local_link] control link to the local daemon is up
+2026-12-02T09:11:47.185Z WARN  gui pid=7612 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 3 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:11:48.033Z WARN  gui pid=7612 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 3 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:11:49.358Z WARN  gui pid=7612 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 3 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:13:15.531Z INFO  daemon pid=17916 [tty7_core::daemon::server] pane 5 spawn requested; restore_from=None screen_restored=false
+2026-12-02T09:13:15.571Z INFO  daemon pid=17916 [tty7_core::daemon::pane] pane 5 child started; child_pid=Some(3484)
+2026-12-02T09:13:15.572Z INFO  daemon pid=17916 [tty7_core::daemon::server] pane 5 spawned
+2026-12-02T09:13:15.579Z WARN  gui pid=7612 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 3 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:13:16.716Z WARN  gui pid=7612 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 3 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:13:17.481Z WARN  gui pid=7612 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 3 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:13:17.628Z WARN  gui pid=7612 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 3 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:13:18.344Z WARN  gui pid=7612 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 3 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:13:22.522Z WARN  gui pid=7612 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 3 tab(s) the user did not close here; leaving them on the machine [suppressed 6 repeats]
+2026-12-02T09:13:22.523Z ERROR gui pid=7612 [] window not found
+2026-12-02T09:14:16.186Z INFO  gui pid=4812 [tty7_core::core::logfile] process started; version=26.9.3 level=INFO
+2026-12-02T09:14:16.266Z WARN  gui pid=4812 [tty7_core::daemon::spawn] daemon restart requested; recorded_pid=Some(17916) caller=src\main.rs:661:9; sessions will end
+2026-12-02T09:14:16.271Z INFO  daemon pid=17916 [tty7_core::daemon::server] daemon shutting down on client request
+2026-12-02T09:14:16.289Z INFO  daemon pid=17916 [tty7_core::daemon::pane] pane 5 child exited; child_pid=Some(3484) status=Exited with code 1
+2026-12-02T09:14:16.327Z INFO  daemon pid=17916 [tty7_core::daemon::pane] pane 5 exited; exit_code=Some(1) shutdown_requested=true
+2026-12-02T09:14:16.339Z INFO  daemon pid=17916 [tty7_core::daemon::pane] pane 4 child exited; child_pid=Some(3688) status=Exited with code 1
+2026-12-02T09:14:16.407Z INFO  daemon pid=17916 [tty7_core::daemon::pane] pane 4 exited; exit_code=Some(1) shutdown_requested=true
+2026-12-02T09:14:16.419Z INFO  daemon pid=17916 [tty7_core::daemon::server] daemon exiting; code=0
+2026-12-02T09:14:16.445Z WARN  gui pid=4812 [tty7_core::daemon::spawn] daemon connection failed; recorded_pid=None: no daemon port file
+2026-12-02T09:14:16.445Z INFO  gui pid=4812 [tty7_core::daemon::spawn] recovering stale daemon endpoint; recorded_pid=None
+2026-12-02T09:14:16.496Z INFO  gui pid=4812 [tty7_core::daemon::spawn] daemon child spawned; child_pid=18368
+2026-12-02T09:14:16.515Z INFO  daemon pid=18368 [tty7_core::core::logfile] process started; version=26.9.3 level=INFO
+2026-12-02T09:14:16.516Z INFO  daemon pid=18368 [tty7_core::daemon::server] daemon starting; version=26.9.3
+2026-12-02T09:14:16.522Z INFO  daemon pid=18368 [tty7_core::daemon::server] daemon listening on 127.0.0.1:56922
+2026-12-02T09:14:16.523Z INFO  daemon pid=18368 [tty7_core::daemon::server] panes use the bundled ConPTY at D:\Personal\vibe-coding\essrj\target\debug\conpty.dll
+2026-12-02T09:14:16.524Z INFO  daemon pid=18368 [tty7_core::daemon::server] pane ids start at 6 (the tree names panes up to 5)
+2026-12-02T09:14:16.550Z INFO  gui pid=4812 [tty7_core::daemon::spawn] daemon restart completed; recorded_pid=Some(18368)
+2026-12-02T09:14:16.557Z INFO  gui pid=4812 [gpui_windows::directx_devices] Using GPU: NVIDIA GeForce GTX 1050 Ti
+2026-12-02T09:14:16.740Z INFO  gui pid=4812 [gpui_windows::directx_devices] Created device with Direct3D 11.1 feature level.
+2026-12-02T09:14:16.757Z INFO  gui pid=4812 [gpui_windows::direct_write] Use Microsoft YaHei UI as UI font.
+2026-12-02T09:14:16.866Z INFO  gui pid=4812 [tty7_app::core::session] launch: no window was open at quit; reattaching the last one closed
+2026-12-02T09:14:17.330Z INFO  daemon pid=18368 [tty7_core::daemon::server] pane 6 spawn requested; restore_from=None screen_restored=false
+2026-12-02T09:14:17.432Z INFO  daemon pid=18368 [tty7_core::daemon::pane] pane 6 child started; child_pid=Some(6132)
+2026-12-02T09:14:17.444Z INFO  daemon pid=18368 [tty7_core::daemon::server] pane 6 spawned
+2026-12-02T09:14:17.576Z INFO  gui pid=4812 [tty7_app::ui::local_link] control link to the local daemon is up
+2026-12-02T09:14:17.612Z WARN  gui pid=4812 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 5 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:14:18.414Z WARN  gui pid=4812 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 5 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:14:18.812Z WARN  gui pid=4812 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 5 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:14:57.068Z WARN  gui pid=4812 [tty7_app::ui::tree_sync] workspace 5ad50805-4e2d-4d8a-8843-512454bdb080: the window is not showing 5 tab(s) the user did not close here; leaving them on the machine
+2026-12-02T09:14:57.090Z ERROR gui pid=4812 [] 无效的窗口句柄 (0x80040102)
+2026-12-02T09:14:57.090Z ERROR gui pid=4812 [] 无效的窗口句柄。 (0x80070578)

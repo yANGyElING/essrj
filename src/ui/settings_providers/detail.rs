@@ -329,15 +329,9 @@ impl Tty7App {
             window,
             cx,
         ));
-        let key = div().w(px(240.)).child(self.provider_input_box(
-            &state.key,
-            "key",
-            true,
-            disabled,
-            c,
-            window,
-            cx,
-        ));
+        let key = div()
+            .w(px(240.))
+            .child(self.provider_input_box(&state.key, "key", true, disabled, c, window, cx));
         let picker = div()
             .w(px(240.))
             .child(self.provider_model_picker(false, disabled, c, window, cx));
@@ -387,18 +381,8 @@ impl Tty7App {
 
         let connection = settings_style::Page::new(cx)
             .child(self.section_header(t(L10nKey::ProvidersConnection), cx))
-            .child(self.settings_row(
-                t(L10nKey::ProvidersName),
-                "",
-                name.into_any_element(),
-                cx,
-            ))
-            .child(self.settings_row(
-                "API",
-                t(L10nKey::ProvidersApiDesc),
-                api_segment,
-                cx,
-            ))
+            .child(self.settings_row(t(L10nKey::ProvidersName), "", name.into_any_element(), cx))
+            .child(self.settings_row("API", t(L10nKey::ProvidersApiDesc), api_segment, cx))
             .child(self.settings_row(
                 t(L10nKey::ProvidersBaseUrl),
                 t(L10nKey::ProvidersBaseUrlDesc),
@@ -471,7 +455,8 @@ impl Tty7App {
             this.animate_settings_providers(window, cx);
             cx.notify();
         }));
-        models_page = models_page.child(self.settings_row("", "", add_model.into_any_element(), cx));
+        models_page =
+            models_page.child(self.settings_row("", "", add_model.into_any_element(), cx));
         let mut advanced = settings_style::Page::new(cx)
             .child(self.section_header(t(L10nKey::SettingsAdvanced), cx))
             .child(self.settings_row(

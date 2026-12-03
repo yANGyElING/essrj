@@ -1,0 +1,1647 @@
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\terminal\element.rs:9:
+ use alacritty_terminal::term::cell::{Cell, Flags};
+ use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
+ use gpui::{
+[31m-    App, BorderStyle, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, Font,
+[0m[31m-    FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, Hsla, IntoElement,
+[0m[31m-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
+[0m[31m-    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, Window, EntityId, fill, outline,
+[0m[31m-    point, px, relative, size,
+[0m[32m+    App, BorderStyle, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, EntityId,
+[0m[32m+    Font, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, Hsla,
+[0m[32m+    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+[0m[32m+    Point, Rgba, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, Window, fill,
+[0m[32m+    outline, point, px, relative, size,
+[0m };
+ use gpui_component::ActiveTheme as _;
+ 
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\app.rs:8174:
+                 self.after_theme_change(window, cx);
+             }
+             #[cfg(target_os = "macos")]
+[31m-            L10nKey::SettingsFontThicken => {
+[0m[31m-                self.set_font_thicken(defaults.font_thicken, cx)
+[0m[31m-            }
+[0m[32m+            L10nKey::SettingsFontThicken => self.set_font_thicken(defaults.font_thicken, cx),
+[0m             L10nKey::SettingsLegiblePalette => {
+                 self.set_theme_legible_palette(defaults.theme_legible_palette, window, cx)
+             }
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\emma_gate.rs:83:
+             cx.global_mut::<ActiveGate>().0 = Some(handle.into());
+             // The bridge removes the request file when the answer is settled
+             // or the session goes away. Reap the window instead of hanging.
+[31m-            cx.spawn(async move |cx| loop {
+[0m[31m-                cx.background_executor()
+[0m[31m-                    .timer(std::time::Duration::from_secs(4))
+[0m[31m-                    .await;
+[0m[31m-                if handle.update(cx, |_, _window, _| {}).is_err() {
+[0m[31m-                    break;
+[0m[32m+            cx.spawn(async move |cx| {
+[0m[32m+                loop {
+[0m[32m+                    cx.background_executor()
+[0m[32m+                        .timer(std::time::Duration::from_secs(4))
+[0m[32m+                        .await;
+[0m[32m+                    if handle.update(cx, |_, _window, _| {}).is_err() {
+[0m[32m+                        break;
+[0m[32m+                    }
+[0m[32m+                    if read_gate_request(&watched.pane_id, &watched.request_id).is_err()
+[0m[32m+                        || touch_gate_request(&watched).is_err()
+[0m[32m+                    {
+[0m[32m+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+[0m[32m+                        break;
+[0m[32m+                    }
+[0m                 }
+[31m-                if read_gate_request(&watched.pane_id, &watched.request_id).is_err()
+[0m[31m-                    || touch_gate_request(&watched).is_err()
+[0m[31m-                {
+[0m[31m-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+[0m[31m-                    break;
+[0m[31m-                }
+[0m             })
+             .detach();
+             true
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\emma_gate.rs:127:
+         }
+         let state = active.read::<GateCard, _, _>(cx, |view, cx| {
+             let card = view.read(cx);
+[31m-            (card.owner, card.request.clone(), card.decided.load(Ordering::SeqCst))
+[0m[32m+            (
+[0m[32m+                card.owner,
+[0m[32m+                card.request.clone(),
+[0m[32m+                card.decided.load(Ordering::SeqCst),
+[0m[32m+            )
+[0m         });
+         let Ok((owner, request, decided)) = state else {
+             return;
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\emma_gate.rs:347:
+     /// `no state of type ...ActiveGate exists`. Registering through `init` must
+     /// make that path a no-op while no gate is open.
+     #[gpui::test]
+[31m-    fn init_registers_the_global_so_window_closes_do_not_panic(
+[0m[31m-        cx: &mut gpui::TestAppContext,
+[0m[31m-    ) {
+[0m[32m+    fn init_registers_the_global_so_window_closes_do_not_panic(cx: &mut gpui::TestAppContext) {
+[0m         let owner = cx.add_window(|_, _| gpui::EmptyView);
+         cx.update(|cx| {
+             init(cx);
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\i18n\en.rs:460:
+         L10nKey::SettingsConnection => "Connection",
+         L10nKey::SettingsCreate => "New",
+         L10nKey::SettingsAllHostsDefaults => "Defaults for every host",
+[31m-        L10nKey::SettingsAllHostsDefaultsDesc =>
+[0m[31m-            "Applied to all hosts; a host can override them in its advanced options.",
+[0m[32m+        L10nKey::SettingsAllHostsDefaultsDesc => {
+[0m[32m+            "Applied to all hosts; a host can override them in its advanced options."
+[0m[32m+        }
+[0m         L10nKey::SettingsDiscardChangesTitle => "Discard unsaved changes?",
+         L10nKey::SettingsDiscardChangesBody => {
+             "The connection you are editing has changes that were never saved."
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\i18n\ja.rs:464:
+         L10nKey::SettingsConnection => "接続",
+         L10nKey::SettingsCreate => "新規作成",
+         L10nKey::SettingsAllHostsDefaults => "すべてのホストの既定値",
+[31m-        L10nKey::SettingsAllHostsDefaultsDesc => "すべてのホストに適用されます。ホストごとの詳細設定で上書きできます。",
+[0m[32m+        L10nKey::SettingsAllHostsDefaultsDesc => {
+[0m[32m+            "すべてのホストに適用されます。ホストごとの詳細設定で上書きできます。"
+[0m[32m+        }
+[0m         L10nKey::SettingsDiscardChangesTitle => "保存していない変更を破棄しますか？",
+         L10nKey::SettingsDiscardChangesBody => "編集中の接続に、まだ保存していない変更があります。",
+         L10nKey::SettingsKeepEditing => "編集を続ける",
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\i18n\zh.rs:2078:
+         L10nKey::SidebarRecentContinue => "继续",
+         L10nKey::SidebarRecentAllProjects => "全部项目",
+         L10nKey::SidebarRecentSummary => "{sessions} 个会话 · {projects} 个项目",
+[31m-        L10nKey::SidebarRecentSummaryLive => "{sessions} 个会话 · {projects} 个项目 · {live} 个执行中",
+[0m[32m+        L10nKey::SidebarRecentSummaryLive => {
+[0m[32m+            "{sessions} 个会话 · {projects} 个项目 · {live} 个执行中"
+[0m[32m+        }
+[0m         L10nKey::SidebarRecentNoMatches => "没有匹配的会话",
+         L10nKey::SidebarNoIdeas => "暂无 Emma 想法。",
+         L10nKey::SidebarNoIdeasInBucket => "此分类暂无想法。",
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\ideas.rs:948:
+     #[test]
+     fn status_rewrite_touches_only_the_status_line() {
+         let (home, dir) = fixture();
+[31m-        let idea = create_idea_in(&dir, "记个想法", "status: 正文里的这行不动", None, None, None)
+[0m[31m-            .unwrap();
+[0m[32m+        let idea = create_idea_in(
+[0m[32m+            &dir,
+[0m[32m+            "记个想法",
+[0m[32m+            "status: 正文里的这行不动",
+[0m[32m+            None,
+[0m[32m+            None,
+[0m[32m+            None,
+[0m[32m+        )
+[0m[32m+        .unwrap();
+[0m         let file = dir.join(format!("{}.md", idea.id));
+         let before = fs::read_to_string(&file).unwrap();
+ 
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\ideas.rs:956:
+         set_idea_status_in(&dir, &idea.id, IdeaStatus::Discarded).unwrap();
+         let after = fs::read_to_string(&file).unwrap();
+[31m-        assert_eq!(after, before.replacen("status: pending", "status: discarded", 1));
+[0m[32m+        assert_eq!(
+[0m[32m+            after,
+[0m[32m+            before.replacen("status: pending", "status: discarded", 1)
+[0m[32m+        );
+[0m         assert!(after.contains("status: 正文里的这行不动"));
+         assert_eq!(scan_ideas_in(&dir, None)[0].status, IdeaStatus::Discarded);
+ 
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\ideas.rs:968:
+     #[test]
+     fn project_rewrite_touches_only_the_project_key() {
+         let (home, dir) = fixture();
+[31m-        let path = if cfg!(windows) { "D:/work/essrj" } else { "/work/essrj" };
+[0m[31m-        let other = if cfg!(windows) { "D:/work/other" } else { "/work/other" };
+[0m[31m-        let idea =
+[0m[31m-            create_idea_in(&dir, "记个想法", "project: 正文里的这行不动", None, None, None).unwrap();
+[0m[32m+        let path = if cfg!(windows) {
+[0m[32m+            "D:/work/essrj"
+[0m[32m+        } else {
+[0m[32m+            "/work/essrj"
+[0m[32m+        };
+[0m[32m+        let other = if cfg!(windows) {
+[0m[32m+            "D:/work/other"
+[0m[32m+        } else {
+[0m[32m+            "/work/other"
+[0m[32m+        };
+[0m[32m+        let idea = create_idea_in(
+[0m[32m+            &dir,
+[0m[32m+            "记个想法",
+[0m[32m+            "project: 正文里的这行不动",
+[0m[32m+            None,
+[0m[32m+            None,
+[0m[32m+            None,
+[0m[32m+        )
+[0m[32m+        .unwrap();
+[0m         let file = dir.join(format!("{}.md", idea.id));
+         let before = fs::read_to_string(&file).unwrap();
+ 
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane.rs:28:
+ static MOVING_SPLITS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+ 
+ fn display_ratio(ratio: &Rc<Cell<f32>>, room: f32, a: f32, b: f32) -> f32 {
+[31m-    if MOVING_SPLITS.lock().unwrap().contains(&(ratio.as_ptr() as usize)) {
+[0m[32m+    if MOVING_SPLITS
+[0m[32m+        .lock()
+[0m[32m+        .unwrap()
+[0m[32m+        .contains(&(ratio.as_ptr() as usize))
+[0m[32m+    {
+[0m         ratio.get().clamp(0., 1.)
+     } else {
+         constrained_ratio(ratio.get(), room, a, b)
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane.rs:38:
+ static LAYOUT_MOTION: std::sync::Mutex<Vec<(u64, std::time::Instant, bool, f32)>> =
+     std::sync::Mutex::new(Vec::new());
+ 
+[31m-fn live_layout_motions(now: std::time::Instant) -> std::sync::MutexGuard<'static, Vec<(u64, std::time::Instant, bool, f32)>> {
+[0m[31m-    let mut table = LAYOUT_MOTION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+[0m[32m+fn live_layout_motions(
+[0m[32m+    now: std::time::Instant,
+[0m[32m+) -> std::sync::MutexGuard<'static, Vec<(u64, std::time::Instant, bool, f32)>> {
+[0m[32m+    let mut table = LAYOUT_MOTION
+[0m[32m+        .lock()
+[0m[32m+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+[0m     table.retain(|(_, started, _, _)| {
+         now.saturating_duration_since(*started).as_millis() < LAYOUT_MOTION_MS as u128
+     });
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane.rs:55:
+ }
+ 
+ pub(crate) fn update_layout_progress(id: gpui::EntityId, progress: f32) {
+[31m-    if let Some(entry) = live_layout_motions(std::time::Instant::now()).iter_mut().find(|e| e.0 == id.as_u64()) {
+[0m[32m+    if let Some(entry) = live_layout_motions(std::time::Instant::now())
+[0m[32m+        .iter_mut()
+[0m[32m+        .find(|e| e.0 == id.as_u64())
+[0m[32m+    {
+[0m         entry.3 = progress;
+     }
+ }
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane.rs:71:
+ }
+ 
+ pub(crate) fn clear_layout_motion(id: gpui::EntityId) {
+[31m-    live_layout_motions(std::time::Instant::now())
+[0m[31m-        .retain(|(entry, _, _, _)| *entry != id.as_u64());
+[0m[32m+    live_layout_motions(std::time::Instant::now()).retain(|(entry, _, _, _)| *entry != id.as_u64());
+[0m }
+ 
+ fn constrained_ratio(ratio: f32, room: f32, minimum_a: f32, minimum_b: f32) -> f32 {
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane.rs:1301:
+         let Pane::Split { a, b, .. } = self else {
+             return None;
+         };
+[31m-        let holds = |pane: &Pane<PaneSlot>| matches!(pane, Pane::Leaf(slot) if slot.entity_id() == target);
+[0m[32m+        let holds =
+[0m[32m+            |pane: &Pane<PaneSlot>| matches!(pane, Pane::Leaf(slot) if slot.entity_id() == target);
+[0m         if !holds(a) && !holds(b) {
+             return a.moved_leaves(target).or_else(|| b.moved_leaves(target));
+         }
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane.rs:1404:
+                     // workspace colour, the leaver sinks back into it.
+                     Some(leaving) => {
+                         let t = live_layout_motions(std::time::Instant::now())
+[31m-                            .iter().find(|e| e.0 == id.as_u64()).map(|e| e.3).unwrap_or(1.);
+[0m[32m+                            .iter()
+[0m[32m+                            .find(|e| e.0 == id.as_u64())
+[0m[32m+                            .map(|e| e.3)
+[0m[32m+                            .unwrap_or(1.);
+[0m                         // Light leads the geometry: the newcomer has caught up
+                         // at two thirds of the travel, and the leaver is gone by
+                         // then, so neither is seen as a half-drawn pane.
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane.rs:1701:
+ 
+     #[test]
+     fn animated_split_can_reach_zero_without_changing_manual_limits() {
+[31m-        let pane = TestPane::split_node(Axis::Horizontal, 0.5, TestPane::leaf(0), TestPane::leaf(1));
+[0m[32m+        let pane =
+[0m[32m+            TestPane::split_node(Axis::Horizontal, 0.5, TestPane::leaf(0), TestPane::leaf(1));
+[0m         let split = pane.split_holding(&is(0)).unwrap();
+         split.set_moving(true);
+         assert!(split.set(split.collapsed()));
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane.rs:1717:
+         crate::terminal::element::freeze_grids(&[a, b]);
+         assert!(crate::terminal::element::grid_frozen(a));
+         assert!(crate::terminal::element::grid_frozen(b));
+[31m-        assert!(!crate::terminal::element::grid_frozen(gpui::EntityId::from(0x_5F3_u64)));
+[0m[32m+        assert!(!crate::terminal::element::grid_frozen(
+[0m[32m+            gpui::EntityId::from(0x_5F3_u64)
+[0m[32m+        ));
+[0m         crate::terminal::element::clear_frozen_grids();
+         assert!(!crate::terminal::element::grid_frozen(a));
+         assert!(!crate::terminal::element::grid_frozen(b));
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane_header.rs:171:
+             if let Some(draft) = self
+                 .renaming
+                 .as_ref()
+[31m-                .filter(|r| {
+[0m[31m-                    r.pane.is_none() && r.tab == self.tabs[self.active].tree_id.get()
+[0m[31m-                })
+[0m[32m+                .filter(|r| r.pane.is_none() && r.tab == self.tabs[self.active].tree_id.get())
+[0m                 .map(|r| r.input.read(cx).value().to_string())
+             {
+                 return draft;
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane_header.rs:231:
+         let rename_input = self
+             .renaming
+             .as_ref()
+[31m-            .filter(|r| r.on_pane_header(self.tabs[self.active].tree_id.get(), id, current, several))
+[0m[32m+            .filter(|r| {
+[0m[32m+                r.on_pane_header(self.tabs[self.active].tree_id.get(), id, current, several)
+[0m[32m+            })
+[0m             .map(|r| r.input.clone());
+         let state =
+             window.use_keyed_state(("pane-header-state", id.as_u64() as usize), cx, |_, cx| {
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane_header.rs:422:
+                             .text_color(cx.theme().foreground)
+                             .font_weight(gpui::FontWeight::MEDIUM)
+                             .hover(|s| s.bg(cx.theme().muted.opacity(0.55)))
+[31m-                            .when(lifted, |text| {
+[0m[31m-                                text.bg(cx.theme().muted.opacity(0.75))
+[0m[31m-                            })
+[0m[32m+                            .when(lifted, |text| text.bg(cx.theme().muted.opacity(0.75)))
+[0m                             // The lift itself is a colour with no other
+                             // readback, so the tests that drive the hold ask
+                             // the pill whether it is still up.
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane_header_tests.rs:541:
+     let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+     vcx.run_until_parked();
+     let first = app.read_with(&vcx, |app, _| {
+[31m-        app.tabs[0]
+[0m[31m-            .pane
+[0m[31m-            .first_leaf()
+[0m[31m-            .expect("pane")
+[0m[31m-            .entity_id()
+[0m[32m+        app.tabs[0].pane.first_leaf().expect("pane").entity_id()
+[0m     });
+     let title = vcx
+         .debug_bounds(format!("pane-title-{}", first.as_u64()).leak())
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\pane_surface.rs:83:
+     // calling [`pane_shadow`] keeps this off the frame's hot path: the shadow
+     // list is two boxes and a heap allocation, and all this needs is the one
+     // bit the config already holds.
+[31m-    let edge = cx.theme().foreground.opacity(
+[0m[31m-        if cx.global::<crate::core::config::Config>().pane_shadow {
+[0m[31m-            0.12
+[0m[31m-        } else {
+[0m[31m-            0.22
+[0m[31m-        },
+[0m[31m-    );
+[0m[32m+    let edge =
+[0m[32m+        cx.theme()
+[0m[32m+            .foreground
+[0m[32m+            .opacity(if cx.global::<crate::core::config::Config>().pane_shadow {
+[0m[32m+                0.12
+[0m[32m+            } else {
+[0m[32m+                0.22
+[0m[32m+            });
+[0m     canvas(
+         |_, _, _| (),
+         move |bounds, _, window, _| {
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\right_panel.rs:37:
+ /// its 2px gaps, and the panel toggle at the trailing end.
+ fn right_panel_tabs_floor(window: &Window, cx: &gpui::App) -> f32 {
+     let chrome = match cfg!(target_os = "macos") {
+[31m-        true => crate::ui::tab_strip::trailing_chrome_tiles_w(
+[0m[31m-            crate::ui::tab_strip::chrome_tiles(cx),
+[0m[31m-        ),
+[0m[32m+        true => {
+[0m[32m+            crate::ui::tab_strip::trailing_chrome_tiles_w(crate::ui::tab_strip::chrome_tiles(cx))
+[0m[32m+        }
+[0m         false => tile_trailing_inset(),
+     };
+     (TAB_ROW_LEAD + crate::ui::tab_strip::right_panel_tab_labels_w(window, cx) + chrome).ceil()
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:13:
+ use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectState};
+ use gpui_component::slider::{Slider, SliderState};
+ use gpui_component::{
+[31m-    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
+[0m[31m-    WindowExt as _, h_flex, v_flex,
+[0m[32m+    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
+[0m[32m+    h_flex, v_flex,
+[0m };
+ use std::cell::{Cell, RefCell};
+ use std::sync::Arc;
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:1466:
+     /// own, and the back button brings the list back where it was left.
+     pub(crate) fn enter_subpage(&mut self) {
+         self.list_offset = self.content_scroll.offset();
+[31m-        self.content_scroll
+[0m[31m-            .set_offset(gpui::point(px(0.), px(0.)));
+[0m[32m+        self.content_scroll.set_offset(gpui::point(px(0.), px(0.)));
+[0m     }
+ 
+     pub(crate) fn leave_subpage(&mut self) {
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:2552:
+                     continue;
+                 }
+                 if group != Some(SettingsSection::Keybindings) {
+[31m-                    page = page
+[0m[31m-                        .child(self.section_header(t(L10nKey::SettingsNavKeybindings), cx));
+[0m[32m+                    page = page.child(self.section_header(t(L10nKey::SettingsNavKeybindings), cx));
+[0m                     group = Some(SettingsSection::Keybindings);
+                 }
+                 let (_, label) = crate::ui::keymap::action_entry(&action);
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:2689:
+             .then(|| (std::time::Instant::now(), section.profile_label()));
+ 
+         let chrome = settings_style::chrome(cx);
+[31m-        let modified_only = self
+[0m[31m-            .active_settings()
+[0m[31m-            .is_some_and(|s| s.modified_only);
+[0m[32m+        let modified_only = self.active_settings().is_some_and(|s| s.modified_only);
+[0m 
+         // A nav row: a colour tile, the section name, and — while a search is
+         // running — how many settings inside it match.
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:2761:
+                 SettingsSection::Appearance,
+                 SettingsSection::Terminal,
+             ],
+[32m+            &[SettingsSection::KeyboardMouse, SettingsSection::WindowTabs],
+[0m             &[
+[31m-                SettingsSection::KeyboardMouse,
+[0m[31m-                SettingsSection::WindowTabs,
+[0m[31m-            ],
+[0m[31m-            &[
+[0m                 SettingsSection::Ssh,
+                 SettingsSection::Agents,
+                 SettingsSection::Providers,
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:2802:
+             .rounded(px(7.))
+             .cursor_pointer()
+             .when(modified_only, |chip| {
+[31m-                chip.bg(chrome.well).border_1().border_color(chrome.card_edge)
+[0m[32m+                chip.bg(chrome.well)
+[0m[32m+                    .border_1()
+[0m[32m+                    .border_color(chrome.card_edge)
+[0m             })
+             .hover(|chip| chip.bg(chrome.nav_hover))
+             .on_click(cx.listener(|this, _, _window, cx| {
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:2858:
+                                     .text_color(header_muted),
+                             )
+                             .child(
+[31m-                                div().flex_1().min_w_0().child(
+[0m[31m-                                    Input::new(&search).appearance(false).pl_0(),
+[0m[31m-                                ),
+[0m[32m+                                div()
+[0m[32m+                                    .flex_1()
+[0m[32m+                                    .min_w_0()
+[0m[32m+                                    .child(Input::new(&search).appearance(false).pl_0()),
+[0m                             ),
+                     ),
+             )
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:2877:
+ 
+         let themes_page = !searching
+             && section == SettingsSection::Appearance
+[31m-            && self
+[0m[31m-                .active_settings()
+[0m[31m-                .is_some_and(|s| s.theme_page_open);
+[0m[32m+            && self.active_settings().is_some_and(|s| s.theme_page_open);
+[0m         let ssh_page = !searching
+             && section == SettingsSection::Ssh
+             && self
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:3031:
+                         .pt(px(24.))
+                         .pb(px(48.))
+                         .child(
+[31m-                        div()
+[0m[31m-                            .w_full()
+[0m[31m-                            .max_w(px(READING_COLUMN * ui_scale))
+[0m[31m-                            .mx_auto()
+[0m[31m-                            .children(no_match_note)
+[0m[31m-                            .child(
+[0m[31m-                                h_flex()
+[0m[31m-                                    .items_center()
+[0m[31m-                                    .gap(px(8.))
+[0m[31m-                                    .min_h(px(24.))
+[0m[31m-                                    .when_some(back_button, |head, back| head.child(back))
+[0m[31m-                                    .child(
+[0m[31m-                                        div()
+[0m[31m-                                            .mb(px(2.))
+[0m[31m-                                            .text_size(px(settings_style::PAGE_TITLE_SIZE))
+[0m[31m-                                            .font_weight(FontWeight::SEMIBOLD)
+[0m[31m-                                            .text_color(foreground)
+[0m[31m-                                            .child(page_title.clone()),
+[0m[31m-                                    ),
+[0m[31m-                            )
+[0m[31m-                            .when(self.theme_draft_dirty(), |v| {
+[0m[31m-                                v.child(
+[0m[31m-                                    v_flex()
+[0m[31m-                                        .mb_4()
+[0m[31m-                                        .gap_2()
+[0m[32m+                            div()
+[0m[32m+                                .w_full()
+[0m[32m+                                .max_w(px(READING_COLUMN * ui_scale))
+[0m[32m+                                .mx_auto()
+[0m[32m+                                .children(no_match_note)
+[0m[32m+                                .child(
+[0m[32m+                                    h_flex()
+[0m[32m+                                        .items_center()
+[0m[32m+                                        .gap(px(8.))
+[0m[32m+                                        .min_h(px(24.))
+[0m[32m+                                        .when_some(back_button, |head, back| head.child(back))
+[0m                                         .child(
+[31m-                                            div().text_sm().child(t(L10nKey::SettingsThemeDraft)),
+[0m[31m-                                        )
+[0m[31m-                                        .when_some(
+[0m[31m-                                            self.active_settings()
+[0m[31m-                                                .and_then(|s| s.theme_draft_error.clone()),
+[0m[31m-                                            |v, error| {
+[0m[31m-                                                v.child(div().text_sm().child(t_fmt(
+[0m[32m+                                            div()
+[0m[32m+                                                .mb(px(2.))
+[0m[32m+                                                .text_size(px(settings_style::PAGE_TITLE_SIZE))
+[0m[32m+                                                .font_weight(FontWeight::SEMIBOLD)
+[0m[32m+                                                .text_color(foreground)
+[0m[32m+                                                .child(page_title.clone()),
+[0m[32m+                                        ),
+[0m[32m+                                )
+[0m[32m+                                .when(self.theme_draft_dirty(), |v| {
+[0m[32m+                                    v.child(
+[0m[32m+                                        v_flex()
+[0m[32m+                                            .mb_4()
+[0m[32m+                                            .gap_2()
+[0m[32m+                                            .child(
+[0m[32m+                                                div()
+[0m[32m+                                                    .text_sm()
+[0m[32m+                                                    .child(t(L10nKey::SettingsThemeDraft)),
+[0m[32m+                                            )
+[0m[32m+                                            .when_some(
+[0m[32m+                                                self.active_settings()
+[0m[32m+                                                    .and_then(|s| s.theme_draft_error.clone()),
+[0m[32m+                                                |v, error| {
+[0m[32m+                                                    v.child(div().text_sm().child(t_fmt(
+[0m[32m+                                                        L10nKey::SettingsSaveError,
+[0m[32m+                                                        &[("error", &error)],
+[0m[32m+                                                    )))
+[0m[32m+                                                },
+[0m[32m+                                            )
+[0m[32m+                                            .child(
+[0m[32m+                                                h_flex()
+[0m[32m+                                                    .gap_2()
+[0m[32m+                                                    .child(
+[0m[32m+                                                        Button::new("save-theme-draft")
+[0m[32m+                                                            .label(t(L10nKey::SettingsSaveChanges))
+[0m[32m+                                                            .small()
+[0m[32m+                                                            .on_click(cx.listener(
+[0m[32m+                                                                |this, _, window, cx| {
+[0m[32m+                                                                    this.save_theme_draft(
+[0m[32m+                                                                        window, cx,
+[0m[32m+                                                                    );
+[0m[32m+                                                                },
+[0m[32m+                                                            )),
+[0m[32m+                                                    )
+[0m[32m+                                                    .child(
+[0m[32m+                                                        Button::new("cancel-theme-draft")
+[0m[32m+                                                            .label(t(L10nKey::Cancel))
+[0m[32m+                                                            .ghost()
+[0m[32m+                                                            .small()
+[0m[32m+                                                            .on_click(cx.listener(
+[0m[32m+                                                                |this, _, window, cx| {
+[0m[32m+                                                                    this.cancel_theme_draft(
+[0m[32m+                                                                        window, cx,
+[0m[32m+                                                                    )
+[0m[32m+                                                                },
+[0m[32m+                                                            )),
+[0m[32m+                                                    ),
+[0m[32m+                                            ),
+[0m[32m+                                    )
+[0m[32m+                                })
+[0m[32m+                                .when_some(
+[0m[32m+                                    self.active_settings().and_then(|s| s.save_error.clone()),
+[0m[32m+                                    |v, error| {
+[0m[32m+                                        v.child(
+[0m[32m+                                            v_flex()
+[0m[32m+                                                .mb_4()
+[0m[32m+                                                .gap_2()
+[0m[32m+                                                .child(div().text_sm().child(t_fmt(
+[0m                                                     L10nKey::SettingsSaveError,
+                                                     &[("error", &error)],
+                                                 )))
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:3070:
+[31m-                                            },
+[0m[31m-                                        )
+[0m[31m-                                        .child(
+[0m[31m-                                            h_flex()
+[0m[31m-                                                .gap_2()
+[0m                                                 .child(
+[31m-                                                    Button::new("save-theme-draft")
+[0m[31m-                                                        .label(t(L10nKey::SettingsSaveChanges))
+[0m[32m+                                                    Button::new("retry-settings-save")
+[0m[32m+                                                        .label(t(L10nKey::SettingsRetrySave))
+[0m                                                         .small()
+                                                         .on_click(cx.listener(
+[31m-                                                            |this, _, window, cx| {
+[0m[31m-                                                                this.save_theme_draft(window, cx);
+[0m[32m+                                                            |this, _, _window, cx| {
+[0m[32m+                                                                this.persist_settings_config(cx)
+[0m                                                             },
+                                                         )),
+[31m-                                                )
+[0m[31m-                                                .child(
+[0m[31m-                                                    Button::new("cancel-theme-draft")
+[0m[31m-                                                        .label(t(L10nKey::Cancel))
+[0m[31m-                                                        .ghost()
+[0m[31m-                                                        .small()
+[0m[31m-                                                        .on_click(cx.listener(
+[0m[31m-                                                            |this, _, window, cx| {
+[0m[31m-                                                                this.cancel_theme_draft(window, cx)
+[0m[31m-                                                            },
+[0m[31m-                                                        )),
+[0m                                                 ),
+[31m-                                        ),
+[0m[32m+                                        )
+[0m[32m+                                    },
+[0m                                 )
+[31m-                            })
+[0m[31m-                            .when_some(
+[0m[31m-                                self.active_settings().and_then(|s| s.save_error.clone()),
+[0m[31m-                                |v, error| {
+[0m[31m-                                    v.child(
+[0m[31m-                                        v_flex()
+[0m[31m-                                            .mb_4()
+[0m[31m-                                            .gap_2()
+[0m[31m-                                            .child(div().text_sm().child(t_fmt(
+[0m[31m-                                                L10nKey::SettingsSaveError,
+[0m[31m-                                                &[("error", &error)],
+[0m[31m-                                            )))
+[0m[31m-                                            .child(
+[0m[31m-                                                Button::new("retry-settings-save")
+[0m[31m-                                                    .label(t(L10nKey::SettingsRetrySave))
+[0m[31m-                                                    .small()
+[0m[31m-                                                    .on_click(cx.listener(
+[0m[31m-                                                        |this, _, _window, cx| {
+[0m[31m-                                                            this.persist_settings_config(cx)
+[0m[31m-                                                        },
+[0m[31m-                                                    )),
+[0m[31m-                                            ),
+[0m[31m-                                    )
+[0m[31m-                                },
+[0m[31m-                            )
+[0m[31m-                            .child(content),
+[0m[31m-                    ),
+[0m[32m+                                .child(content),
+[0m[32m+                        ),
+[0m                 );
+             v_flex()
+                 .flex_1()
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:3279:
+                                 .text_color(header_muted)
+                                 .child("tty7"),
+                         )
+[31m-                        .child(
+[0m[31m-                            div().text_xs().text_color(header_muted).child(format!(
+[0m[31m-                                "{} · {}",
+[0m[31m-                                t(L10nKey::SettingsHeader),
+[0m[31m-                                t(if searching {
+[0m[31m-                                    L10nKey::SettingsSearchResults
+[0m[31m-                                } else {
+[0m[31m-                                    section.title()
+[0m[31m-                                })
+[0m[31m-                            )),
+[0m[31m-                        ),
+[0m[32m+                        .child(div().text_xs().text_color(header_muted).child(format!(
+[0m[32m+                            "{} · {}",
+[0m[32m+                            t(L10nKey::SettingsHeader),
+[0m[32m+                            t(if searching {
+[0m[32m+                                L10nKey::SettingsSearchResults
+[0m[32m+                            } else {
+[0m[32m+                                section.title()
+[0m[32m+                            })
+[0m[32m+                        ))),
+[0m                     "settings-titlebar-drag",
+                     window,
+                     cx,
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:3513:
+         selected: bool,
+         cx: &Context<Self>,
+     ) -> settings_style::SettingsRow {
+[31m-        self.settings_row_built(label, desc, control, false, Some(id), Some(open), selected, cx)
+[0m[32m+        self.settings_row_built(
+[0m[32m+            label,
+[0m[32m+            desc,
+[0m[32m+            control,
+[0m[32m+            false,
+[0m[32m+            Some(id),
+[0m[32m+            Some(open),
+[0m[32m+            selected,
+[0m[32m+            cx,
+[0m[32m+        )
+[0m     }
+ 
+     #[allow(clippy::too_many_arguments)]
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:3607:
+                     .child(t(L10nKey::SettingsModified)),
+             )
+         });
+[31m-        let row = div()
+[0m[31m-            .flex()
+[0m[31m-            .when(stacked, |row| row.flex_col().items_start().gap_2())
+[0m[31m-            .when(!stacked, |row| {
+[0m[31m-                row.flex_row()
+[0m[31m-                    .items_center()
+[0m[31m-                    .justify_between()
+[0m[31m-                    .gap(px(settings_style::ROW_GAP))
+[0m[31m-            })
+[0m[31m-            // A row paints no surface of its own: the card it was collected
+[0m[31m-            // into is the surface, and consecutive rows share it.
+[0m[31m-            .min_h(px(settings_style::ROW_MIN_H))
+[0m[31m-            .py(px(9.))
+[0m[31m-            .px(px(settings_style::ROW_PAD_X))
+[0m[31m-            .when(!hit, |row| row.hover(|row| row.bg(chrome.hover)))
+[0m[31m-            .when(hit, |row| row.bg(theme.accent))
+[0m[31m-            .when(miss, |row| row.opacity(0.45))
+[0m[31m-            .child(labels)
+[0m[31m-            // Stacked, the control column takes the row: that is what gives a
+[0m[31m-            // `max_w_full` control a definite width to shrink against, and on
+[0m[31m-            // the SSH page the widest of them is 260 in a column that can be
+[0m[31m-            // `CONTENT_MIN_W`.
+[0m[31m-            .child(
+[0m[31m-                h_flex()
+[0m[31m-                    .when(stacked, |c| c.w_full())
+[0m[31m-                    .when(!stacked, |c| c.flex_shrink_0())
+[0m[31m-                    .child(control),
+[0m[31m-            )
+[0m[31m-            .when(selected, |row| row.bg(theme.accent.opacity(0.16)))
+[0m[31m-            // The identity comes once, and the click and the anchor hang off
+[0m[31m-            // it: a second `.id()` on the stateful element would nest the row's
+[0m[31m-            // state and the page would stop taking it.
+[0m[31m-            .id(element_id)
+[0m[31m-            .when_some(opens, |row, open| {
+[0m[31m-                row.cursor_pointer().on_click(cx.listener(
+[0m[31m-                    move |this, _: &gpui::ClickEvent, window, cx| open(this, window, cx),
+[0m[31m-                ))
+[0m[31m-            })
+[0m[31m-            // Only the first hit on the page carries the anchor: it is the one
+[0m[31m-            // the page scrolls to, and a later row claiming it would drag the
+[0m[31m-            // view past the matches above.
+[0m[31m-            .anchor_scroll(first_hit_anchor);
+[0m[32m+        let row =
+[0m[32m+            div()
+[0m[32m+                .flex()
+[0m[32m+                .when(stacked, |row| row.flex_col().items_start().gap_2())
+[0m[32m+                .when(!stacked, |row| {
+[0m[32m+                    row.flex_row()
+[0m[32m+                        .items_center()
+[0m[32m+                        .justify_between()
+[0m[32m+                        .gap(px(settings_style::ROW_GAP))
+[0m[32m+                })
+[0m[32m+                // A row paints no surface of its own: the card it was collected
+[0m[32m+                // into is the surface, and consecutive rows share it.
+[0m[32m+                .min_h(px(settings_style::ROW_MIN_H))
+[0m[32m+                .py(px(9.))
+[0m[32m+                .px(px(settings_style::ROW_PAD_X))
+[0m[32m+                .when(!hit, |row| row.hover(|row| row.bg(chrome.hover)))
+[0m[32m+                .when(hit, |row| row.bg(theme.accent))
+[0m[32m+                .when(miss, |row| row.opacity(0.45))
+[0m[32m+                .child(labels)
+[0m[32m+                // Stacked, the control column takes the row: that is what gives a
+[0m[32m+                // `max_w_full` control a definite width to shrink against, and on
+[0m[32m+                // the SSH page the widest of them is 260 in a column that can be
+[0m[32m+                // `CONTENT_MIN_W`.
+[0m[32m+                .child(
+[0m[32m+                    h_flex()
+[0m[32m+                        .when(stacked, |c| c.w_full())
+[0m[32m+                        .when(!stacked, |c| c.flex_shrink_0())
+[0m[32m+                        .child(control),
+[0m[32m+                )
+[0m[32m+                .when(selected, |row| row.bg(theme.accent.opacity(0.16)))
+[0m[32m+                // The identity comes once, and the click and the anchor hang off
+[0m[32m+                // it: a second `.id()` on the stateful element would nest the row's
+[0m[32m+                // state and the page would stop taking it.
+[0m[32m+                .id(element_id)
+[0m[32m+                .when_some(opens, |row, open| {
+[0m[32m+                    row.cursor_pointer().on_click(cx.listener(
+[0m[32m+                        move |this, _: &gpui::ClickEvent, window, cx| open(this, window, cx),
+[0m[32m+                    ))
+[0m[32m+                })
+[0m[32m+                // Only the first hit on the page carries the anchor: it is the one
+[0m[32m+                // the page scrolls to, and a later row claiming it would drag the
+[0m[32m+                // view past the matches above.
+[0m[32m+                .anchor_scroll(first_hit_anchor);
+[0m         if capture {
+             if let Some(entry) = entry {
+                 self.active_settings()
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:3756:
+                     .rounded(px(settings_style::SEG_CELL_RADIUS))
+                     .text_size(px(settings_style::SEG_FONT_SIZE))
+                     .text_color(cx.theme().foreground)
+[31m-                    .when(active, |s| {
+[0m[31m-                        s.bg(chrome.seg_on).shadow_sm()
+[0m[31m-                    })
+[0m[32m+                    .when(active, |s| s.bg(chrome.seg_on).shadow_sm())
+[0m                     .when(!active, |s| s.hover(|h| h.bg(chrome.hover)))
+                     .child(label);
+                 match bucket {
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:4155:
+         let opacity = Tty7App::effective_window_opacity(cx);
+ 
+         let opacity_control = h_flex()
+[31m-    .items_center()
+[0m[31m-    .gap(px(8.))
+[0m[31m-    .child(
+[0m[31m-        div()
+[0m[31m-            .w(px(132.))
+[0m[31m-            .flex_shrink_0()
+[0m[31m-            .child(Slider::new(&slider)),
+[0m[31m-    )
+[0m[31m-    .child(
+[0m[31m-        div()
+[0m[31m-            .min_w(px(34.))
+[0m[31m-            .flex_shrink_0()
+[0m[31m-            .whitespace_nowrap()
+[0m[31m-            .text_right()
+[0m[31m-            .text_size(px(12.5))
+[0m[31m-            .text_color(cx.theme().muted_foreground)
+[0m[31m-            .child(format!("{:.0}%", opacity * 100.)),
+[0m[31m-    )
+[0m[32m+            .items_center()
+[0m[32m+            .gap(px(8.))
+[0m[32m+            .child(
+[0m[32m+                div()
+[0m[32m+                    .w(px(132.))
+[0m[32m+                    .flex_shrink_0()
+[0m[32m+                    .child(Slider::new(&slider)),
+[0m[32m+            )
+[0m[32m+            .child(
+[0m[32m+                div()
+[0m[32m+                    .min_w(px(34.))
+[0m[32m+                    .flex_shrink_0()
+[0m[32m+                    .whitespace_nowrap()
+[0m[32m+                    .text_right()
+[0m[32m+                    .text_size(px(12.5))
+[0m[32m+                    .text_color(cx.theme().muted_foreground)
+[0m[32m+                    .child(format!("{:.0}%", opacity * 100.)),
+[0m[32m+            )
+[0m             .into_any_element();
+         // Windows exposes the native backdrop materials directly; macOS keeps
+         // the simple blur toggle, which drives its vibrancy.
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:4527:
+ 
+         let mut page = settings_style::Page::new(cx)
+             .child(self.section_header(t(L10nKey::SettingsHosts), cx))
+[31m-            .child(div().w_full().mb(px(settings_style::CARD_SPACING)).child(search));
+[0m[32m+            .child(
+[0m[32m+                div()
+[0m[32m+                    .w_full()
+[0m[32m+                    .mb(px(settings_style::CARD_SPACING))
+[0m[32m+                    .child(search),
+[0m[32m+            );
+[0m         if profiles.is_empty() {
+             page = page.child(self.settings_row(
+                 t(L10nKey::SettingsNoSavedHosts),
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:4608:
+                     desc.push_str(" · ");
+                     desc.push_str(&t(L10nKey::SettingsConnected));
+                 }
+[31m-            // The row opens the host, so the menu that manages it sits beside
+[0m[31m-            // the chevron and swallows its own clicks; right-clicking anywhere
+[0m[31m-            // on the row opens the same menu, as it did on the old list.
+[0m[31m-            let menu_app = cx.entity().downgrade();
+[0m[31m-            let ctx_app = cx.entity().downgrade();
+[0m[31m-            let row_idx = id.as_u128() as usize;
+[0m[31m-            let control = h_flex()
+[0m[31m-                .items_center()
+[0m[31m-                .gap(px(6.))
+[0m[31m-                .flex_shrink_0()
+[0m[31m-                .child(
+[0m[31m-                    div()
+[0m[31m-                        .flex_shrink_0()
+[0m[31m-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+[0m[31m-                        .child(
+[0m[31m-                            Button::new(("ssh-host-menu", row_idx))
+[0m[31m-                                .icon(Icon::empty().path("stock/icons/ellipsis.svg"))
+[0m[31m-                                .ghost()
+[0m[31m-                                .small()
+[0m[31m-                                .tooltip(t(L10nKey::TabTooltipMore))
+[0m[31m-                                .dropdown_menu_with_anchor(
+[0m[31m-                                    gpui::Anchor::TopRight,
+[0m[31m-                                    move |menu, _window, cx| {
+[0m[31m-                                        Self::ssh_profile_row_menu(
+[0m[31m-                                            menu,
+[0m[31m-                                            id,
+[0m[31m-                                            cx.theme().danger,
+[0m[31m-                                            &menu_app,
+[0m[31m-                                        )
+[0m[31m-                                    },
+[0m[31m-                                ),
+[0m[31m-                        ),
+[0m[31m-                )
+[0m[31m-                .child(chevron())
+[0m[31m-                .into_any_element();
+[0m[31m-            let opens: RowAction = std::rc::Rc::new(move |this: &mut Tty7App, window, cx| {
+[0m[31m-                let profile = cx
+[0m[31m-                    .global::<Config>()
+[0m[31m-                    .ssh_profiles
+[0m[31m-                    .iter()
+[0m[31m-                    .find(|p| p.id == id)
+[0m[31m-                    .cloned();
+[0m[31m-                if let Some(profile) = profile {
+[0m[31m-                    this.ssh_form_load(&profile, window, cx);
+[0m[31m-                }
+[0m[31m-                if let Some(s) = this.active_settings_mut() {
+[0m[31m-                    s.enter_subpage();
+[0m[31m-                }
+[0m[31m-            });
+[0m[31m-            let row = self.settings_result_row(
+[0m[31m-                label,
+[0m[31m-                desc,
+[0m[31m-                control,
+[0m[31m-                SharedString::from(format!("ssh-host-{id}")),
+[0m[31m-                opens,
+[0m[31m-                false,
+[0m[31m-                cx,
+[0m[31m-            );
+[0m[32m+                // The row opens the host, so the menu that manages it sits beside
+[0m[32m+                // the chevron and swallows its own clicks; right-clicking anywhere
+[0m[32m+                // on the row opens the same menu, as it did on the old list.
+[0m[32m+                let menu_app = cx.entity().downgrade();
+[0m[32m+                let ctx_app = cx.entity().downgrade();
+[0m[32m+                let row_idx = id.as_u128() as usize;
+[0m[32m+                let control = h_flex()
+[0m[32m+                    .items_center()
+[0m[32m+                    .gap(px(6.))
+[0m[32m+                    .flex_shrink_0()
+[0m[32m+                    .child(
+[0m[32m+                        div()
+[0m[32m+                            .flex_shrink_0()
+[0m[32m+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+[0m[32m+                            .child(
+[0m[32m+                                Button::new(("ssh-host-menu", row_idx))
+[0m[32m+                                    .icon(Icon::empty().path("stock/icons/ellipsis.svg"))
+[0m[32m+                                    .ghost()
+[0m[32m+                                    .small()
+[0m[32m+                                    .tooltip(t(L10nKey::TabTooltipMore))
+[0m[32m+                                    .dropdown_menu_with_anchor(
+[0m[32m+                                        gpui::Anchor::TopRight,
+[0m[32m+                                        move |menu, _window, cx| {
+[0m[32m+                                            Self::ssh_profile_row_menu(
+[0m[32m+                                                menu,
+[0m[32m+                                                id,
+[0m[32m+                                                cx.theme().danger,
+[0m[32m+                                                &menu_app,
+[0m[32m+                                            )
+[0m[32m+                                        },
+[0m[32m+                                    ),
+[0m[32m+                            ),
+[0m[32m+                    )
+[0m[32m+                    .child(chevron())
+[0m[32m+                    .into_any_element();
+[0m[32m+                let opens: RowAction = std::rc::Rc::new(move |this: &mut Tty7App, window, cx| {
+[0m[32m+                    let profile = cx
+[0m[32m+                        .global::<Config>()
+[0m[32m+                        .ssh_profiles
+[0m[32m+                        .iter()
+[0m[32m+                        .find(|p| p.id == id)
+[0m[32m+                        .cloned();
+[0m[32m+                    if let Some(profile) = profile {
+[0m[32m+                        this.ssh_form_load(&profile, window, cx);
+[0m[32m+                    }
+[0m[32m+                    if let Some(s) = this.active_settings_mut() {
+[0m[32m+                        s.enter_subpage();
+[0m[32m+                    }
+[0m[32m+                });
+[0m[32m+                let row = self.settings_result_row(
+[0m[32m+                    label,
+[0m[32m+                    desc,
+[0m[32m+                    control,
+[0m[32m+                    SharedString::from(format!("ssh-host-{id}")),
+[0m[32m+                    opens,
+[0m[32m+                    false,
+[0m[32m+                    cx,
+[0m[32m+                );
+[0m                 page = page.child(row.0.context_menu(move |menu, _window, cx| {
+                     Self::ssh_profile_row_menu(menu, id, cx.theme().danger, &ctx_app)
+                 }));
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:4673:
+         }
+ 
+         let page = page
+[31m-            .child(self.settings_row(
+[0m[31m-                t(L10nKey::SettingsNewHost),
+[0m[31m-                "",
+[0m[31m-                Button::new("ssh-new-host")
+[0m[31m-                    .label(t(L10nKey::SettingsCreate))
+[0m[31m-                    .primary()
+[0m[31m-                    .small()
+[0m[31m-                    .on_click(cx.listener(|this, _, window, cx| this.add_new_profile(window, cx)))
+[0m[31m-                    .into_any_element(),
+[0m[31m-                cx,
+[0m[31m-            ))
+[0m[32m+            .child(
+[0m[32m+                self.settings_row(
+[0m[32m+                    t(L10nKey::SettingsNewHost),
+[0m[32m+                    "",
+[0m[32m+                    Button::new("ssh-new-host")
+[0m[32m+                        .label(t(L10nKey::SettingsCreate))
+[0m[32m+                        .primary()
+[0m[32m+                        .small()
+[0m[32m+                        .on_click(
+[0m[32m+                            cx.listener(|this, _, window, cx| this.add_new_profile(window, cx)),
+[0m[32m+                        )
+[0m[32m+                        .into_any_element(),
+[0m[32m+                    cx,
+[0m[32m+                ),
+[0m[32m+            )
+[0m             .child(self.section_header(t(L10nKey::SettingsDefaults), cx))
+             .child(self.settings_result_row(
+                 t(L10nKey::SettingsAllHostsDefaults),
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:4704:
+         // The import reads one file and acts on no setting, so the demo keeps
+         // it in a card of its own at the end of the page.
+         let import = settings_style::Page::new(cx)
+[31m-            .child(self.settings_row(
+[0m[31m-                t(L10nKey::SettingsImportFromSshConfig),
+[0m[31m-                t(L10nKey::SettingsImportAliasesDesc),
+[0m[31m-                Button::new("ssh-import-config")
+[0m[31m-                    .label(t(L10nKey::SettingsImportNow))
+[0m[31m-                    .small()
+[0m[31m-                    .on_click(cx.listener(|this, _, window, cx| {
+[0m[31m-                        this.import_ssh_config_profiles(window, cx)
+[0m[31m-                    }))
+[0m[31m-                    .into_any_element(),
+[0m[31m-                cx,
+[0m[31m-            ))
+[0m[32m+            .child(
+[0m[32m+                self.settings_row(
+[0m[32m+                    t(L10nKey::SettingsImportFromSshConfig),
+[0m[32m+                    t(L10nKey::SettingsImportAliasesDesc),
+[0m[32m+                    Button::new("ssh-import-config")
+[0m[32m+                        .label(t(L10nKey::SettingsImportNow))
+[0m[32m+                        .small()
+[0m[32m+                        .on_click(cx.listener(|this, _, window, cx| {
+[0m[32m+                            this.import_ssh_config_profiles(window, cx)
+[0m[32m+                        }))
+[0m[32m+                        .into_any_element(),
+[0m[32m+                    cx,
+[0m[32m+                ),
+[0m[32m+            )
+[0m             .done()
+             .into_any_element();
+ 
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:4722:
+         // `page` is already a finished `Div` here, so the 12 point gap a card
+         // gets from `Page::push_block` has to be spelled out: without it the
+         // two cards' 1px edges sit on top of each other.
+[31m-        page.child(
+[0m[31m-            div()
+[0m[31m-                .mt(px(settings_style::CARD_SPACING))
+[0m[31m-                .child(import),
+[0m[31m-        )
+[0m[31m-        .into_any_element()
+[0m[32m+        page.child(div().mt(px(settings_style::CARD_SPACING)).child(import))
+[0m[32m+            .into_any_element()
+[0m     }
+ 
+     /// The title the page header shows while a host, the defaults or a provider
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:4769:
+ 
+     /// Leaving a host drops the editor — but only after the form has stopped
+     /// being dirty, the same guard the old list used.
+[31m-    pub(crate) fn close_ssh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {        if self.ssh_form_dirty(cx) {
+[0m[32m+    pub(crate) fn close_ssh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+[0m[32m+        if self.ssh_form_dirty(cx) {
+[0m             self.with_settings_edits_resolved(window, cx, |this, window, cx| {
+                 this.close_ssh_page(window, cx)
+             });
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:6271:
+                 vec![],
+                 cx,
+             ))
+[32m+            .child(
+[0m[32m+                self.ssh_field_row(
+[0m[32m+                    t(L10nKey::SettingsHost),
+[0m[32m+                    "",
+[0m[32m+                    h_flex()
+[0m[32m+                        .w_full()
+[0m[32m+                        .gap_2()
+[0m[32m+                        .child(Input::new(&form.host).small().flex_1().min_w_0())
+[0m[32m+                        .child(Input::new(&form.port).small().w(px(64. * ui_scale(cx))))
+[0m[32m+                        .into_any_element(),
+[0m[32m+                    host_error
+[0m[32m+                        .into_iter()
+[0m[32m+                        .chain(port_error)
+[0m[32m+                        .map(IntoElement::into_any_element)
+[0m[32m+                        .collect(),
+[0m[32m+                    cx,
+[0m[32m+                ),
+[0m[32m+            )
+[0m             .child(self.ssh_field_row(
+[31m-                t(L10nKey::SettingsHost),
+[0m[31m-                "",
+[0m[31m-                h_flex()
+[0m[31m-                    .w_full()
+[0m[31m-                    .gap_2()
+[0m[31m-                    .child(Input::new(&form.host).small().flex_1().min_w_0())
+[0m[31m-                    .child(Input::new(&form.port).small().w(px(64. * ui_scale(cx))))
+[0m[31m-                    .into_any_element(),
+[0m[31m-                host_error
+[0m[31m-                    .into_iter()
+[0m[31m-                    .chain(port_error)
+[0m[31m-                    .map(IntoElement::into_any_element)
+[0m[31m-                    .collect(),
+[0m[31m-                cx,
+[0m[31m-            ))
+[0m[31m-            .child(self.ssh_field_row(
+[0m                 t(L10nKey::SettingsUser),
+                 "",
+                 Input::new(&form.user).small().w_full().into_any_element(),
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:6365:
+             // Six methods is more than a segmented control can label without
+             // squeezing, so a dropdown carries the choice — the way the other
+             // long-form pickers on this page do.
+[31m-            .child(self.ssh_field_row(
+[0m[31m-                t(L10nKey::SettingsAuth),
+[0m[31m-                t(L10nKey::SettingsAuthDesc),
+[0m[31m-                Select::new(&form.auth_select)
+[0m[31m-                    .small()
+[0m[31m-                    .w_full()
+[0m[31m-                    .into_any_element(),
+[0m[31m-                vec![],
+[0m[31m-                cx,
+[0m[31m-            ));
+[0m[31m-        if form.wants_password() {
+[0m[31m-            page = page.child(self.ssh_field_row(
+[0m[31m-                t(L10nKey::SettingsPassword),
+[0m[31m-                t(L10nKey::SettingsPasswordDesc),
+[0m[31m-                Input::new(&form.password)
+[0m[31m-                    .small()
+[0m[31m-                    .mask_toggle()
+[0m[31m-                    .w_full()
+[0m[31m-                    .into_any_element(),
+[0m[31m-                vec![],
+[0m[31m-                cx,
+[0m[31m-            ));
+[0m[31m-        }
+[0m[31m-        if form.wants_key() {
+[0m[31m-            page = page
+[0m[31m-                .child(self.ssh_field_row(
+[0m[31m-                    t(L10nKey::SettingsIdentityFiles),
+[0m[31m-                    t(L10nKey::SettingsIdentityFilesDesc),
+[0m[31m-                    h_flex()
+[0m[32m+            .child(
+[0m[32m+                self.ssh_field_row(
+[0m[32m+                    t(L10nKey::SettingsAuth),
+[0m[32m+                    t(L10nKey::SettingsAuthDesc),
+[0m[32m+                    Select::new(&form.auth_select)
+[0m[32m+                        .small()
+[0m                         .w_full()
+[31m-                        .items_start()
+[0m[31m-                        .gap_2()
+[0m[31m-                        .child(Input::new(&form.identity_files).small().flex_1().min_w_0())
+[0m[31m-                        .child(
+[0m[31m-                            Button::new("ssh-form-browse-key")
+[0m[31m-                                .label(t(L10nKey::SettingsBrowseKey))
+[0m[31m-                                .small()
+[0m[31m-                                .on_click(cx.listener(|this, _, window, cx| {
+[0m[31m-                                    this.pick_ssh_identity_file(window, cx)
+[0m[31m-                                })),
+[0m[31m-                        )
+[0m                         .into_any_element(),
+                     vec![],
+                     cx,
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:6412:
+[31m-                ))
+[0m[31m-                .child(self.ssh_field_row(
+[0m[31m-                    t(L10nKey::SettingsKeyPassphrase),
+[0m[31m-                    match has_key {
+[0m[31m-                        true => t(L10nKey::SettingsKeyPassphraseDesc),
+[0m[31m-                        false => t(L10nKey::SettingsPassphraseNeedsKey),
+[0m[31m-                    },
+[0m[31m-                    Input::new(&form.passphrase)
+[0m[32m+                ),
+[0m[32m+            );
+[0m[32m+        if form.wants_password() {
+[0m[32m+            page = page.child(
+[0m[32m+                self.ssh_field_row(
+[0m[32m+                    t(L10nKey::SettingsPassword),
+[0m[32m+                    t(L10nKey::SettingsPasswordDesc),
+[0m[32m+                    Input::new(&form.password)
+[0m                         .small()
+                         .mask_toggle()
+[31m-                        .disabled(!has_key)
+[0m                         .w_full()
+                         .into_any_element(),
+                     vec![],
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:6426:
+                     cx,
+[31m-                ));
+[0m[32m+                ),
+[0m[32m+            );
+[0m         }
+[32m+        if form.wants_key() {
+[0m[32m+            page = page
+[0m[32m+                .child(
+[0m[32m+                    self.ssh_field_row(
+[0m[32m+                        t(L10nKey::SettingsIdentityFiles),
+[0m[32m+                        t(L10nKey::SettingsIdentityFilesDesc),
+[0m[32m+                        h_flex()
+[0m[32m+                            .w_full()
+[0m[32m+                            .items_start()
+[0m[32m+                            .gap_2()
+[0m[32m+                            .child(Input::new(&form.identity_files).small().flex_1().min_w_0())
+[0m[32m+                            .child(
+[0m[32m+                                Button::new("ssh-form-browse-key")
+[0m[32m+                                    .label(t(L10nKey::SettingsBrowseKey))
+[0m[32m+                                    .small()
+[0m[32m+                                    .on_click(cx.listener(|this, _, window, cx| {
+[0m[32m+                                        this.pick_ssh_identity_file(window, cx)
+[0m[32m+                                    })),
+[0m[32m+                            )
+[0m[32m+                            .into_any_element(),
+[0m[32m+                        vec![],
+[0m[32m+                        cx,
+[0m[32m+                    ),
+[0m[32m+                )
+[0m[32m+                .child(
+[0m[32m+                    self.ssh_field_row(
+[0m[32m+                        t(L10nKey::SettingsKeyPassphrase),
+[0m[32m+                        match has_key {
+[0m[32m+                            true => t(L10nKey::SettingsKeyPassphraseDesc),
+[0m[32m+                            false => t(L10nKey::SettingsPassphraseNeedsKey),
+[0m[32m+                        },
+[0m[32m+                        Input::new(&form.passphrase)
+[0m[32m+                            .small()
+[0m[32m+                            .mask_toggle()
+[0m[32m+                            .disabled(!has_key)
+[0m[32m+                            .w_full()
+[0m[32m+                            .into_any_element(),
+[0m[32m+                        vec![],
+[0m[32m+                        cx,
+[0m[32m+                    ),
+[0m[32m+                );
+[0m[32m+        }
+[0m         page.done().into_any_element()
+     }
+ 
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:8317:
+         // One block per group keeps the cards inside it 12 points apart, the
+         // way the demo's grid does; the rows themselves carry no margin.
+         let grid = |rows: Vec<AnyElement>| {
+[31m-            v_flex().w_full().gap(px(12.)).children(rows).into_any_element()
+[0m[32m+            v_flex()
+[0m[32m+                .w_full()
+[0m[32m+                .gap(px(12.))
+[0m[32m+                .children(rows)
+[0m[32m+                .into_any_element()
+[0m         };
+         let dark_grid = grid(self.theme_grid_rows(&dark, follow, &config, cx));
+         let light_grid = grid(self.theme_grid_rows(&light, follow, &config, cx));
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings.rs:9543:
+             .child(
+                 settings_style::Page::new(cx)
+                     .mt(px(settings_style::GROUP_PAD_TOP))
+[31m-                    .child(self.settings_row(
+[0m[31m-                        t(L10nKey::SettingsRestoreAllDefaults),
+[0m[31m-                        t(L10nKey::SettingsResetAllDesc),
+[0m[31m-                        Button::new("settings-restore-all")
+[0m[31m-                            .label(t(L10nKey::SettingsRestoreAction))
+[0m[31m-                            .small()
+[0m[31m-                            .on_click(cx.listener(|this, _, window, cx| {
+[0m[31m-                                this.restore_all_settings_defaults(window, cx)
+[0m[31m-                            }))
+[0m[31m-                            .into_any_element(),
+[0m[31m-                        cx,
+[0m[31m-                    ))
+[0m[32m+                    .child(
+[0m[32m+                        self.settings_row(
+[0m[32m+                            t(L10nKey::SettingsRestoreAllDefaults),
+[0m[32m+                            t(L10nKey::SettingsResetAllDesc),
+[0m[32m+                            Button::new("settings-restore-all")
+[0m[32m+                                .label(t(L10nKey::SettingsRestoreAction))
+[0m[32m+                                .small()
+[0m[32m+                                .on_click(cx.listener(|this, _, window, cx| {
+[0m[32m+                                    this.restore_all_settings_defaults(window, cx)
+[0m[32m+                                }))
+[0m[32m+                                .into_any_element(),
+[0m[32m+                            cx,
+[0m[32m+                        ),
+[0m[32m+                    )
+[0m                     .done(),
+             )
+             .into_any_element()
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings_providers\detail.rs:329:
+             window,
+             cx,
+         ));
+[31m-        let key = div().w(px(240.)).child(self.provider_input_box(
+[0m[31m-            &state.key,
+[0m[31m-            "key",
+[0m[31m-            true,
+[0m[31m-            disabled,
+[0m[31m-            c,
+[0m[31m-            window,
+[0m[31m-            cx,
+[0m[31m-        ));
+[0m[32m+        let key = div()
+[0m[32m+            .w(px(240.))
+[0m[32m+            .child(self.provider_input_box(&state.key, "key", true, disabled, c, window, cx));
+[0m         let picker = div()
+             .w(px(240.))
+             .child(self.provider_model_picker(false, disabled, c, window, cx));
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings_providers\detail.rs:387:
+ 
+         let connection = settings_style::Page::new(cx)
+             .child(self.section_header(t(L10nKey::ProvidersConnection), cx))
+[32m+            .child(self.settings_row(t(L10nKey::ProvidersName), "", name.into_any_element(), cx))
+[0m[32m+            .child(self.settings_row("API", t(L10nKey::ProvidersApiDesc), api_segment, cx))
+[0m             .child(self.settings_row(
+[31m-                t(L10nKey::ProvidersName),
+[0m[31m-                "",
+[0m[31m-                name.into_any_element(),
+[0m[31m-                cx,
+[0m[31m-            ))
+[0m[31m-            .child(self.settings_row(
+[0m[31m-                "API",
+[0m[31m-                t(L10nKey::ProvidersApiDesc),
+[0m[31m-                api_segment,
+[0m[31m-                cx,
+[0m[31m-            ))
+[0m[31m-            .child(self.settings_row(
+[0m                 t(L10nKey::ProvidersBaseUrl),
+                 t(L10nKey::ProvidersBaseUrlDesc),
+                 url.into_any_element(),
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings_providers\detail.rs:471:
+             this.animate_settings_providers(window, cx);
+             cx.notify();
+         }));
+[31m-        models_page = models_page.child(self.settings_row("", "", add_model.into_any_element(), cx));
+[0m[32m+        models_page =
+[0m[32m+            models_page.child(self.settings_row("", "", add_model.into_any_element(), cx));
+[0m         let mut advanced = settings_style::Page::new(cx)
+             .child(self.section_header(t(L10nKey::SettingsAdvanced), cx))
+             .child(self.settings_row(
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings_providers\view.rs:413:
+             .min_h_0()
+             // Up and down walk the model list, but only while the model field
+             // holds the keyboard; otherwise arrows belong to the page scroll.
+[31m-            .capture_key_down(cx.listener(
+[0m[31m-                |this, event: &gpui::KeyDownEvent, window, cx| {
+[0m[31m-                    let key = event.keystroke.key.as_str();
+[0m[31m-                    if !matches!(key, "up" | "down" | "home" | "end") {
+[0m[31m-                        return;
+[0m[31m-                    }
+[0m[31m-                    let model_focused = this
+[0m[31m-                        .active_settings()
+[0m[31m-                        .and_then(|s| s.providers.as_ref())
+[0m[31m-                        .is_some_and(|state| state.model.focus_handle(cx).is_focused(window));
+[0m[31m-                    if model_focused {
+[0m[31m-                        this.move_settings_provider_model(key, window, cx);
+[0m[31m-                        cx.stop_propagation();
+[0m[31m-                    }
+[0m[31m-                },
+[0m[31m-            ))
+[0m[32m+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+[0m[32m+                let key = event.keystroke.key.as_str();
+[0m[32m+                if !matches!(key, "up" | "down" | "home" | "end") {
+[0m[32m+                    return;
+[0m[32m+                }
+[0m[32m+                let model_focused = this
+[0m[32m+                    .active_settings()
+[0m[32m+                    .and_then(|s| s.providers.as_ref())
+[0m[32m+                    .is_some_and(|state| state.model.focus_handle(cx).is_focused(window));
+[0m[32m+                if model_focused {
+[0m[32m+                    this.move_settings_provider_model(key, window, cx);
+[0m[32m+                    cx.stop_propagation();
+[0m[32m+                }
+[0m[32m+            }))
+[0m             .when_some(message, |el, message| {
+                 el.child(
+                     div()
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings_style.rs:6:
+ //! this module knows about a specific setting.
+ 
+ use gpui::{
+[31m-    AnyElement, AnimationExt as _, App, Div, Hsla, IntoElement, ParentElement as _, Rgba, Stateful,
+[0m[31m-    InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, div,
+[0m[32m+    AnimationExt as _, AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement,
+[0m[32m+    ParentElement as _, Rgba, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+[0m     prelude::FluentBuilder as _, px, rgb,
+ };
+ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings_style.rs:282:
+         self
+     }
+ 
+[31m-
+[0m     pub(crate) fn child(mut self, child: impl PageChild) -> Self {
+         child.push_onto(&mut self);
+         self
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings_style.rs:302:
+         }
+     }
+ 
+[31m-    pub(crate) fn when_some<T>(
+[0m[31m-        self,
+[0m[31m-        value: Option<T>,
+[0m[31m-        f: impl FnOnce(Self, T) -> Self,
+[0m[31m-    ) -> Self {
+[0m[32m+    pub(crate) fn when_some<T>(self, value: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
+[0m         match value {
+             Some(value) => f(self, value),
+             None => self,
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings_style.rs:439:
+             .bg(rgb(KNOB))
+             .shadow_md();
+         let knob: AnyElement = if !disabled && paint.painted != checked {
+[31m-            knob
+[0m[31m-                .with_animation(
+[0m[31m-                    gpui::ElementId::NamedInteger("settings-switch-knob".into(), checked as u64),
+[0m[31m-                    gpui::Animation::new(SWITCH_SLIDE),
+[0m[31m-                    move |knob, delta| {
+[0m[31m-                        let x = if checked {
+[0m[31m-                            max_x * delta
+[0m[31m-                        } else {
+[0m[31m-                            max_x - max_x * delta
+[0m[31m-                        };
+[0m[31m-                        knob.left(px(x))
+[0m[31m-                    },
+[0m[31m-                )
+[0m[31m-                .into_any_element()
+[0m[32m+            knob.with_animation(
+[0m[32m+                gpui::ElementId::NamedInteger("settings-switch-knob".into(), checked as u64),
+[0m[32m+                gpui::Animation::new(SWITCH_SLIDE),
+[0m[32m+                move |knob, delta| {
+[0m[32m+                    let x = if checked {
+[0m[32m+                        max_x * delta
+[0m[32m+                    } else {
+[0m[32m+                        max_x - max_x * delta
+[0m[32m+                    };
+[0m[32m+                    knob.left(px(x))
+[0m[32m+                },
+[0m[32m+            )
+[0m[32m+            .into_any_element()
+[0m         } else {
+             knob.left(px(if checked { max_x } else { 0. }))
+                 .into_any_element()
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\settings_style.rs:476:
+         let bar = match on_click.filter(|_| !disabled) {
+             Some(on_click) => {
+                 let paint_state = paint_state.clone();
+[31m-                bar.on_mouse_down(
+[0m[31m-                    gpui::MouseButton::Left,
+[0m[31m-                    move |_, window, cx| {
+[0m[31m-                        cx.stop_propagation();
+[0m[31m-                        _ = paint_state.update(cx, |state, _| {
+[0m[31m-                            *state = SwitchPaint {
+[0m[31m-                                painted: checked,
+[0m[31m-                                since: std::time::Instant::now(),
+[0m[31m-                            }
+[0m[31m-                        });
+[0m[31m-                        on_click(&!checked, window, cx);
+[0m[31m-                    },
+[0m[31m-                )
+[0m[32m+                bar.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+[0m[32m+                    cx.stop_propagation();
+[0m[32m+                    _ = paint_state.update(cx, |state, _| {
+[0m[32m+                        *state = SwitchPaint {
+[0m[32m+                            painted: checked,
+[0m[32m+                            since: std::time::Instant::now(),
+[0m[32m+                        }
+[0m[32m+                    });
+[0m[32m+                    on_click(&!checked, window, cx);
+[0m[32m+                })
+[0m                 // A switch inside a row that opens a page must not open it:
+                 // the press is already stopped, and the release would still
+                 // reach the row's click.
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\sidebar_motion.rs:699:
+         let start = m.shifted(a).expect("the row was drawn off its place");
+         assert!((start - -46.).abs() < 0.001, "drawn at {start}");
+         m.observe(&[b, a], &[None, None], &[0, 0], &[false, false], &[], 46.);
+[31m-        let mid = m.shifted(a).expect("ending the preview did not end the travel");
+[0m[32m+        let mid = m
+[0m[32m+            .shifted(a)
+[0m[32m+            .expect("ending the preview did not end the travel");
+[0m         assert!(mid > start && mid < 0., "mid-crossing: {mid}");
+         assert!(m.running(), "the spring still needs frames");
+     }
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\subagent_side.rs:940:
+                         let text = tail_chars(&ev.text, 600);
+                         for (ix, line) in wrap(&text, inner_cols).into_iter().enumerate() {
+                             let lead = if ix == 0 { "❯ " } else { "  " };
+[31m-                            lines.push((
+[0m[31m-                                lead.to_string(),
+[0m[31m-                                line,
+[0m[31m-                                cx.theme().yellow,
+[0m[31m-                                Some(fg),
+[0m[31m-                            ));
+[0m[32m+                            lines.push((lead.to_string(), line, cx.theme().yellow, Some(fg)));
+[0m                         }
+                     }
+                     EventKind::Thinking => {
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\subagent_side.rs:1167:
+             )
+             .into_any_element()
+     }
+[31m-
+[0m }
+ 
+ #[cfg(test)]
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\subagent_side.rs:1617:
+         let (shown, _) = side_events(&steered);
+         assert_eq!(shown.first().map(|ev| ev.id.as_str()), Some("p0"));
+         assert_eq!(
+[31m-            shown.iter().filter(|ev| ev.kind == EventKind::Prompt).count(),
+[0m[32m+            shown
+[0m[32m+                .iter()
+[0m[32m+                .filter(|ev| ev.kind == EventKind::Prompt)
+[0m[32m+                .count(),
+[0m             2
+         );
+     }
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\todo.rs:475:
+             .min_h_0()
+             .bg(colors.board)
+             .text_color(colors.text)
+[31m-            .child(
+[0m[31m-                rail.clone().child(self.todo_header(window, cx)),
+[0m[31m-            )
+[0m[32m+            .child(rail.clone().child(self.todo_header(window, cx)))
+[0m             .child(rail.child(self.todo_filters(cx)))
+             .child(
+                 h_flex()
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\todo_board.rs:5:
+     AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
+     prelude::*, px,
+ };
+[31m-use gpui_component::{
+[0m[31m-    Icon, IconName, h_flex, scroll::ScrollableElement as _, v_flex,
+[0m[31m-};
+[0m[32m+use gpui_component::{Icon, IconName, h_flex, scroll::ScrollableElement as _, v_flex};
+[0m 
+ use crate::ui::{
+     app::Tty7App,
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\todo_chrome.rs:3:
+ 
+ use gpui::{
+     Animation, AnimationExt as _, AnyElement, BoxShadow, Context, Focusable as _, FontWeight, Hsla,
+[31m-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, SharedString, Styled, Transformation,
+[0m[31m-    Window, div, ease_out_quint, percentage, point, prelude::*, px,
+[0m[32m+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, SharedString, Styled,
+[0m[32m+    Transformation, Window, div, ease_out_quint, percentage, point, prelude::*, px,
+[0m };
+ use gpui_component::{
+     Icon, IconName, Sizable as _, h_flex, input::Input, scroll::ScrollableElement as _,
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\todo_panel.rs:51:
+                     .text_color(colors.sub)
+                     .child(path),
+             )
+[31m-            .child(self.todo_link(format!("{key}-copy"), "复制路径", cx, move |this, cx| {
+[0m[31m-                this.todo_copy(copy.clone(), cx)
+[0m[31m-            }))
+[0m[31m-            .child(self.todo_link(format!("{key}-open"), "打开", cx, move |_, _| {
+[0m[31m-                crate::ui::app::open_in_file_manager(std::path::Path::new(&reveal))
+[0m[31m-            }))
+[0m[32m+            .child(self.todo_link(
+[0m[32m+                format!("{key}-copy"),
+[0m[32m+                "复制路径",
+[0m[32m+                cx,
+[0m[32m+                move |this, cx| this.todo_copy(copy.clone(), cx),
+[0m[32m+            ))
+[0m[32m+            .child(
+[0m[32m+                self.todo_link(format!("{key}-open"), "打开", cx, move |_, _| {
+[0m[32m+                    crate::ui::app::open_in_file_manager(std::path::Path::new(&reveal))
+[0m[32m+                }),
+[0m[32m+            )
+[0m             .into_any_element()
+     }
+ 
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\todo_panel.rs:79:
+                 .children(self.todo_known_projects(cx).into_iter().map(|project| {
+                     let id = id.clone();
+                     pill(project.0.clone(), false, cx)
+[31m-                        .id(SharedString::from(format!("todo-panel-project-{}", project.1)))
+[0m[32m+                        .id(SharedString::from(format!(
+[0m[32m+                            "todo-panel-project-{}",
+[0m[32m+                            project.1
+[0m[32m+                        )))
+[0m                         .on_click(cx.listener(move |this, _, _, cx| {
+                             this.todo_assign_project(id.clone(), project.clone(), cx)
+                         }))
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\todo_panel.rs:226:
+                                 cx,
+                                 move |this, cx| this.todo_copy(hash.clone(), cx),
+                             ))
+[32m+                            .child(div().flex_shrink_0().text_color(colors.sub).child(short))
+[0m                             .child(
+                                 div()
+[31m-                                    .flex_shrink_0()
+[0m[31m-                                    .text_color(colors.sub)
+[0m[31m-                                    .child(short),
+[0m[31m-                            )
+[0m[31m-                            .child(
+[0m[31m-                                div()
+[0m                                     .flex_1()
+                                     .min_w_0()
+                                     .truncate()
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\todo_panel.rs:255:
+                     (Some(branch), None) => Some(branch.clone()),
+                     _ => None,
+                 };
+[31m-                body = body.child(section("PR")).child(
+[0m[31m-                    h_flex()
+[0m[31m-                        .gap(px(10.))
+[0m[31m-                        .items_center()
+[0m[31m-                        .text_size(px(12.))
+[0m[31m-                        .child(
+[0m[31m-                            div()
+[0m[31m-                                .flex_1()
+[0m[31m-                                .min_w_0()
+[0m[31m-                                .truncate()
+[0m[31m-                                .child(format!("#{} {}", pr.number, pr.title)),
+[0m[31m-                        )
+[0m[31m-                        .children(pr.state.clone().map(|state| {
+[0m[31m-                            div().flex_shrink_0().text_color(colors.sub).child(state)
+[0m[31m-                        }))
+[0m[31m-                        .children(pr.url.clone().map(|url| {
+[0m[31m-                            self.todo_link("todo-pr-open".into(), "打开", cx, move |_, cx| {
+[0m[31m-                                cx.open_url(&url)
+[0m[31m-                            })
+[0m[31m-                        })),
+[0m[31m-                );
+[0m[32m+                body =
+[0m[32m+                    body.child(section("PR")).child(
+[0m[32m+                        h_flex()
+[0m[32m+                            .gap(px(10.))
+[0m[32m+                            .items_center()
+[0m[32m+                            .text_size(px(12.))
+[0m[32m+                            .child(
+[0m[32m+                                div()
+[0m[32m+                                    .flex_1()
+[0m[32m+                                    .min_w_0()
+[0m[32m+                                    .truncate()
+[0m[32m+                                    .child(format!("#{} {}", pr.number, pr.title)),
+[0m[32m+                            )
+[0m[32m+                            .children(pr.state.clone().map(|state| {
+[0m[32m+                                div().flex_shrink_0().text_color(colors.sub).child(state)
+[0m[32m+                            }))
+[0m[32m+                            .children(pr.url.clone().map(|url| {
+[0m[32m+                                self.todo_link("todo-pr-open".into(), "打开", cx, move |_, cx| {
+[0m[32m+                                    cx.open_url(&url)
+[0m[32m+                                })
+[0m[32m+                            })),
+[0m[32m+                    );
+[0m                 if let Some(branches) = branches {
+                     body = body.child(
+                         div()
+Diff in \\?\D:\Personal\vibe-coding\essrj\src\ui\todo_panel.rs:367:
+                     })
+                     .child(div().flex_1())
+                     .when(can_discard, |footer| {
+[31m-                        footer.child(
+[0m[31m-                            pill("舍弃", false, cx)
+[0m[31m-                                .id("todo-panel-discard")
+[0m[31m-                                .on_click(cx.listener(move |this, _, _, cx| {
+[0m[31m-                                    this.todo_discard(vec![discard.clone()], cx)
+[0m[31m-                                })),
+[0m[31m-                        )
+[0m[32m+                        footer.child(pill("舍弃", false, cx).id("todo-panel-discard").on_click(
+[0m[32m+                            cx.listener(move |this, _, _, cx| {
+[0m[32m+                                this.todo_discard(vec![discard.clone()], cx)
+[0m[32m+                            }),
+[0m[32m+                        ))
+[0m                     }),
+             )
+             .into_any_element()

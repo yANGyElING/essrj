@@ -1,0 +1,146 @@
+{
+  "workspaces": [
+    {
+      "id": "5ad50805-4e2d-4d8a-8843-512454bdb080",
+      "name": "noble-fox",
+      "last_active": 1796201467,
+      "tabs": [
+        {
+          "id": "8bd31446-2200-431f-af97-7c67b81ab303",
+          "name": null,
+          "last_auto": {
+            "repo": "D:\\Personal\\vibe-coding\\essrj"
+          },
+          "root": {
+            "Leaf": {
+              "pane": 6
+            }
+          }
+        },
+        {
+          "id": "6d7dfe31-5e6d-4223-9968-a1c166f3268d",
+          "name": null,
+          "last_auto": {
+            "repo": "D:\\Personal\\vibe-coding\\essrj"
+          },
+          "root": {
+            "Leaf": {
+              "pane": 4
+            }
+          }
+        },
+        {
+          "id": "f9188ef7-f0ec-4d4d-a1d7-142292de439b",
+          "name": null,
+          "last_auto": {
+            "repo": "D:\\Personal\\vibe-coding\\essrj"
+          },
+          "root": {
+            "Leaf": {
+              "pane": 5
+            }
+          }
+        },
+        {
+          "id": "660e8fc8-1985-489c-ba4e-f2426f24f54d",
+          "name": null,
+          "last_auto": {
+            "repo": "D:\\Personal\\vibe-coding\\essrj"
+          },
+          "root": {
+            "Leaf": {
+              "pane": 1
+            }
+          }
+        },
+        {
+          "id": "89ab8c3d-8786-45a7-884c-763257eab923",
+          "name": null,
+          "last_auto": {
+            "repo": "D:\\Personal\\vibe-coding\\essrj"
+          },
+          "root": {
+            "Leaf": {
+              "pane": 2
+            }
+          }
+        },
+        {
+          "id": "6e0a6317-f169-4b27-86ba-c72101290e6e",
+          "name": null,
+          "last_auto": {
+            "repo": "D:\\Personal\\vibe-coding\\essrj"
+          },
+          "root": {
+            "Leaf": {
+              "pane": 3
+            }
+          }
+        }
+      ],
+      "active_tab": "8bd31446-2200-431f-af97-7c67b81ab303"
+    }
+  ],
+  "panes": [
+    {
+      "id": 1,
+      "cwd": "D:\\Personal\\vibe-coding\\essrj",
+      "title": "",
+      "osc_title": "D:\\Apps\\Scoop\\apps\\pwsh\\current\\pwsh.exe",
+      "ssh_spec": null,
+      "agent": null,
+      "shell": null,
+      "live": false
+    },
+    {
+      "id": 2,
+      "cwd": "D:\\Personal\\vibe-coding\\essrj",
+      "title": "",
+      "osc_title": "D:\\Apps\\Scoop\\apps\\pwsh\\current\\pwsh.exe",
+      "ssh_spec": null,
+      "agent": null,
+      "shell": null,
+      "live": false
+    },
+    {
+      "id": 3,
+      "cwd": "D:\\Personal\\vibe-coding\\essrj",
+      "title": "",
+      "osc_title": "D:\\Apps\\Scoop\\apps\\pwsh\\current\\pwsh.exe",
+      "ssh_spec": null,
+      "agent": null,
+      "shell": null,
+      "live": false
+    },
+    {
+      "id": 4,
+      "cwd": "D:\\Personal\\vibe-coding\\essrj",
+      "title": "",
+      "osc_title": "D:\\Apps\\Scoop\\apps\\pwsh\\current\\pwsh.exe",
+      "ssh_spec": null,
+      "agent": null,
+      "shell": null,
+      "live": false
+    },
+    {
+      "id": 5,
+      "cwd": "D:\\Personal\\vibe-coding\\essrj",
+      "title": "",
+      "osc_title": "D:\\Apps\\Scoop\\apps\\pwsh\\current\\pwsh.exe",
+      "ssh_spec": null,
+      "agent": null,
+      "shell": null,
+      "live": false
+    },
+    {
+      "id": 6,
+      "cwd": "D:\\Personal\\vibe-coding\\essrj",
+      "title": "",
+      "osc_title": "D:\\Apps\\Scoop\\apps\\pwsh\\current\\pwsh.exe",
+      "ssh_spec": null,
+      "agent": null,
+      "shell": null,
+      "live": true
+    }
+  ]
+}

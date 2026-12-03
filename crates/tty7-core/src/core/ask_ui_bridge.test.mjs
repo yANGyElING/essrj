@@ -168,21 +168,23 @@ test("select: a typed answer replaces the options and is returned as text", asyn
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("select: an option plus typed text is rejected for a single select", async () => {
+test("select: an option plus typed text falls back for a single select", async () => {
   const dir = tempDir();
   const { ui, calls, dispose } = install(dir, { timeoutMs: 400 });
   const pending = ui.select("Which database?", ["Postgres", "SQLite"]);
   const request = await waitRequest(dir);
   claim(dir, request.id);
   // The Rust validator rejects option + text for a single select; so must the
-  // bridge, or the card and the agent disagree.
+  // bridge, or the card and the agent disagree. The safe recovery is Pi's own
+  // prompt, never a silently empty choice.
   answer(dir, request.id, {
     cancel: "0",
     answers: [{ questionIndex: 0, optionIndexes: [0], text: "typed" }],
   });
   const value = await pending;
-  assert.equal(value, undefined, "an invalid answer never becomes a choice");
-  assert.equal(calls.length, 0, "the native select is never called");
+  assert.equal(value, "native-select", "an invalid answer never becomes a choice");
+  assert.equal(calls.length, 1, "the native prompt takes over");
+  assert.equal(existsSync(join(dir, `ask-answer-${request.id}.txt`)), false);
   dispose();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -417,18 +419,7 @@ test("AbortSignal stops the wait without falling back", async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("invalid answers are rejected, a valid one is still accepted", async () => {
-  const dir = tempDir();
-  const { ui, calls, dispose } = install(dir);
-
-  const pending = ui.select("Pick", ["a", "b"]);
-  let settled = false;
-  pending.then(() => {
-    settled = true;
-  });
-  const request = await waitRequest(dir);
-  claim(dir, request.id);
-
+test("invalid answers fall back to the native prompt and never allow", async () => {
   const invalid = [
     { label: "wrong req", body: { req: "0000000000000000", cancel: "0", answers: [{ questionIndex: 0, optionIndexes: [0] }] } },
     { label: "wrong tool", body: { tool: "ffffffffffffffff", cancel: "0", answers: [{ questionIndex: 0, optionIndexes: [0] }] } },
@@ -444,6 +435,11 @@ test("invalid answers are rejected, a valid one is still accepted", async () => 
   ];
 
   for (const item of invalid) {
+    const dir = tempDir();
+    const { ui, calls, dispose } = install(dir, { claimTimeoutMs: 60 });
+    const pending = ui.select("Pick", ["a", "b"]);
+    const request = await waitRequest(dir);
+    claim(dir, request.id);
     const parts = [
       `v=${item.body.v ?? "1"}`,
       `pane=${item.body.pane ?? PANE}`,
@@ -456,15 +452,13 @@ test("invalid answers are rejected, a valid one is still accepted", async () => 
       parts.push(`ans=${b64(JSON.stringify(item.body.answers))}`);
     }
     writeFileSync(join(dir, `ask-answer-${request.id}.txt`), parts.join(":"), { mode: 0o600 });
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    assert.equal(settled, false, `rejected: ${item.label}`);
-  }
 
-  answer(dir, request.id, { cancel: "0", answers: [{ questionIndex: 0, optionIndexes: [1] }] });
-  assert.equal(await pending, "b", "the first valid answer wins");
-  assert.equal(calls.length, 0);
-  dispose();
-  rmSync(dir, { recursive: true, force: true });
+    assert.equal(await pending, "native-select", `falls back: ${item.label}`);
+    assert.equal(calls.length, 1, `native prompt ran once: ${item.label}`);
+    assert.equal(existsSync(join(dir, `ask-answer-${request.id}.txt`)), false, `answer cleaned: ${item.label}`);
+    dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("timeout returns empty without allowing", async () => {

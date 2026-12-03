@@ -413,22 +413,20 @@ impl Tty7App {
             .min_h_0()
             // Up and down walk the model list, but only while the model field
             // holds the keyboard; otherwise arrows belong to the page scroll.
-            .capture_key_down(cx.listener(
-                |this, event: &gpui::KeyDownEvent, window, cx| {
-                    let key = event.keystroke.key.as_str();
-                    if !matches!(key, "up" | "down" | "home" | "end") {
-                        return;
-                    }
-                    let model_focused = this
-                        .active_settings()
-                        .and_then(|s| s.providers.as_ref())
-                        .is_some_and(|state| state.model.focus_handle(cx).is_focused(window));
-                    if model_focused {
-                        this.move_settings_provider_model(key, window, cx);
-                        cx.stop_propagation();
-                    }
-                },
-            ))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if !matches!(key, "up" | "down" | "home" | "end") {
+                    return;
+                }
+                let model_focused = this
+                    .active_settings()
+                    .and_then(|s| s.providers.as_ref())
+                    .is_some_and(|state| state.model.focus_handle(cx).is_focused(window));
+                if model_focused {
+                    this.move_settings_provider_model(key, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .when_some(message, |el, message| {
                 el.child(
                     div()

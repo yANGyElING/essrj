@@ -24,8 +24,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt, AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, ElementId, Entity,
-    FocusHandle, Focusable, Global, MouseButton, Pixels, SharedString, Window, div, prelude::*, px,
+    AnimationExt, AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context,
+    ElementId, Entity, FocusHandle, Focusable, Global, MouseButton, Pixels, SharedString, Window,
+    div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
@@ -51,11 +52,7 @@ const LEASE: Duration = Duration::from_secs(4);
 const SHEET_WIDTH: f32 = 560.;
 const GATE_WIDTH: f32 = 720.;
 const PANEL_WIDTH: f32 = 320.;
-/// How far the sheet's own bottom edge floats above the pane's bottom.
-/// That edge is the one thing the app does not draw: the agent's input line
-/// is the terminal's, so the card keeps clear of a text box a few rows tall
-/// plus the gap above it.
-const SHEET_BOTTOM_GAP: f32 = 96.;
+const SHEET_VERTICAL_MARGIN: f32 = 16.;
 
 static SENDER: Mutex<Option<smol::channel::Sender<Notification>>> = Mutex::new(None);
 
@@ -247,6 +244,17 @@ fn answers(request: &EmmaGateRequest, draft: &Draft) -> Vec<AskAnswerEntry> {
         .collect()
 }
 
+/// Build an answer only when every question has a non-empty response.
+///
+/// The wire protocol requires one answer entry per question. Keep this check
+/// next to the UI serializer as a second line of defence: `submit` normally
+/// stops at `first_open`, but a stale input snapshot must never produce an
+/// empty or partial answer file.
+fn complete_answers(request: &EmmaGateRequest, draft: &Draft) -> Option<Vec<AskAnswerEntry>> {
+    let result = answers(request, draft);
+    (result.len() == slots(request)).then_some(result)
+}
+
 /// Choose an option. Returns whether the slot's typed answer was dropped,
 /// which a single choice does: picking an option after typing means the
 /// option, and the two cannot travel together.
@@ -419,7 +427,9 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
     let (request, ask) = match gate.protocol {
         AskProtocol::V1 => match AskRequest::read(&gate.request_id) {
             Ok(request) => {
-                if request.pane_id != gate.pane_key { return; }
+                if request.pane_id != gate.pane_key {
+                    return;
+                }
                 if request.questions.is_empty() {
                     // A card with no question cannot be answered; the producer's
                     // fallback is the only sane path.
@@ -664,9 +674,11 @@ fn v1_answer(request: &EmmaGateRequest, answers: &[AskAnswerEntry], cancel: bool
 }
 
 fn card(id: &str, cx: &App) -> Option<AskCard> {
-    read(cx, |state| state.asks.iter().find(|ask| ask.id == id).cloned()).flatten()
+    read(cx, |state| {
+        state.asks.iter().find(|ask| ask.id == id).cloned()
+    })
+    .flatten()
 }
-
 
 fn typed(card: &AskCard, cx: &App) -> String {
     card.input.read(cx).value().to_string()
@@ -797,7 +809,16 @@ fn submit(id: &str, window: &mut Window, cx: &mut App) {
             set_step(id, open, window, cx);
             return;
         }
-        let answer = v1_answer(&request, &answers(&request, &draft), false);
+        let Some(entries) = complete_answers(&request, &draft) else {
+            let _ = write(cx, |state| {
+                if let Some(ask) = state.ask(id) {
+                    ask.failed = true;
+                }
+            });
+            window.refresh();
+            return;
+        };
+        let answer = v1_answer(&request, &entries, false);
         answer.validate(ask).and_then(|()| answer.write())
     } else if is_gate(&request) {
         match gate_primary(&request) {
@@ -810,7 +831,16 @@ fn submit(id: &str, window: &mut Window, cx: &mut App) {
             set_step(id, open, window, cx);
             return;
         }
-        write_ask_answer(&request, &answers(&request, &draft), false, None)
+        let Some(entries) = complete_answers(&request, &draft) else {
+            let _ = write(cx, |state| {
+                if let Some(ask) = state.ask(id) {
+                    ask.failed = true;
+                }
+            });
+            window.refresh();
+            return;
+        };
+        write_ask_answer(&request, &entries, false, None)
     };
     settle(&card, result, window, cx);
 }
@@ -984,7 +1014,8 @@ fn source(
                 .into_iter()
                 .find(|leaf| leaf.entity_id().as_u64() == pane)?;
             Some((
-                slot.terminal().and_then(|terminal| terminal.read(cx).agent()),
+                slot.terminal()
+                    .and_then(|terminal| terminal.read(cx).agent()),
                 Some(app.tab_label(tab, index, Some(window), cx)),
             ))
         })
@@ -1049,60 +1080,62 @@ pub(crate) fn render(
     cx: &mut Context<Tty7App>,
 ) -> (Option<AnyElement>, bool) {
     let handle = window.window_handle();
-    let Some((asks, sheet, panel, anchor, generation, focus, grab, released)) = write(cx, |state| {
-        // A pane coming to the front brings its asks back out of the centre.
-        if state.desk(handle).front != active_pane {
-            state.desk(handle).front = active_pane;
-            for ask in &mut state.asks {
-                if ask.owner == handle && active_pane.is_some() && ask.pane == active_pane {
-                    ask.snoozed = false;
+    let Some((asks, sheet, panel, anchor, generation, focus, grab, released)) =
+        write(cx, |state| {
+            // A pane coming to the front brings its asks back out of the centre.
+            if state.desk(handle).front != active_pane {
+                state.desk(handle).front = active_pane;
+                for ask in &mut state.asks {
+                    if ask.owner == handle && active_pane.is_some() && ask.pane == active_pane {
+                        ask.snoozed = false;
+                    }
                 }
             }
-        }
-        // The pane in front owns its ask: open it unless one is in hand.
-        if state.desk(handle).sheet.is_none() && active_pane.is_some() {
-            let next = state
+            // The pane in front owns its ask: open it unless one is in hand.
+            if state.desk(handle).sheet.is_none() && active_pane.is_some() {
+                let next = state
+                    .asks
+                    .iter()
+                    .find(|ask| {
+                        ask.owner == handle
+                            && ask.pane == active_pane
+                            && !ask.snoozed
+                            && ask.phase == Phase::Pending
+                    })
+                    .map(|ask| ask.id.clone());
+                if let Some(id) = next {
+                    state.desk(handle).show(&id);
+                }
+            }
+            let asks: Vec<AskCard> = state
                 .asks
                 .iter()
-                .find(|ask| {
-                    ask.owner == handle
-                        && ask.pane == active_pane
-                        && !ask.snoozed
-                        && ask.phase == Phase::Pending
-                })
-                .map(|ask| ask.id.clone());
-            if let Some(id) = next {
-                state.desk(handle).show(&id);
-            }
-        }
-        let asks: Vec<AskCard> = state
-            .asks
-            .iter()
-            .filter(|ask| ask.owner == handle)
-            .cloned()
-            .collect();
-        let desk = state.desk(handle);
-        let sheet = desk.sheet.clone();
-        // A list that opened by itself is only a notice: it must not take
-        // the keyboard from whoever is typing in the terminal.
-        let manual = desk.panel && desk.peek.is_none();
-        let holding = sheet.is_some() || manual;
-        let grab = std::mem::take(&mut desk.grab_focus) && holding;
-        // Once our surface is gone the terminal gets the keyboard back,
-        // however the surface left.
-        let released = desk.held && !holding;
-        desk.held = holding;
-        (
-            asks,
-            sheet,
-            desk.panel,
-            desk.anchor,
-            desk.generation,
-            desk.focus.clone(),
-            grab,
-            released,
-        )
-    }) else {
+                .filter(|ask| ask.owner == handle)
+                .cloned()
+                .collect();
+            let desk = state.desk(handle);
+            let sheet = desk.sheet.clone();
+            // A list that opened by itself is only a notice: it must not take
+            // the keyboard from whoever is typing in the terminal.
+            let manual = desk.panel && desk.peek.is_none();
+            let holding = sheet.is_some() || manual;
+            let grab = std::mem::take(&mut desk.grab_focus) && holding;
+            // Once our surface is gone the terminal gets the keyboard back,
+            // however the surface left.
+            let released = desk.held && !holding;
+            desk.held = holding;
+            (
+                asks,
+                sheet,
+                desk.panel,
+                desk.anchor,
+                desk.generation,
+                desk.focus.clone(),
+                grab,
+                released,
+            )
+        })
+    else {
         return (None, false);
     };
     if released {
@@ -1189,9 +1222,7 @@ fn action(
         return base.opacity(0.4);
     }
     base.cursor_pointer().map(|button| match weight {
-        Weight::Primary => button
-            .hover(|s| s.opacity(0.9))
-            .active(|s| s.opacity(0.8)),
+        Weight::Primary => button.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.8)),
         Weight::Quiet => button
             .hover(move |s| s.bg(ink.wash).text_color(ink.text))
             .active(move |s| s.bg(ink.wash.opacity(0.1))),
@@ -1213,10 +1244,8 @@ fn render_sheet(
     let done = ask.phase == Phase::Done;
     let draft = live(ask, cx);
     let viewport = window.viewport_size();
-    // The sheet hangs from the bottom of the visible pane, just above the
-    // line the person types into, rather than from the top of the window.
-    // Inbox, Recent and the home page draw no panes, so their asks take the
-    // window's own bottom.
+    // Center over the visible terminal area, or over the window on pages
+    // without a terminal (Inbox, Recent and Home).
     let area = if app.todo_open || app.tabs.is_empty() {
         None
     } else {
@@ -1231,9 +1260,8 @@ fn render_sheet(
         ),
         None => (0., 0., viewport.width.as_f32(), viewport.height.as_f32()),
     };
-    let width = if gate { GATE_WIDTH } else { SHEET_WIDTH }
-        .min((area_width - 48.).max(240.));
-    let max_height = (area_height - SHEET_BOTTOM_GAP - 16.).max(240.);
+    let width = if gate { GATE_WIDTH } else { SHEET_WIDTH }.min((area_width - 48.).max(240.));
+    let max_height = (area_height - 2. * SHEET_VERTICAL_MARGIN).max(240.);
     let (agent, tab) = source(app, ask.pane, window, cx);
 
     let header = h_flex()
@@ -1266,7 +1294,9 @@ fn render_sheet(
         .child(
             div()
                 .id("ask-sheet-close")
-                .when(cfg!(test), |d| d.debug_selector(|| "ask-sheet-close".into()))
+                .when(cfg!(test), |d| {
+                    d.debug_selector(|| "ask-sheet-close".into())
+                })
                 .flex_none()
                 .size(px(26.))
                 .rounded(px(7.))
@@ -1317,17 +1347,19 @@ fn render_sheet(
     );
     if !done {
         if ask.protocol == AskProtocol::V1 {
-            footer = footer.child(action("ask-cancel", t(L10nKey::Cancel), Weight::Quiet, true, ink)
-                .when(cfg!(test), |d| d.debug_selector(|| "ask-cancel".into()))
-                .on_click({
-                let id = id.clone();
-                move |_, window, cx| {
-                    if let Some(card) = card(&id, cx) {
-                        let result = v1_answer(&card.request, &[], true).write();
-                        settle(&card, result, window, cx);
-                    }
-                }
-            }));
+            footer = footer.child(
+                action("ask-cancel", t(L10nKey::Cancel), Weight::Quiet, true, ink)
+                    .when(cfg!(test), |d| d.debug_selector(|| "ask-cancel".into()))
+                    .on_click({
+                        let id = id.clone();
+                        move |_, window, cx| {
+                            if let Some(card) = card(&id, cx) {
+                                let result = v1_answer(&card.request, &[], true).write();
+                                settle(&card, result, window, cx);
+                            }
+                        }
+                    }),
+            );
         }
         footer = footer.child(
             action("ask-later", t(L10nKey::AskLater), Weight::Quiet, true, ink).on_click({
@@ -1432,8 +1464,7 @@ fn render_sheet(
                 .flex()
                 .flex_col()
                 .items_center()
-                .justify_end()
-                .pb(px(SHEET_BOTTOM_GAP))
+                .justify_center()
                 .child(arrive_from_below(
                     card,
                     (SharedString::from("ask-sheet-in"), generation),
@@ -1453,6 +1484,9 @@ fn gate_body(request: &EmmaGateRequest, max_height: f32, ink: Ink) -> AnyElement
     };
     div()
         .id("ask-gate-document")
+        .when(cfg!(test), |d| {
+            d.debug_selector(|| "ask-gate-document".into())
+        })
         .flex_1()
         .min_h(px(120.))
         .max_h(px((max_height - 150.).max(120.)))
@@ -1486,15 +1520,13 @@ fn option_mark(multi: bool, selected: bool, ink: Ink) -> gpui::Div {
             ink.soft.opacity(0.55)
         });
     if multi {
-        return mark
-            .rounded(px(4.))
-            .when(selected, |mark| {
-                mark.bg(ink.accent).child(
-                    Icon::new(IconName::Check)
-                        .size(px(11.))
-                        .text_color(ink.on_accent),
-                )
-            });
+        return mark.rounded(px(4.)).when(selected, |mark| {
+            mark.bg(ink.accent).child(
+                Icon::new(IconName::Check)
+                    .size(px(11.))
+                    .text_color(ink.on_accent),
+            )
+        });
     }
     mark.rounded_full().when(selected, |mark| {
         mark.child(div().size(px(8.)).rounded_full().bg(ink.accent))
@@ -1887,21 +1919,23 @@ fn render_panel(
         .inset_0()
         .track_focus(focus)
         .on_mouse_down(MouseButton::Left, |_, window, cx| close_panel(window, cx))
-        .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
-            match ev.keystroke.key.as_str() {
-                "escape" => close_panel(window, cx),
-                "enter" => {
-                    let Some(id) = first.as_deref() else {
-                        return;
-                    };
-                    if let Some(pane) = present(id, window, cx) {
-                        this.reveal_pane(pane, window, cx);
+        .on_key_down(
+            cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                match ev.keystroke.key.as_str() {
+                    "escape" => close_panel(window, cx),
+                    "enter" => {
+                        let Some(id) = first.as_deref() else {
+                            return;
+                        };
+                        if let Some(pane) = present(id, window, cx) {
+                            this.reveal_pane(pane, window, cx);
+                        }
                     }
+                    _ => return,
                 }
-                _ => return,
-            }
-            cx.stop_propagation();
-        }))
+                cx.stop_propagation();
+            }),
+        )
         .child(card)
         .into_any_element()
 }
@@ -2009,8 +2043,26 @@ mod tests {
         choose(&request, &mut draft, 1, 1);
         let answers = answers(&request, &draft);
         assert_eq!(answers.len(), 2);
-        assert_eq!((answers[0].question_index, &answers[0].option_indexes), (3, &vec![1]));
-        assert_eq!((answers[1].question_index, &answers[1].option_indexes), (7, &vec![0, 1]));
+        assert_eq!(
+            (answers[0].question_index, &answers[0].option_indexes),
+            (3, &vec![1])
+        );
+        assert_eq!(
+            (answers[1].question_index, &answers[1].option_indexes),
+            (7, &vec![0, 1])
+        );
+    }
+
+    #[test]
+    fn incomplete_answers_are_not_serialized_as_a_submission() {
+        let request = questionnaire();
+        let mut draft = Draft::new(&request);
+        choose(&request, &mut draft, 0, 1);
+        assert_eq!(answers(&request, &draft).len(), 1);
+        assert!(complete_answers(&request, &draft).is_none());
+
+        choose(&request, &mut draft, 1, 0);
+        assert_eq!(complete_answers(&request, &draft).unwrap().len(), 2);
     }
 
     #[test]
@@ -2058,7 +2110,10 @@ mod tests {
         choose(&request, &mut draft, 0, 1);
         assert_eq!(first_open(&request, &draft), None);
         let answers = answers(&request, &draft);
-        assert_eq!((answers[0].question_index, &answers[0].option_indexes), (0, &vec![1]));
+        assert_eq!(
+            (answers[0].question_index, &answers[0].option_indexes),
+            (0, &vec![1])
+        );
     }
 
     #[test]
@@ -2077,7 +2132,9 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[gpui::test]
-    fn described_permission_uses_the_existing_card_and_answer_lifecycle(cx: &mut gpui::TestAppContext) {
+    fn described_permission_uses_the_existing_card_and_answer_lifecycle(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::terminal::notification::{AgentAskGate, Kind, Source};
         use tty7_core::core::ask_protocol::PermissionDescription;
 
@@ -2087,7 +2144,9 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
             let dir = tempfile::tempdir().unwrap();
             let module = module_path!().split_once("::").unwrap().1;
-            let test = format!("{module}::described_permission_uses_the_existing_card_and_answer_lifecycle");
+            let test = format!(
+                "{module}::described_permission_uses_the_existing_card_and_answer_lifecycle"
+            );
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", &test, "--nocapture"])
                 .env(CHILD, "1")
@@ -2096,15 +2155,22 @@ mod tests {
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}
-{}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}
+{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
 
         let (app, mut vcx, _stream) = crate::ui::app::test_window::harness_with_pane(cx);
         vcx.run_until_parked();
         let (owner, pane) = app.update_in(&mut vcx, |app, window, cx| {
-            let pane = app.tabs[app.active].pane.focused_or_first(window, cx).unwrap();
+            let pane = app.tabs[app.active]
+                .pane
+                .focused_or_first(window, cx)
+                .unwrap();
             (window.window_handle(), pane.entity_id().as_u64())
         });
         let mut async_cx = cx.to_async();
@@ -2131,11 +2197,16 @@ mod tests {
             title: "Allow the tool?".into(),
             questions: vec![EmmaAskQuestion {
                 question: "Legacy message".into(),
-                options: ["Yes", "No"].into_iter().enumerate().map(|(index, label)| {
-                    crate::core::managed_pi::EmmaAskOption {
-                        index, label: label.into(), description: String::new(), preview: String::new(),
-                    }
-                }).collect(),
+                options: ["Yes", "No"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, label)| crate::core::managed_pi::EmmaAskOption {
+                        index,
+                        label: label.into(),
+                        description: String::new(),
+                        preview: String::new(),
+                    })
+                    .collect(),
                 ..Default::default()
             }],
             permission: Some(PermissionDescription {
@@ -2154,10 +2225,20 @@ mod tests {
             assert_eq!(pending_count(owner, cx), 1);
             let card = card(&request.request_id, cx).unwrap();
             let question = question_at(&card.request, 0);
-            assert_eq!(ask_lines(&card, &question), [Some("Bash"), Some("printf hello"), Some("Print a greeting")]);
+            assert_eq!(
+                ask_lines(&card, &question),
+                [Some("Bash"), Some("printf hello"), Some("Print a greeting")]
+            );
         });
-        for selector in ["ask-description-0", "ask-description-1", "ask-description-2"] {
-            assert!(vcx.debug_bounds(selector).is_some(), "{selector} is painted");
+        for selector in [
+            "ask-description-0",
+            "ask-description-1",
+            "ask-description-2",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "{selector} is painted"
+            );
         }
         let option = vcx.debug_bounds("ask-option-0").unwrap().center();
         vcx.simulate_click(option, gpui::Modifiers::default());
@@ -2165,16 +2246,23 @@ mod tests {
         let submit_button = vcx.debug_bounds("ask-primary").unwrap().center();
         vcx.simulate_click(submit_button, gpui::Modifiers::default());
         vcx.run_until_parked();
-        let answer = AskAnswer::read(&request.request_id).unwrap().expect("first submission");
+        let answer = AskAnswer::read(&request.request_id)
+            .unwrap()
+            .expect("first submission");
         answer.validate(&request).unwrap();
         assert_eq!(answer.answers[0].option_indexes, [0]);
         assert!(!answer.cancel);
+        // The producer owns the answer file and removes it after consuming
+        // the answer; the card's own second submit is a no-op while Done.
         open(notice(&request), &mut async_cx);
         app.update_in(&mut vcx, |_, window, cx| {
             assert_eq!(read(cx, |state| state.asks.len()), Some(1));
             submit(&request.request_id, window, cx);
         });
-        assert!(AskAnswer::read(&request.request_id).unwrap().is_none());
+        assert!(AskAnswer::read(&request.request_id).unwrap().is_some());
+        if let Ok(path) = crate::core::ask_protocol::answer_path(&request.request_id) {
+            let _ = std::fs::remove_file(path);
+        }
         request.remove().unwrap();
         vcx.executor().advance_clock(SETTLE);
         vcx.run_until_parked();
@@ -2196,7 +2284,9 @@ mod tests {
         let cancel_button = vcx.debug_bounds("ask-cancel").unwrap().center();
         vcx.simulate_click(cancel_button, gpui::Modifiers::default());
         vcx.run_until_parked();
-        let answer = AskAnswer::read(&request.request_id).unwrap().expect("cancel");
+        let answer = AskAnswer::read(&request.request_id)
+            .unwrap()
+            .expect("cancel");
         answer.validate(&request).unwrap();
         assert!(answer.cancel);
         request.remove().unwrap();
@@ -2232,10 +2322,12 @@ mod tests {
                 .map(|leaf| leaf.entity_id().as_u64())
         });
         assert!(front.is_some(), "the harness has a pane in front");
-        let push = |vcx: &mut gpui::VisualTestContext, id: &str, pane: Option<u64>| {
+        let push = |vcx: &mut gpui::VisualTestContext,
+                    id: &str,
+                    pane: Option<u64>,
+                    mut request: EmmaGateRequest| {
             app.update_in(vcx, |_, window, cx| {
                 let input = cx.new(|cx| InputState::new(window, cx).multi_line(true));
-                let mut request = questionnaire();
                 request.request_id = id.into();
                 let card = AskCard {
                     id: id.into(),
@@ -2262,7 +2354,12 @@ mod tests {
         };
 
         // Another pane's ask never takes the screen: it lands in the list.
-        push(&mut vcx, "far", front.map(|pane| pane + 1_000_000));
+        push(
+            &mut vcx,
+            "far",
+            front.map(|pane| pane + 1_000_000),
+            questionnaire(),
+        );
         assert_eq!(pending(&mut vcx), 1);
         assert!(vcx.debug_bounds("ask-panel").is_some(), "the list peeks");
         assert!(vcx.debug_bounds("ask-sheet").is_none());
@@ -2271,7 +2368,10 @@ mod tests {
         let row = vcx.debug_bounds("ask-row-0").expect("a row for the ask");
         vcx.simulate_click(row.center(), gpui::Modifiers::default());
         vcx.run_until_parked();
-        assert!(vcx.debug_bounds("ask-sheet").is_some(), "the row opens the ask");
+        assert!(
+            vcx.debug_bounds("ask-sheet").is_some(),
+            "the row opens the ask"
+        );
         assert!(vcx.debug_bounds("ask-panel").is_none());
 
         // Choosing is not answering, and putting it aside answers nothing.
@@ -2291,24 +2391,21 @@ mod tests {
         // the pointer is still over an open sidebar preview's source row.
         let sidebar_row = vcx.debug_bounds("sidebar-row-0").unwrap().center();
         vcx.simulate_mouse_move(sidebar_row, None, gpui::Modifiers::none());
-        vcx.executor().advance_clock(crate::ui::sidebar_preview::PREVIEW_DELAY);
+        vcx.executor()
+            .advance_clock(crate::ui::sidebar_preview::PREVIEW_DELAY);
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("sidebar-preview").is_some());
-        push(&mut vcx, "near", front);
-        assert!(vcx.debug_bounds("ask-sheet").is_some());
-        // The sheet hangs off the bottom of the visible pane, not the top of
-        // the window: its own bottom edge floats above the line the person
-        // types into, and it stays centred on what the screen shows.
+        push(&mut vcx, "near", front, questionnaire());
+        vcx.executor().advance_clock(MOVE);
+        vcx.run_until_parked();
+        // With a visible pane, center on its viewport.
         let sheet = vcx.debug_bounds("ask-sheet").expect("a sheet");
         let area = app
             .update_in(&mut vcx, |app, _, _| app.pane_viewport.get())
             .expect("the panes were painted");
         assert!(
-            (area.bottom() - sheet.bottom() - px(SHEET_BOTTOM_GAP)).abs() <= px(1.),
-            "the sheet floats above the input line: {sheet:?} vs {area:?}"
-        );
-        assert!(
-            (sheet.center().x - area.center().x).abs() <= px(1.),
+            (sheet.center().x - area.center().x).abs() <= px(1.)
+                && (sheet.center().y - area.center().y).abs() <= px(1.),
             "the sheet is centred on the panes: {sheet:?} vs {area:?}"
         );
         assert!(vcx.debug_bounds("sidebar-preview").is_none());
@@ -2319,5 +2416,35 @@ mod tests {
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("ask-sheet").is_none());
         assert_eq!(pending(&mut vcx), 2);
+
+        // Inbox hides the terminal; an approval gate centers on the window.
+        app.update_in(&mut vcx, |app, window, cx| app.open_todo(window, cx));
+        vcx.run_until_parked();
+        push(
+            &mut vcx,
+            "gate",
+            front,
+            request(
+                r#"{"paneId":"p","requestId":"gate","toolCallId":"t","kind":"gate","stage":"shape",
+                "preview":"Review the plan.","options":[{"index":0,"label":"Continue","action":"continue"}]}"#,
+            ),
+        );
+        vcx.executor().advance_clock(MOVE);
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("ask-gate-document").is_some());
+        let sheet = vcx.debug_bounds("ask-sheet").expect("an approval gate");
+        let viewport = app.update_in(&mut vcx, |_, window, _| window.viewport_size());
+        assert!(
+            (sheet.center().x - viewport.width / 2.).abs() <= px(1.)
+                && (sheet.center().y - viewport.height / 2.).abs() <= px(1.),
+            "the gate is centred on the window: {sheet:?} vs {viewport:?}"
+        );
+        vcx.simulate_click(gpui::point(px(1.), px(1.)), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("ask-sheet").is_none(),
+            "the backdrop puts it aside"
+        );
+        assert_eq!(pending(&mut vcx), 3);
     }
 }

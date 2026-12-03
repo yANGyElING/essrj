@@ -948,14 +948,24 @@ mod tests {
     #[test]
     fn status_rewrite_touches_only_the_status_line() {
         let (home, dir) = fixture();
-        let idea = create_idea_in(&dir, "记个想法", "status: 正文里的这行不动", None, None, None)
-            .unwrap();
+        let idea = create_idea_in(
+            &dir,
+            "记个想法",
+            "status: 正文里的这行不动",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let file = dir.join(format!("{}.md", idea.id));
         let before = fs::read_to_string(&file).unwrap();
 
         set_idea_status_in(&dir, &idea.id, IdeaStatus::Discarded).unwrap();
         let after = fs::read_to_string(&file).unwrap();
-        assert_eq!(after, before.replacen("status: pending", "status: discarded", 1));
+        assert_eq!(
+            after,
+            before.replacen("status: pending", "status: discarded", 1)
+        );
         assert!(after.contains("status: 正文里的这行不动"));
         assert_eq!(scan_ideas_in(&dir, None)[0].status, IdeaStatus::Discarded);
 
@@ -968,10 +978,25 @@ mod tests {
     #[test]
     fn project_rewrite_touches_only_the_project_key() {
         let (home, dir) = fixture();
-        let path = if cfg!(windows) { "D:/work/essrj" } else { "/work/essrj" };
-        let other = if cfg!(windows) { "D:/work/other" } else { "/work/other" };
-        let idea =
-            create_idea_in(&dir, "记个想法", "project: 正文里的这行不动", None, None, None).unwrap();
+        let path = if cfg!(windows) {
+            "D:/work/essrj"
+        } else {
+            "/work/essrj"
+        };
+        let other = if cfg!(windows) {
+            "D:/work/other"
+        } else {
+            "/work/other"
+        };
+        let idea = create_idea_in(
+            &dir,
+            "记个想法",
+            "project: 正文里的这行不动",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let file = dir.join(format!("{}.md", idea.id));
         let before = fs::read_to_string(&file).unwrap();
 

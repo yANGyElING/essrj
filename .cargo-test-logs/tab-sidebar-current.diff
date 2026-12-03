@@ -1,0 +1,426 @@
+diff --git a/src/ui/tab_sidebar.rs b/src/ui/tab_sidebar.rs
+index 3d5315a1..5c1f52ae 100644
+--- a/src/ui/tab_sidebar.rs
++++ b/src/ui/tab_sidebar.rs
+@@ -37,10 +37,6 @@ use crate::ui::tab_strip::{
+     measure_text,
+ };
+ 
+-/// How long a session row is held before it lifts. The same beat a pane's name
+-/// takes in the title bar: the rail and the strip answer a hold the same way.
+-const LIFT_MS: u64 = 300;
+-
+ pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
+ 
+ /// The rail's ceiling, from the window and what the columns beside it already
+@@ -732,10 +728,13 @@ impl Tty7App {
+         // same way a pane dropped here is. Blanked and written again below
+         // so a group that folds or filters away stops accepting drops.
+         let over_group = self.sidebar_regroup_target(window);
++        // The row a drag picked up, by tab rather than by slot: the source
++        // gives up its paint wherever it is drawn, including over another
++        // group, where no group is previewing a place for it at all.
++        let lifted_tab = reorder::dragged_sidebar_tab(&self.reorder);
+         // Taken rather than read, for the same reason: last frame's divider is
+         // what a drag is measured against, and the one drawn below replaces it.
+         let divider_last = self.sidebar_divider.take();
+-        let lifting_row = crate::ui::reorder::dragged_sidebar_tab(&self.reorder).is_some();
+         // Offered every frame the pointer is over a group, and cleared with
+         // the rest of the drag's pending state on the frames it is not — so
+         // letting go anywhere else drops on nothing.
+@@ -1110,15 +1109,6 @@ impl Tty7App {
+         let divider_lit = pin_hover || over_group == Some(reorder::Regroup::ToAuto);
+         let divider_zone = groups.pinned.is_empty();
+         let mut divider_drawn = false;
+-        // Whether the tab in the air is kept in a pinned group — then
+-        // everything below the divider is somewhere it can go.
+-        let lifted_is_kept = reorder::dragged_sidebar_tab(&self.reorder).is_some_and(|id| {
+-            self.tabs
+-                .iter()
+-                .find(|t| t.tree_id.get() == id)
+-                .and_then(|t| t.group.get())
+-                .is_some_and(|g| groups.contains(g))
+-        });
+         let workspace_is_local = !crate::core::session::WorkspaceStore::all(cx)
+             .get(self.workspace)
+             .is_some_and(|w| w.is_remote());
+@@ -1190,12 +1180,33 @@ impl Tty7App {
+             let visible_tabs: Vec<usize> = visible.clone();
+             let row_slots: Rc<RefCell<Vec<Bounds<Pixels>>>> =
+                 Rc::new(RefCell::new(vec![Bounds::default(); visible.len()]));
+-            let row_preview = reorder::preview(
+-                &self.reorder,
+-                &Surface::SidebarRows(group_key.clone()),
+-                visible.len(),
+-                pointer,
+-            );
++            // A drag held over another group is asking about that group, not
++            // about a place in this one: the rows settle back where they were
++            // and the group under the pointer says it will take the tab. Two
++            // answers at once read as neither.
++            let row_preview = match over_group {
++                Some(_) => None,
++                None => reorder::preview(
++                    &self.reorder,
++                    &Surface::SidebarRows(group_key.clone()),
++                    visible.len(),
++                    pointer,
++                ),
++            };
++            // With no preview the rows are drawn back in their resting order,
++            // and `settle` hands over how far each is still drawn from it —
++            // so the way home is a spring, not a jump — while moving the
++            // baseline the next preview measures from with it. A preview that
++            // came back against the slot the drag had reached before the
++            // pause would otherwise jump by the crossing it never drew.
++            let settling = match &row_preview {
++                Some(_) => None,
++                None => reorder::settle(
++                    &self.reorder,
++                    &Surface::SidebarRows(group_key.clone()),
++                    visible.len(),
++                ),
++            };
+             // A group whose rows all sit on the same branch with the same
+             // diff still suppresses the line under every row. The header no
+             // longer shows it; the group menu opens it instead.
+@@ -1696,15 +1707,55 @@ impl Tty7App {
+                         .into_any_element(),
+                 };
+ 
+-                // A hold arms the row; until it lands, a press is a press.
+-                // Without motion there is no hold to wait for and the row
+-                // drags from the press, as it always did.
+-                let drag_armed = motion_on && motion.is_armed(row_id);
+                 let drag_state = self.reorder.clone();
+                 let drag_slots = row_slots.clone();
+                 let drag_group = group_key.clone();
+                 let drag_motion = motion.clone();
+                 let drag_id = tab.tree_id.get();
++                // What the row carries when it lifts, read here so the card
++                // under the pointer is the row as it was picked up rather than
++                // a second, different thing built at drag time.
++                let drag_card = DragCard {
++                    title: SharedString::from(title_text.to_string()),
++                    subtitle: second.clone().map(SharedString::from),
++                    agent: pane_faces.first().and_then(|face| face.agent),
++                    status: agent_status,
++                    active: is_active,
++                    // The rectangle the row canvas wrote last frame: the card
++                    // is exactly as wide as the row it came from. The first
++                    // frame has none; the fallback keeps a quick drag from
++                    // lifting a zero-width card.
++                    width: row_slots
++                        .borrow()
++                        .get(slot)
++                        .map(|bounds| bounds.size.width.as_f32())
++                        .filter(|width| *width > 1.)
++                        .unwrap_or_else(|| (self.sidebar_px(window, cx) - 16.).max(120.)),
++                    height: row_h,
++                };
++                // Where this row is still drawn from its place, while a drag
++                // reorders the column: the crossing is handed to the motion
++                // clock here, so the row travels in on the rail's spring
++                // instead of jumping a slot the frame the order changed.
++                //
++                // The preview ending is not the animation ending. A row that
++                // was still travelling when the drag was let go — or when the
++                // pointer left for another group — keeps being drawn from its
++                // shift until the spring lands it, and `settling` feeds the
++                // place it was drawn at back in so the first frame without a
++                // preview does not snap it home.
++                let shift = if motion_on {
++                    if let Some(delta) = row_preview
++                        .as_ref()
++                        .and_then(|p| p.offsets.get(slot))
++                        .or_else(|| settling.as_ref().and_then(|s| s.get(slot)))
++                    {
++                        motion.shift(row_id, delta.as_f32());
++                    }
++                    motion.shifted(row_id)
++                } else {
++                    None
++                };
+ 
+                 let row = h_flex()
+                     // Anchor the pill, hover wash and measurement canvas to
+@@ -1721,36 +1772,13 @@ impl Tty7App {
+                     .aria_selected(is_active)
+                     .group(SharedString::from(format!("tab-row-{i}")))
+                     .cursor_pointer()
+-                    // A press picks nothing up: the drag only exists once a
+-                    // hold has armed it, so a click still selects the row and
+-                    // a swipe still scrolls the list.
+-                    .when(drag_armed || !motion_on, |row| {
+-                        // What the row carries when it lifts, read here so the
+-                        // card under the pointer is the row as it was picked
+-                        // up rather than a second, different thing built at
+-                        // drag time. Built here rather than above because an
+-                        // unarmed row is never picked up: every row of the
+-                        // column would otherwise pay for a card — two strings
+-                        // and the width probe — that no one can ever see.
+-                        let drag_card = DragCard {
+-                            title: SharedString::from(title_text.to_string()),
+-                            subtitle: second.clone().map(SharedString::from),
+-                            agent: pane_faces.first().and_then(|face| face.agent),
+-                            status: agent_status,
+-                            active: is_active,
+-                            // The rectangle the row canvas wrote last frame:
+-                            // the card is exactly as wide as the row it came
+-                            // from. The first frame has none, and no drag can
+-                            // start before the second.
+-                            width: row_slots
+-                                .borrow()
+-                                .get(slot)
+-                                .map(|bounds| bounds.size.width.as_f32())
+-                                .filter(|width| *width > 1.)
+-                                .unwrap_or_else(|| (self.sidebar_px(window, cx) - 16.).max(120.)),
+-                            height: row_h,
+-                        };
+-                        row.on_drag(DragTab::lifted(drag_card), {
++                    // Every row is draggable from the press. gpui starts the
++                    // drag only after the pointer has left a 2px slop, so a
++                    // click still selects and a swipe still scrolls; what used
++                    // to gate this behind a 300ms hold missed a quick drag
++                    // entirely, because no listener existed until the timer
++                    // landed.
++                    .on_drag(DragTab::lifted(drag_card), {
+                             let state = drag_state.clone();
+                             let slots = drag_slots.clone();
+                             let group_key = drag_group.clone();
+@@ -1776,7 +1804,6 @@ impl Tty7App {
+                                 cx.new(|_| drag.clone())
+                             }
+                         })
+-                    })
+                     .w_full()
+                     .h(px(row_h))
+                     // A new row unfolds; rows below a closed one slide up into
+@@ -1785,6 +1812,9 @@ impl Tty7App {
+                         s.h(px(row_h * p)).opacity(p).overflow_hidden()
+                     })
+                     .when_some(sliding, |s, dy| s.top(px(dy)))
++                    // The row a drag has just crossed: drawn where it was, on
++                    // its way to where it now belongs.
++                    .when_some(shift, |s, dy| s.top(px(dy)))
+                     .on_hover({
+                         let motion = motion.clone();
+                         move |hovered, window, _cx| {
+@@ -1866,10 +1896,11 @@ impl Tty7App {
+                     // The row stays where it was so the list does not reflow
+                     // under the card, but it gives up its paint: the card
+                     // under the pointer is the row now, and a faded second
+-                    // copy of it is exactly what the lift replaced.
+-                    .when(row_preview.as_ref().is_some_and(|p| p.from == slot), |s| {
+-                        s.opacity(0.)
+-                    })
++                    // copy of it is exactly what the lift replaced. By tab,
++                    // not by the preview's `from` slot: over another group
++                    // there is no preview, and the source would show twice —
++                    // once in the air, once back in its old place.
++                    .when(lifted_tab == Some(row_id), |s| s.opacity(0.))
+                     .child(
+                         canvas(
+                             {
+@@ -1897,8 +1928,23 @@ impl Tty7App {
+                                     false => px(0.),
+                                 };
+                                 move |bounds, window, _cx| {
++                                    // A row that is still travelling is drawn a
++                                    // stride from where it belongs. Reordering
++                                    // reads the places rows *belong*: measured
++                                    // off the drawn place, the crossing that
++                                    // just moved a row would be measured from
++                                    // where it was moved to, and the drag would
++                                    // chase its own animation. The shift the row
++                                    // carries is taken back out here.
+                                     if let Some(s) = slots.borrow_mut().get_mut(slot) {
+-                                        *s = bounds;
++                                        *s = match shift {
++                                            Some(dy) => gpui::Bounds {
++                                                origin: bounds.origin
++                                                    + gpui::point(px(0.), px(-dy)),
++                                                size: bounds.size,
++                                            },
++                                            None => bounds,
++                                        };
+                                     }
+                                     if let Some(s) = by_tab.borrow_mut().get_mut(i) {
+                                         *s = bounds;
+@@ -1950,24 +1996,6 @@ impl Tty7App {
+                             motion.set_pressed(row_id, true);
+                             window.refresh();
+                             cx.stop_propagation();
+-                            // A hold arms the row, so the press that is still
+-                            // under the finger starts the lift when it travels.
+-                            // Without motion there is no hold to wait for — the
+-                            // press drags at once, as it always did.
+-                            if !motion_on {
+-                                return;
+-                            }
+-                            let serial = motion.press_serial();
+-                            let motion = motion.clone();
+-                            cx.spawn(async move |this, cx| {
+-                                cx.background_executor()
+-                                    .timer(std::time::Duration::from_millis(LIFT_MS))
+-                                    .await;
+-                                if motion.arm(row_id, serial) {
+-                                    this.update(cx, |_, cx| cx.notify()).ok();
+-                                }
+-                            })
+-                            .detach();
+                         })
+                     })
+                     .on_mouse_up(MouseButton::Left, {
+@@ -2148,29 +2176,41 @@ impl Tty7App {
+             let rows: Vec<AnyElement> = row_display
+                 .into_iter()
+                 .map(|slot| match &row_preview {
++                    // The row in the air leaves its place empty, and the place
++                    // is drawn: an accent wash inset by a hairline, where the
++                    // card will land. The hint is the target *slot* in the
++                    // flow, so it keeps that slot's position and height; the
++                    // card under the pointer already follows `p.held`, and
++                    // offsetting the hint by the same amount sent it sliding
++                    // up and down the column with the pointer.
+                     Some(p) if p.from == slot => deferred(
+-                        rows[slot]
+-                            .take()
+-                            .expect("each slot emitted once")
++                        div()
+                             .relative()
+-                            .top(p.held),
++                            .h(px(ROW_HEIGHT_SESSION))
++                            .child(
++                                div()
++                                    .absolute()
++                                    .inset_0()
++                                    .rounded(crate::ui::rounding::ROW_RADIUS)
++                                    .bg(cx.theme().drag_border.opacity(0.10))
++                                    .shadow(vec![gpui::BoxShadow {
++                                        color: cx.theme().drag_border.opacity(0.35),
++                                        offset: gpui::point(px(0.), px(0.)),
++                                        blur_radius: px(0.),
++                                        spread_radius: px(1.),
++                                        inset: true,
++                                    }]),
++                            )
++                            .child(rows[slot].take().expect("each slot emitted once")),
+                     )
+                     .into_any_element(),
+-                    Some(p) => {
+-                        let offset = p.offsets[slot].as_f32();
+-                        rows[slot]
+-                            .take()
+-                            .expect("each slot emitted once")
+-                            .with_animation(
+-                                (
+-                                    SharedString::from(format!("row-slide-{}", p.generation)),
+-                                    slot,
+-                                ),
+-                                sticky_animation(MOVE),
+-                                move |el, delta| el.top(px(offset * (1. - delta))),
+-                            )
+-                            .into_any_element()
+-                    }
++                    // Every other row travels on the motion clock: its place
++                    // already jumped when the order changed, and the offset it
++                    // carried into this frame is what draws it where it was.
++                    Some(_) => rows[slot]
++                        .take()
++                        .expect("each slot emitted once")
++                        .into_any_element(),
+                     None => rows[slot]
+                         .take()
+                         .expect("each slot emitted once")
+@@ -2588,12 +2628,10 @@ impl Tty7App {
+                 }
+             });
+ 
+-            // A tab in the air makes the difference between the two kinds of
+-            // group visible: the ones that can take it stay lit, the ones
+-            // that cannot fade back. Until a drag is under way they look
+-            // alike, and this is where a user finds out which is which
+-            // without being told.
+-            let takes_drops = pinned || (lifted_is_kept && n >= first_unpinned);
++            // A tab in the air leaves the rail as it is: nothing greys out.
++            // Which group will take it is said by the one group wearing the
++            // accent, not by dimming the rest — a column that fades under a
++            // drag hides the very motion the drag is about.
+             let (preview, slot) = match group_slot {
+                 Some(HeaderSlot::Pinned(s)) => (pinned_preview.as_ref(), Some(s)),
+                 Some(HeaderSlot::Auto(s)) => (group_preview.as_ref(), Some(s)),
+@@ -2637,13 +2675,22 @@ impl Tty7App {
+             let block = v_flex()
+                 .w_full()
+                 .gap(px(ROW_GAP))
+-                .when(preview.is_some_and(|p| Some(p.from) == slot), |b| {
+-                    b.opacity(0.75)
+-                })
+-                .when(lifting_row && !takes_drops, |b| b.opacity(0.4))
++                // The group a tab in the air would be let go into, lit the
++                // way the divider is: an accent wash and a hairline drawn
++                // inside the block, so nothing about the layout moves.
+                 .when(
+                     pinned_id.is_some_and(|id| over_group == Some(reorder::Regroup::Into(id))),
+-                    |b| b.rounded_md().bg(cx.theme().drag_border.opacity(0.15)),
++                    |b| {
++                        b.rounded_md()
++                            .bg(cx.theme().drag_border.opacity(0.10))
++                            .shadow(vec![gpui::BoxShadow {
++                                color: cx.theme().drag_border.opacity(0.35),
++                                offset: gpui::point(px(0.), px(0.)),
++                                blur_radius: px(0.),
++                                spread_radius: px(1.),
++                                inset: true,
++                            }])
++                    },
+                 )
+                 .children(header)
+                 // The rows sit in a clipped box that shrinks to nothing as the
+@@ -6193,7 +6240,44 @@ mod fold_tests {
+ mod tests {
+     use super::*;
+     use crate::ui::app::test_window::harness_with_tabs;
+-    use gpui::TestAppContext;
++    use gpui::{Modifiers, MouseButton, TestAppContext, point};
++
++    /// A drag that starts the instant the button goes down must pick the row
++    /// up. The old hold gate installed `on_drag` only after 300ms, so a quick
++    /// press-and-move happened before any drag listener existed and the row
++    /// stayed put for the whole gesture.
++    #[gpui::test]
++    fn a_quick_press_and_move_lifts_the_row(cx: &mut TestAppContext) {
++        use crate::core::config::{Config, TabBarPosition};
++
++        let (app, mut vcx, _streams) = harness_with_tabs(cx, 3);
++        app.update_in(&mut vcx, |_, _, cx| {
++            cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Left;
++        });
++        vcx.run_until_parked();
++
++        let from = vcx
++            .debug_bounds("sidebar-row-0")
++            .expect("row 0 is drawn")
++            .center();
++        vcx.simulate_mouse_move(from, None, Modifiers::none());
++        vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
++        // No hold, no timer advance: one move past gpui's 2px drag slop.
++        vcx.simulate_mouse_move(
++            point(from.x, from.y + px(10.)),
++            Some(MouseButton::Left),
++            Modifiers::none(),
++        );
++        vcx.run_until_parked();
++
++        let lifted = app.update_in(&mut vcx, |app, _, _| {
++            reorder::dragged_sidebar_tab(&app.reorder)
++        });
++        assert!(
++            lifted.is_some(),
++            "a quick press-and-move must start the sidebar drag"
++        );
++    }
+ 
+     /// A terminal states where it is (`user@host:~/dir`) far more often than it
+     /// names itself, so only a title that is not a path earns the first line.
