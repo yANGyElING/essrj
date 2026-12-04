@@ -7268,7 +7268,7 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         #[cfg(target_os = "windows")]
-        if crate::ui::agent_ask_center::pending_count(window.window_handle(), cx) != 0 {
+        if crate::ui::agent_ask_center::has_unsettled(window.window_handle(), cx) {
             return;
         }
         if !self.can_hibernate_tab(index, cx) {

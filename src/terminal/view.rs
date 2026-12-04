@@ -3594,6 +3594,14 @@ impl TerminalView {
         let events = terminal.events.clone();
         let event_trace = interaction_trace.clone();
         cx.spawn(async move |this, cx| {
+            if this
+                .update(cx, |view, cx| {
+                    view.terminal.register_ask_v1(view.input_window, cx.entity_id().as_u64());
+                })
+                .is_err()
+            {
+                return;
+            }
             let mut batch = std::collections::VecDeque::new();
             loop {
                 let blocked = this.update(cx, |view, _cx| {
@@ -3730,6 +3738,9 @@ impl TerminalView {
                             break;
                         }
                     }
+                    // Retry after releasing the current wakeup lease so writer
+                    // progress racing failed admission can queue another wake.
+                    view.terminal.register_ask_v1(view.input_window, cx.entity_id().as_u64());
                     clipboard_budget_blocked
                 });
                 if let (Some(trace), Some(start)) = (&event_trace, dispatch_start) {
@@ -4292,6 +4303,7 @@ impl TerminalView {
         self.remote_clipboard_write_in_flight = None;
         self.terminal
             .adopt_relink(stream, buffered, route, size, cell_w, cell_h)?;
+        self.terminal.register_ask_v1(self.input_window, cx.entity_id().as_u64());
         self.sync_model_generation();
         self.link_probes
             .retarget_connection(self.host_id, self.terminal.published.snapshot().generation);
@@ -5144,9 +5156,17 @@ impl TerminalView {
         );
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.input_window = window.window_handle();
+    fn retarget_input_window(&mut self, window: &Window, cx: &Context<Self>) {
+        let owner = window.window_handle();
+        if self.input_window != owner {
+            self.input_window = owner;
+            self.terminal.register_ask_v1(owner, cx.entity_id().as_u64());
+        }
         let _ = self.input_window_ready.try_send(());
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.retarget_input_window(window, cx);
         self.sync_model_generation();
         let modifiers = &ev.keystroke.modifiers;
         if cfg!(not(target_os = "macos"))
@@ -11358,8 +11378,7 @@ impl Drop for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.input_window = window.window_handle();
-        let _ = self.input_window_ready.try_send(());
+        self.retarget_input_window(window, cx);
         self.collect_model_results(cx);
         self.sync_scrollbar(cx);
         let fresh = self.prepare_frame_grid(cx);

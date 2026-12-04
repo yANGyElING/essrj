@@ -292,6 +292,14 @@ impl PaneSession {
         self.input.resize(size)
     }
 
+    pub fn enable_ask_v1(&mut self) -> io::Result<()> {
+        self.input.enable_ask_v1()
+    }
+
+    pub fn ask_v1(&mut self, request_id: u64, message: &serde_json::Value) -> io::Result<()> {
+        self.input.ask_v1(request_id, message)
+    }
+
     pub fn detach(self) -> io::Result<()> {
         self.input.detach()
     }
@@ -330,6 +338,19 @@ impl PaneInput {
 
     pub fn resize(&mut self, size: WinSize) -> io::Result<()> {
         ClientMsg::Resize(size).encode(&mut self.writer)
+    }
+
+    /// The connected daemon must advertise `FEATURE_ASK_V1`.
+    pub fn enable_ask_v1(&mut self) -> io::Result<()> {
+        ClientMsg::EnableAskV1.encode(&mut self.writer)
+    }
+
+    pub fn ask_v1(&mut self, request_id: u64, message: &serde_json::Value) -> io::Result<()> {
+        ClientMsg::AskV1 {
+            request_id,
+            message: message.clone(),
+        }
+        .encode(&mut self.writer)
     }
 
     pub fn detach(mut self) -> io::Result<()> {

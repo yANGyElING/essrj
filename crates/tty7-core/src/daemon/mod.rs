@@ -1,3 +1,4 @@
+mod ask_v1;
 pub mod control;
 pub mod duplex;
 /// Upgrading the daemon in place, keeping the ptys and the shells on them.

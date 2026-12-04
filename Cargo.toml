@@ -65,6 +65,7 @@ smol.workspace = true
 smallvec.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
+markdown = "1.0.0"
 tempfile = "3"
 # Atomic handoff of immutable search data; already used by GPUI transitively.
 arc-swap = "1"

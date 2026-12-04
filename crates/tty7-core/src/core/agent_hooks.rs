@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::core::cli_agent::{AGENT_EVENT_SENTINEL, CLIAgent, bounded_title_prompt};
 use crate::host::Host;
 
+mod claude_ask;
+
 pub const TTY7_ENV_MARKER: &str = "TTY7";
 
 const GROK_HOOK_ENV: &str = "GROK_HOOK_EVENT";
@@ -21,8 +23,15 @@ pub fn run_agent_hook(agent: &str, event: &str) {
         return;
     }
     let agent = effective_agent(agent, std::env::var_os(GROK_HOOK_ENV).is_some());
+    // The Claude ask adapter owns stdout and has separate input limits.
+    if event == "ask-block" {
+        if agent == "claude" && !io::stdin().is_terminal() {
+            claude_ask::run(io::stdin().lock());
+        }
+        return;
+    }
     let mut input = String::new();
-    if !std::io::stdin().is_terminal() {
+    if !io::stdin().is_terminal() {
         let limit = if event == "subagents" {
             crate::core::subagents::MAX_BYTES as u64 + 1
         } else {
@@ -36,404 +45,16 @@ pub fn run_agent_hook(agent: &str, event: &str) {
         }
         return;
     }
-    // A blocking ask: write the request, light the amber wait, and answer the
-    // agent from the popup instead of the terminal. Handled before the event
-    // table because it blocks and prints a hook decision on stdout.
-    if event == "ask-block" {
-        run_ask_block(agent, &input);
-        return;
-    }
     let Some(event) = effective_event(agent, event, &input) else {
         return;
     };
     write_to_controlling_tty(&build_hook_sequence(agent, event, &input));
 }
 
-/// How long a blocking ask waits for the popup before handing back to the
-/// agent's own terminal prompt. Sits under Claude's 600 s default hook timeout
-/// so the hook returns before Claude kills it and drops the output.
-const ASK_BLOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(590);
-const ASK_BLOCK_POLL: std::time::Duration = std::time::Duration::from_millis(150);
-/// How long a blocking ask waits for the UI to claim it before giving up.
-const ASK_BLOCK_CLAIM: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Emit one hook event as OSC 777 without touching the status pipeline's
-/// stdin handling.
-fn emit_hook_event(agent: &str, event: &str, session_id: &str, tool_call_id: &str, message: &str) {
-    let payload = serde_json::json!({
-        "v": 1,
-        "agent": agent,
-        "event": event,
-        "session_id": session_id,
-        "tool_call_id": tool_call_id,
-        "message": message,
-    })
-    .to_string();
-    write_to_controlling_tty(&build_hook_sequence(agent, event, &payload));
-}
-
-/// Print a hook decision to stdout and flush it. Claude reads this as the
-/// hook's verdict; without the flush a piped stdout can sit in the buffer past
-/// the process exit.
-/// The plain `question-asked` report, so a setup that cannot run the blocking
-/// ask still lights the amber wait exactly as the old non-blocking hook did.
-fn fallback_status(agent: &str, input: &str) {
-    let sequence = build_hook_sequence(agent, "question-asked", input);
-    if !sequence.is_empty() {
-        write_to_controlling_tty(&sequence);
-    }
-}
-
-/// A pending request whose lease the UI stopped refreshing means the window is
-/// gone. Bail rather than block the hook timeout on a dead card.
-fn request_touched_recently(request_id: &str) -> bool {
-    let Ok(path) = crate::core::ask_protocol::request_path(request_id) else {
-        return false;
-    };
-    let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
-        return false;
-    };
-    modified
-        .elapsed()
-        .map(|age| age.as_secs() < 15)
-        .unwrap_or(true)
-}
-
 fn prime_stdout() {
     use std::io::Write as _;
     let mut out = std::io::stdout();
     let _ = out.flush();
-}
-
-/// Write the hook decision and report whether it landed. A failed write is
-/// recorded next to the ask files so a person can see why the agent fell back
-/// to its own prompt; the caller also re-lights the wait for that fallback.
-fn emit_decision(decision: &serde_json::Value, request_id: &str) -> bool {
-    use std::io::Write as _;
-    let mut out = std::io::stdout();
-    if writeln!(out, "{decision}")
-        .and_then(|()| out.flush())
-        .is_ok()
-    {
-        return true;
-    }
-    if let Ok(dir) = crate::core::managed_pi::control_dir() {
-        let _ = std::fs::write(
-            dir.join(format!("ask-decision-failed-{request_id}.txt")),
-            decision.to_string(),
-        );
-    }
-    false
-}
-
-/// Translate Claude's `AskUserQuestion` input into the v1 request shape.
-fn claude_questions(
-    tool_input: &serde_json::Value,
-) -> Vec<crate::core::managed_pi::EmmaAskQuestion> {
-    use crate::core::managed_pi::{EmmaAskOption, EmmaAskQuestion};
-    tool_input
-        .get("questions")
-        .and_then(|q| q.as_array())
-        .map(|questions| {
-            questions
-                .iter()
-                .enumerate()
-                .map(|(index, q)| EmmaAskQuestion {
-                    index,
-                    header: q
-                        .get("header")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    title: String::new(),
-                    question: q
-                        .get("question")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    preview: String::new(),
-                    multi_select: q
-                        .get("multiSelect")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
-                    options: q
-                        .get("options")
-                        .and_then(|o| o.as_array())
-                        .map(|options| {
-                            options
-                                .iter()
-                                .enumerate()
-                                .map(|(index, o)| EmmaAskOption {
-                                    index,
-                                    label: o
-                                        .get("label")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string(),
-                                    description: o
-                                        .get("description")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string(),
-                                    preview: String::new(),
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Build Claude's `updatedInput.answers` object: keyed by the exact question
-/// text, valued by the chosen label(s) or the typed text.
-fn claude_answers(
-    request: &crate::core::ask_protocol::AskRequest,
-    answer: &crate::core::ask_protocol::AskAnswer,
-) -> Option<serde_json::Value> {
-    let mut answers = serde_json::Map::new();
-    for entry in &answer.answers {
-        let Some(question) = request
-            .questions
-            .iter()
-            .find(|q| q.index == entry.question_index)
-        else {
-            continue;
-        };
-        let key = if !question.question.is_empty() {
-            question.question.clone()
-        } else if !question.header.is_empty() {
-            question.header.clone()
-        } else {
-            question.title.clone()
-        };
-        if key.is_empty() {
-            continue;
-        }
-        let labels = entry
-            .option_indexes
-            .iter()
-            .filter_map(|i| {
-                question
-                    .options
-                    .iter()
-                    .find(|o| o.index == *i)
-                    .map(|o| o.label.clone())
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let typed = entry.text.as_ref().filter(|t| !t.trim().is_empty());
-        // A multi-select may carry both picked labels and a typed "other"; the
-        // model must see both, not have one silently dropped.
-        let value = match (labels.is_empty(), typed) {
-            (false, Some(text)) => format!("{labels}, {text}"),
-            (false, None) => labels,
-            (true, Some(text)) => text.clone(),
-            (true, None) => String::new(),
-        };
-        // Claude keys answers by the question text. Two questions that read
-        // the same would collide and silently drop one, so refuse rather than
-        // send an answer the model would misread.
-        if answers.contains_key(&key) {
-            return None;
-        }
-        answers.insert(key, serde_json::Value::String(value));
-    }
-    Some(serde_json::Value::Object(answers))
-}
-
-/// The blocking half of `tty7-ask/v1` for Claude: read the tool input, publish
-/// the ask, wait for the popup's answer, and hand back a hook decision.
-fn run_ask_block(agent: &str, input: &str) {
-    use crate::core::ask_protocol::{AskAnswer, AskRequest};
-    let Ok(payload) = serde_json::from_str::<serde_json::Value>(input) else {
-        // The hook still owes the pane a status report, even when its input is
-        // too large to parse in full.
-        fallback_status(agent, input);
-        return;
-    };
-    // The installed entry is already matched to AskUserQuestion, but a hand-
-    // edited matcher must not turn every tool call into a question.
-    if let Some(name) = payload.get("tool_name").and_then(|v| v.as_str())
-        && name != "AskUserQuestion"
-    {
-        return;
-    }
-    let pane = std::env::var("TTY7_PANE")
-        .ok()
-        .map(|p| p.trim_start_matches('%').to_string())
-        .filter(|p| !p.is_empty());
-    let Some(pane) = pane else {
-        fallback_status(agent, input);
-        return;
-    };
-    let session_id = payload
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let tool_call_id = payload
-        .get("tool_use_id")
-        .or_else(|| payload.get("tool_call_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let tool_input = payload.get("tool_input").cloned().unwrap_or_default();
-    let questions = claude_questions(&tool_input);
-    if questions.is_empty() {
-        fallback_status(agent, input);
-        return;
-    }
-    let request_id = crate::core::ask_protocol::short_id();
-    let request = AskRequest {
-        pane_id: pane.clone(),
-        request_id: request_id.clone(),
-        tool_call_id: tool_call_id.clone(),
-        title: questions
-            .first()
-            .map(|q| {
-                if !q.header.is_empty() {
-                    q.header.clone()
-                } else {
-                    q.question.clone()
-                }
-            })
-            .unwrap_or_default(),
-        questions: questions.clone(),
-        presentation: None,
-        permission: None,
-        expires_at: Some(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_millis() as u64)
-                .unwrap_or(0)
-                + ASK_BLOCK_TIMEOUT.as_millis() as u64,
-        ),
-    };
-    if request.write().is_err() {
-        fallback_status(agent, input);
-        return;
-    }
-    // Light the amber wait and point the pane at the request. If the notice
-    // cannot reach a terminal, no card can answer it: clean up and let the
-    // agent show its own prompt rather than block for nothing.
-    let note = crate::core::ask_protocol::notice(&pane, &request_id);
-    let notice_payload = serde_json::json!({
-        "v": 1, "agent": agent, "event": "question-asked",
-        "session_id": session_id, "tool_call_id": tool_call_id, "message": note,
-    })
-    .to_string();
-    let sequence = build_hook_sequence(agent, "question-asked", &notice_payload);
-    if sequence.is_empty() || !write_to_controlling_tty(&sequence) {
-        let _ = request.remove();
-        fallback_status(agent, input);
-        return;
-    }
-
-    // Claude's status rides the 777 question-asked / tool-complete pair, not
-    // OSC 7501: tty7 only adopts `app=pi` records, and an ask record that
-    // outlived a killed hook would otherwise pin the pane to `waiting`.
-    let deadline = std::time::Instant::now() + ASK_BLOCK_TIMEOUT;
-    // Wait briefly for a UI to claim the ask. No claim means no popup is
-    // showing it (the GUI is closed or never attached), so blocking would
-    // hang the agent for nothing; return and let the native prompt appear.
-    let claim_deadline = std::time::Instant::now() + ASK_BLOCK_CLAIM;
-    while std::time::Instant::now() < claim_deadline {
-        if AskRequest::is_claimed(&request_id) {
-            break;
-        }
-        std::thread::sleep(ASK_BLOCK_POLL);
-    }
-    if !AskRequest::is_claimed(&request_id) {
-        let _ = request.remove();
-        return;
-    }
-    let mut answered: Option<AskAnswer> = None;
-    let mut abandoned = false;
-    while std::time::Instant::now() < deadline {
-        match AskAnswer::read(&request_id) {
-            Ok(None) => {}
-            Ok(Some(answer)) => {
-                let identity = answer.pane_id == pane
-                    && answer.request_id == request_id
-                    && answer.tool_call_id == tool_call_id;
-                if identity && (answer.cancel || answer.validate(&request).is_ok()) {
-                    answered = Some(answer);
-                    break;
-                }
-                // A malformed or misrouted answer is a bug, not the user
-                // thinking longer: stop waiting and let the native prompt
-                // take over.
-                abandoned = true;
-                break;
-            }
-            Err(_) => {
-                // A file that exists but does not parse must not be retried
-                // every 150 ms until the deadline.
-                abandoned = true;
-                break;
-            }
-        }
-        // A UI that stopped refreshing the request lease is gone; stop waiting
-        // instead of blocking the whole hook timeout on a dead window.
-        if !request_touched_recently(&request_id) {
-            abandoned = true;
-            break;
-        }
-        std::thread::sleep(ASK_BLOCK_POLL);
-    }
-    if abandoned {
-        let _ = request.remove();
-        fallback_status(agent, input);
-        return;
-    }
-
-    // Every path here has settled the wait: a validated answer or the answer
-    // deadline. Consume the request transaction so neither the answer nor the
-    // claim can be read again.
-    let _ = request.remove();
-    match answered {
-        Some(answer) if answer.cancel => {
-            emit_hook_event(agent, "tool-complete", &session_id, &tool_call_id, "");
-            let decision = serde_json::json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": "The user dismissed the question in tty7.",
-                }
-            });
-            if !emit_decision(&decision, &request_id) {
-                fallback_status(agent, input);
-            }
-        }
-        Some(answer) => {
-            let Some(answers) = claude_answers(&request, &answer) else {
-                // Duplicate question text: no unambiguous answer to hand back.
-                fallback_status(agent, input);
-                return;
-            };
-            emit_hook_event(agent, "tool-complete", &session_id, &tool_call_id, "");
-            let mut updated = tool_input.clone();
-            if let Some(obj) = updated.as_object_mut() {
-                obj.insert("answers".into(), answers);
-            }
-            let decision = serde_json::json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "allow",
-                    "updatedInput": updated,
-                }
-            });
-            if !emit_decision(&decision, &request_id) {
-                fallback_status(agent, input);
-            }
-        }
-        None => {
-            // Timed out: leave the wait for the agent's own PostToolUse to end
-            // once its native prompt is answered; returning nothing shows it.
-        }
-    }
 }
 
 #[cfg(not(unix))]
@@ -1413,10 +1034,8 @@ const CLAUDE_HOOK_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
     ("UserPromptSubmit", "prompt-submit"),
     ("Notification", "notification"),
-    // Matched, because Claude fires `PreToolUse` for every call and only this
-    // one tool waits on the user. See `CLAUDE_ASK_MATCHER`. The command blocks
-    // on the tty7 popup and prints the hook decision, so `ask-block` also
-    // lights the amber wait the plain `question-asked` report used to.
+    // Match only the questionnaire tool. The adapter either answers through
+    // ask/1 or leaves the native prompt in place and reports that wait via OSC.
     ("PreToolUse", "ask-block"),
     ("PostToolUse", "tool-complete"),
     ("Stop", "stop"),
@@ -2802,10 +2421,9 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   // Emma's questionnaire is an overlay, and Pi cannot report one as blocked:
   // `ui.custom`'s `blocked` applies to inline dialogs only. Emma now emits a
   // synchronous presentation request with a first-wins `claim()` callback. This
-  // bridge claims every well-formed ask it can render (plain single/multi/input,
-  // multi-question questionnaires, and the three stage gates). If this bridge is
-  // not subscribed, or another listener claims first, no request file is written
-  // and Emma's own terminal questionnaire keeps the prompt.
+  // Only the three Emma stage tools may use this legacy bridge. Public vc-ask
+  // forms use ask/1 exclusively, including when their options look like gates.
+  // If another listener claims first, the caller retains its chosen presentation.
   //
   // The full prompt is written to a private per-pane/per-request file. The
   // bounded OSC/status path only carries `TTY7_GATE_V1|<pane>|<request>`; the
@@ -2814,7 +2432,15 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   // slot only after `emma:ask-user:answer-result` acknowledges it. Rejections
   // and a missing ack fall back to a cancel, so a closed/disconnected card can
   // never leave the questionnaire waiting forever.
-  const GATE_LABEL = /^(?:⚡|🏁|⏸) (?:Continue|Fix|Stash|Finish)$/;
+  // The Emma event channel is also used by public vc-ask. A questionnaire's
+  // freely authored labels cannot establish that it came from an Emma gate.
+  const GATE_TOOLS = new Map([["shape_align", "Shape Align"], ["hunt_align", "Hunt Align"], ["build_gate", "Build Gate"]]);
+  const gateTools = new Map<string, string>();
+  pi.on("tool_execution_start", (event) => {{
+    const stage = GATE_TOOLS.get(event.toolName);
+    if (stage) gateTools.set(event.toolCallId, stage);
+  }});
+  pi.on("tool_execution_end", (event) => {{ gateTools.delete(event.toolCallId); }});
   const GATE_LEASE_MS = 30000;
   const GATE_PANE = PANE.replace(/^%/, "");
   const GATE_ANSWER_FILE = GATE_PANE ? join(__DIR, "gate-answer-" + GATE_PANE + ".json") : "";
@@ -2909,30 +2535,14 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   const stopAskPrompt = pi.events?.on?.("emma:ask-user:prompt", (payload: any) => {{
     if (!hostBridgeAllowed() || !GATE_PANE) return;
     if (typeof payload?.claim !== "function") return;
-    const questions = Array.isArray(payload?.questions) ? payload.questions : [];
-    // A single text-only question is answerable by the input row; multi-question
-    // asks need options on every step because that view intentionally has no input.
-    if (!questions.length || !questions.every((q: any) => Array.isArray(q?.options))) return;
-    if (questions.length > 1 && !questions.every((q: any) => q.options.length > 0)) return;
     const toolCallId = typeof payload.toolCallId === "string" ? payload.toolCallId : "";
-    if (!toolCallId) return;
+    const stage = gateTools.get(toolCallId);
+    if (!stage) return; // Public questionnaires always stay off the legacy file bridge.
+    const questions = Array.isArray(payload.questions) ? payload.questions : [];
     const first = questions[0];
+    if (questions.length !== 1 || first?.multiSelect || !Array.isArray(first?.options) || !first.options.length) return;
     const firstOptions = first.options;
-    const gateLabels = firstOptions.map((option: any) => String(option?.label ?? ""));
-    const isGate = questions.length === 1 && !first?.multiSelect
-      && gateLabels.length > 0 && gateLabels.every((label: string) => GATE_LABEL.test(label));
-    const kind = isGate ? "gate" : "ask";
-    const header = (q: any) => (typeof q?.header === "string" && q.header.trim())
-      || (typeof q?.title === "string" && q.title.trim())
-      || String(q?.question ?? "").slice(0, 24)
-      || "Emma · Ask";
-    const title = isGate ? "Emma · Next step"
-      : questions.length === 1 ? header(first)
-      : questions.map(header).join(" / ").slice(0, 48);
-    const stage = isGate
-      ? (gateLabels.some((label: string) => label.includes("Fix")) ? "Hunt Align"
-        : gateLabels.some((label: string) => label.includes("Finish")) ? "Build Gate" : "Shape Align")
-      : "Ask";
+    const title = "Emma · Next step";
     const mappedQuestions = questions.map((q: any, questionIndex: number) => ({{
       index: questionIndex,
       header: String(q?.header ?? ""),
@@ -2953,7 +2563,7 @@ export default {factory_async}function (pi: ExtensionAPI) {{
       paneId: GATE_PANE,
       requestId,
       toolCallId,
-      kind,
+      kind: "gate",
       stage,
       title,
       question: String(first.question ?? ""),
@@ -3019,6 +2629,7 @@ export default {factory_async}function (pi: ExtensionAPI) {{
   }});
   pi.on("agent_start", (_event, ctx) => emit((turn = "prompt-submit"), ctx));
   pi.on("agent_end", (event: any, ctx) => {{
+    gateTools.clear();
     const last = event?.messages?.at?.(-1);
     const failed = last?.role === "assistant" && last?.stopReason === "error";
     turn = failed ? "stop-failure" : "stop";
@@ -3242,127 +2853,6 @@ mod tests {
             ev.kind,
             crate::core::cli_agent::AgentEventKind::QuestionAsked
         );
-    }
-
-    #[test]
-    fn claude_ask_input_maps_to_v1_questions() {
-        let input = serde_json::json!({
-            "questions": [{
-                "question": "Which database?",
-                "header": "DB",
-                "multiSelect": false,
-                "options": [
-                    {"label": "Postgres", "description": "relational"},
-                    {"label": "SQLite"}
-                ]
-            }]
-        });
-        let questions = claude_questions(&input);
-        assert_eq!(questions.len(), 1);
-        assert_eq!(questions[0].index, 0);
-        assert_eq!(questions[0].header, "DB");
-        assert_eq!(questions[0].question, "Which database?");
-        assert!(!questions[0].multi_select);
-        assert_eq!(questions[0].options[0].label, "Postgres");
-        assert_eq!(questions[0].options[0].description, "relational");
-        assert_eq!(questions[0].options[1].label, "SQLite");
-    }
-
-    #[test]
-    fn claude_answers_key_by_question_text_and_join_multi_select() {
-        use crate::core::ask_protocol::{AskAnswer, AskRequest};
-        use crate::core::managed_pi::{AskAnswerEntry, EmmaAskOption, EmmaAskQuestion};
-        let request = AskRequest {
-            pane_id: "42".into(),
-            request_id: "abc".into(),
-            tool_call_id: "t".into(),
-            title: "DB".into(),
-            presentation: None,
-            permission: None,
-            expires_at: None,
-            questions: vec![EmmaAskQuestion {
-                index: 0,
-                question: "Which databases?".into(),
-                multi_select: true,
-                options: vec![
-                    EmmaAskOption {
-                        index: 0,
-                        label: "Postgres".into(),
-                        description: String::new(),
-                        preview: String::new(),
-                    },
-                    EmmaAskOption {
-                        index: 1,
-                        label: "SQLite".into(),
-                        description: String::new(),
-                        preview: String::new(),
-                    },
-                ],
-                ..Default::default()
-            }],
-        };
-        let answer = AskAnswer {
-            pane_id: "42".into(),
-            request_id: "abc".into(),
-            tool_call_id: "t".into(),
-            cancel: false,
-            answers: vec![AskAnswerEntry {
-                question_index: 0,
-                option_indexes: vec![0, 1],
-                text: None,
-                notes: None,
-            }],
-            global_note: None,
-        };
-        let answers = claude_answers(&request, &answer).unwrap();
-        assert_eq!(answers["Which databases?"], "Postgres, SQLite");
-    }
-
-    #[test]
-    fn duplicate_claude_questions_are_rejected_before_completion_is_emitted() {
-        use crate::core::ask_protocol::{AskAnswer, AskRequest};
-        use crate::core::managed_pi::{AskAnswerEntry, EmmaAskQuestion};
-        let question = EmmaAskQuestion {
-            index: 0,
-            question: "Choose".into(),
-            options: vec![],
-            ..Default::default()
-        };
-        let request = AskRequest {
-            pane_id: "42".into(),
-            request_id: "abc".into(),
-            tool_call_id: "t".into(),
-            title: "Choose".into(),
-            questions: vec![
-                question.clone(),
-                EmmaAskQuestion {
-                    index: 1,
-                    ..question
-                },
-            ],
-            ..Default::default()
-        };
-        let answer = AskAnswer {
-            pane_id: "42".into(),
-            request_id: "abc".into(),
-            tool_call_id: "t".into(),
-            answers: vec![
-                AskAnswerEntry {
-                    question_index: 0,
-                    option_indexes: vec![],
-                    text: Some("a".into()),
-                    notes: None,
-                },
-                AskAnswerEntry {
-                    question_index: 1,
-                    option_indexes: vec![],
-                    text: Some("b".into()),
-                    notes: None,
-                },
-            ],
-            ..Default::default()
-        };
-        assert!(claude_answers(&request, &answer).is_none());
     }
 
     #[test]
@@ -4631,16 +4121,10 @@ mod tests {
                 "{slug} bridge hears the structured ask before the generic wait"
             );
             assert!(
-                bridge.contains(
-                    r#"const GATE_LABEL = /^(?:⚡|🏁|⏸) (?:Continue|Fix|Stash|Finish)$/"#
-                ),
-                "{slug} bridge still classifies stage gates by their action labels"
-            );
-            assert!(
-                bridge.contains(
-                    r#"questions.length > 1 && !questions.every((q: any) => q.options.length > 0)"#
-                ),
-                "{slug} bridge claims single text-only asks and option-backed multi-asks"
+                bridge.contains("const stage = gateTools.get(toolCallId);")
+                    && bridge.contains(r#"pi.on("tool_execution_start""#)
+                    && bridge.contains(r#"pi.on("tool_execution_end""#),
+                "{slug} bridge identifies gate prompts by the active native Emma tool call"
             );
             assert!(
                 bridge.contains("const won = payload.claim(true);"),
@@ -4651,10 +4135,6 @@ mod tests {
                     && bridge.contains(":opts=")
                     && bridge.contains(":view="),
                 "{slug} bridge writes the full ask prompt as a tty7-ask/v1 file"
-            );
-            assert!(
-                bridge.contains("questions: mappedQuestions,"),
-                "{slug} bridge writes every question for a multi-question ask"
             );
             assert!(
                 bridge.contains(r#"message: "TTY7_ASK_V1|" + GATE_PANE + "|" + requestId"#),
@@ -4831,7 +4311,7 @@ for (const [fixture, detail] of [['regular', 'Save to build: ✓'], ['at-limit',
     }
 
     #[test]
-    fn generated_pi_bridge_claims_single_text_only_ask() {
+    fn generated_pi_bridge_claims_only_emma_stage_tools() {
         let Ok(version) = std::process::Command::new("node").arg("--version").output() else {
             return;
         };
@@ -4878,17 +4358,25 @@ const ctx = { sessionManager: { getSessionId: () => 'session-1' } };
 const prompt = handlers.get('emma:ask-user:prompt');
 assert.ok(prompt, 'bridge installs the structured ask handler');
 let claimed = 0;
-prompt({ claim: () => { claimed++; return true; }, questions: [{ question: 'Explain', options: [] }], toolCallId: 'tool-1' }, ctx);
-assert.equal(claimed, 1, 'single text-only ask is claimed');
-const files = readdirSync('.').filter(name => name.startsWith('ask-request-'));
-assert.equal(files.length, 1, 'claimed request is written');
-const pairs = Object.fromEntries(readFileSync(files[0], 'utf8').split(':').map(pair => { const i = pair.indexOf('='); return [pair.slice(0,i), pair.slice(i+1)]; }));
+const gateShaped = [{ question: 'Choose the next step.', header: 'Emma · Next step', title: 'Emma · Next step', preview: 'Plan', options: [{ label: '⚡ Continue' }, { label: '🏁 Stash' }] }];
+const send = (toolCallId, questions) => prompt({ claim: () => { claimed++; return true; }, questions, toolCallId }, ctx);
+const files = () => readdirSync('.').filter(name => name.startsWith('ask-request-'));
+handlers.get('tool_execution_start')({ toolCallId: 'public', toolName: 'vc_ask' }, ctx);
+send('public', [{ question: 'Explain', options: [] }]);
+send('public', gateShaped);
+assert.equal(claimed, 0, 'public questions cannot activate the gate bridge, even if they resemble a gate');
+assert.equal(files().length, 0);
+handlers.get('tool_execution_start')({ toolCallId: 'stage', toolName: 'shape_align' }, ctx);
+send('stage', gateShaped);
+assert.equal(claimed, 1, 'a real Emma gate uses the existing bridge');
+assert.equal(files().length, 1);
+const pairs = Object.fromEntries(readFileSync(files()[0], 'utf8').split(':').map(pair => { const i = pair.indexOf('='); return [pair.slice(0,i), pair.slice(i+1)]; }));
 const request = JSON.parse(Buffer.from(pairs.view, 'base64').toString('utf8'));
-assert.equal(request.kind, 'ask');
-assert.deepEqual(request.questions[0].options, []);
-prompt({ claim: () => { claimed++; return true; }, questions: [{ question: 'A', options: [] }, { question: 'B', options: [] }], toolCallId: 'tool-2' }, ctx);
-assert.equal(claimed, 1, 'multi text-only asks stay in Emma');
-assert.equal(readdirSync('.').filter(name => name.startsWith('ask-request-')).length, 1);
+assert.equal(request.kind, 'gate');
+assert.equal(request.stage, 'Shape Align');
+handlers.get('tool_execution_end')({ toolCallId: 'stage' }, ctx);
+send('stage', gateShaped);
+assert.equal(claimed, 1, 'a finished tool can no longer open a gate');
 "#,
         )
         .unwrap();
@@ -4899,7 +4387,7 @@ assert.equal(readdirSync('.').filter(name => name.startsWith('ask-request-')).le
             .expect("run generated Pi bridge behavior test");
         assert!(
             output.status.success(),
-            "generated Pi bridge failed text-only claim behavior: {}\n{}",
+            "generated Pi bridge failed gate-only claim behavior: {}\n{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );

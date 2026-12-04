@@ -948,12 +948,14 @@ pub struct DaemonPane {
     state: Arc<Mutex<PaneState>>,
     reader: Mutex<Option<JoinHandle<()>>>,
     broker: Option<Arc<crate::daemon::ssh::PromptBroker>>,
+    ask_v1: Option<Arc<super::ask_v1::Endpoint>>,
 }
 
 struct DeathReporter {
     reported: AtomicBool,
     on_dead: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     exit_code: Mutex<Option<Box<dyn FnMut() -> Option<i32> + Send>>>,
+    ask_v1: Weak<super::ask_v1::Endpoint>,
 }
 
 impl DeathReporter {
@@ -962,6 +964,7 @@ impl DeathReporter {
             reported: AtomicBool::new(false),
             on_dead: Mutex::new(Some(Box::new(on_dead))),
             exit_code: Mutex::new(None),
+            ask_v1: Weak::new(),
         }
     }
 
@@ -989,6 +992,9 @@ impl DeathReporter {
         st.program_status.end_command(unix_ms());
         notify_effective_change(&mut st, before);
         st.alive = false;
+        if let Some(ask) = self.ask_v1.upgrade() {
+            ask.close();
+        }
         st.exit_code = code;
         let pane = st.id;
         log::info!(
@@ -1217,6 +1223,7 @@ pub struct Carried {
     pub master_fd: std::os::fd::RawFd,
     pub child_pid: u32,
     pub integration_dir: Option<PathBuf>,
+    pub ask_v1_socket: Option<PathBuf>,
     pub size: WinSize,
     pub ring: Vec<crate::daemon::scrollback::Segment>,
     pub cwd: Option<PathBuf>,
@@ -1610,7 +1617,18 @@ impl DaemonPane {
         crate::core::agent_hooks::prewrite_pane_selection(id);
 
         let pair = native_pty_system().openpty(pty_size)?;
-        let spawn = build_spawn_config(id, cwd, shell, workspace.as_deref())?;
+        let mut spawn = build_spawn_config(id, cwd, shell, workspace.as_deref())?;
+        let ask_v1 = if spawn
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote.kind == RemoteKind::Wsl)
+        {
+            // A Linux adapter inside WSL cannot open a Windows named pipe.
+            spawn.cmd.env_remove("ASK_V1_SOCKET");
+            None
+        } else {
+            super::ask_v1::Endpoint::configure(&mut spawn.cmd)
+        };
 
         let child = pair.slave.spawn_command(spawn.cmd)?;
         let shell_pid = child.process_id();
@@ -1670,6 +1688,7 @@ impl DaemonPane {
                 exit_code: None,
             },
             owner,
+            ask_v1,
             on_dead,
         ))
     }
@@ -1685,6 +1704,7 @@ impl DaemonPane {
         parts: PtyParts,
         state: PaneState,
         owner: Option<String>,
+        ask_v1: Option<Arc<super::ask_v1::Endpoint>>,
         on_dead: impl FnOnce() + Send + 'static,
     ) -> Arc<Self> {
         let PtyParts {
@@ -1718,9 +1738,14 @@ impl DaemonPane {
             state: state.clone(),
             reader: Mutex::new(None),
             broker: None,
+            ask_v1,
         });
 
-        let death = Arc::new(DeathReporter::new(on_dead));
+        let mut death = DeathReporter::new(on_dead);
+        if let Some(endpoint) = &pane.ask_v1 {
+            death.ask_v1 = Arc::downgrade(endpoint);
+        }
+        let death = Arc::new(death);
         Self::spawn_native_process_monitor(state.clone(), shutting_down.clone());
         death.probe_exit_code({
             let child = child.clone();
@@ -1808,6 +1833,7 @@ impl DaemonPane {
             master_fd,
             child_pid: pty.shell_pid?,
             integration_dir: pty.integration_dir.clone(),
+            ask_v1_socket: self.ask_v1.as_ref().map(|ask| ask.path()),
             size: st.ring.tail_size(),
             ring: st.ring.snapshot(),
             cwd: st.cwd.clone(),
@@ -1908,6 +1934,9 @@ impl DaemonPane {
                 exit_code: None,
             },
             carried.owner,
+            carried
+                .ask_v1_socket
+                .and_then(super::ask_v1::Endpoint::adopt),
             on_dead,
         ))
     }
@@ -1992,6 +2021,7 @@ impl DaemonPane {
             state: state.clone(),
             reader: Mutex::new(None),
             broker: Some(broker.clone()),
+            ask_v1: None,
         });
 
         let death = Arc::new(DeathReporter::new(on_dead));
@@ -2277,6 +2307,9 @@ impl DaemonPane {
         // this order.
         let foreground_command = self.has_foreground_command();
         let mut st = self.state.lock().unwrap();
+        if let Some(ask) = &self.ask_v1 {
+            ask.disable();
+        }
         let epoch = attach_subscriber_with_permissions(
             &mut st,
             subscriber,
@@ -2304,6 +2337,9 @@ impl DaemonPane {
     pub fn detach(&self, epoch: u64) -> bool {
         let mut st = self.state.lock().unwrap();
         if st.subscriber_epoch == epoch {
+            if let Some(ask) = &self.ask_v1 {
+                ask.disable();
+            }
             st.subscriber = None;
             set_clipboard_permission(&mut st, false);
             self.gate.reset();
@@ -2320,6 +2356,22 @@ impl DaemonPane {
     pub fn unobserve(&self, observer_id: u64) {
         let mut st = self.state.lock().unwrap();
         st.observers.retain(|obs| obs.id != observer_id);
+    }
+
+    pub(super) fn enable_ask_v1(&self, epoch: u64) {
+        let st = self.state.lock().unwrap();
+        if st.alive
+            && st.subscriber_epoch == epoch
+            && let (Some(ask), Some(subscriber)) = (&self.ask_v1, &st.subscriber)
+        {
+            ask.enable(epoch, subscriber.clone());
+        }
+    }
+
+    pub(super) fn ask_v1(&self, epoch: u64, id: u64, message: serde_json::Value) {
+        if let Some(ask) = &self.ask_v1 {
+            ask.command(epoch, id, message);
+        }
     }
 
     pub fn controls(&self, epoch: u64) -> bool {
@@ -2480,6 +2532,9 @@ impl DaemonPane {
 
     fn hangup(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
+        if let Some(ask) = &self.ask_v1 {
+            ask.close();
+        }
         match &self.backend {
             PaneBackend::Pty(p) => {
                 #[cfg(unix)]

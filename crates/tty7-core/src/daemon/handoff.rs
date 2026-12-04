@@ -81,6 +81,8 @@ struct PaneRecord {
     master_fd: RawFd,
     child_pid: u32,
     integration_dir: Option<PathBuf>,
+    #[serde(default)]
+    ask_v1_socket: Option<PathBuf>,
     size: WinSize,
     cwd: Option<PathBuf>,
     #[serde(default)]
@@ -233,6 +235,7 @@ fn stage(panes: &[Carried], next_pane_id: u64) -> std::io::Result<std::fs::File>
             master_fd: pane.master_fd,
             child_pid: pane.child_pid,
             integration_dir: pane.integration_dir.clone(),
+            ask_v1_socket: pane.ask_v1_socket.clone(),
             size: pane.size,
             cwd: pane.cwd.clone(),
             osc_title: pane.osc_title.clone(),
@@ -367,6 +370,7 @@ pub fn adopt(fd: RawFd) -> Option<Adopted> {
             master_fd: record.master_fd,
             child_pid: record.child_pid,
             integration_dir: record.integration_dir,
+            ask_v1_socket: record.ask_v1_socket,
             size: record.size,
             ring,
             cwd: record.cwd,
@@ -409,6 +413,7 @@ mod tests {
             master_fd: fd,
             child_pid: 4242,
             integration_dir: Some(PathBuf::from("/tmp/tty7-int")),
+            ask_v1_socket: Some(PathBuf::from("/tmp/tty7-a-id/s")),
             size: size(),
             ring: vec![crate::daemon::scrollback::Segment {
                 size: size(),

@@ -95,9 +95,8 @@ ureq = { version = "3", default-features = false, features = [
 russh = "0.62"
 russh-sftp = "2"
 
-# tokio powers only the russh session engine — a single runtime `daemon::ssh`
-# owns. The daemon's PTY/reader/writer threads remain std threads and never
-# touch it; they cross into async through bounded/unbounded channels.
+# Tokio powers the russh session engine and pane-local ask/1 endpoints. PTY
+# I/O stays on standard threads; messages cross into async through channels.
 tokio = { version = "1", features = [
     "rt-multi-thread",
     "net",
@@ -173,6 +172,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Registry",

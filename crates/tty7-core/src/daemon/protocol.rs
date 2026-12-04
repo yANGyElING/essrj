@@ -38,6 +38,7 @@ pub const FEATURE_HANDOFF: &str = "handoff";
 /// already there. A daemon without it cannot decode a header asking for that
 /// and drops the route unanswered, so the client checks first and says why.
 pub const FEATURE_UPDATE_SERVER: &str = "update-server";
+pub const FEATURE_ASK_V1: &str = "ask-v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonVersion {
@@ -57,6 +58,7 @@ impl DaemonVersion {
             FEATURE_RESIZE_ECHO.to_string(),
             FEATURE_RESTORE_SCROLLBACK.to_string(),
             FEATURE_UPDATE_SERVER.to_string(),
+            FEATURE_ASK_V1.to_string(),
         ];
         if cfg!(unix) {
             features.push(FEATURE_HANDOFF.to_string());
@@ -909,6 +911,11 @@ pub enum ClientMsg {
         pane_id: u64,
     },
     OnWorkspace(Box<WorkspaceRequest>),
+    EnableAskV1,
+    AskV1 {
+        request_id: u64,
+        message: serde_json::Value,
+    },
     Version,
 }
 
@@ -972,6 +979,10 @@ pub enum DaemonMsg {
     Procs(PaneProcs),
     Version(DaemonVersion),
     Error(String),
+    AskV1 {
+        request_id: u64,
+        message: serde_json::Value,
+    },
 }
 
 mod kind {
@@ -1005,6 +1016,8 @@ mod kind {
     pub const OBSERVE: u8 = 54;
     pub const SEND_INPUT: u8 = 55;
     pub const HANDOFF: u8 = 56;
+    pub const ENABLE_ASK_V1: u8 = 57;
+    pub const ASK_V1: u8 = 58;
 
     pub const SPAWNED: u8 = 1;
     pub const SNAPSHOT: u8 = 2;
@@ -1280,6 +1293,11 @@ impl ClientMsg {
             }
             ClientMsg::OnWorkspace(req) => write_frame(w, kind::ON_WORKSPACE, &to_json(req)?),
             ClientMsg::Version => write_frame(w, kind::VERSION, &[]),
+            ClientMsg::EnableAskV1 => write_frame(w, kind::ENABLE_ASK_V1, &[]),
+            ClientMsg::AskV1 {
+                request_id,
+                message,
+            } => write_frame(w, kind::ASK_V1, &to_json(&(request_id, message))?),
         }
     }
 
@@ -1360,6 +1378,14 @@ impl ClientMsg {
             kind::SPAWN_NATIVE_SSH => {
                 let (cwd, size, spec) = from_json(&payload)?;
                 ClientMsg::SpawnNativeSsh { cwd, size, spec }
+            }
+            kind::ENABLE_ASK_V1 if payload.is_empty() => ClientMsg::EnableAskV1,
+            kind::ASK_V1 => {
+                let (request_id, message) = from_json(&payload)?;
+                ClientMsg::AskV1 {
+                    request_id,
+                    message,
+                }
             }
             kind::AUTH_RESPONSE => {
                 let (request_id, response) = from_json(&payload)?;
@@ -1450,6 +1476,10 @@ impl DaemonMsg {
             DaemonMsg::LoopbackForward(forward) => {
                 write_frame(w, kind::LOOPBACK_FORWARD, &to_json(forward)?)
             }
+            DaemonMsg::AskV1 {
+                request_id,
+                message,
+            } => write_frame(w, kind::ASK_V1, &to_json(&(request_id, message))?),
             DaemonMsg::AuthPrompt { request_id, prompt } => {
                 write_frame(w, kind::AUTH_PROMPT, &to_json(&(request_id, prompt))?)
             }
@@ -1511,6 +1541,13 @@ impl DaemonMsg {
             kind::AGENT_STATUS => DaemonMsg::AgentStatus(from_json(&payload)?),
             kind::SUBAGENTS => DaemonMsg::Subagents(from_json(&payload)?),
             kind::LOOPBACK_FORWARD => DaemonMsg::LoopbackForward(from_json(&payload)?),
+            kind::ASK_V1 => {
+                let (request_id, message) = from_json(&payload)?;
+                DaemonMsg::AskV1 {
+                    request_id,
+                    message,
+                }
+            }
             kind::AUTH_PROMPT => {
                 let (request_id, prompt) = from_json(&payload)?;
                 DaemonMsg::AuthPrompt { request_id, prompt }

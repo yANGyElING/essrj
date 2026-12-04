@@ -20,6 +20,9 @@
 //! A card ends on an answer, a cancel, the producer withdrawing the request,
 //! the window closing, or its `expires` deadline passing.
 
+mod socket;
+pub(crate) use socket::socket_event;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -64,6 +67,7 @@ impl Global for CenterGlobal {}
 struct CenterState {
     /// Every pending ask, oldest first.
     asks: Vec<AskCard>,
+    reservations: Vec<AskCard>,
     /// What each window is showing of them.
     desks: Vec<Desk>,
 }
@@ -116,6 +120,10 @@ impl Desk {
 }
 
 impl CenterState {
+    fn reserved(&self, owner: AnyWindowHandle) -> bool {
+        self.reservations.iter().any(|card| card.owner == owner)
+    }
+
     fn desk(&mut self, owner: AnyWindowHandle) -> &mut Desk {
         if let Some(at) = self.desks.iter().position(|desk| desk.owner == owner) {
             return &mut self.desks[at];
@@ -147,12 +155,15 @@ impl CenterState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
     Pending,
+    Submitting,
+    Automatic,
     /// Written. The sheet says so for [`SETTLE`] and then leaves.
     Done,
 }
 
 #[derive(Clone)]
 struct AskCard {
+    socket: Option<socket::SocketAsk>,
     id: String,
     request: Arc<EmmaGateRequest>,
     /// The v1 wire request, when this card speaks `tty7-ask/v1` rather than
@@ -168,6 +179,7 @@ struct AskCard {
     snoozed: bool,
     /// The last write failed; the sheet says so until the next attempt.
     failed: bool,
+    note_needs_answer: bool,
 }
 
 /// What the person has chosen so far. Kept apart from the card so the rules
@@ -179,6 +191,7 @@ struct Draft {
     selected: Vec<Vec<usize>>,
     /// Per question: the free-text answer.
     texts: Vec<String>,
+    notes: Vec<String>,
 }
 
 impl Draft {
@@ -188,6 +201,7 @@ impl Draft {
             step: 0,
             selected: vec![Vec::new(); slots],
             texts: vec![String::new(); slots],
+            notes: vec![String::new(); slots],
         }
     }
 }
@@ -334,6 +348,7 @@ pub(crate) fn init(cx: &mut App) {
     *sender = Some(tx);
     drop(sender);
     cx.set_global(CenterGlobal::default());
+    socket::init(cx);
     cx.spawn(async move |cx| {
         while let Ok(notification) = rx.recv().await {
             open(notification, cx);
@@ -393,6 +408,18 @@ pub(crate) fn pending_count(handle: AnyWindowHandle, cx: &App) -> usize {
             .count()
     })
     .unwrap_or(0)
+}
+
+/// Settled results stay in the bell, but do not prevent pane hibernation.
+#[cfg(target_os = "windows")]
+pub(crate) fn has_unsettled(handle: AnyWindowHandle, cx: &App) -> bool {
+    read(cx, |state| {
+        state.reserved(handle)
+            || state.asks.iter().any(|ask| {
+                ask.owner == handle && matches!(ask.phase, Phase::Pending | Phase::Submitting)
+            })
+    })
+    .unwrap_or(false)
 }
 
 /// The bell reports where it was painted, so the list can hang from it in
@@ -488,6 +515,7 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
     };
     let id = request.request_id.clone();
     let card = AskCard {
+        socket: None,
         id: id.clone(),
         draft: Draft::new(&request),
         request: Arc::new(request),
@@ -499,6 +527,7 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
         phase: Phase::Pending,
         snoozed: false,
         failed: false,
+        note_needs_answer: false,
     };
     // Claim only when the card actually reaches the screen (its sheet or its
     // list is up). A card queued behind another one must not claim: the
@@ -525,6 +554,9 @@ fn open(notification: Notification, cx: &mut AsyncApp) {
 fn admit(state: &mut CenterState, card: AskCard) -> (bool, bool) {
     let (id, owner, pane) = (card.id.clone(), card.owner, card.pane);
     state.asks.push(card);
+    if state.reserved(owner) {
+        return (false, false);
+    }
     let desk = state.desk(owner);
     if desk.sheet.is_some() || desk.panel {
         // Something is already in hand; the badge is notice enough.
@@ -700,6 +732,10 @@ fn put_aside(id: &str, window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     let _ = write(cx, |state| {
         if let Some(ask) = state.ask(id) {
+            if ask.phase == Phase::Automatic {
+                state.remove(id);
+                return;
+            }
             ask.snoozed = true;
         }
         let desk = state.desk(handle);
@@ -714,7 +750,13 @@ fn put_aside(id: &str, window: &mut Window, cx: &mut App) {
 fn present(id: &str, window: &mut Window, cx: &mut App) -> Option<u64> {
     let handle = window.window_handle();
     let pane = write(cx, |state| {
+        if state.reserved(handle) {
+            return None;
+        }
         let ask = state.ask(id)?;
+        if ask.owner != handle {
+            return None;
+        }
         ask.snoozed = false;
         let pane = ask.pane;
         state.desk(handle).show(id);
@@ -742,16 +784,31 @@ fn set_step(id: &str, step: usize, window: &mut Window, cx: &mut App) {
     if step >= slots(&card.request) || step == card.draft.step {
         return;
     }
+    if card.socket.is_some() && !card.editable() {
+        return;
+    }
     let leaving = typed(&card, cx);
+    let leaving_note = card
+        .socket
+        .as_ref()
+        .map(|s| s.note.read(cx).value().to_string());
     let arriving = write(cx, |state| {
         let ask = state.ask(id)?;
         let from = ask.draft.step;
         *ask.draft.texts.get_mut(from)? = leaving;
+        if let Some(note) = leaving_note {
+            ask.draft.notes[from] = note;
+        }
         ask.draft.step = step;
-        ask.draft.texts.get(step).cloned()
+        Some((ask.draft.texts[step].clone(), ask.draft.notes[step].clone()))
     })
     .flatten();
-    if let Some(text) = arriving {
+    if let Some((text, note)) = arriving {
+        if let Some(socket) = &card.socket {
+            socket
+                .note
+                .update(cx, |input, cx| input.set_value(note, window, cx));
+        }
         card.input
             .update(cx, |input, cx| input.set_value(text, window, cx));
     }
@@ -762,7 +819,7 @@ fn select(id: &str, slot: usize, option: usize, window: &mut Window, cx: &mut Ap
     let Some(card) = card(id, cx) else {
         return;
     };
-    if card.phase != Phase::Pending {
+    if !card.editable() {
         return;
     }
     let draft = live(&card, cx);
@@ -770,7 +827,15 @@ fn select(id: &str, slot: usize, option: usize, window: &mut Window, cx: &mut Ap
         let ask = state.ask(id)?;
         ask.draft = draft;
         ask.failed = false;
-        Some(choose(&ask.request, &mut ask.draft, slot, option))
+        ask.note_needs_answer = false;
+        // Typed text masks the selected options in exclusive mode. The next
+        // option click starts a fresh selection rather than toggling a hidden one.
+        let replace_text = ask.exclusive_text(slot) && !text_of(&ask.draft, slot).is_empty();
+        if replace_text {
+            ask.draft.selected[slot].clear();
+            ask.draft.texts[slot].clear();
+        }
+        Some(choose(&ask.request, &mut ask.draft, slot, option) || replace_text)
     })
     .flatten();
     if dropped == Some(true) && slot == card.draft.step {
@@ -786,7 +851,11 @@ fn submit(id: &str, window: &mut Window, cx: &mut App) {
     let Some(card) = card(id, cx) else {
         return;
     };
-    if card.phase != Phase::Pending {
+    if !card.editable() {
+        return;
+    }
+    if card.socket.is_some() {
+        card.submit_socket(window, cx);
         return;
     }
     let request = card.request.clone();
@@ -876,7 +945,7 @@ fn decide(id: &str, choice: usize, window: &mut Window, cx: &mut App) {
     let Some(card) = card(id, cx) else {
         return;
     };
-    if card.phase != Phase::Pending {
+    if !card.editable() {
         return;
     }
     let result = if let Some(ask) = &card.ask {
@@ -1092,7 +1161,10 @@ pub(crate) fn render(
                 }
             }
             // The pane in front owns its ask: open it unless one is in hand.
-            if state.desk(handle).sheet.is_none() && active_pane.is_some() {
+            if !state.reserved(handle)
+                && state.desk(handle).sheet.is_none()
+                && active_pane.is_some()
+            {
                 let next = state
                     .asks
                     .iter()
@@ -1101,6 +1173,7 @@ pub(crate) fn render(
                             && ask.pane == active_pane
                             && !ask.snoozed
                             && ask.phase == Phase::Pending
+                            && ask.blocking()
                     })
                     .map(|ask| ask.id.clone());
                 if let Some(id) = next {
@@ -1241,8 +1314,13 @@ fn render_sheet(
     let id = ask.id.clone();
     let request = ask.request.clone();
     let gate = is_gate(&request);
-    let done = ask.phase == Phase::Done;
-    let draft = live(ask, cx);
+    let automatic = ask.phase == Phase::Automatic;
+    let done = ask.phase == Phase::Done || automatic;
+    let draft = if automatic {
+        ask.draft.clone()
+    } else {
+        live(ask, cx)
+    };
     let viewport = window.viewport_size();
     // Center over the visible terminal area, or over the window on pages
     // without a terminal (Inbox, Recent and Home).
@@ -1260,9 +1338,15 @@ fn render_sheet(
         ),
         None => (0., 0., viewport.width.as_f32(), viewport.height.as_f32()),
     };
-    let width = if gate { GATE_WIDTH } else { SHEET_WIDTH }.min((area_width - 48.).max(240.));
+    let width = if gate || ask.document() {
+        GATE_WIDTH
+    } else {
+        SHEET_WIDTH
+    }
+    .min((area_width - 48.).max(240.));
     let max_height = (area_height - 2. * SHEET_VERTICAL_MARGIN).max(240.);
     let (agent, tab) = source(app, ask.pane, window, cx);
+    let agent = ask.wire_agent().or(agent);
 
     let header = h_flex()
         .flex_none()
@@ -1313,15 +1397,23 @@ fn render_sheet(
                 }),
         );
 
-    let body = if gate {
+    let body = if automatic {
+        automatic_body(ask, &draft, max_height, ink)
+    } else if gate {
         gate_body(&request, max_height, ink)
     } else {
         ask_body(ask, &draft, max_height, ink, cx)
     };
 
     // The footer: what went wrong on the left, what can be done on the right.
-    let open = (!gate).then(|| first_open(&request, &draft)).flatten();
-    let primary = if done {
+    let open = (!gate && !ask.partial())
+        .then(|| first_open(&request, &draft))
+        .flatten();
+    let primary = if automatic {
+        t(L10nKey::AskAutomatic).to_owned()
+    } else if ask.phase == Phase::Submitting {
+        t(L10nKey::AskSubmitting).to_owned()
+    } else if done {
         format!("{} ✓", t(L10nKey::AskSubmitted))
     } else if gate {
         gate_primary(&request)
@@ -1335,7 +1427,7 @@ fn render_sheet(
     };
     // The primary is live as soon as pressing it does something: answer, or
     // move on to the question still open.
-    let ready = !done && (gate || open.is_none_or(|slot| slot != draft.step));
+    let ready = ask.editable() && (gate || open.is_none_or(|slot| slot != draft.step));
     let mut footer = h_flex().flex_none().items_center().gap(px(8.)).child(
         div()
             .min_w_0()
@@ -1343,22 +1435,43 @@ fn render_sheet(
             .truncate()
             .text_size(px(12.))
             .text_color(ink.danger)
-            .when(ask.failed, |note| note.child(t(L10nKey::AskFailed))),
+            .when(ask.failed, |note| note.child(t(L10nKey::AskFailed)))
+            .when(ask.note_needs_answer, |note| {
+                note.child(t(L10nKey::AskNoteNeedsAnswer))
+            }),
     );
+    if !done && let Some(deadline) = ask.deadline() {
+        footer = footer.child(div().text_size(px(12.)).text_color(ink.soft).child(format!(
+                "{}s",
+                deadline
+                    .saturating_sub(tty7_core::core::ask_v1::now_ms())
+                    .div_ceil(1000)
+            )));
+    }
     if !done {
-        if ask.protocol == AskProtocol::V1 {
+        if ask.protocol == AskProtocol::V1 || ask.socket.is_some() {
             footer = footer.child(
-                action("ask-cancel", t(L10nKey::Cancel), Weight::Quiet, true, ink)
-                    .when(cfg!(test), |d| d.debug_selector(|| "ask-cancel".into()))
-                    .on_click({
-                        let id = id.clone();
-                        move |_, window, cx| {
-                            if let Some(card) = card(&id, cx) {
+                action(
+                    "ask-cancel",
+                    t(L10nKey::Cancel),
+                    Weight::Quiet,
+                    ask.editable(),
+                    ink,
+                )
+                .when(cfg!(test), |d| d.debug_selector(|| "ask-cancel".into()))
+                .on_click({
+                    let id = id.clone();
+                    move |_, window, cx| {
+                        if let Some(card) = card(&id, cx) {
+                            if card.socket.is_some() {
+                                card.send_socket(serde_json::json!({"type":"cancel"}), window, cx);
+                            } else {
                                 let result = v1_answer(&card.request, &[], true).write();
                                 settle(&card, result, window, cx);
                             }
                         }
-                    }),
+                    }
+                }),
             );
         }
         footer = footer.child(
@@ -1417,6 +1530,10 @@ fn render_sheet(
         .child(footer);
 
     let typing = ask.input.focus_handle(cx);
+    let notes_focus = ask
+        .socket
+        .as_ref()
+        .map(|s| (s.note.focus_handle(cx), s.global_note.focus_handle(cx)));
     let slot = draft.step;
     let options: Vec<usize> = question_at(&request, slot)
         .options
@@ -1437,7 +1554,10 @@ fn render_sheet(
         .on_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
             let key = ev.keystroke.key.as_str();
             let chord = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
-            let in_text = typing.is_focused(window);
+            let in_text = typing.is_focused(window)
+                || notes_focus
+                    .as_ref()
+                    .is_some_and(|(a, b)| a.is_focused(window) || b.is_focused(window));
             match key {
                 "escape" => put_aside(&id, window, cx),
                 // In the text field a bare Enter is a new line.
@@ -1548,10 +1668,44 @@ fn ask_lines<'a>(ask: &'a AskCard, question: &'a EmmaAskQuestion) -> [Option<&'a
     };
     [
         tool,
-        (!summary.is_empty() && summary != title && Some(summary) != tool).then_some(summary),
+        (!summary.is_empty()
+            && (ask.socket.is_some() || summary != title)
+            && Some(summary) != tool)
+            .then_some(summary),
         (!detail.is_empty() && detail != title && detail != summary && Some(detail) != tool)
             .then_some(detail),
     ]
+}
+
+fn automatic_body(ask: &AskCard, draft: &Draft, max_height: f32, ink: Ink) -> AnyElement {
+    let mut body = v_flex()
+        .id("ask-automatic-result")
+        .min_h_0()
+        .max_h(px((max_height - 150.).max(120.)))
+        .overflow_y_scrollbar()
+        .gap(px(8.));
+    for (slot, q) in ask.request.questions.iter().enumerate() {
+        let chosen = ask.picked(draft, slot);
+        let text = text_of(draft, slot);
+        let lines = q
+            .options
+            .iter()
+            .filter(|o| chosen.contains(&o.index))
+            .map(|o| o.label.as_str())
+            .chain((!text.is_empty()).then_some(text))
+            .chain((!draft.notes[slot].is_empty()).then_some(draft.notes[slot].as_str()))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        if !lines.is_empty() {
+            body = body
+                .child(div().text_color(ink.soft).child(q.question.clone()))
+                .child(div().text_color(ink.text).child(lines));
+        }
+    }
+    body.into_any_element()
 }
 
 fn ask_body(
@@ -1566,7 +1720,7 @@ fn ask_body(
     let count = slots(request);
     let slot = draft.step.min(count - 1);
     let question = question_at(request, slot);
-    let locked = ask.phase != Phase::Pending;
+    let locked = !ask.editable();
     let mut body = v_flex()
         .id("ask-body")
         .flex_1()
@@ -1653,7 +1807,7 @@ fn ask_body(
                 .text_color(ink.text)
                 .child(gpui_component::text::TextView::markdown(
                     ElementId::Name(format!("ask-preview-{id}-{slot}").into()),
-                    question.preview.clone(),
+                    ask.preview(&question.preview),
                 )),
         );
     }
@@ -1666,7 +1820,7 @@ fn ask_body(
         );
     }
 
-    let chosen = picked(request, draft, slot);
+    let chosen = ask.picked(draft, slot);
     let mut list = v_flex().gap(px(4.));
     for (place, option) in question.options.iter().enumerate() {
         let index = option.index;
@@ -1733,18 +1887,45 @@ fn ask_body(
         );
     }
     body = body.child(list);
+    if ask.socket.is_some() {
+        for option in question
+            .options
+            .iter()
+            .filter(|o| chosen.contains(&o.index) && !o.preview.trim().is_empty())
+        {
+            body = body.child(gpui_component::text::TextView::markdown(
+                ElementId::Name(format!("ask-option-preview-{id}-{slot}-{}", option.index).into()),
+                ask.preview(&option.preview),
+            ));
+        }
+    }
 
     // Free text is always an answer: for a single choice it stands in for
     // the options, for a multiple choice it travels with them.
-    body = body.child(
-        div()
-            .flex_none()
-            .rounded(px(9.))
-            .border_1()
-            .border_color(ink.border)
-            .p(px(4.))
-            .child(Input::new(&ask.input).appearance(false).h(px(54.))),
-    );
+    if ask.free_text(slot) && ask.phase != Phase::Automatic {
+        body = body.child(
+            div()
+                .flex_none()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(ink.border)
+                .p(px(4.))
+                .child(
+                    Input::new(&ask.input)
+                        .disabled(locked)
+                        .appearance(false)
+                        .h(px(54.)),
+                ),
+        );
+    }
+    if let Some(socket) = &ask.socket
+        && ask.notes()
+        && ask.phase != Phase::Automatic
+    {
+        body = body
+            .child(Input::new(&socket.note).disabled(locked))
+            .child(Input::new(&socket.global_note).disabled(locked));
+    }
     let _ = cx;
     body.into_any_element()
 }
@@ -1779,10 +1960,7 @@ fn render_panel(
     let left = left.min(viewport.width.as_f32() - width - 8.).max(8.);
     let max_height = (viewport.height.as_f32() - top - 16.).max(120.);
 
-    let pending: Vec<&AskCard> = asks
-        .iter()
-        .filter(|ask| ask.phase == Phase::Pending)
-        .collect();
+    let pending: Vec<&AskCard> = asks.iter().filter(|ask| ask.phase != Phase::Done).collect();
     let first = pending.first().map(|ask| ask.id.clone());
 
     let header = h_flex()
@@ -1806,6 +1984,12 @@ fn render_panel(
     let mut list = v_flex().gap(px(1.));
     for (place, ask) in pending.iter().enumerate() {
         let (agent, tab) = source(app, ask.pane, window, cx);
+        let agent = ask.wire_agent().or(agent);
+        let subtitle = match ask.phase {
+            Phase::Automatic => t(L10nKey::AskAutomatic).to_owned(),
+            Phase::Submitting => t(L10nKey::AskSubmitting).to_owned(),
+            _ => byline(tab.as_deref(), &ask.request),
+        };
         let id = ask.id.clone();
         list = list.child(
             h_flex()
@@ -1840,7 +2024,7 @@ fn render_panel(
                                 .text_size(px(11.))
                                 .line_height(px(15.))
                                 .text_color(ink.soft)
-                                .child(byline(tab.as_deref(), &ask.request)),
+                                .child(subtitle),
                         ),
                 )
                 .child(
@@ -2330,6 +2514,7 @@ mod tests {
                 let input = cx.new(|cx| InputState::new(window, cx).multi_line(true));
                 request.request_id = id.into();
                 let card = AskCard {
+                    socket: None,
                     id: id.into(),
                     draft: Draft::new(&request),
                     request: Arc::new(request),
@@ -2341,6 +2526,7 @@ mod tests {
                     phase: Phase::Pending,
                     snoozed: false,
                     failed: false,
+                    note_needs_answer: false,
                 };
                 let _ = write(cx, |state| admit(state, card));
                 window.refresh();

@@ -346,6 +346,7 @@ struct ReaderSignals {
     images: crate::terminal::images::ImageStore,
     clipboard_writes: Arc<Mutex<VecDeque<tty7_core::core::clipboard::ClipboardWrite>>>,
     clipboard_write_busy: Arc<AtomicBool>,
+    ask_link: Arc<Mutex<AskLink>>,
     /// Whether this pane's pty is one a conhost renders into, and so whether
     /// the reader puts back the cursor a repaint parked. Decided per pane from
     /// its [`PtySource`], and shared rather than copied because the reader can
@@ -1063,6 +1064,81 @@ struct LegacyResize {
     completion: Option<smol::channel::Receiver<super::published::JobResult<()>>>,
 }
 
+struct AskLink {
+    generation: u64,
+    // Follow-ups must target the window that reserved the card, even if
+    // the pane moves to another window before the answer settles.
+    active: std::collections::HashMap<u64, gpui::AnyWindowHandle>,
+    binding: Option<(gpui::AnyWindowHandle, u64, LinkSender)>,
+    closed: bool,
+}
+
+impl Default for AskLink {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            generation: NEXT.fetch_add(1, Ordering::Relaxed),
+            active: Default::default(),
+            binding: None,
+            closed: false,
+        }
+    }
+}
+
+impl AskLink {
+    fn dispatch(&mut self, request_id: u64, message: serde_json::Value) {
+        let Some((owner, pane, sender)) = &self.binding else {
+            return;
+        };
+        let owner = match message.get("type").and_then(|v| v.as_str()) {
+            Some("ask") => *self.active.entry(request_id).or_insert(*owner),
+            Some("closed" | "disconnected") => self.active.remove(&request_id).unwrap_or(*owner),
+            _ => self.active.get(&request_id).copied().unwrap_or(*owner),
+        };
+        let sender = sender.clone();
+        crate::ui::agent_ask_center::socket_event(
+            owner,
+            *pane,
+            format!("{pane}-{}-{request_id}", self.generation),
+            message,
+            Arc::new(move |message| {
+                LinkSender::send_to(
+                    &sender.queue,
+                    ClientMsg::AskV1 {
+                        request_id,
+                        message,
+                    },
+                    false,
+                    None,
+                    false,
+                )
+            }),
+        );
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        if let Some((_, pane, _)) = self.binding.take() {
+            for (id, owner) in self.active.drain() {
+                crate::ui::agent_ask_center::socket_event(
+                    owner,
+                    pane,
+                    format!("{pane}-{}-{id}", self.generation),
+                    serde_json::json!({"type":"disconnected"}),
+                    Arc::new(|_| Ok(())),
+                );
+            }
+        }
+    }
+}
+
+struct AskReaderGuard(Arc<Mutex<AskLink>>);
+impl Drop for AskReaderGuard {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().close();
+    }
+}
+
 pub struct RemoteTerminal {
     pub term: Arc<FairMutex<Term<EventProxy>>>,
     // Options are read back from here when constructing a fresh connection;
@@ -1125,6 +1201,7 @@ pub struct RemoteTerminal {
     images: crate::terminal::images::ImageStore,
     clipboard_writes: Arc<Mutex<VecDeque<tty7_core::core::clipboard::ClipboardWrite>>>,
     clipboard_write_busy: Arc<AtomicBool>,
+    ask_link: Arc<Mutex<AskLink>>,
     route: PaneRoute,
     proxy: EventProxy,
     reader_thread: Option<JoinHandle<()>>,
@@ -1471,6 +1548,7 @@ impl RemoteTerminal {
         self.legacy_resize = LegacyResize::default();
         self.published = Self::start_publication(self.term.clone(), &self.proxy);
 
+        self.ask_link = Arc::new(Mutex::new(AskLink::default()));
         let quit = Arc::new(AtomicBool::new(false));
         let reader = Self::spawn_reader(
             self.term.clone(),
@@ -1498,6 +1576,7 @@ impl RemoteTerminal {
                 images: self.images.clone(),
                 clipboard_writes: self.clipboard_writes.clone(),
                 clipboard_write_busy: self.clipboard_write_busy.clone(),
+                ask_link: self.ask_link.clone(),
                 // Deliberately the pane's existing answer rather than one
                 // rebuilt from `route`: the pty on the far side is the same pty
                 // it was before the link dropped, and only this value still
@@ -1608,6 +1687,7 @@ impl RemoteTerminal {
         let images = crate::terminal::images::ImageStore::new();
         let clipboard_writes = Arc::new(Mutex::new(VecDeque::new()));
         let clipboard_write_busy = Arc::new(AtomicBool::new(false));
+        let ask_link = Arc::new(Mutex::new(AskLink::default()));
 
         let reader_quit = Arc::new(AtomicBool::new(false));
         let local_conpty = Arc::new(AtomicBool::new(pty == PtySource::LocalConpty));
@@ -1636,6 +1716,7 @@ impl RemoteTerminal {
                 images: images.clone(),
                 clipboard_writes: clipboard_writes.clone(),
                 clipboard_write_busy: clipboard_write_busy.clone(),
+                ask_link: ask_link.clone(),
                 local_conpty: local_conpty.clone(),
             },
         );
@@ -1682,12 +1763,34 @@ impl RemoteTerminal {
             images,
             clipboard_writes,
             clipboard_write_busy,
+            ask_link,
             route: PaneRoute::Local,
             proxy,
             reader_thread: Some(reader_thread),
             reader_quit,
             local_conpty,
         })
+    }
+
+    pub(crate) fn register_ask_v1(&self, owner: gpui::AnyWindowHandle, pane: u64) {
+        let mut ask = self.ask_link.lock().unwrap();
+        if let Some((bound_owner, _, _)) = ask.binding.as_mut() {
+            *bound_owner = owner;
+            return;
+        }
+        if !cfg!(target_os = "windows")
+            || ask.closed
+            || !self.route.is_local()
+            || !crate::daemon::spawn::local_daemon_supports(crate::daemon::protocol::FEATURE_ASK_V1)
+        {
+            return;
+        }
+        let sender = self.link.sender();
+        // Hold the lock through admission and binding: a fast peer can send
+        // an offer as soon as the writer has sent EnableAskV1.
+        if LinkSender::send_to(&sender.queue, ClientMsg::EnableAskV1, false, None, false).is_ok() {
+            ask.binding = Some((owner, pane, sender));
+        }
     }
 
     fn start_publication(
@@ -1729,6 +1832,7 @@ impl RemoteTerminal {
     /// within one read-timeout tick, sees the flag, and exits without ever
     /// touching the grid again.
     fn stop_reader(&mut self) {
+        self.ask_link.lock().unwrap().close();
         self.reader_quit.store(true, Ordering::SeqCst);
         // The sender owns the socket now, and closing it is its job: `close`
         // gives whatever is queued a brief moment to go out and then shuts the
@@ -1772,6 +1876,7 @@ impl RemoteTerminal {
                     images,
                     clipboard_writes: _,
                     clipboard_write_busy,
+                    ask_link,
                     local_conpty,
                     resize_echoes,
                 } = signals;
@@ -1816,6 +1921,7 @@ impl RemoteTerminal {
                         proxy.send_event(AlacEvent::Wakeup);
                     })
                 };
+                let _ask_guard = AskReaderGuard(ask_link.clone());
                 let mut scratch = vec![0u8; 256 * 1024];
 
                 let trace = std::env::var("TTY7_TRACE").is_ok_and(|v| !v.is_empty() && v != "0");
@@ -1828,6 +1934,9 @@ impl RemoteTerminal {
                 let mut tr_frames: u32 = 0;
 
                 let teardown = |reason: Option<&str>| {
+                    // Settle cards before touching the grid; the reader guard
+                    // also covers early returns and close is idempotent.
+                    ask_link.lock().unwrap().close();
                     // A retired reader exits silently: the pane is being
                     // relinked or released, not dying — marking it exited
                     // would wrongly kill the freshly adopted link.
@@ -2024,6 +2133,11 @@ impl RemoteTerminal {
                             }
                         };
                         match msg {
+                            DaemonMsg::AskV1 { request_id, message } => {
+                                // Dispatch independently of terminal publication and
+                                // the pane's ordered clipboard/protocol effects.
+                                ask_link.lock().unwrap().dispatch(request_id, message);
+                            }
                             // Geometry, applied at this exact stream position.
                             // During replay each ring segment is preceded by
                             // its Size; live, the daemon echoes one when it

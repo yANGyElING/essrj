@@ -1334,6 +1334,11 @@ fn run_stream(
                     request_id,
                     response,
                 } => pane.deliver_auth_response(request_id, response),
+                ClientMsg::EnableAskV1 => pane.enable_ask_v1(epoch),
+                ClientMsg::AskV1 {
+                    request_id,
+                    message,
+                } => pane.ask_v1(epoch, request_id, message),
                 ClientMsg::Detach => break 'conn,
                 ClientMsg::Kill { pane_id } => {
                     if pane_id == id {
