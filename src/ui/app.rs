@@ -3,7 +3,6 @@ use gpui::{
     Hsla, PathBuilder, Pixels, PromptLevel, Size, Subscription, Window, canvas, div,
     ease_out_quint, img, point, prelude::*, px, size,
 };
-use std::time::{Duration, Instant};
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::select::{SearchableVec, SelectEvent, SelectState};
@@ -14,6 +13,7 @@ use gpui_component::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::core::actions::*;
 use crate::core::config::{
@@ -38,6 +38,7 @@ use crate::ui::palette::{
     ChromeState, Command, CommandGroup, CommandKind, PaletteEvent, PaletteView,
 };
 use crate::ui::pane::{CloseOutcome, Dir, Pane, PaneSlot};
+use crate::ui::pane_focus::PaneFocusMotion;
 use crate::ui::presets::Fill;
 use crate::ui::scm::ScmIntent;
 use crate::ui::settings::{Recording, SettingsSection, SettingsState, ThemeEditor};
@@ -1212,50 +1213,6 @@ struct PaneLayoutMotion {
     to: f32,
     /// `true` when the motion is a close waiting on its own collapse.
     closing: bool,
-}
-
-/// The focused pane's outline, moving on Rex's short ease-out beat. Only the
-/// chrome moves; the terminal grid and its content are never transformed.
-struct PaneFocusMotion {
-    tab: tty7_core::core::machine::TabId,
-    current: Option<gpui::EntityId>,
-    from: Bounds<Pixels>,
-    to: Bounds<Pixels>,
-    at: Instant,
-}
-
-impl PaneFocusMotion {
-    const DURATION: Duration = Duration::from_millis(150);
-    const DIM_DURATION: Duration = Duration::from_millis(180);
-
-    fn dim_progress(&self, now: Instant) -> f32 {
-        let t = (now.saturating_duration_since(self.at).as_secs_f32()
-            / Self::DIM_DURATION.as_secs_f32())
-            .min(1.);
-        ease_out_quint()(t)
-    }
-
-    fn bounds(&self, now: Instant) -> Bounds<Pixels> {
-        let t = (now.saturating_duration_since(self.at).as_secs_f32()
-            / Self::DURATION.as_secs_f32())
-            .min(1.);
-        let e = ease_out_quint()(t);
-        let lerp = |a: f32, b: f32| a + (b - a) * e;
-        Bounds {
-            origin: point(
-                px(lerp(self.from.origin.x.as_f32(), self.to.origin.x.as_f32())),
-                px(lerp(self.from.origin.y.as_f32(), self.to.origin.y.as_f32())),
-            ),
-            size: size(
-                px(lerp(self.from.size.width.as_f32(), self.to.size.width.as_f32())),
-                px(lerp(self.from.size.height.as_f32(), self.to.size.height.as_f32())),
-            ),
-        }
-    }
-
-    fn running(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.at) < Self::DIM_DURATION
-    }
 }
 
 pub struct Tty7App {
@@ -12350,90 +12307,52 @@ impl Render for Tty7App {
                     reservations,
                     lifted,
                     inactive_fade: std::collections::HashMap::new(),
+                    focus_ink: std::collections::HashMap::new(),
                     headers,
                     sides: subagent_sides,
                 };
 
-                // Rex-style focus chrome: the outline and inactive fade travel
-                // for 150ms on a strong ease-out. The terminal grid itself is
-                // never transformed, so text never ghosts or overlaps.
+                // Each pane owns its outline. Handoffs only animate border ink
+                // and the two panes' brightness, never terminal geometry.
                 let focus_now = Instant::now();
-                let focus_bounds = current
-                    .and_then(|id| rects.get(&id).copied())
-                    .map(|r| Bounds {
-                        origin: point(px(r.x), px(r.y)),
-                        size: size(px(r.w), px(r.h)),
-                    });
                 let motion_enabled = crate::ui::tab_strip::badge_motion_enabled();
-                let mut focus_moving = false;
-                let focus_outline = if !several || maximized.is_some() {
-                    self.pane_focus_motion = None;
-                    None
-                } else if let (Some(tab_id), Some(to)) =
-                    (Some(active_tab.tree_id.get()), focus_bounds)
-                {
-                    if !motion_enabled {
-                        self.pane_focus_motion = None;
-                        Some(to)
-                    } else {
-                        let changed = self
-                            .pane_focus_motion
-                            .as_ref()
-                            .is_none_or(|m| m.tab != tab_id || m.current != current);
-                        if changed {
-                            let from = self
-                                .pane_focus_motion
-                                .as_ref()
-                                .filter(|m| m.tab == tab_id)
-                                .map(|m| m.bounds(focus_now))
-                                .unwrap_or(to);
-                            self.pane_focus_motion = Some(PaneFocusMotion {
-                                tab: tab_id,
-                                current,
-                                from,
-                                to,
-                                at: focus_now,
-                            });
-                        } else if let Some(m) = self.pane_focus_motion.as_mut() {
-                            m.to = to;
+                if several && maximized.is_none() && motion_enabled {
+                    if let Some(current) = current {
+                        let tab = active_tab.tree_id.get();
+                        if self.pane_focus_motion.as_ref().is_none_or(|m| m.tab != tab) {
+                            self.pane_focus_motion = Some(PaneFocusMotion::new(tab, current));
                         }
-                        let m = self.pane_focus_motion.as_ref().unwrap();
-                        let b = m.bounds(focus_now);
-                        focus_moving = m.running(focus_now);
-                        Some(b)
+                        if self.pane_focus_motion.as_mut().unwrap().update(
+                            current,
+                            focus_now,
+                            |pane| rects.contains_key(&pane),
+                        ) {
+                            window.request_animation_frame();
+                        }
+                    } else {
+                        self.pane_focus_motion = None;
                     }
                 } else {
                     self.pane_focus_motion = None;
-                    None
-                };
-                if focus_moving {
-                    window.request_animation_frame();
                 }
-
-                let focus_progress = if motion_enabled {
-                    self
-                        .pane_focus_motion
-                        .as_ref()
-                        .filter(|m| m.tab == active_tab.tree_id.get())
-                        .map(|m| m.dim_progress(focus_now))
-                } else {
-                    None
-                };
-                let inactive_fade = leaves
-                    .iter()
-                    .filter_map(|slot| {
-                        let id = slot.entity_id();
-                        let amount = if !chrome.dim_inactive || !several {
-                            0.
-                        } else if Some(id) == current {
-                            0.
+                for slot in &leaves {
+                    let id = slot.entity_id();
+                    let ink = self.pane_focus_motion.as_ref().map_or_else(
+                        || crate::ui::pane_focus::FocusInk::settled(current == Some(id)),
+                        |m| m.ink(id, focus_now),
+                    );
+                    chrome.inactive_fade.insert(
+                        id,
+                        if chrome.dim_inactive {
+                            ink.inactive
                         } else {
-                            focus_progress.unwrap_or(1.)
-                        };
-                        Some((id, amount))
-                    })
-                    .collect();
-                chrome.inactive_fade = inactive_fade;
+                            0.
+                        },
+                    );
+                    if several && maximized.is_none() {
+                        chrome.focus_ink.insert(id, ink);
+                    }
+                }
 
                 let content = match maximized {
                     Some(leaf) => crate::ui::pane::Pane::leaf(PaneSlot::Ready(leaf.clone()))
@@ -12441,34 +12360,6 @@ impl Render for Tty7App {
                     None => active_tab
                         .pane
                         .render(&mut chrome, tree_width, edges, window, cx),
-                };
-                let content = if let Some(bounds) = focus_outline {
-                    let accent = cx.theme().accent;
-                    let r = px(crate::ui::pane_surface::radius(cx));
-                    div()
-                        .relative()
-                        .size_full()
-                        .child(content)
-                        .child(
-                            gpui::canvas(
-                                |_, _, _| (),
-                                move |_, _, window, _| {
-                                    window.paint_quad(gpui::quad(
-                                        bounds,
-                                        r,
-                                        gpui::transparent_black(),
-                                        px(1.5),
-                                        accent,
-                                        gpui::BorderStyle::Solid,
-                                    ));
-                                },
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
-                        .into_any_element()
-                } else {
-                    content
                 };
                 let zoom_motion = self.zoom_motion.filter(|motion| {
                     if motion.tab != terminal_active {

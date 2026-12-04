@@ -32,6 +32,7 @@ pub mod notice;
 pub mod palette;
 pub mod pane;
 pub mod pane_drag;
+mod pane_focus;
 pub(crate) mod pane_header;
 pub(crate) mod pane_surface;
 pub mod panel_github;

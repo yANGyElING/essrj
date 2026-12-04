@@ -79,6 +79,42 @@ pub(crate) fn backdrop(inactive: f32, cx: &App) -> impl IntoElement {
     .size_full()
 }
 
+/// Only the outline scales. Paint in the leaf's actual bounds so scrolling,
+/// split resizing and nested layouts cannot leave the ring behind.
+pub(super) fn focus_ring(ink: super::pane_focus::FocusInk, cx: &App) -> impl IntoElement {
+    let radius = radius(cx);
+    let accent = cx.theme().accent.opacity(ink.opacity);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            if ink.opacity <= 0. || bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                return;
+            }
+            // Stay within chrome padding even on ultrawide panes.
+            let inset_x = (bounds.size.width * ((1. - ink.scale) / 2.)).min(px(3.));
+            let inset_y = (bounds.size.height * ((1. - ink.scale) / 2.)).min(px(3.));
+            let ring = gpui::Bounds {
+                origin: point(bounds.origin.x + inset_x, bounds.origin.y + inset_y),
+                size: gpui::size(
+                    bounds.size.width - inset_x * 2.,
+                    bounds.size.height - inset_y * 2.,
+                ),
+            };
+            let r = fitted_radius(radius, ring.size.width.as_f32(), ring.size.height.as_f32());
+            window.paint_quad(quad(
+                ring,
+                px(r),
+                gpui::transparent_black(),
+                px(1.5),
+                accent,
+                BorderStyle::Solid,
+            ));
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 pub(crate) fn frame(cx: &App) -> impl IntoElement {
     let radius = radius(cx);
     // The fallback: with no shadow to carry the elevation, the stroke has to do

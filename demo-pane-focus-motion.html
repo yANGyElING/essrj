@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tty7 · 多分屏焦点切换</title>
+<style>
+:root{
+  --bg:#07090c;
+  --frame:#0e131a;
+  --pane:#111820;
+  --head:#171f29;
+  --gutter:#070a0e;
+  --line:#243040;
+  --ink:#d7e0eb;
+  --muted:#7c8a9b;
+  --faint:#4e5b6b;
+  --accent:#6aa6ea;
+  --green:#63c18f;
+  --amber:#d9a650;
+  /* sticky(t), 5% steps — same curve as src/ui/sidebar_motion.rs */
+  --ease-sticky:linear(0,.049 5%,.1569 10%,.2847 15%,.4112 20%,.526 25%,.6249 30%,.7074 35%,.7746 40%,.8282 45%,.8705 50%,.9034 55%,.9288 60%,.9483 65%,.9631 70%,.9743 75%,.9828 80%,.9891 85%,.9938 90%,.9974 95%,1);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;
+  background:radial-gradient(120% 100% at 50% 0%,#101720 0%,#07090c 62%);
+  color:var(--ink);
+  font:14px/1.45 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  display:grid;
+  place-items:center;
+  min-height:100%;
+  padding:28px;
+}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,552px));gap:18px;width:100%;max-width:1122px}
+@media(max-width:1100px){main{grid-template-columns:minmax(0,552px)}}
+.card{background:var(--frame);border:1px solid #1b2430;border-radius:14px;overflow:hidden;box-shadow:0 24px 60px #0009}
+.card>header{display:flex;align-items:baseline;gap:9px;padding:11px 14px 10px;border-bottom:1px solid #1b2430}
+.card>header b{font-size:12.5px;font-weight:600;letter-spacing:.1px}
+.workspace{
+  position:relative;
+  display:grid;
+  grid-template-columns:1.04fr .96fr;
+  grid-template-rows:1fr 1fr;
+  gap:5px;
+  padding:5px;
+  height:452px;
+  background:var(--gutter);
+}
+.pane{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  min-height:0;
+  border-radius:11px;
+  overflow:hidden;
+  background:var(--pane);
+  cursor:default;
+  outline:none;
+  transition:background .12s;
+}
+.pane[data-pane="0"]{grid-row:1 / span 2}
+.pane[data-pane="1"]{grid-column:2;grid-row:1}
+.pane[data-pane="2"]{grid-column:2;grid-row:2}
+.pane:hover{background:#131b24}
+.pane:focus-visible{outline:2px solid #8dbcf0;outline-offset:-2px}
+.pane-head{
+  flex:none;
+  height:34px;
+  display:flex;
+  align-items:center;
+  gap:7px;
+  padding:0 11px;
+  background:var(--head);
+  border-bottom:1px solid #1d2734;
+  font-size:11.5px;
+  color:var(--muted);
+  user-select:none;
+}
+.pane-head b{font-weight:600;color:#b9c5d3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pane-head .path{margin-left:auto;font:10px ui-monospace,Consolas,monospace;color:var(--faint);white-space:nowrap}
+.pane-head .mark{width:9px;height:9px;flex:none;border-radius:3px;background:#3f4c5d;transition:background .15s}
+.pane.focused .pane-head .mark{background:var(--accent)}
+.pane-body{
+  flex:1;
+  min-height:0;
+  overflow:hidden;
+  padding:12px 13px;
+  font:10.5px/1.72 ui-monospace,SFMono-Regular,Consolas,monospace;
+  color:#9fb0c2;
+  white-space:pre;
+  user-select:none;
+}
+.pane-body .p{color:#6faef0}
+.pane-body .c{color:#dbe5f0}
+.pane-body .m{color:#5f7082}
+.pane-body .ok{color:var(--green)}
+.pane-body .warn{color:var(--amber)}
+.cursor{display:inline-block;width:6px;height:13px;vertical-align:-2px;background:#7fb7f0;animation:blink 1.1s steps(1) infinite}
+@keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0}}
+/* dim layer: shared by both stages, duration differs per mode */
+.dim{position:absolute;inset:0;background:#05080c;opacity:0;pointer-events:none;border-radius:11px}
+/* ---------- now: one outline morphs between pane rects ---------- */
+.stage[data-mode="now"] .pane .ring{display:none}
+.stage[data-mode="now"] .pane:not(.focused) .dim{opacity:var(--inactive-dim,.45)}
+#ring-now{
+  position:absolute;
+  left:0;top:0;width:0;height:0;
+  border:1.5px solid var(--accent);
+  border-radius:11px;
+  pointer-events:none;
+  will-change:left,top,width,height;
+}
+/* The border settles onto its own pane; the terminal never scales. */
+.stage[data-mode="after"] .dim{transition:opacity 180ms var(--ease-sticky)}
+.stage[data-mode="after"] .pane.focused .dim{transition-duration:120ms}
+.stage[data-mode="after"] .pane .dim{opacity:.46}
+.stage[data-mode="after"] .pane.focused .dim{opacity:0}
+.pane .ring{
+  position:absolute;inset:0;
+  border:1.5px solid var(--accent);
+  border-radius:11px;
+  pointer-events:none;
+  opacity:0;
+  transform:scale(.97);
+  transition:opacity 110ms ease-out,transform 180ms var(--ease-sticky, ease-out);
+}
+.pane.focused .ring{
+  opacity:1;
+  transform:scale(1);
+  transition-duration:120ms,180ms;
+}
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+@media (prefers-reduced-motion:reduce){
+  .stage[data-mode="after"] .pane .dim,
+  .stage[data-mode="after"] .pane .ring,
+  .pane,.pane-head .mark{transition:none}
+  .cursor{animation:none}
+}
+</style>
+</head>
+<body>
+<main>
+  <section class="card stage" data-mode="now" aria-label="当前实现">
+    <header><b>现有动效</b></header>
+    <div class="workspace">
+      <div class="pane focused" data-pane="0" role="button" tabindex="0" aria-pressed="true" aria-label="hunt">
+        <div class="pane-head"><i class="mark"></i><b>hunt</b><span class="path">~/workspace/essrj</span></div>
+        <div class="pane-body"><span class="p">➜</span> <span class="c">claude</span> <span class="m">"fix drag reorder"</span>
+<span class="ok">✻</span> Reading src/ui/pane.rs
+<span class="m">  · 12 files changed</span>
+<span class="p">➜</span> <span class="cursor"></span></div>
+        <div class="dim"></div>
+      </div>
+      <div class="pane" data-pane="1" role="button" tabindex="0" aria-pressed="false" aria-label="build">
+        <div class="pane-head"><i class="mark"></i><b>build</b><span class="path">target/debug</span></div>
+        <div class="pane-body"><span class="p">➜</span> <span class="c">cargo check</span>
+<span class="m">   Compiling</span> tty7 v0.1.0
+<span class="ok">✓</span> Finished dev profile</div>
+        <div class="dim"></div>
+      </div>
+      <div class="pane" data-pane="2" role="button" tabindex="0" aria-pressed="false" aria-label="tests">
+        <div class="pane-head"><i class="mark"></i><b>tests</b><span class="path">ui::pane</span></div>
+        <div class="pane-body"><span class="p">➜</span> <span class="c">cargo test ui::pane</span>
+<span class="m">running 40 tests</span>
+<span class="ok">✓</span> 40 passed</div>
+        <div class="dim"></div>
+      </div>
+      <div class="ring" id="ring-now"></div>
+    </div>
+    <p class="sr-only" aria-live="polite" id="live-now">焦点：hunt</p>
+  </section>
+
+  <section class="card stage" data-mode="after" aria-label="改后实现">
+    <header><b>新版预览</b></header>
+    <div class="workspace">
+      <div class="pane focused" data-pane="0" role="button" tabindex="0" aria-pressed="true" aria-label="hunt">
+        <div class="pane-head"><i class="mark"></i><b>hunt</b><span class="path">~/workspace/essrj</span></div>
+        <div class="pane-body"><span class="p">➜</span> <span class="c">claude</span> <span class="m">"fix drag reorder"</span>
+<span class="ok">✻</span> Reading src/ui/pane.rs
+<span class="m">  · 12 files changed</span>
+<span class="p">➜</span> <span class="cursor"></span></div>
+        <div class="dim"></div>
+        <div class="ring"></div>
+      </div>
+      <div class="pane" data-pane="1" role="button" tabindex="0" aria-pressed="false" aria-label="build">
+        <div class="pane-head"><i class="mark"></i><b>build</b><span class="path">target/debug</span></div>
+        <div class="pane-body"><span class="p">➜</span> <span class="c">cargo check</span>
+<span class="m">   Compiling</span> tty7 v0.1.0
+<span class="ok">✓</span> Finished dev profile</div>
+        <div class="dim"></div>
+        <div class="ring"></div>
+      </div>
+      <div class="pane" data-pane="2" role="button" tabindex="0" aria-pressed="false" aria-label="tests">
+        <div class="pane-head"><i class="mark"></i><b>tests</b><span class="path">ui::pane</span></div>
+        <div class="pane-body"><span class="p">➜</span> <span class="c">cargo test ui::pane</span>
+<span class="m">running 40 tests</span>
+<span class="ok">✓</span> 40 passed</div>
+        <div class="dim"></div>
+        <div class="ring"></div>
+      </div>
+    </div>
+    <p class="sr-only" aria-live="polite" id="live-after">焦点：hunt</p>
+  </section>
+</main>
+<script>
+(() => {
+  const QUINT = t => 1 - Math.pow(1 - t, 5);
+  const LERP = (a, b, t) => a + (b - a) * t;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const NAMES = {0: 'hunt', 1: 'build', 2: 'tests'};
+
+  const stages = [...document.querySelectorAll('.stage')];
+
+  function wireKeyboard(ws, focusPane) {
+    const panes = [...ws.querySelectorAll('.pane')];
+    const move = {
+      0: {ArrowRight: 1, ArrowUp: 1, ArrowDown: 2},
+      1: {ArrowLeft: 0, ArrowDown: 2},
+      2: {ArrowLeft: 0, ArrowUp: 1},
+    };
+    panes.forEach((pane, i) => {
+      pane.addEventListener('keydown', e => {
+        const dir = e.key;
+        if (dir === 'Enter' || dir === ' ') {
+          e.preventDefault();
+          focusPane(i);
+        } else if (move[i] && move[i][dir] !== undefined) {
+          e.preventDefault();
+          const next = move[i][dir];
+          focusPane(next);
+          panes[next].focus({preventScroll: true});
+        }
+      });
+    });
+  }
+
+  function focusState(ws, idx, live) {
+    [...ws.querySelectorAll('.pane')].forEach((pane, i) => {
+      pane.classList.toggle('focused', i === idx);
+      pane.setAttribute('aria-pressed', String(i === idx));
+    });
+    if (live) live.textContent = '焦点：' + NAMES[idx];
+  }
+
+  // ---- 现在：单个 outline 在面板矩形之间插值，150ms quint ----
+  function setupMorphStage(stage) {
+    const ws = stage.querySelector('.workspace');
+    const ring = stage.querySelector('#ring-now');
+    const panes = [...ws.querySelectorAll('.pane')];
+    let anim = null;
+    let frame = 0;
+    let selected = 0;
+
+    const wsRect = () => ws.getBoundingClientRect();
+    const rectOf = pane => {
+      const w = wsRect(), r = pane.getBoundingClientRect();
+      return {x: r.left - w.left, y: r.top - w.top, w: r.width, h: r.height};
+    };
+    const draw = b => {
+      ring.style.left = b.x + 'px';
+      ring.style.top = b.y + 'px';
+      ring.style.width = b.w + 'px';
+      ring.style.height = b.h + 'px';
+    };
+    const liveRect = () => {
+      const w = wsRect(), r = ring.getBoundingClientRect();
+      return {x: r.left - w.left, y: r.top - w.top, w: r.width, h: r.height};
+    };
+    const tick = now => {
+      const elapsed = reduced.matches ? 180 : Math.max(0, now - anim.start);
+      const e = QUINT(Math.min(1, elapsed / 150));
+      ws.style.setProperty('--inactive-dim', .45 * QUINT(Math.min(1, elapsed / 180)));
+      draw({
+        x: LERP(anim.from.x, anim.to.x, e),
+        y: LERP(anim.from.y, anim.to.y, e),
+        w: LERP(anim.from.w, anim.to.w, e),
+        h: LERP(anim.from.h, anim.to.h, e),
+      });
+      if (elapsed < 180) frame = requestAnimationFrame(tick);
+      else anim = null;
+    };
+
+    function focusPane(idx) {
+      if (idx === selected) return;
+      const to = rectOf(panes[idx]);
+      const from = liveRect();
+      selected = idx;
+      focusState(ws, idx, document.getElementById('live-now'));
+      cancelAnimationFrame(frame);
+      anim = {from, to, start: performance.now()};
+      tick(anim.start);
+    }
+
+    wireKeyboard(ws, focusPane);
+    panes.forEach((pane, i) => pane.addEventListener('click', () => focusPane(i)));
+
+    const resize = () => {
+      const to = rectOf(panes[selected]);
+      if (anim) anim.to = to;
+      else draw(to);
+    };
+    new ResizeObserver(resize).observe(ws);
+    resize();
+  }
+
+  // ---- 改后：每个面板持有自己的环，CSS 交叉淡入 ----
+  function setupCrossfadeStage(stage) {
+    const ws = stage.querySelector('.workspace');
+    const panes = [...ws.querySelectorAll('.pane')];
+    const live = document.getElementById('live-after');
+    function focusPane(idx) {
+      focusState(ws, idx, live);
+    }
+    wireKeyboard(ws, focusPane);
+    panes.forEach((pane, i) => pane.addEventListener('click', () => focusPane(i)));
+  }
+
+  for (const stage of stages) {
+    if (stage.dataset.mode === 'now') setupMorphStage(stage);
+    else setupCrossfadeStage(stage);
+  }
+})();
+</script>
+</body>
+</html>

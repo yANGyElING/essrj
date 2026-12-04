@@ -212,6 +212,8 @@ pub(crate) struct PaneChrome {
     pub lifted: Option<gpui::EntityId>,
     /// Per-pane inactive fade, sampled from the focus motion.
     pub inactive_fade: std::collections::HashMap<gpui::EntityId, f32>,
+    /// Pane-local border ink; its geometry is sampled at paint time.
+    pub focus_ink: std::collections::HashMap<gpui::EntityId, super::pane_focus::FocusInk>,
     /// Headers are built by the owning app, then consumed by their leaves.
     pub headers: std::collections::HashMap<gpui::EntityId, gpui::AnyElement>,
     /// Each pane's ambient side surface (the subagent strip), built by the
@@ -1352,12 +1354,18 @@ impl Pane<PaneSlot> {
                 let lifted = chrome.lifted == Some(id);
                 let header = chrome.headers.remove(&id);
                 let has_header = header.is_some();
-                let inactive = chrome
-                    .inactive_fade
-                    .get(&id)
-                    .copied()
-                    .unwrap_or(if chrome.dim_inactive && !focused { 1. } else { 0. });
-                let dim = if lifted { LIFTED_DIM } else { 1. - 0.45 * inactive };
+                let inactive = chrome.inactive_fade.get(&id).copied().unwrap_or(
+                    if chrome.dim_inactive && !focused {
+                        1.
+                    } else {
+                        0.
+                    },
+                );
+                let dim = if lifted {
+                    LIFTED_DIM
+                } else {
+                    1. - 0.45 * inactive
+                };
                 let reservation = chrome.reservations.remove(&id).unwrap_or_default();
                 // The pane's own panel: an overlay on the terminal, so it
                 // never takes a column from the grid underneath.
@@ -1411,7 +1419,11 @@ impl Pane<PaneSlot> {
                             )
                             .when_some(side, |row, side| row.child(side)),
                     )
-                    .child(crate::ui::pane_surface::frame(cx));
+                    .child(crate::ui::pane_surface::frame(cx))
+                    .when_some(
+                        chrome.focus_ink.remove(&id).filter(|ink| ink.opacity > 0.),
+                        |pane, ink| pane.child(crate::ui::pane_surface::focus_ring(ink, cx)),
+                    );
                 match layout_motion(id) {
                     // The width is already moving underneath — the pane grows
                     // in from nothing as its share of the split opens. What is
