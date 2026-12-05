@@ -93,7 +93,7 @@ impl CursorAnimation {
     /// is on screen, the viewport being at the bottom, the prompt editor, and
     /// an IME preedit. A frame with it off only ever snaps. The clock reading
     /// is a parameter rather than a call to [`Instant::now`], which is what
-    /// lets a slide be driven a frame at a time without waiting 150 ms.
+    /// lets a slide be driven a frame at a time without waiting 100 ms.
     fn frame(
         &mut self,
         cursor: Option<(usize, usize)>,
@@ -339,8 +339,8 @@ mod tests {
         assert_eq!(start.paint, CursorPaint::Moving(Position::new(0.0, 0.0)));
         assert!(start.more_frames);
 
-        // Half of the 150 ms in, it is between the two cells.
-        let halfway = animation.frame(caret(4, 0), layout, true, at(75));
+        // Half of the 100 ms in, it is between the two cells.
+        let halfway = animation.frame(caret(4, 0), layout, true, at(50));
         match halfway.paint {
             CursorPaint::Moving(position) => {
                 assert!(position.col > 3.0 && position.col < 4.0, "{position:?}");
@@ -350,7 +350,7 @@ mod tests {
         assert!(halfway.more_frames);
 
         // And it arrives on the cell with nothing left to do.
-        let landed = animation.frame(caret(4, 0), layout, true, at(150));
+        let landed = animation.frame(caret(4, 0), layout, true, at(100));
         assert_eq!(landed.paint, CursorPaint::Settled);
         assert!(!landed.more_frames);
     }
@@ -399,7 +399,7 @@ mod tests {
         let hidden = animation.frame(None, layout, true, at(20));
         assert_eq!(hidden.paint, CursorPaint::Settled);
         assert!(!hidden.more_frames, "nothing is drawn while it is hidden");
-        match animation.frame(caret(4, 0), layout, true, at(75)).paint {
+        match animation.frame(caret(4, 0), layout, true, at(50)).paint {
             CursorPaint::Moving(position) => {
                 assert!(
                     position.col > 2.0,
@@ -442,12 +442,12 @@ mod tests {
         // slide is over — in row 1, which is where the bar put it.
         let start = caret.frame((1, 4), bar(), true, at(0)).expect("in flight");
         assert_eq!((start.col, start.row), (0.0, 1.0));
-        let halfway = caret.frame((1, 4), bar(), true, at(75)).expect("in flight");
+        let halfway = caret.frame((1, 4), bar(), true, at(50)).expect("in flight");
         assert!(halfway.col > 3.0 && halfway.col < 4.0, "{halfway:?}");
         assert_eq!(halfway.row, 1.0);
 
         // Arrived, and the cell draws its own caret again.
-        assert_eq!(caret.frame((1, 4), bar(), true, at(150)), None);
+        assert_eq!(caret.frame((1, 4), bar(), true, at(100)), None);
     }
 
     #[test]
@@ -455,19 +455,19 @@ mod tests {
         let mut caret = InputCaret::default();
         caret.frame((1, 0), bar(), true, at(0));
         caret.frame((1, 8), bar(), true, at(0));
-        assert_eq!(caret.frame((1, 8), bar(), true, at(150)), None);
+        assert_eq!(caret.frame((1, 8), bar(), true, at(100)), None);
 
         // On the grid a retreat is held until it repeats or an editing key
         // authorizes it. Here the user pressed the key: it slides at once.
         let back = caret
-            .frame((1, 7), bar(), true, at(150))
+            .frame((1, 7), bar(), true, at(100))
             .expect("in flight");
         assert_eq!((back.col, back.row), (8.0, 1.0));
         let halfway = caret
-            .frame((1, 7), bar(), true, at(225))
+            .frame((1, 7), bar(), true, at(150))
             .expect("in flight");
-        assert!(halfway.col > 7.0 && halfway.col < 8.0, "{halfway:?}");
-        assert_eq!(caret.frame((1, 7), bar(), true, at(300)), None);
+        assert!(halfway.col < 7.5 && halfway.col > 7.0, "{halfway:?}");
+        assert_eq!(caret.frame((1, 7), bar(), true, at(200)), None);
     }
 
     #[test]

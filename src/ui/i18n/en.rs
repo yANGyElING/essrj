@@ -310,7 +310,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsCursorBlinkDesc => "Pulse the cursor while the terminal is focused.",
         L10nKey::SettingsCursorMotion => "Cursor movement",
         L10nKey::SettingsCursorMotionDesc => {
-            "Slide the cursor to its new position over 150 ms instead of moving it between frames. Nothing but the drawing changes."
+            "Slide the cursor to its new position over 100 ms instead of moving it between frames. Nothing but the drawing changes."
         }
         L10nKey::SettingsLanguage => "Language",
         L10nKey::SettingsLanguageDesc => "Choose the language used for the tty7 interface.",
@@ -2236,6 +2236,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::TabUnnamedShell => "Shell {n}",
         L10nKey::ShellDefault => "default",
         L10nKey::SidebarScratchGroup => "Scratch",
+        L10nKey::SidebarOverviewGroup => "Overview",
         L10nKey::SidebarRecentGroup => "Recent",
         L10nKey::SidebarIdeasGroup => "Ideas",
         L10nKey::SidebarRecentFilterOpen => "Open",
@@ -2257,6 +2258,20 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SidebarIdeaImplemented => "Done",
         L10nKey::SidebarIdeaDiscarded => "Discarded",
         L10nKey::SidebarNoSessionsInBucket => "No sessions in this tab.",
+        L10nKey::OverviewDecisions => "Waiting on you",
+        L10nKey::OverviewAttention => "Needs attention",
+        L10nKey::OverviewRunning => "In progress",
+        L10nKey::OverviewEmpty => "Nothing running right now",
+        L10nKey::OverviewOpenInbox => "Open Inbox",
+        L10nKey::OverviewAnswer => "Answer",
+        L10nKey::OverviewReview => "Review",
+        L10nKey::OverviewOther => "Other…",
+        L10nKey::OverviewQuestionCount => "{n} questions",
+        L10nKey::OverviewMoreOptions => "{n} more",
+        L10nKey::OverviewDesign => "Design",
+        L10nKey::OverviewBuild => "Build",
+        L10nKey::OverviewVerify => "Verify",
+        L10nKey::OverviewDeadline => "{secs}s left",
         L10nKey::SidebarAgentDone => "Done",
         L10nKey::SubagentViewEmpty => "Subagent output isn't available yet.",
         L10nKey::SubagentThinking => "thinking…",

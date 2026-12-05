@@ -29,7 +29,7 @@ use std::time::Duration;
 
 /// How long a slide takes. Long enough to read as motion, short enough that a
 /// keypress still feels answered on the frame it lands.
-pub(super) const DURATION: Duration = Duration::from_millis(150);
+pub(super) const DURATION: Duration = Duration::from_millis(100);
 
 /// How long a retreat must be held before it is believed — long enough for a
 /// prompt repaint to finish, short enough that a held arrow key is not visibly
@@ -39,10 +39,9 @@ const RETREAT_HOLD: Duration = Duration::from_millis(90);
 
 /// A slide farther than this is not motion to follow, it is a new position:
 /// a jump above eight cells is snapped so the caret is never seen crossing
-/// half the screen. Measured the same way as a retreat — in cells along the
-/// buffer's reading order — so moving to another row is a jump, however close
-/// the two cells look: the caret is never seen gliding backwards across a
-/// line's worth of cells to reach the start of the next one.
+/// half the screen. Screen-row changes are snapped too: row 79, column 0 is
+/// only one cell ahead in reading order but a full line away on screen, and
+/// the caret must never glide diagonally across the terminal to reach it.
 const SNAP_DISTANCE: f64 = 8.0;
 
 /// How long an editing key's authorization lasts. A keypress and the redraw it
@@ -205,28 +204,49 @@ impl CursorMotion {
             self.retreat = None;
             return self.visual;
         }
+        // A row transition is a layout change on screen even when the reading
+        // order says it is one cell. Take it immediately; otherwise a move
+        // from the end of one row to the start of the next would glide across
+        // the whole terminal.
+        if previous.row != target.row {
+            self.snap(target);
+            return self.visual;
+        }
         let retreat = Self::retreat_distance(previous, target, cols);
         if prompt_guard && retreat > 0.0 {
-            if !self.take_bounded(retreat) {
+            // Explicit unbounded editing keys (Home, Ctrl-A, Ctrl-U, …) are
+            // already proof that this retreat is user-directed. They must not
+            // wait behind the forward echo guard from the character before it.
+            if self.take_unbounded() {
+                self.retreat = None;
+                if retreat.abs() > SNAP_DISTANCE {
+                    self.snap(target);
+                } else {
+                    self.start_slide(target, now);
+                }
+                return self.visual;
+            }
+            // Bundle permits typed before this paint. A burst of fast
+            // backspaces can be reported as one three-cell retreat, and each
+            // key has already authorized its own cell of that travel.
+            if self.bounded_budget() >= retreat {
+                self.consume_bounded(retreat);
+            } else {
                 let hold = self.retreat.get_or_insert(RetreatHold {
                     target,
                     since: now,
                     frames: 0,
                 });
                 if hold.target != target {
-                    // A different destination restarts both confirmations:
-                    // neither the frames nor the elapsed time of the old one
-                    // say anything about this one.
-                    *hold = RetreatHold {
-                        target,
-                        since: now,
-                        frames: 0,
-                    };
+                    // Preserve the elapsed confirmation window while following
+                    // the newest target, so a continuously moving program does
+                    // not keep the caret frozen forever.
+                    hold.target = target;
                 }
                 hold.frames += 1;
                 let confirmed = hold.frames >= RETREAT_CONFIRM_FRAMES
                     && now.saturating_sub(hold.since) >= RETREAT_HOLD
-                    && now >= self.forward_until;
+                    && (self.has_unbounded_permit() || now >= self.forward_until);
                 if !confirmed {
                     return self.visual;
                 }
@@ -246,14 +266,18 @@ impl CursorMotion {
         if retreat.abs() > SNAP_DISTANCE {
             self.snap(target);
         } else {
-            self.target = Some(target);
-            self.slide = Some(Slide {
-                from: self.visual,
-                target,
-                started: now,
-            });
+            self.start_slide(target, now);
         }
         self.visual
+    }
+
+    fn start_slide(&mut self, target: Position, now: Duration) {
+        self.target = Some(target);
+        self.slide = Some(Slide {
+            from: self.visual,
+            target,
+            started: now,
+        });
     }
 
     /// How far back `target` is from `previous`, in cells along the buffer's
@@ -264,12 +288,45 @@ impl CursorMotion {
         (previous.row - target.row) * cols as f64 + previous.col - target.col
     }
 
-    /// Spend a permit that names a budget covering `retreat`.
-    fn take_bounded(&mut self, retreat: f64) -> bool {
+    /// How much backward travel the live bounded permits authorize together.
+    /// Each editing key carries one cell of budget, but a paint can report the
+    /// travel of several keys at once.
+    fn bounded_budget(&self) -> f64 {
+        self.permits.iter().filter_map(|permit| permit.cells).sum()
+    }
+
+    /// Spend enough bounded permits to cover `retreat`, oldest first.
+    fn consume_bounded(&mut self, retreat: f64) {
+        let mut remaining = retreat;
+        while remaining > 0.0 {
+            let Some(index) = self
+                .permits
+                .iter()
+                .position(|permit| permit.cells.is_some_and(|cells| cells > 0.0))
+            else {
+                break;
+            };
+            let cells = self.permits[index].cells.expect("bounded permit");
+            if cells <= remaining {
+                remaining -= cells;
+                self.permits.remove(index);
+            } else {
+                let permit = &mut self.permits[index];
+                permit.cells = Some(cells - remaining);
+                remaining = 0.0;
+            }
+        }
+    }
+
+    fn has_unbounded_permit(&self) -> bool {
+        self.permits.iter().any(|permit| permit.cells.is_none())
+    }
+
+    fn take_unbounded(&mut self) -> bool {
         match self
             .permits
             .iter()
-            .position(|permit| permit.cells.is_some_and(|cells| retreat <= cells))
+            .position(|permit| permit.cells.is_none())
         {
             Some(index) => {
                 self.permits.remove(index);
@@ -279,8 +336,6 @@ impl CursorMotion {
         }
     }
 
-    /// Spend either kind of permit for a retreat that has already been
-    /// confirmed. The confirmation is what makes an unbounded one safe.
     fn take_permitted(&mut self, retreat: f64) -> bool {
         match self
             .permits
@@ -311,7 +366,7 @@ impl CursorMotion {
             self.visual = slide.target;
             return;
         }
-        let eased = ease_standard(progress);
+        let eased = ease_out_cubic(progress);
         self.visual = Position::new(
             slide.from.col + (slide.target.col - slide.from.col) * eased,
             slide.from.row + (slide.target.row - slide.from.row) * eased,
@@ -320,11 +375,11 @@ impl CursorMotion {
     }
 }
 
-/// The "standard" easing of Material and CSS transitions: the cubic Bézier
-/// (0.4, 0, 0.2, 1) solved for x. It leaves the cell slowly, covers most of
-/// the distance in the middle, and settles at the end, so the caret is seen to
-/// travel instead of appearing two cells over.
-fn ease_standard(t: f64) -> f64 {
+/// Flutter's `Curves.easeOutCubic`: the cubic Bézier (0.215, 0.61, 0.355, 1)
+/// solved for x. The caret responds immediately, then settles without a bounce.
+/// Using the same curve in both directions avoids the slow start and mid-slide
+/// acceleration that made short retreats feel like a delayed dart.
+fn ease_out_cubic(t: f64) -> f64 {
     if t <= 0.0 {
         return 0.0;
     }
@@ -337,9 +392,9 @@ fn ease_standard(t: f64) -> f64 {
     let (mut low, mut high) = (0.0_f64, 1.0_f64);
     loop {
         let s = 0.5 * (low + high);
-        let x = bezier(0.4, 0.2, s);
+        let x = bezier(0.215, 0.355, s);
         if (x - t).abs() < 0.001 {
-            return bezier(0.0, 1.0, s);
+            return bezier(0.61, 1.0, s);
         }
         if x < t {
             low = s;
@@ -375,22 +430,20 @@ mod tests {
     }
 
     #[test]
-    fn the_curve_is_the_standard_easing_not_the_polynomial() {
-        assert_eq!(ease_standard(0.0), 0.0);
-        assert_eq!(ease_standard(1.0), 1.0);
-        assert_eq!(ease_standard(-1.0), 0.0);
-        assert_eq!(ease_standard(2.0), 1.0);
-        // Solved to the tolerance below, half way and a sixth of the way in.
-        assert!((ease_standard(0.5) - 0.775_580_481).abs() < 1e-9);
-        assert!((ease_standard(1.0 / 6.0) - 0.085_259_438).abs() < 1e-9);
-        // A symmetric ease-in-out is still under 4% at this point: the caret
-        // would sit on its cell for two frames and then dart. The polynomial
-        // of a similarly named curve says 0.421 296 296.
-        assert!((ease_standard(1.0 / 6.0) - (1.0 - (5.0_f64 / 6.0).powi(3))).abs() > 1e-1);
-        assert!(ease_standard(0.999) < 1.0);
+    fn the_curve_is_flutters_ease_out_cubic_not_the_polynomial() {
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert_eq!(ease_out_cubic(-1.0), 0.0);
+        assert_eq!(ease_out_cubic(2.0), 1.0);
+        // Flutter's own reference samples, half way and a sixth of the way in.
+        assert!((ease_out_cubic(0.5) - 0.875_116_348).abs() < 1e-9);
+        assert!((ease_out_cubic(1.0 / 6.0) - 0.436_340_294).abs() < 1e-9);
+        // The polynomial this curve is named after would say 0.421 296 296.
+        assert!((ease_out_cubic(1.0 / 6.0) - (1.0 - (5.0_f64 / 6.0).powi(3))).abs() > 1e-2);
+        assert!(ease_out_cubic(0.999) < 1.0);
         let mut previous = 0.0;
-        for step in 0..=150 {
-            let value = ease_standard(step as f64 / 150.0);
+        for step in 0..=100 {
+            let value = ease_out_cubic(step as f64 / 100.0);
             assert!(value >= previous, "the curve never moves back");
             previous = value;
         }
@@ -401,13 +454,13 @@ mod tests {
         let mut motion = CursorMotion::default();
         step(&mut motion, 0.0, 0);
         step(&mut motion, 4.0, 0);
-        let halfway = step(&mut motion, 4.0, 75);
+        let halfway = step(&mut motion, 4.0, 50);
         assert!(
             halfway.col > 3.0 && halfway.col < 4.0,
             "in flight at {halfway:?}"
         );
         assert!(motion.active());
-        assert_eq!(step(&mut motion, 4.0, 150), column(4.0));
+        assert_eq!(step(&mut motion, 4.0, 100), column(4.0));
         assert!(!motion.active());
     }
 
@@ -416,14 +469,14 @@ mod tests {
         let mut motion = CursorMotion::default();
         step(&mut motion, 0.0, 0);
         step(&mut motion, 4.0, 0);
-        let halfway = step(&mut motion, 4.0, 75);
+        let halfway = step(&mut motion, 4.0, 50);
         // The same or a later target on the same clock reading leaves the
         // caret where it is; there is no new information.
-        assert_eq!(step(&mut motion, 6.0, 75), halfway);
+        assert_eq!(step(&mut motion, 6.0, 50), halfway);
         assert_eq!(step(&mut motion, 6.0, 20), halfway);
         // And a target further on keeps it moving forward from there.
-        assert!(step(&mut motion, 6.0, 90).col > halfway.col);
-        assert_eq!(step(&mut motion, 6.0, 225), column(6.0));
+        assert!(step(&mut motion, 6.0, 60).col > halfway.col);
+        assert_eq!(step(&mut motion, 6.0, 150), column(6.0));
     }
 
     #[test]
@@ -432,13 +485,13 @@ mod tests {
         step(&mut motion, 0.0, 0);
         assert_eq!(step(&mut motion, 8.0, 0), column(0.0));
         assert!(motion.active());
-        step(&mut motion, 8.0, 150);
-        assert_eq!(step(&mut motion, 16.01, 150), column(16.01));
+        step(&mut motion, 8.0, 100);
+        assert_eq!(step(&mut motion, 16.01, 100), column(16.01));
         assert!(!motion.active());
         // A jump counts rows too: one row down on an eighty-column grid is
         // more than eight cells away.
         assert_eq!(
-            motion.update(Position::new(22.01, 6.0), at(150), true, true, 80),
+            motion.update(Position::new(22.01, 6.0), at(100), true, true, 80),
             Position::new(22.01, 6.0)
         );
         assert!(!motion.active());
@@ -467,6 +520,18 @@ mod tests {
     }
 
     #[test]
+    fn a_row_change_snaps_even_when_reading_order_says_it_is_one_cell() {
+        let mut motion = CursorMotion::default();
+        motion.update(Position::new(79.0, 0.0), at(0), true, true, 80);
+        assert_eq!(
+            motion.update(Position::new(0.0, 1.0), at(1), true, false, 80),
+            Position::new(0.0, 1.0),
+            "a row change is a new position, not a diagonal slide across the grid"
+        );
+        assert!(!motion.active());
+    }
+
+    #[test]
     fn an_authorized_retreat_within_the_threshold_slides_backwards() {
         let mut motion = CursorMotion::default();
         step(&mut motion, 4.0, 0);
@@ -478,12 +543,92 @@ mod tests {
             column(4.0)
         );
         assert!(motion.active());
-        let halfway = motion.update(column(2.0), at(75), true, true, 80);
-        assert!(halfway.col > 2.0 && halfway.col < 4.0, "{halfway:?}");
+        let halfway = motion.update(column(2.0), at(52), true, true, 80);
+        assert!(halfway.col < 2.5 && halfway.col > 2.0, "{halfway:?}");
         assert_eq!(
-            motion.update(column(2.0), at(152), true, true, 80),
+            motion.update(column(2.0), at(102), true, true, 80),
             column(2.0)
         );
+        assert!(!motion.active());
+    }
+
+    #[test]
+    fn several_keys_in_one_paint_bundle_their_retreat_budget() {
+        let mut motion = CursorMotion::default();
+        step(&mut motion, 8.0, 0);
+        for ms in [1, 2, 3] {
+            motion.note_input(b"\x1b[D", at(ms));
+        }
+        assert_eq!(step(&mut motion, 5.0, 4), column(8.0));
+        assert!(motion.active(), "the three-cell retreat has three permits");
+        let halfway = step(&mut motion, 5.0, 54);
+        assert!(halfway.col < 6.0 && halfway.col > 5.0, "{halfway:?}");
+        assert_eq!(step(&mut motion, 5.0, 104), column(5.0));
+    }
+
+    #[test]
+    fn a_unbounded_editing_key_is_not_delayed_by_an_earlier_forward_key() {
+        let mut motion = CursorMotion::default();
+        step(&mut motion, 8.0, 0);
+        motion.note_input(b"x", at(1));
+        motion.note_input(b"\x01", at(2));
+        assert_eq!(
+            motion.update(column(0.0), at(3), true, true, 80),
+            column(8.0)
+        );
+        let early = motion.update(column(0.0), at(20), true, true, 80);
+        assert!(early.col < 8.0 && early.col > 0.0, "{early:?}");
+        assert_eq!(
+            motion.update(column(0.0), at(103), true, true, 80),
+            column(0.0),
+            "Ctrl-A starts immediately instead of waiting for the earlier character echo"
+        );
+    }
+
+    #[test]
+    fn repeated_retreats_continue_from_the_visible_position() {
+        let mut motion = CursorMotion::default();
+        step(&mut motion, 4.0, 0);
+        motion.note_input(b"\x1b[D", at(1));
+        assert_eq!(step(&mut motion, 3.0, 2), column(4.0));
+        let first = step(&mut motion, 3.0, 18);
+        assert!(
+            first.col < 3.65 && first.col > 3.0,
+            "the retreat responds on its first frame"
+        );
+
+        motion.note_input(b"\x1b[D", at(18));
+        let first = step(&mut motion, 3.0, 20);
+        assert_eq!(
+            step(&mut motion, 2.0, 20),
+            first,
+            "a new destination never teleports the caret"
+        );
+        let second = step(&mut motion, 2.0, 36);
+        assert!(second.col < first.col && second.col > 2.0, "{second:?}");
+
+        motion.note_input(b"\x1b[D", at(36));
+        let second = step(&mut motion, 2.0, 38);
+        assert_eq!(step(&mut motion, 1.0, 38), second);
+        assert!(step(&mut motion, 1.0, 54).col < second.col);
+        assert_eq!(step(&mut motion, 1.0, 138), column(1.0));
+        assert!(!motion.active());
+    }
+
+    #[test]
+    fn reversing_a_forward_slide_does_not_jump_or_overshoot() {
+        let mut motion = CursorMotion::default();
+        step(&mut motion, 0.0, 0);
+        step(&mut motion, 4.0, 0);
+        let visible = step(&mut motion, 4.0, 40);
+        assert!(visible.col > 0.0 && visible.col < 4.0);
+
+        motion.note_input(b"\x7f", at(41));
+        let visible = step(&mut motion, 4.0, 42);
+        assert_eq!(step(&mut motion, 2.0, 42), visible);
+        let returning = step(&mut motion, 2.0, 58);
+        assert!(returning.col < visible.col && returning.col > 2.0);
+        assert_eq!(step(&mut motion, 2.0, 142), column(2.0));
         assert!(!motion.active());
     }
 
@@ -551,37 +696,32 @@ mod tests {
         );
         assert!(motion.active(), "the caret slides the one cell");
         assert_eq!(
-            motion.update(column(7.0), at(152), true, true, 80),
+            motion.update(column(7.0), at(102), true, true, 80),
             column(7.0)
         );
         // A second retreat has no permit behind it and waits like any other.
         assert_eq!(
-            motion.update(column(6.0), at(93), true, true, 80),
+            motion.update(column(6.0), at(103), true, true, 80),
             column(7.0)
         );
     }
 
     #[test]
-    fn changing_the_destination_restarts_both_confirmations() {
+    fn changing_the_destination_keeps_the_confirmation_window() {
         let mut motion = CursorMotion::default();
         step(&mut motion, 8.0, 0);
         for ms in [1, 30, 60] {
             motion.update(column(0.0), at(ms), true, true, 80);
         }
-        // Four frames in, a new destination starts over: the frames and the
-        // elapsed time of the old hold say nothing about this one.
+        // A changing target follows the newest destination without resetting
+        // the confirmation clock forever.
         assert_eq!(
             motion.update(column(1.0), at(91), true, true, 80),
-            column(8.0)
+            column(1.0),
+            "the latest destination is accepted when the confirmation window expires"
         );
-        for ms in [100, 110, 120] {
-            assert_eq!(
-                motion.update(column(1.0), at(ms), true, true, 80),
-                column(8.0)
-            );
-        }
         assert_eq!(
-            motion.update(column(1.0), at(181), true, true, 80),
+            motion.update(column(1.0), at(100), true, true, 80),
             column(1.0)
         );
         assert!(!motion.active());
@@ -604,7 +744,7 @@ mod tests {
             column(8.0)
         );
         assert_eq!(
-            motion.update(column(6.0), at(451), true, false, 80),
+            motion.update(column(6.0), at(401), true, false, 80),
             column(6.0)
         );
     }
@@ -641,14 +781,14 @@ mod tests {
             wide.update(Position::new(0.0, 0.0), at(2), true, true, 80),
             Position::new(79.0, 0.0)
         );
-        // Recalling history moves the caret up a row, which is a whole row of
-        // columns back even though the column did not change.
+        // Recalling history moves the caret up a row. Row changes snap even
+        // though the old reading-order distance made them look close.
         let mut rows = CursorMotion::default();
         rows.update(Position::new(0.0, 1.0), at(0), true, true, 80);
         rows.note_input(b"\x1b[A", at(1));
         assert_eq!(
             rows.update(Position::new(0.0, 0.0), at(2), true, true, 80),
-            Position::new(0.0, 1.0)
+            Position::new(0.0, 0.0)
         );
     }
 }

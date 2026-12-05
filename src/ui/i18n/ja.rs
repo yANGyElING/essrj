@@ -316,7 +316,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsCursorMotion => "カーソルの移動",
         L10nKey::SettingsCursorMotionDesc => {
-            "カーソルが新しい位置へフレームをまたいで跳ぶ代わりに、150 ミリ秒かけてスライドする。描画だけの違いで、ターミナル自体の動作は変わらない。"
+            "カーソルが新しい位置へフレームをまたいで跳ぶ代わりに、100 ミリ秒かけてスライドする。描画だけの違いで、ターミナル自体の動作は変わらない。"
         }
         L10nKey::SettingsLanguage => "言語",
         L10nKey::SettingsLanguageDesc => "tty7 の表示言語を選択します",
@@ -2324,6 +2324,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabUnnamedShell => "シェル {n}",
         L10nKey::ShellDefault => "デフォルト",
         L10nKey::SidebarScratchGroup => "スクラッチ",
+        L10nKey::SidebarOverviewGroup => "概要",
         L10nKey::SidebarRecentGroup => "最近",
         L10nKey::SidebarIdeasGroup => "アイデア",
         L10nKey::SidebarRecentFilterOpen => "進行中",
@@ -2345,6 +2346,20 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarIdeaImplemented => "実装済み",
         L10nKey::SidebarIdeaDiscarded => "破棄",
         L10nKey::SidebarNoSessionsInBucket => "この分類にセッションはありません。",
+        L10nKey::OverviewDecisions => "あなたの判断待ち",
+        L10nKey::OverviewAttention => "対応が必要",
+        L10nKey::OverviewRunning => "進行中",
+        L10nKey::OverviewEmpty => "実行中のタスクはありません",
+        L10nKey::OverviewOpenInbox => "Inbox を開く",
+        L10nKey::OverviewAnswer => "回答",
+        L10nKey::OverviewReview => "確認する",
+        L10nKey::OverviewOther => "その他…",
+        L10nKey::OverviewQuestionCount => "{n} 件の質問",
+        L10nKey::OverviewMoreOptions => "他 {n} 件",
+        L10nKey::OverviewDesign => "設計",
+        L10nKey::OverviewBuild => "実装",
+        L10nKey::OverviewVerify => "検証",
+        L10nKey::OverviewDeadline => "残り {secs}秒",
         L10nKey::SidebarAgentDone => "完了",
         L10nKey::SubagentViewEmpty => "サブエージェントの出力はまだ利用できません。",
         L10nKey::SubagentThinking => "思考中…",

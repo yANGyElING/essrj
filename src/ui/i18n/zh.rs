@@ -260,7 +260,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsCursorBlinkDesc => "终端获得焦点时让光标闪烁。",
         L10nKey::SettingsCursorMotion => "光标移动",
         L10nKey::SettingsCursorMotionDesc => {
-            "让光标用 150 毫秒滑到新位置，而不是在帧之间直接跳过去。只影响绘制，不改变终端本身。"
+            "让光标用 100 毫秒滑到新位置，而不是在帧之间直接跳过去。只影响绘制，不改变终端本身。"
         }
         L10nKey::SettingsLanguage => "语言",
         L10nKey::SettingsLanguageDesc => "选择 tty7 界面使用的语言。",
@@ -2090,6 +2090,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabUnnamedShell => "终端 {n}",
         L10nKey::ShellDefault => "默认",
         L10nKey::SidebarScratchGroup => "草稿",
+        L10nKey::SidebarOverviewGroup => "总览",
         L10nKey::SidebarRecentGroup => "最近",
         L10nKey::SidebarIdeasGroup => "想法",
         L10nKey::SidebarRecentFilterOpen => "进行中",
@@ -2111,6 +2112,20 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarIdeaImplemented => "已完成",
         L10nKey::SidebarIdeaDiscarded => "已废弃",
         L10nKey::SidebarNoSessionsInBucket => "此分类暂无会话。",
+        L10nKey::OverviewDecisions => "待你决定",
+        L10nKey::OverviewAttention => "需处理",
+        L10nKey::OverviewRunning => "进行中",
+        L10nKey::OverviewEmpty => "暂无进行中的任务",
+        L10nKey::OverviewOpenInbox => "打开 Inbox",
+        L10nKey::OverviewAnswer => "回答",
+        L10nKey::OverviewReview => "查看确认",
+        L10nKey::OverviewOther => "其他…",
+        L10nKey::OverviewQuestionCount => "{n} 个问题",
+        L10nKey::OverviewMoreOptions => "还有 {n} 项",
+        L10nKey::OverviewDesign => "设计",
+        L10nKey::OverviewBuild => "实现",
+        L10nKey::OverviewVerify => "验收",
+        L10nKey::OverviewDeadline => "还剩 {secs}s",
         L10nKey::SidebarAgentDone => "已完成",
         L10nKey::SubagentViewEmpty => "子代理的输出暂不可用。",
         L10nKey::SubagentThinking => "思考中…",
