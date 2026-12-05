@@ -1,6 +1,6 @@
 //! Pane decoration leaves terminal geometry and translucent backgrounds intact.
 use gpui::{
-    App, BorderStyle, Hsla, PathBuilder, Styled as _, canvas, fill, linear_color_stop,
+    App, BorderStyle, Hsla, PathBuilder, Styled as _, canvas, div, fill, linear_color_stop,
     linear_gradient, point, prelude::*, px, quad,
 };
 use gpui_component::ActiveTheme as _;
@@ -17,7 +17,7 @@ pub(crate) fn workspace_color(cx: &App) -> Hsla {
 
 fn pane_radius(position: crate::core::config::TabBarPosition) -> f32 {
     match position {
-        crate::core::config::TabBarPosition::Left => 10.,
+        crate::core::config::TabBarPosition::Left => 13.,
         crate::core::config::TabBarPosition::Top => 13.,
     }
 }
@@ -116,11 +116,19 @@ pub(super) fn focus_ring(ink: super::pane_focus::FocusInk, cx: &App) -> impl Int
 }
 
 pub(crate) fn frame(cx: &App) -> impl IntoElement {
+    frame_with_bottom(cx, true)
+}
+
+/// The right-hand aside shares the pane surface's top and side boundary, but
+/// its bottom meets the window edge directly. Keeping this variant here makes
+/// that contract explicit instead of making the panel approximate the pane
+/// frame with a different border token.
+pub(crate) fn frame_without_bottom(cx: &App) -> impl IntoElement {
+    frame_with_bottom(cx, false)
+}
+
+fn frame_with_bottom(cx: &App, bottom: bool) -> impl IntoElement {
     let radius = radius(cx);
-    // The fallback: with no shadow to carry the elevation, the stroke has to do
-    // it alone, so it is drawn a step stronger. Reading the switch rather than
-    // calling [`pane_edge`] keeps this off the frame's hot path: that allocates
-    // nothing, but it is still work the frame has no use for.
     let edge =
         cx.theme()
             .foreground
@@ -129,26 +137,42 @@ pub(crate) fn frame(cx: &App) -> impl IntoElement {
             } else {
                 0.22
             });
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let r = fitted_radius(
-                radius,
-                bounds.size.width.as_f32(),
-                bounds.size.height.as_f32(),
-            );
-            window.paint_quad(quad(
-                bounds,
-                px(r),
-                gpui::transparent_black(),
-                px(1.),
-                edge,
-                BorderStyle::Solid,
-            ));
-        },
-    )
-    .absolute()
-    .size_full()
+    if bottom {
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let r = fitted_radius(
+                    radius,
+                    bounds.size.width.as_f32(),
+                    bounds.size.height.as_f32(),
+                );
+                window.paint_quad(quad(
+                    bounds,
+                    px(r),
+                    gpui::transparent_black(),
+                    px(1.),
+                    edge,
+                    BorderStyle::Solid,
+                ));
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    } else {
+        // The aside meets the bottom of the window. Its top and side strokes
+        // still define the surface, while a bottom stroke would read as the
+        // very shadow band the terminal workspace no longer has.
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .border_t_1()
+            .border_l_1()
+            .border_r_1()
+            .border_color(edge)
+            .into_any_element()
+    }
 }
 
 /// The ink of the pane's soft edge, per side. `None` when the user turned the
@@ -276,7 +300,7 @@ mod tests {
     #[test]
     fn decoration_radius_tracks_layout_and_fits_small_panes() {
         use crate::core::config::TabBarPosition;
-        assert_eq!(super::pane_radius(TabBarPosition::Left), 10.);
+        assert_eq!(super::pane_radius(TabBarPosition::Left), 13.);
         assert_eq!(super::pane_radius(TabBarPosition::Top), 13.);
         assert_eq!(super::fitted_radius(13., 100., 80.), 13.);
         assert_eq!(super::fitted_radius(13., 12., 80.), 6.);

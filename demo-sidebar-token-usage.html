@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tty7 · Sidebar Token Usage</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #121214;
+  --sidebar: #19191c;
+  --sidebar-raised: #202023;
+  --sidebar-hover: #252528;
+  --sidebar-selected: #303033;
+  --line: #343438;
+  --line-soft: #29292d;
+  --text: #e7e7eb;
+  --muted: #9b9ba3;
+  --faint: #6e6e78;
+  --blue: #b6b7bd;
+  --blue-1: #37383d;
+  --blue-2: #4b4c52;
+  --blue-3: #64656b;
+  --blue-4: #85868c;
+  --blue-5: #b0b1b6;
+  --green: #8b8d92;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: "SFMono-Regular", Consolas, monospace;
+  --ease: cubic-bezier(.22, 1, .36, 1);
+}
+:root.light {
+  color-scheme: light;
+  --bg: #f4f4f6;
+  --sidebar: #eeeff2;
+  --sidebar-raised: #f9f9fa;
+  --sidebar-hover: #e4e5e9;
+  --sidebar-selected: #dadce3;
+  --line: #d8d9df;
+  --line-soft: #e2e3e8;
+  --text: #202126;
+  --muted: #6d6f79;
+  --faint: #999ba5;
+  --blue: #74767e;
+  --blue-1: #d9dade;
+  --blue-2: #c2c3c8;
+  --blue-3: #a9aaaf;
+  --blue-4: #8d8e94;
+  --blue-5: #72747b;
+  --green: #707278;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; }
+button { border: 0; background: none; padding: 0; cursor: pointer; }
+.app { min-height: 100%; display: flex; }
+.sidebar {
+  width: 320px;
+  min-height: 100vh;
+  background: var(--sidebar);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 10px 14px;
+  user-select: none;
+}
+.workspace {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px 12px;
+  text-align: left;
+}
+.monogram {
+  width: 25px; height: 25px; flex: none;
+  display: grid; place-items: center;
+  border-radius: 7px;
+  background: var(--text); color: var(--sidebar);
+  font-size: 13px; font-weight: 800;
+}
+.workspace-copy { min-width: 0; flex: 1; display: grid; gap: 1px; }
+.workspace-name { font-size: 13px; font-weight: 700; }
+.workspace-path { color: var(--muted); font-size: 11px; }
+.workspace-chevron { color: var(--faint); font-size: 15px; }
+.sidebar-section { margin-top: 3px; }
+.section-label {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 9px 10px 5px;
+  color: var(--faint); font-size: 10px; font-weight: 750;
+  letter-spacing: .06em; text-transform: uppercase;
+}
+.section-label button { color: var(--faint); font-size: 16px; line-height: 1; }
+.session-list { display: grid; gap: 2px; }
+.session {
+  min-height: 38px; display: flex; align-items: center; gap: 9px;
+  padding: 5px 10px; border-radius: 7px; color: var(--muted);
+}
+.session:hover { background: var(--sidebar-hover); }
+.session.active { background: var(--sidebar-selected); color: var(--text); }
+.session-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--faint); }
+.session-dot.live { background: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 13%, transparent); }
+.session-dot.done { background: var(--green); }
+.session-copy { min-width: 0; flex: 1; display: grid; gap: 1px; }
+.session-title, .session-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-title { color: inherit; font-size: 12px; font-weight: 600; }
+.session-meta { color: var(--faint); font-size: 10.5px; }
+.session-badge { color: var(--faint); font: 10px var(--mono); }
+
+/* Token usage module: sits between recent sessions and model controls. */
+.usage {
+  margin: auto 2px 8px;
+  padding: 10px 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  animation: arrive .42s var(--ease) both;
+}
+@keyframes arrive { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+.usage-head { display: flex; align-items: center; justify-content: flex-end; margin-bottom: 9px; }
+.usage-switch { display: flex; align-items: center; gap: 1px; padding: 2px; border-radius: 8px; background: var(--sidebar-hover); }
+.usage-switch button { padding: 3px 7px; border-radius: 6px; color: var(--faint); font-size: 9px; line-height: 1; }
+.usage-switch button:hover { color: var(--text); }
+.usage-switch button.active { background: var(--sidebar-selected); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / .16); }
+.usage-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 0 0 9px; }
+.stat-card { min-width: 0; display: grid; grid-template-columns: 20px 1fr; align-items: center; gap: 7px; padding: 7px 8px; border-radius: 8px; background: var(--sidebar-hover); }
+.stat-icon { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: var(--sidebar-selected); color: var(--muted); font-size: 10px; font-weight: 750; }
+.stat-copy { min-width: 0; display: grid; gap: 2px; }
+.stat-label { overflow: hidden; color: var(--muted); font-size: 9px; white-space: nowrap; text-overflow: ellipsis; }
+.stat-value { overflow: hidden; color: var(--text); font: 650 12px var(--mono); white-space: nowrap; text-overflow: ellipsis; }
+.usage-summary strong { display: inline; margin: 0; color: inherit; font: inherit; }
+.usage-summary span + span { padding-left: 0; border-left: 0; }
+.kpis { display: none; }
+.kpi { min-width: 0; padding: 8px 8px 7px; border-radius: 7px; background: var(--sidebar-hover); }
+.kpi-label { color: var(--muted); font-size: 10px; }
+.kpi-value { margin-top: 3px; font-size: 16px; line-height: 1.1; font-weight: 700; letter-spacing: -.025em; }
+.kpi-value small { margin-left: 2px; color: var(--muted); font-size: 10px; font-weight: 500; letter-spacing: 0; }
+.heatmap-wrap { position: relative; overflow: hidden; margin: 0 -4px; padding: 0 4px; }
+.month-axis { display: flex; justify-content: space-between; margin: 6px 0 0; color: var(--muted); font-size: 9px; }
+.month-axis span { white-space: nowrap; }
+.heatmap {
+  display: grid;
+  grid-template-rows: repeat(7, 9px);
+  grid-auto-flow: column;
+  grid-auto-columns: 9px;
+  gap: 3px;
+  justify-content: end;
+  width: max-content;
+  min-width: 100%;
+  padding: 1px;
+}
+.cell {
+  width: 9px;
+  height: 9px;
+  min-width: 9px;
+  border-radius: 3px; background: var(--line-soft);
+  outline: 0 solid transparent; transition: transform .13s var(--ease), filter .13s, outline .13s;
+}
+.cell[data-level="1"] { background: var(--blue-1); }
+.cell[data-level="2"] { background: var(--blue-2); }
+.cell[data-level="3"] { background: var(--blue-3); }
+.cell[data-level="4"] { background: var(--blue-4); }
+.cell[data-level="5"] { background: var(--blue-5); }
+.cell:hover, .cell:focus-visible { z-index: 2; transform: scale(1.35); outline: 2px solid var(--sidebar); box-shadow: 0 0 0 2px var(--blue); }
+.cell.empty { background: transparent; pointer-events: none; }
+.tooltip {
+  position: fixed; z-index: 10; pointer-events: none; opacity: 0;
+  min-width: 145px; padding: 7px 9px; border: 1px solid var(--line);
+  border-radius: 7px; background: var(--sidebar-raised); box-shadow: 0 8px 24px rgb(0 0 0 / .28);
+  transform: translateY(4px); transition: opacity .12s, transform .12s var(--ease);
+}
+.tooltip.show { opacity: 1; transform: none; }
+.tooltip-date { color: var(--muted); font-size: 10px; }
+.tooltip-value { display: grid; gap: 2px; margin-top: 2px; color: var(--text); font: 700 12px var(--mono); }
+.tooltip-value span { color: var(--muted); font-size: 10px; font-weight: 500; }
+
+.model-area { margin-top: 0; padding-top: 6px; border-top: 1px solid var(--line-soft); }
+.model-label { padding: 8px 10px 5px; color: var(--faint); font-size: 10px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
+.model-button {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 9px;
+  border-radius: 7px; text-align: left;
+}
+.model-button:hover { background: var(--sidebar-hover); }
+.model-icon { width: 19px; height: 19px; border-radius: 5px; background: #d4a574; color: #242126; display: grid; place-items: center; font-size: 9px; font-weight: 800; }
+.model-copy { min-width: 0; flex: 1; display: grid; gap: 1px; }
+.model-name { font-size: 11.5px; font-weight: 650; }
+.model-meta { color: var(--faint); font-size: 10px; }
+.model-chevron { color: var(--faint); }
+.footer-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 9px 0; color: var(--faint); font-size: 10px; }
+.theme-toggle { color: var(--faint); }
+.theme-toggle:hover { color: var(--text); }
+.main { flex: 1; min-width: 0; display: grid; place-items: center; background: var(--bg); }
+.main-copy { max-width: 320px; color: var(--muted); text-align: center; }
+.main-copy strong { display: block; margin-bottom: 6px; color: var(--text); font-size: 15px; }
+.main-copy p { margin: 0; font-size: 12px; }
+@media (max-width: 600px) {
+  .sidebar { width: 300px; }
+  .main { display: none; }
+  .month-axis { font-size: 8px; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" aria-label="侧边栏">
+    <button class="workspace" type="button">
+      <span class="monogram" aria-hidden="true">T</span>
+      <span class="workspace-copy"><span class="workspace-name">tty7</span><span class="workspace-path">~/vibe-coding/tty7</span></span>
+      <span class="workspace-chevron" aria-hidden="true">⌄</span>
+    </button>
+
+    <section class="sidebar-section" aria-labelledby="recent-label">
+      <div class="section-label" id="recent-label"><span>最近</span><button type="button" aria-label="新建会话">＋</button></div>
+      <div class="session-list">
+        <div class="session active"><span class="session-dot live"></span><span class="session-copy"><span class="session-title">调整工作区切换体验</span><span class="session-meta">方案与计划 · 正在运行</span></span><span class="session-badge">⌘1</span></div>
+        <div class="session"><span class="session-dot live"></span><span class="session-copy"><span class="session-title">还原左侧 sidebar 布局</span><span class="session-meta">实现 · 2 小时前</span></span><span class="session-badge">⌘2</span></div>
+        <div class="session"><span class="session-dot done"></span><span class="session-copy"><span class="session-title">排查终端输入延迟</span><span class="session-meta">诊断 · 3 小时前</span></span><span class="session-badge">⌘3</span></div>
+        <div class="session"><span class="session-dot"></span><span class="session-copy"><span class="session-title">模型菜单交互细节</span><span class="session-meta">已暂停 · 昨天</span></span><span class="session-badge">⌘4</span></div>
+      </div>
+    </section>
+
+    <section class="usage" aria-label="Token 使用统计">
+      <div class="usage-head">
+        <div class="usage-switch" role="tablist" aria-label="统计范围">
+          <button class="active" data-mode="daily" type="button" role="tab" aria-selected="true">每天</button>
+          <button data-mode="weekly" type="button" role="tab" aria-selected="false">每周</button>
+          <button data-mode="cumulative" type="button" role="tab" aria-selected="false">累计</button>
+        </div>
+      </div>
+      <div class="usage-summary">
+        <div class="stat-card"><span class="stat-icon" aria-hidden="true">↗</span><span class="stat-copy"><span class="stat-label">今日用量</span><span class="stat-value">128.4k tokens</span></span></div>
+        <div class="stat-card"><span class="stat-icon" aria-hidden="true">$</span><span class="stat-copy"><span class="stat-label">今日消耗</span><span class="stat-value">$0.84</span></span></div>
+      </div>
+      <div class="heatmap-wrap">
+        <div class="heatmap" id="heatmap" role="grid" aria-label="每日 token 用量"></div>
+        <div class="tooltip" id="tooltip" role="status"><div class="tooltip-date"></div><div class="tooltip-value"><strong></strong><span></span></div></div>
+      </div>
+      <div class="month-axis" aria-hidden="true"><span>6月</span><span>7月</span><span>8月</span><span>9月</span><span>10月</span><span>11月</span><span>12月</span></div>
+    </section>
+
+    <section class="model-area" aria-label="模型设置">
+      <div class="model-label">模型</div>
+      <button class="model-button" type="button">
+        <span class="model-icon" aria-hidden="true">A</span>
+        <span class="model-copy"><span class="model-name">Claude Sonnet 4.6</span><span class="model-meta">Medium thinking</span></span>
+        <span class="model-chevron" aria-hidden="true">⌄</span>
+      </button>
+      <div class="footer-row"><span>tty7 v0.8.2</span><button class="theme-toggle" id="theme-toggle" type="button">切换浅色</button></div>
+    </section>
+  </aside>
+  <main class="main"></main>
+</div>
+<script>
+const values = Array.from({ length: 365 }, (_, index) => {
+  const wave = (index * 37 + Math.floor(index / 7) * 19) % 118;
+  return index % 29 === 4 || index % 47 === 0 ? 0 : 24 + wave;
+});
+const dates = values.map((_, index) => {
+  const date = new Date(2026, 11, 5 - (values.length - 1 - index));
+  return `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
+});
+const costs = values.map((value, index) => +(value * 0.0065 + (index % 5) * 0.004).toFixed(2));
+const heatmap = document.querySelector('#heatmap');
+const wrap = document.querySelector('.heatmap-wrap');
+const tooltip = document.querySelector('#tooltip');
+let viewMode = 'daily';
+const formatTokens = value => value === 0 ? '0 tokens' : `${value.toFixed(1)}k tokens`;
+const formatCost = value => `$${value.toFixed(2)}`;
+const level = value => value === 0 ? 0 : value < 50 ? 1 : value < 85 ? 2 : value < 115 ? 3 : value < 140 ? 4 : 5;
+function buildPoints() {
+  if (viewMode === 'weekly') {
+    return Array.from({ length: Math.ceil(values.length / 7) }, (_, week) => {
+      const start = week * 7;
+      const end = Math.min(start + 7, values.length);
+      const tokens = values.slice(start, end).reduce((sum, value) => sum + value, 0);
+      const cost = costs.slice(start, end).reduce((sum, value) => sum + value, 0);
+      return { date: `${dates[start]}–${dates[end - 1]}`, tokens, cost, level: level(tokens / 7) };
+    });
+  }
+  if (viewMode === 'cumulative') {
+    let tokens = 0;
+    let cost = 0;
+    return values.map((value, index) => {
+      tokens += value;
+      cost += costs[index];
+      return { date: dates[index], tokens, cost, level: level(value) };
+    });
+  }
+  return values.map((value, index) => ({ date: dates[index], tokens: value, cost: costs[index], level: level(value) }));
+}
+function renderHeatmap() {
+  const points = buildPoints();
+  const cellStep = 12;
+  const columns = Math.max(7, Math.floor((wrap.clientWidth - 2) / cellStep));
+  const visiblePoints = Math.min(points.length, columns * 7);
+  heatmap.replaceChildren();
+  heatmap.style.gridTemplateRows = 'repeat(7, 9px)';
+  heatmap.style.gridTemplateColumns = `repeat(${Math.ceil(visiblePoints / 7)}, 9px)`;
+  const start = points.length - visiblePoints;
+  const monthAxis = document.querySelector('.month-axis');
+  monthAxis.replaceChildren();
+  const monthIndexes = [start, start + Math.floor(visiblePoints * .17), start + Math.floor(visiblePoints * .34), start + Math.floor(visiblePoints * .51), start + Math.floor(visiblePoints * .68), start + Math.floor(visiblePoints * .85), points.length - 1];
+  [...new Set(monthIndexes)].forEach(index => {
+    const label = document.createElement('span');
+    label.textContent = `${Number(points[index].date.slice(0, 2))}月`;
+    monthAxis.append(label);
+  });
+  points.slice(start).forEach((point, visibleIndex) => {
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className = 'cell';
+    cell.dataset.level = point.level;
+    cell.dataset.date = point.date;
+    cell.dataset.tokens = formatTokens(point.tokens);
+    cell.dataset.cost = formatCost(point.cost);
+    cell.setAttribute('role', 'gridcell');
+    cell.setAttribute('aria-label', `${point.date}，${cell.dataset.tokens}，${cell.dataset.cost}`);
+    cell.addEventListener('pointerenter', () => showTooltipForElement(cell));
+    cell.addEventListener('pointermove', () => showTooltipForElement(cell));
+    cell.addEventListener('pointerleave', hideTooltip);
+    cell.addEventListener('focus', () => showTooltipForElement(cell));
+    cell.addEventListener('blur', hideTooltip);
+    heatmap.append(cell);
+  });
+}
+renderHeatmap();
+new ResizeObserver(renderHeatmap).observe(wrap);
+document.querySelectorAll('.usage-switch button').forEach(button => {
+  button.addEventListener('click', () => {
+    document.querySelectorAll('.usage-switch button').forEach(item => {
+      const active = item === button;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    viewMode = button.dataset.mode;
+    renderHeatmap();
+  });
+});
+function showTooltipForElement(cell) {
+  tooltip.querySelector('.tooltip-date').textContent = cell.dataset.date;
+  const tokenLine = tooltip.querySelector('.tooltip-value strong');
+  const costLine = tooltip.querySelector('.tooltip-value span');
+  tokenLine.textContent = cell.dataset.tokens;
+  costLine.textContent = cell.dataset.cost;
+  const rect = cell.getBoundingClientRect();
+  tooltip.classList.add('show');
+  requestAnimationFrame(() => placeTooltipNear(rect));
+}
+function placeTooltipNear(rect) {
+  const pad = 8;
+  const gap = 8;
+  const box = tooltip.getBoundingClientRect();
+  const above = rect.top - box.height - gap;
+  const below = rect.bottom + gap;
+  const top = above >= pad ? above : Math.min(below, innerHeight - box.height - pad);
+  const left = Math.max(pad, Math.min(rect.left + rect.width / 2 - box.width / 2, innerWidth - box.width - pad));
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${Math.max(pad, top)}px`;
+}
+function hideTooltip() { tooltip.classList.remove('show'); }
+document.querySelector('#theme-toggle').addEventListener('click', () => {
+  document.documentElement.classList.toggle('light');
+  document.querySelector('#theme-toggle').textContent = document.documentElement.classList.contains('light') ? '切换深色' : '切换浅色';
+});
+</script>
+</body>
+</html>

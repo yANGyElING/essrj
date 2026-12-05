@@ -671,7 +671,7 @@ impl Tty7App {
             .rounded(px(13.))
             .overflow_hidden()
             .bg(crate::ui::theme::workspace_surface_color(cx))
-            .child(crate::ui::pane_surface::frame(cx))
+            .child(crate::ui::pane_surface::frame_without_bottom(cx))
             .when(local, |panel| {
                 panel.child(div().flex_none().h(px(crate::ui::app::TITLE_BAR_HEIGHT)))
             })

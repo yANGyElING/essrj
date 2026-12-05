@@ -527,9 +527,16 @@ impl Tty7App {
     /// caller so the document column's budget and the sidebar itself can never
     /// disagree about how much width is already spoken for.
     pub(crate) fn sidebar_px(&self, window: &Window, cx: &gpui::App) -> f32 {
-        self.sidebar_width
-            .get()
-            .clamp(row_metrics::AVATAR * 1.2, self.sidebar_max_px(window, cx))
+        let max = self.sidebar_max_px(window, cx);
+        if self.sidebar_rename_expands_rail() {
+            return crate::ui::sidebar_width::COMFY.min(max);
+        }
+        self.sidebar_width.get().clamp(row_metrics::AVATAR * 1.2, max)
+    }
+
+    fn sidebar_rename_expands_rail(&self) -> bool {
+        icon_only(self.sidebar_width.get(), row_metrics::AVATAR)
+            && self.renaming.as_ref().is_some_and(|rename| rename.on_sidebar())
     }
 
     /// Each row's `(title, directory, tooltip)`. Keep the directory visible
@@ -1590,6 +1597,17 @@ impl Tty7App {
                 let label_region = match rename_input {
                     Some(input) => div()
                         .id(("sidebar-rename", i))
+                        .when(cfg!(test), |d| {
+                            d.debug_selector(move || format!("sidebar-rename-{i}").into())
+                        })
+                        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape" {
+                                cx.stop_propagation();
+                                this.renaming = None;
+                                this.focus_active(window, cx);
+                                cx.notify();
+                            }
+                        }))
                         .flex_1()
                         .min_w_0()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3538,8 +3556,9 @@ impl Tty7App {
                         )
                     }),
             )
-            .child(handle)
-            .when(show_hint, |rail| {
+            // Temporary editor space is not a resize starting point.
+            .when(!self.sidebar_rename_expands_rail(), |rail| rail.child(handle))
+            .when(show_hint && !self.sidebar_rename_expands_rail(), |rail| {
                 rail.child(
                     div()
                         .absolute()
@@ -7696,6 +7715,100 @@ mod rename_surface_tests {
     use super::*;
     use crate::ui::app::test_window::harness_with_tabs;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_sidebar_context_menu_renames_the_row_it_opened_on(cx: &mut TestAppContext) {
+        check_menu_rename(cx, false, false);
+    }
+
+    #[gpui::test]
+    fn icon_rail_restores_its_width_after_saving_a_rename(cx: &mut TestAppContext) {
+        check_menu_rename(cx, true, false);
+    }
+
+    #[gpui::test]
+    fn icon_rail_restores_its_width_after_cancelling_a_rename(cx: &mut TestAppContext) {
+        check_menu_rename(cx, true, true);
+    }
+
+    fn check_menu_rename(cx: &mut TestAppContext, compact: bool, cancel: bool) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        let compact_width = icon_rest(row_metrics::AVATAR);
+        let target = app.update_in(&mut vcx, |app, _, cx| {
+            app.tabs[0].name = Some("Current session".into());
+            app.tabs[1].name = Some("Original name".into());
+            if compact {
+                app.sidebar_width.set(compact_width);
+            }
+            cx.notify();
+            app.tabs[1].tree_id.get()
+        });
+        // Mount the real row menu directly. The dependency's right-click
+        // wrapper retains a popup handle after dismissal in the test harness.
+        struct MenuHost(gpui::Entity<gpui_component::menu::PopupMenu>);
+        impl gpui::Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.clone())
+            }
+        }
+        let original_root = vcx.update(|window, cx| {
+            let root = window.root::<gpui_component::Root>().unwrap().unwrap();
+            let previous = cx.focus_handle();
+            let menu = gpui_component::menu::PopupMenu::build(window, cx, |menu, window, cx| {
+                Tty7App::tab_context_menu(menu, target, true, &app.downgrade(), window, cx)
+                    .action_context(previous)
+            });
+            let focus = gpui::Focusable::focus_handle(menu.read(cx), cx);
+            window.replace_root(cx, |_, _| MenuHost(menu));
+            focus.focus(window, cx);
+            root
+        });
+        vcx.run_until_parked();
+        // The menu must keep targeting the same tab even if its index changes.
+        app.update(&mut vcx, |app, _| {
+            app.tabs.swap(0, 1);
+            app.active = 1;
+        });
+        vcx.simulate_keystrokes("down enter");
+        vcx.update(|window, cx| {
+            window.replace_root(cx, |window, cx| {
+                gpui_component::Root::new(app.clone(), window, cx)
+            });
+        });
+        drop(original_root);
+        vcx.run_until_parked();
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            let rename = app.renaming.as_ref().expect("menu opens rename");
+            assert!(rename.on_sidebar());
+            assert_eq!(rename.tab, target);
+            assert_eq!(rename.input.read(cx).value().as_ref(), "Original name");
+            assert!(gpui::Focusable::focus_handle(rename.input.read(cx), cx).is_focused(window));
+            if compact {
+                assert!(!icon_only(app.sidebar_px(window, cx), row_metrics::AVATAR));
+                assert_eq!(app.sidebar_width.get(), compact_width);
+            }
+        });
+        let editor = vcx.debug_bounds("sidebar-rename-0").expect("target editor is drawn");
+        let row = vcx.debug_bounds("sidebar-row-0").expect("target row is drawn");
+        assert!(editor.size.width > px(0.) && row.contains(&editor.center()));
+        assert!(vcx.debug_bounds("sidebar-rename-1").is_none());
+        app.update_in(&mut vcx, |app, window, cx| {
+            let input = app.renaming.as_ref().unwrap().input.clone();
+            input.update(cx, |state, cx| state.set_value("Renamed session", window, cx));
+        });
+        vcx.simulate_keystrokes(if cancel { "escape" } else { "enter" });
+        app.update_in(&mut vcx, |app, window, cx| {
+            assert!(app.renaming.is_none());
+            assert_eq!(app.tabs[1].name.as_deref(), Some("Current session"));
+            let expected = if cancel { "Original name" } else { "Renamed session" };
+            assert_eq!(app.tabs[0].name.as_deref(), Some(expected));
+            if compact {
+                assert_eq!(app.sidebar_px(window, cx), compact_width);
+                assert_eq!(app.sidebar_width.get(), compact_width);
+            }
+        });
+    }
 
     /// A double-click on the rail's name starts a rename there, and nowhere
     /// else; the first half of the gesture is what makes the row active.

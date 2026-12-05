@@ -1,4 +1,5 @@
-sidebar-group-folder.svg and sidebar-group-inbox.svg derive from Lucide:
+sidebar-group-folder.svg, sidebar-group-inbox.svg and overview.svg derive from
+Lucide:
 https://github.com/lucide-icons/lucide
 Stroke width adjusted to match the sidebar demo.
 

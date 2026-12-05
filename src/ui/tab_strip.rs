@@ -20,7 +20,8 @@ use crate::core::config::{Config, RightPanelTab, TabBarPosition};
 use crate::core::shells::DetectedShell;
 use crate::daemon::protocol::ShellSpec;
 use crate::ui::app::{
-    AppearanceMode, SpawnWhere, TILE_GLYPH, TILE_SIZE, Tab, Tty7App, tile_trailing_inset,
+    AppearanceMode, RenameSurface, SpawnWhere, TILE_GLYPH, TILE_SIZE, Tab, Tty7App,
+    tile_trailing_inset,
 };
 use crate::ui::hints::tab_badge_label;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
@@ -2616,7 +2617,7 @@ impl Tty7App {
     pub(crate) fn tab_context_menu(
         menu: PopupMenu,
         target: tty7_core::core::machine::TabId,
-        below_wording: bool,
+        from_sidebar: bool,
         app: &gpui::WeakEntity<Self>,
         window: &Window,
         cx: &App,
@@ -2656,7 +2657,32 @@ impl Tty7App {
                 .on_click({
                     let app = app.clone();
                     move |_, window, cx| {
-                        let _ = app.update(cx, |this, cx| this.start_rename(index, window, cx));
+                        let app = app.clone();
+                        // The popup can restore its previous focus on dismissal.
+                        // Open the editor after that so it keeps keyboard focus.
+                        window.defer(cx, move |window, cx| {
+                            let _ = app.update(cx, |this, cx| {
+                                let Some(index) = this
+                                    .tabs
+                                    .iter()
+                                    .position(|tab| tab.tree_id.get() == target)
+                                else {
+                                    return;
+                                };
+                                if from_sidebar {
+                                    let title = this.sidebar_titles(window, cx).swap_remove(index).0;
+                                    this.start_rename_on(
+                                        index,
+                                        RenameSurface::Sidebar,
+                                        title,
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    this.start_rename(index, window, cx);
+                                }
+                            });
+                        });
                     }
                 }),
         );
@@ -2880,7 +2906,7 @@ impl Tty7App {
                     }),
             )
             .item(
-                PopupMenuItem::new(if below_wording {
+                PopupMenuItem::new(if from_sidebar {
                     t(L10nKey::TabContextCloseTabsBelow)
                 } else {
                     t(L10nKey::AppMenuCloseTabsRight)

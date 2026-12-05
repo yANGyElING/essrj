@@ -61,6 +61,7 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/sidebar-group-inbox.svg" => {
             include_bytes!("../../assets/icons/sidebar-group-inbox.svg")
         }
+        "icons/overview.svg" => include_bytes!("../../assets/icons/overview.svg"),
         "icons/circle-check.svg" => include_bytes!("../../assets/icons/circle-check.svg"),
         "icons/todo-board.svg" => include_bytes!("../../assets/icons/todo-board.svg"),
         "icons/pencil.svg" => include_bytes!("../../assets/icons/pencil.svg"),
@@ -203,6 +204,7 @@ mod tests {
             "icons/archive.svg",
             "icons/sidebar-group-folder.svg",
             "icons/sidebar-group-inbox.svg",
+            "icons/overview.svg",
             "icons/terminal.svg",
             "icons/tty7-terminal-mark.svg",
             "icons/tty7-terminal-card.svg",
