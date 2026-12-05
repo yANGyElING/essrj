@@ -1,11 +1,12 @@
 use gpui::{
     AnimationExt as _, AnyElement, Axis, Bounds, Context, DispatchPhase, Div, ExternalPaths,
-    FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString,
-    Stateful, Window, canvas, deferred, div, prelude::*, px, radians,
+    FontWeight, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, SharedString, Stateful, Window, canvas, deferred, div, prelude::*, px, radians,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent};
 use gpui_component::menu::{ContextMenu, ContextMenuExt as _, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -219,6 +220,112 @@ const META_REM: f32 = 0.625;
 
 /// The rail's side inset, for its header tiles and controls.
 const RAIL_INSET: f32 = 8.;
+
+/// Days since the Unix epoch for the local calendar date.
+fn token_usage_today_days() -> i64 {
+    let (month, day, year) = token_usage_local_ymd();
+    token_usage_days_from_civil(year, month, day)
+}
+
+#[cfg(unix)]
+fn token_usage_local_ymd() -> (i32, i32, i32) {
+    unsafe {
+        let mut now: libc::time_t = 0;
+        libc::time(&mut now);
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        (tm.tm_mon + 1, tm.tm_mday, tm.tm_year + 1900)
+    }
+}
+
+#[cfg(windows)]
+fn token_usage_local_ymd() -> (i32, i32, i32) {
+    unsafe {
+        let mut local: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local);
+        (local.wMonth as i32, local.wDay as i32, local.wYear as i32)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn token_usage_local_ymd() -> (i32, i32, i32) {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| (elapsed.as_secs() / 86_400) as i64)
+        .unwrap_or(0);
+    token_usage_civil(days)
+}
+
+/// Days since the Unix epoch for a civil date (Howard Hinnant's inverse).
+fn token_usage_days_from_civil(year: i32, month: i32, day: i32) -> i64 {
+    let year = year - i32::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era as i64) * 146_097 + doe as i64 - 719_468
+}
+
+/// Civil date from days since the Unix epoch (Howard Hinnant's algorithm).
+fn token_usage_civil(days: i64) -> (i32, i32, i32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe as i32 + (era as i32) * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as i32;
+    let month = (mp + if mp < 10 { 3 } else { -9 }) as i32;
+    (month, day, year + i32::from(month <= 2))
+}
+
+fn token_usage_ymd(days_ago: usize, today_days: i64) -> (i32, i32, i32) {
+    token_usage_civil(today_days - days_ago as i64)
+}
+
+fn token_usage_date(days_ago: usize, today_days: i64) -> String {
+    let (month, day, year) = token_usage_ymd(days_ago, today_days);
+    format!("{month:02}/{day:02}/{year}")
+}
+
+fn token_usage_tokens(index: usize) -> f32 {
+    if index % 29 == 4 || index % 47 == 0 {
+        0.
+    } else {
+        (24 + (index * 37 + (index / 7) * 19) % 118) as f32
+    }
+}
+
+fn token_usage_cost(tokens: f32) -> f32 {
+    ((tokens * 0.0065) * 100.).round() / 100.
+}
+
+fn token_usage_level(tokens: f32) -> usize {
+    if tokens == 0. {
+        0
+    } else if tokens < 50. {
+        1
+    } else if tokens < 85. {
+        2
+    } else if tokens < 115. {
+        3
+    } else if tokens < 140. {
+        4
+    } else {
+        5
+    }
+}
+
+/// Six steps: empty, then five usage levels. Kept at module scope so a test can
+/// hold the palette length to the levels [`token_usage`] produces.
+const TOKEN_LEVELS_DARK: [u32; 6] = [
+    0x29292d, 0x37383d, 0x4b4c52, 0x64656b, 0x85868c, 0xb0b1b6,
+];
+const TOKEN_LEVELS_LIGHT: [u32; 6] = [
+    0xe2e3e8, 0xd9dade, 0xc2c3c8, 0xa9aaaf, 0x8d8e94, 0x72747b,
+];
 
 /// A session row's second line names the directory the session runs in. The
 /// panes of a split session are carried by the stack in the icon slot instead.
@@ -593,6 +700,180 @@ impl Tty7App {
                 (title, second, tooltip)
             })
             .collect()
+    }
+
+    /// The compact token usage strip from the sidebar demo. Values are deliberately
+    /// local fixture data until the provider usage stream is available; the view
+    /// shape and tooltip contract stay the same when that stream replaces them.
+    fn token_usage(&self, width: f32, scale: f32, cx: &mut Context<Self>) -> AnyElement {
+        const CELL: f32 = 9.;
+        const GAP: f32 = 3.;
+        const DAYS: usize = 365;
+        let dark = crate::ui::theme::theme_dark(cx);
+        let muted = cx.theme().muted_foreground;
+        let text = cx.theme().sidebar_foreground;
+        let latest = DAYS - 1;
+        let today = token_usage_today_days();
+        let latest_tokens = token_usage_tokens(latest);
+        let latest_cost = token_usage_cost(latest_tokens);
+        let latest_usage = format!("{latest_tokens:.0}k tokens");
+        let latest_spend = format!("${latest_cost:.2}");
+        let levels = if dark {
+            TOKEN_LEVELS_DARK
+        } else {
+            TOKEN_LEVELS_LIGHT
+        };
+        let card_bg =
+            gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
+        let available = (width - 24. * scale).max(CELL + GAP);
+        let columns = ((available + GAP) / (CELL + GAP)).floor().max(7.) as usize;
+        let visible = DAYS.min(columns * 7);
+        let start = DAYS - visible;
+        let mut columns_view = Vec::with_capacity(visible.div_ceil(7));
+        for column in 0..visible.div_ceil(7) {
+            let mut cells: Vec<AnyElement> = Vec::with_capacity(7);
+            for row in 0..7 {
+                let offset = column * 7 + row;
+                if offset >= visible {
+                    cells.push(div().size(px(CELL)).into_any_element());
+                    continue;
+                }
+                let index = start + offset;
+                let tokens = token_usage_tokens(index);
+                let level = token_usage_level(tokens);
+                let cost = token_usage_cost(tokens);
+                let day = DAYS - 1 - index;
+                let date = token_usage_date(day, today);
+                let value = if tokens == 0. {
+                    "0 tokens".to_string()
+                } else {
+                    format!("{tokens:.0}k tokens")
+                };
+                let usage_line = format!("{}  {value}", t(L10nKey::SidebarUsage));
+                let spend_line = format!("{}  ${cost:.2}", t(L10nKey::SidebarSpend));
+                cells.push(
+                    div()
+                        .size(px(CELL))
+                        .rounded(px(3.))
+                        .bg(gpui::rgb(levels[level]))
+                        .id(format!("token-cell-{index}"))
+                        .tooltip(move |window, cx| {
+                            let date = date.clone();
+                            let usage_line = usage_line.clone();
+                            let spend_line = spend_line.clone();
+                            Tooltip::element(move |_, _| {
+                                v_flex()
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(muted)
+                                            .child(date.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(text)
+                                            .child(usage_line.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(muted)
+                                            .child(spend_line.clone()),
+                                    )
+                            })
+                            .build(window, cx)
+                        })
+                        .into_any_element(),
+                );
+            }
+            columns_view.push(v_flex().flex_shrink_0().gap(px(GAP)).children(cells));
+        }
+        let heatmap = h_flex()
+            .justify_end()
+            .gap(px(GAP))
+            .h(px(7. * CELL + 6. * GAP))
+            .overflow_hidden()
+            .children(columns_view);
+        let mut months: Vec<String> = Vec::new();
+        for step in 0..7 {
+            let index = start + step * visible.saturating_sub(1) / 6;
+            let (month, _, _) = token_usage_ymd(DAYS - 1 - index, today);
+            let label = t_fmt(L10nKey::SidebarMonthLabel, &[("month", &month.to_string())]);
+            if months.last() != Some(&label) {
+                months.push(label);
+            }
+        }
+        let axis = h_flex()
+            .w_full()
+            .justify_between()
+            .text_size(px(9. * scale))
+            .text_color(muted)
+            .children(months.into_iter().map(|month| div().child(month)));
+        let card = |icon: &'static str, label: &'static str, value: String| {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(7. * scale))
+                .px(px(8. * scale))
+                .py(px(7. * scale))
+                .rounded(px(8. * scale))
+                .bg(card_bg)
+                .child(
+                    Icon::empty()
+                        .path(icon)
+                        .size(px(14. * scale))
+                        .text_color(muted),
+                )
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2. * scale))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(9. * scale))
+                                .text_color(muted)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12. * scale))
+                                .text_color(text)
+                                .font_family(cx.theme().font_family.clone())
+                                .child(value),
+                        ),
+                )
+        };
+        v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .gap(px(9. * scale))
+            .px(px(12. * scale))
+            .pt(px(8. * scale))
+            .pb(px(4. * scale))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(7. * scale))
+                    .child(card(
+                        "icons/token-usage.svg",
+                        t(L10nKey::SidebarTodayTokens),
+                        latest_usage,
+                    ))
+                    .child(card(
+                        "icons/token-cost.svg",
+                        t(L10nKey::SidebarTodaySpend),
+                        latest_spend,
+                    )),
+            )
+            .child(heatmap)
+            .child(axis)
+            .into_any_element()
     }
 
     pub(crate) fn tab_sidebar(
@@ -3535,6 +3816,9 @@ impl Tty7App {
                             ),
                         );
                         col.into_any_element()
+                    })
+                    .when(!icons_only, |col| {
+                        col.child(self.token_usage(width, sidebar_scale, cx))
                     })
                     // The rail's last row: the app menu, the model trigger and
                     // the thinking pill. Outside the scrolling column, so no
@@ -8216,5 +8500,37 @@ mod preview_tests {
             vcx.debug_bounds("sidebar-preview").is_none(),
             "the second was cut short, so no card"
         );
+    }
+}
+
+#[cfg(test)]
+mod token_usage_tests {
+    use super::*;
+
+    #[test]
+    fn token_usage_dates_walk_back_across_month_and_year_boundaries() {
+        let today = 20_792; // 2026-12-05
+        assert_eq!(token_usage_days_from_civil(2026, 12, 5), today);
+        assert_eq!(token_usage_date(0, today), "12/05/2026");
+        assert_eq!(token_usage_date(4, today), "12/01/2026");
+        assert_eq!(token_usage_date(5, today), "11/30/2026");
+        assert_eq!(token_usage_date(364, today), "12/06/2025");
+    }
+
+    #[test]
+    fn token_usage_cost_follows_its_tokens() {
+        assert_eq!(token_usage_cost(0.), 0.);
+        assert_eq!(token_usage_cost(84.), 0.55);
+    }
+
+    #[test]
+    fn token_usage_palette_covers_every_level() {
+        assert_eq!(TOKEN_LEVELS_DARK.len(), 6);
+        assert_eq!(TOKEN_LEVELS_LIGHT.len(), 6);
+        for index in 0..365 {
+            let tokens = token_usage_tokens(index);
+            let level = token_usage_level(tokens);
+            assert!(level < TOKEN_LEVELS_DARK.len());
+        }
     }
 }
