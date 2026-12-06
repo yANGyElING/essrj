@@ -33,11 +33,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, Context, EntityId, IntoElement, Pixels, Point, Render, Window, div, point, px, size,
+    Bounds, Context, EntityId, IntoElement, Pixels, Point, Render, SharedString, Styled as _,
+    Window, div, point, prelude::*, px, size,
 };
 
+use crate::ui::i18n::{L10nKey, t};
 use crate::ui::pane::{Dir, Pane};
-
 /// How much of a pane, in from a side that is also the tab's own edge, still
 /// means "beside everything else" rather than "split this pane".
 ///
@@ -81,14 +82,86 @@ impl<T> DropZone<T> {
     }
 }
 
-/// gpui's payload for the drag. It renders nothing: the feedback that matters
-/// is the landing lit up over the layout, and a shrunken copy of a terminal
-/// under the cursor would say less than the empty space it covered.
-pub(crate) struct DragPane;
+/// gpui's payload for the drag. It renders the pane as the tab being picked
+/// up: the title card follows the pointer while the landing lights the layout.
+#[derive(Clone)]
+pub(crate) struct DragPane {
+    title: Option<SharedString>,
+    agent: Option<crate::core::cli_agent::CLIAgent>,
+}
+
+impl DragPane {
+    pub(crate) fn new(
+        title: impl Into<SharedString>,
+        agent: Option<crate::core::cli_agent::CLIAgent>,
+    ) -> Self {
+        Self {
+            title: Some(title.into()),
+            agent,
+        }
+    }
+}
 
 impl Render for DragPane {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(title) = self.title.clone() else {
+            return div().into_any_element();
+        };
+        let agent = self.agent;
+        let (plate, ink) = agent.map_or((0x20334c, 0xE6E9EE), crate::ui::presets::agent_plate);
         div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .w(px(190.))
+            .h(px(36.))
+            .px(px(10.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(gpui::rgb(0x6f9fda))
+            .bg(gpui::rgb(0x20334c).opacity(0.94))
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::rgb(0x000000).opacity(0.42).into(),
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(26.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .text_color(gpui::rgb(0xe6e9ee))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(16.))
+                    .h(px(15.))
+                    .rounded(px(16. * crate::ui::sidebar_panes::STACK_RADIUS))
+                    .bg(gpui::rgb(plate))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(if let Some(agent) = agent {
+                        gpui::svg()
+                            .path(agent.icon_path())
+                            .size(px(9.))
+                            .text_color(gpui::rgb(ink))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .child(">_")
+                            .text_size(px(9.))
+                            .text_color(gpui::rgb(ink))
+                            .into_any_element()
+                    }),
+            )
+            .child(div().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .ml_auto()
+                    .text_size(px(9.))
+                    .text_color(gpui::rgb(0xa6c9f3))
+                    .child(t(L10nKey::PaneDragGhostHint)),
+            )
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .into_any_element()
     }
 }
 

@@ -1270,6 +1270,12 @@ pub struct Tty7App {
     )>,
     recent_refresh_inflight: bool,
     recent_refresh_dirty: bool,
+    /// Sidebar token aggregates. The sidebar renderer refreshes this entry when
+    /// the ledger's length, modification time or local day changes.
+    pub(crate) usage_cache: Option<(
+        (u64, std::time::SystemTime, i64),
+        Vec<tty7_core::core::usage_ledger::DailyUsage>,
+    )>,
     pub(crate) sidebar_recent_scroll: gpui::ScrollHandle,
     /// Per-group fold animation state: generation, the progress it started
     /// from, and the progress the group's rows are currently drawn at. A
@@ -2146,6 +2152,7 @@ impl Tty7App {
             recent_cache: None,
             recent_refresh_inflight: false,
             recent_refresh_dirty: false,
+            usage_cache: None,
             sidebar_recent_scroll: gpui::ScrollHandle::new(),
             sidebar_group_fold: std::collections::HashMap::new(),
             renaming: None,
@@ -12483,6 +12490,39 @@ impl Render for Tty7App {
                             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                             .child(content),
                     )
+                    .child({
+                        // Focus ring + outward glow, painted in workspace space
+                        // so the glow can extend beyond the pane's clipped bounds.
+                        let focus_rects = rects.clone();
+                        let focus_inks = chrome.focus_ink.clone();
+                        let pane_rad = crate::ui::pane_surface::radius(cx);
+                        let accent_color = cx.theme().accent;
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |_, _, window, _cx| {
+                                for (id, ink) in &focus_inks {
+                                    if ink.opacity <= 0. {
+                                        continue;
+                                    }
+                                    if let Some(rect) = focus_rects.get(id) {
+                                        let pane_bounds = gpui::Bounds {
+                                            origin: gpui::point(px(rect.x), px(rect.y)),
+                                            size: gpui::size(px(rect.w), px(rect.h)),
+                                        };
+                                        crate::ui::pane_surface::paint_focus_ring(
+                                            pane_bounds,
+                                            *ink,
+                                            accent_color,
+                                            pane_rad,
+                                            window,
+                                        );
+                                    }
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                    })
                     .into_any_element()
             }
         };

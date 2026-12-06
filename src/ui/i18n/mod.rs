@@ -1669,6 +1669,7 @@ l10n_keys! {
     AppSshReconnectFailed,
     AppSplitPaneFailed,
     PaneDragHandleTooltip,
+    PaneDragGhostHint,
     AppWorktreeRemoved,
     AppWorktreeRemoveFailed,
     AppForkStillConnecting,

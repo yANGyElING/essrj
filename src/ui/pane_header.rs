@@ -263,6 +263,10 @@ impl Tty7App {
         let let_go = state.clone();
         let lift_done = state.clone();
         let editing_title = rename_input.is_some();
+        let ghost_agent = slot
+            .terminal()
+            .and_then(|terminal| terminal.read(cx).agent());
+        let ghost_title = gpui::SharedString::from(title.clone());
         let title_area = div()
             .id(("pane-title", id.as_u64() as usize))
             .when(cfg!(test), |d| {
@@ -394,8 +398,11 @@ impl Tty7App {
                     .when(lifted, |area| {
                         let drag = drag.clone();
                         let state = lift_done.clone();
+                        let ghost_title = ghost_title.clone();
+                        let payload_agent = ghost_agent;
+                        let callback_agent = ghost_agent;
                         area.map(crate::ui::reorder::cursor_grab).on_drag(
-                            DragPane,
+                            DragPane::new(ghost_title.clone(), payload_agent),
                             move |_, _, _, cx| {
                                 // The drag takes the pointer away from this
                                 // area, so no mouse-up ever lands here to end
@@ -414,7 +421,7 @@ impl Tty7App {
                                 });
                                 cx.stop_propagation();
                                 pane_drag::begin(&drag, id);
-                                cx.new(|_| DragPane)
+                                cx.new(|_| DragPane::new(ghost_title.clone(), callback_agent))
                             },
                         )
                     })
@@ -443,7 +450,7 @@ impl Tty7App {
                                     format!("pane-title-lifted-{}", id.as_u64()).into()
                                 })
                             })
-                            .child(title),
+                            .child(title.clone()),
                     ),
             });
         // The disc comes from the shared row chrome module the sidebar's
@@ -485,6 +492,8 @@ impl Tty7App {
         // A dedicated grip left of the mark is the pane's only drag handle;
         // it exists only when there is a split to rearrange.
         let handle = draggable.then(|| {
+            let drag_title = gpui::SharedString::from(title.clone());
+            let drag_agent = ghost_agent;
             div()
                 .id(("pane-grip", id.as_u64() as usize))
                 .when(cfg!(test), |d| {
@@ -505,11 +514,14 @@ impl Tty7App {
                     cx.stop_propagation();
                     window.focus(&grip_focus, cx);
                 })
-                .on_drag(DragPane, move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    pane_drag::begin(&drag, id);
-                    cx.new(|_| DragPane)
-                })
+                .on_drag(
+                    DragPane::new(drag_title.clone(), drag_agent),
+                    move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        pane_drag::begin(&drag, id);
+                        cx.new(|_| DragPane::new(drag_title.clone(), drag_agent))
+                    },
+                )
                 .child(grip(cx.theme().muted_foreground))
         });
         div()

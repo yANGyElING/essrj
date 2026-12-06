@@ -168,8 +168,8 @@ pub struct ActiveFills {
     pub sidebar_danger: u32,
     pub sidebar_success: u32,
     pub sidebar_waiting: u32,
-    /// An agent that is present but not running: a quiet violet rather than
-    /// the rail's grey, so "idle" still reads as a state and not as nothing.
+    /// An agent that is present but not running: a quiet silver-grey, brighter
+    /// than a plain fill but still a state rather than nothing.
     pub sidebar_idle: u32,
 }
 

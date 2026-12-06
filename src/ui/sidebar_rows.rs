@@ -34,36 +34,40 @@ pub(crate) fn session_icon(
     session_icon_shaded(agent, remote, size, family, ink, false)
 }
 
-/// [`session_icon`] with the brand field held back: a pane that is not the one
-/// in hand keeps the mark but drops its colour, so the row still says which
-/// agent is running without competing with the current pane.
+/// Same geometry as [`session_icon`]. `shaded` is retained for callers that
+/// still name the old state; the active pane is marked by the blue border, so
+/// the brand plate never washes out.
 pub(crate) fn session_icon_shaded(
     agent: Option<crate::core::cli_agent::CLIAgent>,
     remote: bool,
     size: f32,
     family: gpui::SharedString,
     ink: gpui::Hsla,
-    shaded: bool,
+    _shaded: bool,
 ) -> gpui::Div {
     use gpui::prelude::*;
 
     let glyph = size * 0.54;
+    // A label, not a square: the same 16×15 optical box the sidebar's front
+    // card uses, so the pane title and the session row read as one shape.
+    let plate_w = size;
+    let plate_h = size * crate::ui::sidebar_panes::STACK_ASPECT;
     gpui::div()
         .flex()
         .items_center()
         .justify_center()
-        .size(gpui::px(size))
-        // The same rounded square as the session stack's cards, not a disc:
+        .w(gpui::px(plate_w))
+        .h(gpui::px(plate_h))
+        // The same rounded plate as the session stack's cards, not a disc:
         // the pane header's mark and the sidebar's front card name the same
         // pane and should not draw it as two different shapes.
         .rounded(gpui::px(size * crate::ui::sidebar_panes::STACK_RADIUS))
         .when_some(agent, |disc, agent| {
-            // Inactive panes keep the brand hue, just washed out, so a split
-            // still reads at a glance without competing with the focused one.
-            let wash = if shaded { 0.5 } else { 1. };
+            // The blue border is the only active marker. Every pane keeps its
+            // brand field at full strength so a split stays legible.
             let (plate, ink) = crate::ui::presets::agent_plate(agent);
-            let field = gpui::Hsla::from(gpui::rgb(plate)).opacity(wash);
-            let glyph_ink = gpui::Hsla::from(gpui::rgb(ink)).opacity(wash.max(0.7));
+            let field = gpui::Hsla::from(gpui::rgb(plate));
+            let glyph_ink = gpui::Hsla::from(gpui::rgb(ink));
             disc.bg(field).child(
                 gpui::svg()
                     .path(agent.icon_path())

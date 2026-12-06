@@ -12,17 +12,16 @@ const MAX_RATIO: f32 = 0.9;
 const DIVIDER_THICKNESS: f32 = 5.;
 
 /// The beat a pane takes to grow into a split, and the one it takes to leave.
-/// One clock for both: the width is the same width being handed over, and two
-/// lengths would read as the newcomer and the leaver moving at two speeds.
-pub(crate) const LAYOUT_MOTION_MS: u64 = 650;
+/// Independent from the sidebar's 500ms spring: a layout change is a direct
+/// manipulation, so it arrives quickly and keeps only a small final settling.
+pub(crate) const LAYOUT_MOTION_MS: u64 = 300;
 
-/// One critically damped spring progress for geometry and paint. No overshoot
-/// in terminal geometry; response is a tuning parameter, not a deadline.
+/// Fast out-quart progress: most of the travel lands early, with a short, soft
+/// convergence at the end. Unlike the sidebar's spring this is not used for
+/// panels or ink — only for pane widths being handed from one split to another.
 pub(crate) fn layout_progress(seconds: f32) -> f32 {
-    let x = (2. * std::f32::consts::PI / 0.36) * seconds.max(0.);
-    let z = 0.9_f32;
-    let d = (1. - z * z).sqrt();
-    (1. - (-z * x).exp() * ((d * x).cos() + z / d * (d * x).sin())).clamp(0., 1.)
+    let t = (seconds.max(0.) / (LAYOUT_MOTION_MS as f32 / 1000.)).clamp(0., 1.);
+    1. - (1. - t).powi(4)
 }
 
 static MOVING_SPLITS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
@@ -1419,11 +1418,7 @@ impl Pane<PaneSlot> {
                             )
                             .when_some(side, |row, side| row.child(side)),
                     )
-                    .child(crate::ui::pane_surface::frame(cx))
-                    .when_some(
-                        chrome.focus_ink.remove(&id).filter(|ink| ink.opacity > 0.),
-                        |pane, ink| pane.child(crate::ui::pane_surface::focus_ring(ink, cx)),
-                    );
+                    .child(crate::ui::pane_surface::frame(cx));
                 match layout_motion(id) {
                     // The width is already moving underneath — the pane grows
                     // in from nothing as its share of the split opens. What is
@@ -1719,14 +1714,14 @@ mod tests {
     }
 
     #[test]
-    fn spring_progress_is_bounded_and_settles() {
+    fn layout_progress_is_fast_and_settles_within_the_beat() {
         assert_eq!(layout_progress(0.), 0.);
-        assert!(layout_progress(0.1) > 0.45);
-        assert!(layout_progress(0.36) > 0.98);
+        assert!(layout_progress(0.1) > 0.75);
+        assert!(layout_progress(0.2) > 0.98);
         for frame in 0..1000 {
             assert!((0. ..=1.).contains(&layout_progress(frame as f32 / 1000.)));
         }
-        assert!((layout_progress(0.65) - 1.).abs() < 0.001);
+        assert!((layout_progress(0.3) - 1.).abs() < 0.001);
     }
 
     #[test]

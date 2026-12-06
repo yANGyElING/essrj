@@ -79,40 +79,64 @@ pub(crate) fn backdrop(inactive: f32, cx: &App) -> impl IntoElement {
     .size_full()
 }
 
-/// Only the outline scales. Paint in the leaf's actual bounds so scrolling,
-/// split resizing and nested layouts cannot leave the ring behind.
-pub(super) fn focus_ring(ink: super::pane_focus::FocusInk, cx: &App) -> impl IntoElement {
-    let radius = radius(cx);
-    let accent = cx.theme().accent.opacity(ink.opacity);
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            if ink.opacity <= 0. || bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
-                return;
-            }
-            // Stay within chrome padding even on ultrawide panes.
-            let inset_x = (bounds.size.width * ((1. - ink.scale) / 2.)).min(px(3.));
-            let inset_y = (bounds.size.height * ((1. - ink.scale) / 2.)).min(px(3.));
-            let ring = gpui::Bounds {
-                origin: point(bounds.origin.x + inset_x, bounds.origin.y + inset_y),
-                size: gpui::size(
-                    bounds.size.width - inset_x * 2.,
-                    bounds.size.height - inset_y * 2.,
-                ),
-            };
-            let r = fitted_radius(radius, ring.size.width.as_f32(), ring.size.height.as_f32());
-            window.paint_quad(quad(
-                ring,
-                px(r),
-                gpui::transparent_black(),
-                px(1.5),
-                accent,
-                BorderStyle::Solid,
-            ));
-        },
-    )
-    .absolute()
-    .size_full()
+/// Paint the focused pane's border and an outward glow in workspace space.
+///
+/// The ring used to live inside the pane, but the pane clips its own overflow
+/// so any glow spilling past the border was cut off. Painting here — in a
+/// workspace canvas above the pane elements — lets the border sit on the pane's
+/// edge and the glow halo spread into the workspace frame around it.
+pub(crate) fn paint_focus_ring(
+    pane_bounds: gpui::Bounds<gpui::Pixels>,
+    ink: super::pane_focus::FocusInk,
+    accent: gpui::Hsla,
+    pane_radius: f32,
+    window: &mut gpui::Window,
+) {
+    if ink.opacity <= 0. || pane_bounds.size.width <= px(0.) || pane_bounds.size.height <= px(0.) {
+        return;
+    }
+    // Apply the scale animation inset.
+    let inset_x = (pane_bounds.size.width * ((1. - ink.scale) / 2.)).min(px(3.));
+    let inset_y = (pane_bounds.size.height * ((1. - ink.scale) / 2.)).min(px(3.));
+    let ring = gpui::Bounds {
+        origin: point(
+            pane_bounds.origin.x + inset_x,
+            pane_bounds.origin.y + inset_y,
+        ),
+        size: gpui::size(
+            pane_bounds.size.width - inset_x * 2.,
+            pane_bounds.size.height - inset_y * 2.,
+        ),
+    };
+    let r = fitted_radius(
+        pane_radius,
+        ring.size.width.as_f32(),
+        ring.size.height.as_f32(),
+    );
+
+    // One crisp border and one soft outside halo. No spread: a spread reads as
+    // a thicker border in the six-pixel workspace frame; blur alone fades out.
+    window.paint_drop_shadows(
+        ring,
+        gpui::Corners::all(px(r)),
+        &[gpui::BoxShadow {
+            color: accent.opacity(0.20 * ink.opacity),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(14.),
+            spread_radius: px(0.),
+            inset: false,
+        }],
+    );
+
+    // The sharp border on top.
+    window.paint_quad(quad(
+        ring,
+        px(r),
+        gpui::transparent_black(),
+        px(1.),
+        accent.opacity(ink.opacity),
+        BorderStyle::Solid,
+    ));
 }
 
 pub(crate) fn frame(cx: &App) -> impl IntoElement {
