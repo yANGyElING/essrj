@@ -31,6 +31,7 @@ pub mod subagents;
 pub mod tab_view;
 pub mod term_modes;
 pub mod threads;
+pub mod usage_ledger;
 pub mod window_state;
 pub mod worktree;
 

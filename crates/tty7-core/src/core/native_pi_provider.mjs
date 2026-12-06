@@ -46,7 +46,7 @@ export function createNativeProviders(pi, control, ai) {
         const selection = { paneId: control.paneId, providerUuid: provider.providerUuid, id: target.id };
         return { selection, provider, configRevision: provider.revision, thinking, budget, model: physicalModel(provider, target.id, thinking), isCurrent: false };
     };
-    const dispatchControl = { read, assertCurrent: () => control.assertCurrent(), ack: () => {} };
+    const dispatchControl = { directory: control.directory, read, assertCurrent: () => control.assertCurrent(), ack: () => {} };
     const dispatch = createManagedDispatch({ control: dispatchControl, ai, adapters: Object.fromEntries(
         ["openai-completions", "openai-responses", "anthropic-messages"].map(api => [api, ai.getApiProvider(api)])),
         assertActive: () => control.assertCurrent() });
