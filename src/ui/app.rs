@@ -1270,6 +1270,11 @@ pub struct Tty7App {
     )>,
     recent_refresh_inflight: bool,
     recent_refresh_dirty: bool,
+    /// Sidebar token aggregates, keyed by ledger length, modification time and local day.
+    pub(crate) usage_cache: Option<(
+        (u64, std::time::SystemTime, i64),
+        Vec<tty7_core::core::usage_ledger::DailyUsage>,
+    )>,
     pub(crate) sidebar_recent_scroll: gpui::ScrollHandle,
     /// Per-group fold animation state: generation, the progress it started
     /// from, and the progress the group's rows are currently drawn at. A
@@ -2146,6 +2151,7 @@ impl Tty7App {
             recent_cache: None,
             recent_refresh_inflight: false,
             recent_refresh_dirty: false,
+            usage_cache: None,
             sidebar_recent_scroll: gpui::ScrollHandle::new(),
             sidebar_group_fold: std::collections::HashMap::new(),
             renaming: None,
