@@ -290,18 +290,6 @@ fn token_usage_date(days_ago: usize, today_days: i64) -> String {
     format!("{month:02}/{day:02}/{year}")
 }
 
-fn token_usage_tokens(index: usize) -> f32 {
-    if index % 29 == 4 || index % 47 == 0 {
-        0.
-    } else {
-        (24 + (index * 37 + (index / 7) * 19) % 118) as f32
-    }
-}
-
-fn token_usage_cost(tokens: f32) -> f32 {
-    ((tokens * 0.0065) * 100.).round() / 100.
-}
-
 fn token_usage_level(tokens: f32) -> usize {
     if tokens == 0. {
         0
@@ -320,12 +308,8 @@ fn token_usage_level(tokens: f32) -> usize {
 
 /// Six steps: empty, then five usage levels. Kept at module scope so a test can
 /// hold the palette length to the levels [`token_usage`] produces.
-const TOKEN_LEVELS_DARK: [u32; 6] = [
-    0x29292d, 0x37383d, 0x4b4c52, 0x64656b, 0x85868c, 0xb0b1b6,
-];
-const TOKEN_LEVELS_LIGHT: [u32; 6] = [
-    0xe2e3e8, 0xd9dade, 0xc2c3c8, 0xa9aaaf, 0x8d8e94, 0x72747b,
-];
+const TOKEN_LEVELS_DARK: [u32; 6] = [0x29292d, 0x37383d, 0x4b4c52, 0x64656b, 0x85868c, 0xb0b1b6];
+const TOKEN_LEVELS_LIGHT: [u32; 6] = [0xe2e3e8, 0xd9dade, 0xc2c3c8, 0xa9aaaf, 0x8d8e94, 0x72747b];
 
 /// A session row's second line names the directory the session runs in. The
 /// panes of a split session are carried by the stack in the icon slot instead.
@@ -707,29 +691,64 @@ impl Tty7App {
             .collect()
     }
 
-    /// The compact token usage strip from the sidebar demo. Values are deliberately
-    /// local fixture data until the provider usage stream is available; the view
-    /// shape and tooltip contract stay the same when that stream replaces them.
-    fn token_usage(&self, width: f32, scale: f32, cx: &mut Context<Self>) -> AnyElement {
-        const CELL: f32 = 9.;
-        const GAP: f32 = 3.;
-        const DAYS: usize = 365;
+    /// The compact token usage strip from the sidebar demo. The aggregates are
+    /// cached on `Tty7App` by ledger fingerprint, so a render does not re-read
+    /// the JSONL file on every frame.
+    fn token_usage(&mut self, width: f32, scale: f32, cx: &mut Context<Self>) -> AnyElement {
         let dark = crate::ui::theme::theme_dark(cx);
         let muted = cx.theme().muted_foreground;
         let text = cx.theme().sidebar_foreground;
-        let latest = DAYS - 1;
         let today = token_usage_today_days();
-        let latest_tokens = token_usage_tokens(latest);
-        let latest_cost = token_usage_cost(latest_tokens);
-        let latest_usage = format!("{latest_tokens:.0}k tokens");
-        let latest_spend = format!("${latest_cost:.2}");
+        const DAYS: usize = 365;
+        let mut usage_days = self.usage_cache.as_ref().map(|(_, days)| days.clone());
+        if let Some(path) = tty7_core::core::usage_ledger::ledger_path() {
+            if let Ok(metadata) = std::fs::metadata(&path) {
+                if let Ok(modified) = metadata.modified() {
+                    let fingerprint = (metadata.len(), modified, today);
+                    let fresh = self
+                        .usage_cache
+                        .as_ref()
+                        .is_some_and(|(cached, _)| *cached == fingerprint);
+                    if !fresh {
+                        let days =
+                            tty7_core::core::usage_ledger::daily_at(&path, today, DAYS as i64);
+                        usage_days = Some(days.clone());
+                        self.usage_cache = Some((fingerprint, days));
+                        cx.notify();
+                    }
+                }
+            }
+        }
+        let usage_days = usage_days.unwrap_or_default();
+        let usage_by_day: std::collections::BTreeMap<
+            i64,
+            tty7_core::core::usage_ledger::DailyUsage,
+        > = usage_days.into_iter().map(|day| (day.day, day)).collect();
+        let latest_tokens = usage_by_day
+            .get(&today)
+            .map(|day| day.total_tokens as f32 / 1000.)
+            .unwrap_or(0.);
+        let latest_spend = usage_by_day
+            .get(&today)
+            .and_then(|day| day.cost_complete.then_some(day.cost_micros))
+            .flatten()
+            .map(|micros| format!("${:.2}", micros as f64 / 1_000_000.))
+            .unwrap_or_else(|| "—".to_string());
+        let latest_usage = if latest_tokens == 0. {
+            "—".to_string()
+        } else if latest_tokens < 1. {
+            format!("{:.0} tokens", latest_tokens * 1000.)
+        } else {
+            format!("{latest_tokens:.0}k tokens")
+        };
         let levels = if dark {
             TOKEN_LEVELS_DARK
         } else {
             TOKEN_LEVELS_LIGHT
         };
-        let card_bg =
-            gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
+        let card_bg = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
+        const CELL: f32 = 9.;
+        const GAP: f32 = 3.;
         let available = (width - 24. * scale).max(CELL + GAP);
         let columns = ((available + GAP) / (CELL + GAP)).floor().max(7.) as usize;
         let visible = DAYS.min(columns * 7);
@@ -743,25 +762,44 @@ impl Tty7App {
                     cells.push(div().size(px(CELL)).into_any_element());
                     continue;
                 }
-                let index = start + offset;
-                let tokens = token_usage_tokens(index);
+                let day_index = DAYS - 1 - (start + offset);
+                let epoch_day = today - day_index as i64;
+                let usage = usage_by_day.get(&epoch_day);
+                let tokens = usage
+                    .map(|day| day.total_tokens as f32 / 1000.)
+                    .unwrap_or(0.);
                 let level = token_usage_level(tokens);
-                let cost = token_usage_cost(tokens);
-                let day = DAYS - 1 - index;
-                let date = token_usage_date(day, today);
+                let cost_line = usage
+                    .and_then(|day| day.cost_complete.then_some(day.cost_micros))
+                    .flatten()
+                    .map(|micros| format!("${:.2}", micros as f64 / 1_000_000.))
+                    .unwrap_or_else(|| "—".to_string());
+                let date = token_usage_date(day_index, today);
                 let value = if tokens == 0. {
                     "0 tokens".to_string()
+                } else if tokens < 1. {
+                    format!("{:.0} tokens", tokens * 1000.)
                 } else {
                     format!("{tokens:.0}k tokens")
                 };
                 let usage_line = format!("{}  {value}", t(L10nKey::SidebarUsage));
-                let spend_line = format!("{}  ${cost:.2}", t(L10nKey::SidebarSpend));
+                let spend_line = format!("{}  {cost_line}", t(L10nKey::SidebarSpend));
                 cells.push(
                     div()
                         .size(px(CELL))
                         .rounded(px(3.))
                         .bg(gpui::rgb(levels[level]))
-                        .id(format!("token-cell-{index}"))
+                        .id(format!("token-cell-{epoch_day}"))
+                        .hover(|cell| {
+                            cell.opacity(0.86).shadow(vec![gpui::BoxShadow {
+                                color: gpui::rgb(0x000000).opacity(0.28).into(),
+                                offset: gpui::point(px(0.), px(1.)),
+                                blur_radius: px(3.),
+                                spread_radius: px(0.5),
+                                inset: false,
+                            }])
+                        })
+                        .focus(|cell| cell.opacity(0.86))
                         .tooltip(move |window, cx| {
                             let date = date.clone();
                             let usage_line = usage_line.clone();
@@ -814,6 +852,7 @@ impl Tty7App {
         let axis = h_flex()
             .w_full()
             .justify_between()
+            .mt(px(1. * scale))
             .text_size(px(9. * scale))
             .text_color(muted)
             .children(months.into_iter().map(|month| div().child(month)));
@@ -836,7 +875,7 @@ impl Tty7App {
                 .child(
                     v_flex()
                         .min_w_0()
-                        .gap(px(2. * scale))
+                        .gap(px(1. * scale))
                         .child(
                             div()
                                 .truncate()
@@ -857,14 +896,14 @@ impl Tty7App {
         v_flex()
             .flex_shrink_0()
             .w_full()
-            .gap(px(9. * scale))
-            .px(px(12. * scale))
-            .pt(px(8. * scale))
-            .pb(px(4. * scale))
+            .gap(px(5. * scale))
+            .px(px(8. * scale))
+            .pt(px(3. * scale))
+            .pb(px(1. * scale))
             .child(
                 h_flex()
                     .w_full()
-                    .gap(px(7. * scale))
+                    .gap(px(5. * scale))
                     .child(card(
                         "icons/token-usage.svg",
                         t(L10nKey::SidebarTodayTokens),
@@ -882,7 +921,7 @@ impl Tty7App {
     }
 
     pub(crate) fn tab_sidebar(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -8535,17 +8574,10 @@ mod token_usage_tests {
     }
 
     #[test]
-    fn token_usage_cost_follows_its_tokens() {
-        assert_eq!(token_usage_cost(0.), 0.);
-        assert_eq!(token_usage_cost(84.), 0.55);
-    }
-
-    #[test]
     fn token_usage_palette_covers_every_level() {
         assert_eq!(TOKEN_LEVELS_DARK.len(), 6);
         assert_eq!(TOKEN_LEVELS_LIGHT.len(), 6);
-        for index in 0..365 {
-            let tokens = token_usage_tokens(index);
+        for tokens in [0., 20., 60., 95., 130., 180.] {
             let level = token_usage_level(tokens);
             assert!(level < TOKEN_LEVELS_DARK.len());
         }
