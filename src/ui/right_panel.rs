@@ -665,13 +665,21 @@ impl Tty7App {
             });
         let (backing, handle) = self.right_panel_resize(window, cx);
         let local = self.local_window_chrome(cx);
+        let radius = crate::ui::pane_surface::radius(cx);
         let content = v_flex()
             .relative()
             .size_full()
-            .rounded(px(13.))
+            .when(local, |panel| panel.rounded(px(radius)))
+            .when(!local, |panel| {
+                panel.rounded_tl(px(radius)).rounded_tr(px(radius))
+            })
             .overflow_hidden()
             .bg(crate::ui::theme::workspace_surface_color(cx))
-            .child(crate::ui::pane_surface::frame_without_bottom(cx))
+            .child(if local {
+                crate::ui::pane_surface::frame(cx).into_any_element()
+            } else {
+                crate::ui::pane_surface::frame_without_bottom(cx).into_any_element()
+            })
             .when(local, |panel| {
                 panel.child(div().flex_none().h(px(crate::ui::app::TITLE_BAR_HEIGHT)))
             })
