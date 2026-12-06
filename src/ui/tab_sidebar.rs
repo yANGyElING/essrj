@@ -638,12 +638,17 @@ impl Tty7App {
         if self.sidebar_rename_expands_rail() {
             return crate::ui::sidebar_width::COMFY.min(max);
         }
-        self.sidebar_width.get().clamp(row_metrics::AVATAR * 1.2, max)
+        self.sidebar_width
+            .get()
+            .clamp(row_metrics::AVATAR * 1.2, max)
     }
 
     fn sidebar_rename_expands_rail(&self) -> bool {
         icon_only(self.sidebar_width.get(), row_metrics::AVATAR)
-            && self.renaming.as_ref().is_some_and(|rename| rename.on_sidebar())
+            && self
+                .renaming
+                .as_ref()
+                .is_some_and(|rename| rename.on_sidebar())
     }
 
     /// Each row's `(title, directory, tooltip)`. Keep the directory visible
@@ -3841,7 +3846,9 @@ impl Tty7App {
                     }),
             )
             // Temporary editor space is not a resize starting point.
-            .when(!self.sidebar_rename_expands_rail(), |rail| rail.child(handle))
+            .when(!self.sidebar_rename_expands_rail(), |rail| {
+                rail.child(handle)
+            })
             .when(show_hint && !self.sidebar_rename_expands_rail(), |rail| {
                 rail.child(
                     div()
@@ -8073,19 +8080,29 @@ mod rename_surface_tests {
                 assert_eq!(app.sidebar_width.get(), compact_width);
             }
         });
-        let editor = vcx.debug_bounds("sidebar-rename-0").expect("target editor is drawn");
-        let row = vcx.debug_bounds("sidebar-row-0").expect("target row is drawn");
+        let editor = vcx
+            .debug_bounds("sidebar-rename-0")
+            .expect("target editor is drawn");
+        let row = vcx
+            .debug_bounds("sidebar-row-0")
+            .expect("target row is drawn");
         assert!(editor.size.width > px(0.) && row.contains(&editor.center()));
         assert!(vcx.debug_bounds("sidebar-rename-1").is_none());
         app.update_in(&mut vcx, |app, window, cx| {
             let input = app.renaming.as_ref().unwrap().input.clone();
-            input.update(cx, |state, cx| state.set_value("Renamed session", window, cx));
+            input.update(cx, |state, cx| {
+                state.set_value("Renamed session", window, cx)
+            });
         });
         vcx.simulate_keystrokes(if cancel { "escape" } else { "enter" });
         app.update_in(&mut vcx, |app, window, cx| {
             assert!(app.renaming.is_none());
             assert_eq!(app.tabs[1].name.as_deref(), Some("Current session"));
-            let expected = if cancel { "Original name" } else { "Renamed session" };
+            let expected = if cancel {
+                "Original name"
+            } else {
+                "Renamed session"
+            };
             assert_eq!(app.tabs[0].name.as_deref(), Some(expected));
             if compact {
                 assert_eq!(app.sidebar_px(window, cx), compact_width);

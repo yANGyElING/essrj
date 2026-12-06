@@ -3596,7 +3596,8 @@ impl TerminalView {
         cx.spawn(async move |this, cx| {
             if this
                 .update(cx, |view, cx| {
-                    view.terminal.register_ask_v1(view.input_window, cx.entity_id().as_u64());
+                    view.terminal
+                        .register_ask_v1(view.input_window, cx.entity_id().as_u64());
                 })
                 .is_err()
             {
@@ -3740,7 +3741,8 @@ impl TerminalView {
                     }
                     // Retry after releasing the current wakeup lease so writer
                     // progress racing failed admission can queue another wake.
-                    view.terminal.register_ask_v1(view.input_window, cx.entity_id().as_u64());
+                    view.terminal
+                        .register_ask_v1(view.input_window, cx.entity_id().as_u64());
                     clipboard_budget_blocked
                 });
                 if let (Some(trace), Some(start)) = (&event_trace, dispatch_start) {
@@ -4303,7 +4305,8 @@ impl TerminalView {
         self.remote_clipboard_write_in_flight = None;
         self.terminal
             .adopt_relink(stream, buffered, route, size, cell_w, cell_h)?;
-        self.terminal.register_ask_v1(self.input_window, cx.entity_id().as_u64());
+        self.terminal
+            .register_ask_v1(self.input_window, cx.entity_id().as_u64());
         self.sync_model_generation();
         self.link_probes
             .retarget_connection(self.host_id, self.terminal.published.snapshot().generation);
@@ -5160,7 +5163,8 @@ impl TerminalView {
         let owner = window.window_handle();
         if self.input_window != owner {
             self.input_window = owner;
-            self.terminal.register_ask_v1(owner, cx.entity_id().as_u64());
+            self.terminal
+                .register_ask_v1(owner, cx.entity_id().as_u64());
         }
         let _ = self.input_window_ready.try_send(());
     }

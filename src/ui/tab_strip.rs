@@ -2662,15 +2662,14 @@ impl Tty7App {
                         // Open the editor after that so it keeps keyboard focus.
                         window.defer(cx, move |window, cx| {
                             let _ = app.update(cx, |this, cx| {
-                                let Some(index) = this
-                                    .tabs
-                                    .iter()
-                                    .position(|tab| tab.tree_id.get() == target)
+                                let Some(index) =
+                                    this.tabs.iter().position(|tab| tab.tree_id.get() == target)
                                 else {
                                     return;
                                 };
                                 if from_sidebar {
-                                    let title = this.sidebar_titles(window, cx).swap_remove(index).0;
+                                    let title =
+                                        this.sidebar_titles(window, cx).swap_remove(index).0;
                                     this.start_rename_on(
                                         index,
                                         RenameSurface::Sidebar,

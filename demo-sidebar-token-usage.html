@@ -122,14 +122,10 @@ button { border: 0; background: none; padding: 0; cursor: pointer; }
   animation: arrive .42s var(--ease) both;
 }
 @keyframes arrive { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
-.usage-head { display: flex; align-items: center; justify-content: flex-end; margin-bottom: 9px; }
-.usage-switch { display: flex; align-items: center; gap: 1px; padding: 2px; border-radius: 8px; background: var(--sidebar-hover); }
-.usage-switch button { padding: 3px 7px; border-radius: 6px; color: var(--faint); font-size: 9px; line-height: 1; }
-.usage-switch button:hover { color: var(--text); }
-.usage-switch button.active { background: var(--sidebar-selected); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / .16); }
-.usage-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 0 0 9px; }
-.stat-card { min-width: 0; display: grid; grid-template-columns: 20px 1fr; align-items: center; gap: 7px; padding: 7px 8px; border-radius: 8px; background: var(--sidebar-hover); }
-.stat-icon { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: var(--sidebar-selected); color: var(--muted); font-size: 10px; font-weight: 750; }
+.usage-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 0 0 10px; }
+.stat-card { min-width: 0; display: grid; grid-template-columns: 22px 1fr; align-items: center; gap: 7px; padding: 7px 8px; border: 1px solid var(--line-soft); border-radius: 8px; background: color-mix(in srgb, var(--sidebar-hover) 72%, transparent); }
+.stat-icon { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 7px; background: var(--sidebar-selected); color: var(--muted); }
+.stat-icon svg { width: 13px; height: 13px; }
 .stat-copy { min-width: 0; display: grid; gap: 2px; }
 .stat-label { overflow: hidden; color: var(--muted); font-size: 9px; white-space: nowrap; text-overflow: ellipsis; }
 .stat-value { overflow: hidden; color: var(--text); font: 650 12px var(--mono); white-space: nowrap; text-overflow: ellipsis; }
@@ -176,7 +172,8 @@ button { border: 0; background: none; padding: 0; cursor: pointer; }
 }
 .tooltip.show { opacity: 1; transform: none; }
 .tooltip-date { color: var(--muted); font-size: 10px; }
-.tooltip-value { display: grid; gap: 2px; margin-top: 2px; color: var(--text); font: 700 12px var(--mono); }
+.tooltip-value { display: grid; gap: 3px; margin-top: 3px; color: var(--text); font-size: 10px; }
+.tooltip-value strong { font: 700 12px var(--mono); }
 .tooltip-value span { color: var(--muted); font-size: 10px; font-weight: 500; }
 
 .model-area { margin-top: 0; padding-top: 6px; border-top: 1px solid var(--line-soft); }
@@ -226,16 +223,15 @@ button { border: 0; background: none; padding: 0; cursor: pointer; }
     </section>
 
     <section class="usage" aria-label="Token 使用统计">
-      <div class="usage-head">
-        <div class="usage-switch" role="tablist" aria-label="统计范围">
-          <button class="active" data-mode="daily" type="button" role="tab" aria-selected="true">每天</button>
-          <button data-mode="weekly" type="button" role="tab" aria-selected="false">每周</button>
-          <button data-mode="cumulative" type="button" role="tab" aria-selected="false">累计</button>
-        </div>
-      </div>
       <div class="usage-summary">
-        <div class="stat-card"><span class="stat-icon" aria-hidden="true">↗</span><span class="stat-copy"><span class="stat-label">今日用量</span><span class="stat-value">128.4k tokens</span></span></div>
-        <div class="stat-card"><span class="stat-icon" aria-hidden="true">$</span><span class="stat-copy"><span class="stat-label">今日消耗</span><span class="stat-value">$0.84</span></span></div>
+        <div class="stat-card">
+          <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><path d="M4 14.5V16h12v-1.5M5.5 12V8.5M10 12V5M14.5 12V3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="m12.7 5.1 1.8-2.1 1.7 2.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span class="stat-copy"><span class="stat-label">今日用量</span><span class="stat-value">128.4k tokens</span></span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><path d="M10 3v14M13.5 6.2c0-1.4-1.4-2.2-3.5-2.2S6.5 4.8 6.5 6.2c0 1.7 1.5 2.2 3.5 2.8s3.5 1.1 3.5 2.8c0 1.4-1.5 2.4-3.5 2.4s-3.5-.9-3.5-2.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+          <span class="stat-copy"><span class="stat-label">今日消耗</span><span class="stat-value">$0.84</span></span>
+        </div>
       </div>
       <div class="heatmap-wrap">
         <div class="heatmap" id="heatmap" role="grid" aria-label="每日 token 用量"></div>
@@ -269,33 +265,11 @@ const costs = values.map((value, index) => +(value * 0.0065 + (index % 5) * 0.00
 const heatmap = document.querySelector('#heatmap');
 const wrap = document.querySelector('.heatmap-wrap');
 const tooltip = document.querySelector('#tooltip');
-let viewMode = 'daily';
 const formatTokens = value => value === 0 ? '0 tokens' : `${value.toFixed(1)}k tokens`;
 const formatCost = value => `$${value.toFixed(2)}`;
 const level = value => value === 0 ? 0 : value < 50 ? 1 : value < 85 ? 2 : value < 115 ? 3 : value < 140 ? 4 : 5;
-function buildPoints() {
-  if (viewMode === 'weekly') {
-    return Array.from({ length: Math.ceil(values.length / 7) }, (_, week) => {
-      const start = week * 7;
-      const end = Math.min(start + 7, values.length);
-      const tokens = values.slice(start, end).reduce((sum, value) => sum + value, 0);
-      const cost = costs.slice(start, end).reduce((sum, value) => sum + value, 0);
-      return { date: `${dates[start]}–${dates[end - 1]}`, tokens, cost, level: level(tokens / 7) };
-    });
-  }
-  if (viewMode === 'cumulative') {
-    let tokens = 0;
-    let cost = 0;
-    return values.map((value, index) => {
-      tokens += value;
-      cost += costs[index];
-      return { date: dates[index], tokens, cost, level: level(value) };
-    });
-  }
-  return values.map((value, index) => ({ date: dates[index], tokens: value, cost: costs[index], level: level(value) }));
-}
 function renderHeatmap() {
-  const points = buildPoints();
+  const points = values.map((value, index) => ({ date: dates[index], tokens: value, cost: costs[index], level: level(value) }));
   const cellStep = 12;
   const columns = Math.max(7, Math.floor((wrap.clientWidth - 2) / cellStep));
   const visiblePoints = Math.min(points.length, columns * 7);
@@ -320,7 +294,7 @@ function renderHeatmap() {
     cell.dataset.tokens = formatTokens(point.tokens);
     cell.dataset.cost = formatCost(point.cost);
     cell.setAttribute('role', 'gridcell');
-    cell.setAttribute('aria-label', `${point.date}，${cell.dataset.tokens}，${cell.dataset.cost}`);
+    cell.setAttribute('aria-label', `${point.date}，当天用量 ${cell.dataset.tokens}，当天消耗 ${cell.dataset.cost}`);
     cell.addEventListener('pointerenter', () => showTooltipForElement(cell));
     cell.addEventListener('pointermove', () => showTooltipForElement(cell));
     cell.addEventListener('pointerleave', hideTooltip);
@@ -331,23 +305,12 @@ function renderHeatmap() {
 }
 renderHeatmap();
 new ResizeObserver(renderHeatmap).observe(wrap);
-document.querySelectorAll('.usage-switch button').forEach(button => {
-  button.addEventListener('click', () => {
-    document.querySelectorAll('.usage-switch button').forEach(item => {
-      const active = item === button;
-      item.classList.toggle('active', active);
-      item.setAttribute('aria-selected', active ? 'true' : 'false');
-    });
-    viewMode = button.dataset.mode;
-    renderHeatmap();
-  });
-});
 function showTooltipForElement(cell) {
   tooltip.querySelector('.tooltip-date').textContent = cell.dataset.date;
   const tokenLine = tooltip.querySelector('.tooltip-value strong');
   const costLine = tooltip.querySelector('.tooltip-value span');
-  tokenLine.textContent = cell.dataset.tokens;
-  costLine.textContent = cell.dataset.cost;
+  tokenLine.textContent = `用量  ${cell.dataset.tokens}`;
+  costLine.textContent = `消耗  ${cell.dataset.cost}`;
   const rect = cell.getBoundingClientRect();
   tooltip.classList.add('show');
   requestAnimationFrame(() => placeTooltipNear(rect));
