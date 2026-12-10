@@ -22,7 +22,7 @@ impl Surface {
 
     pub fn sample(&self, now: Instant) -> (f32, f32) {
         let progress = ease(
-            (now.saturating_duration_since(self.started).as_secs_f32() / DURATION.as_secs_f32())
+            (now.saturating_duration_since(self.started).as_secs_f32() / crate::ui::motion::scale(DURATION).as_secs_f32())
                 .clamp(0., 1.),
         );
         (
@@ -32,7 +32,7 @@ impl Surface {
     }
 
     pub fn running(&self, now: Instant) -> bool {
-        self.from != self.to && now.saturating_duration_since(self.started) < DURATION
+        self.from != self.to && now.saturating_duration_since(self.started) < crate::ui::motion::scale(DURATION)
     }
 
     pub fn retarget(&mut self, open: bool, switching: bool, reduced: bool, now: Instant) {
@@ -98,7 +98,7 @@ impl Toggle {
     }
     pub fn sample(&self, now: Instant) -> f32 {
         let delta = ease(
-            (now.saturating_duration_since(self.started).as_secs_f32() / DURATION.as_secs_f32())
+            (now.saturating_duration_since(self.started).as_secs_f32() / crate::ui::motion::scale(DURATION).as_secs_f32())
                 .clamp(0., 1.),
         );
         self.from + (self.to - self.from) * delta
@@ -113,7 +113,7 @@ impl Toggle {
         self.started = now;
     }
     pub fn running(&self, now: Instant) -> bool {
-        self.from != self.to && now.saturating_duration_since(self.started) < DURATION
+        self.from != self.to && now.saturating_duration_since(self.started) < crate::ui::motion::scale(DURATION)
     }
 }
 
@@ -140,7 +140,7 @@ impl Segment {
     }
     pub fn sample(&self, now: Instant) -> SegmentPose {
         let delta = ease(
-            (now.saturating_duration_since(self.started).as_secs_f32() / DURATION.as_secs_f32())
+            (now.saturating_duration_since(self.started).as_secs_f32() / crate::ui::motion::scale(DURATION).as_secs_f32())
                 .clamp(0., 1.),
         );
         SegmentPose {
@@ -158,7 +158,7 @@ impl Segment {
         self.to
     }
     pub fn running(&self, now: Instant) -> bool {
-        self.from != self.to && now.saturating_duration_since(self.started) < DURATION
+        self.from != self.to && now.saturating_duration_since(self.started) < crate::ui::motion::scale(DURATION)
     }
 }
 

@@ -106,6 +106,26 @@ const SCROLLBAR_WINDOW_INSET: f32 = 12.;
 const CONTENT_W: f32 = 420.;
 const CONTENT_MIN_W: f32 = NARROWEST_WINDOW - NAV_W_MIN - SSH_LIST_W_MIN - SSH_DETAIL_PAD;
 
+/// The nav in the order the arrow keys walk it. The visible nav is broken into
+/// four groups, but the keys see one list — the same order the groups draw.
+const NAV_ORDER: [SettingsSection; 9] = [
+    SettingsSection::General,
+    SettingsSection::Appearance,
+    SettingsSection::Terminal,
+    SettingsSection::KeyboardMouse,
+    SettingsSection::WindowTabs,
+    SettingsSection::Ssh,
+    SettingsSection::Agents,
+    SettingsSection::Providers,
+    SettingsSection::About,
+];
+
+/// One focus handle per nav row, in `NAV_ORDER`, so the arrow keys and the
+/// tab ring walk the same list the groups draw.
+pub(crate) fn nav_focus_handles(cx: &gpui::App) -> Vec<gpui::FocusHandle> {
+    (0..NAV_ORDER.len()).map(|_| cx.focus_handle()).collect()
+}
+
 /// What the settings page is made of at a given window width.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct SettingsColumns {
@@ -287,6 +307,20 @@ const STACK_FORWARD_ENDS_BELOW: f32 = 340.;
 /// The scrollback presets, and the labels their cells carry, in draw order.
 /// One list each so the number a cell writes is the number it shows —
 /// `preset_row_labels_name_the_value_they_write` holds the two together.
+/// The accent palette: eight hues that read as the accent in both polarities.
+/// Picking one is an ordinary theme edit, so it lands in the same draft and the
+/// same save as a colour typed into the picker.
+const ACCENT_SWATCHES: [(u8, u8, u8); 8] = [
+    (0x4f, 0x8c, 0xff),
+    (0x22, 0xc5, 0x5e),
+    (0x14, 0xb8, 0xa6),
+    (0xf5, 0x9e, 0x0b),
+    (0xef, 0x44, 0x44),
+    (0xec, 0x48, 0x99),
+    (0xa8, 0x55, 0xf7),
+    (0x64, 0x74, 0x8b),
+];
+
 const SCROLLBACK_BUCKETS: [usize; 3] = [1_000, 10_000, 100_000];
 const SCROLLBACK_LABELS: [&str; 3] = ["1,000", "10,000", "100,000"];
 
@@ -370,7 +404,7 @@ fn window_overrides_active(config: &Config, backdrop_is_local: bool) -> bool {
         || (backdrop_is_local && config.window_backdrop != WindowBackdrop::Auto)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsSection {
     General,
     Appearance,
@@ -401,6 +435,22 @@ impl SettingsSection {
         match self {
             Self::Keybindings => Self::KeyboardMouse,
             other => other,
+        }
+    }
+
+    /// The line under a page's title: what this page is for, in one breath.
+    pub(crate) fn description(self) -> L10nKey {
+        match self {
+            Self::General => L10nKey::SettingsDescGeneral,
+            Self::Appearance => L10nKey::SettingsDescAppearance,
+            Self::Terminal => L10nKey::SettingsDescTerminal,
+            Self::KeyboardMouse => L10nKey::SettingsDescKeyboardMouse,
+            Self::WindowTabs => L10nKey::SettingsDescWindowTabs,
+            Self::Ssh => L10nKey::SettingsDescSsh,
+            Self::Agents => L10nKey::SettingsDescAgents,
+            Self::Providers => L10nKey::SettingsDescProviders,
+            Self::Keybindings => L10nKey::SettingsDescKeybindings,
+            Self::About => L10nKey::SettingsDescAbout,
         }
     }
 
@@ -470,6 +520,32 @@ pub(crate) fn modified_settings_titles(cfg: &Config) -> Vec<L10nKey> {
         .filter(|entry| entry.modified(cfg))
         .map(|entry| entry.title)
         .collect()
+}
+
+/// The keybindings row is its own page with its own restore button, and the
+/// global sweep has always left the shortcut map alone. Neither sweep may name
+/// that row, or "restore defaults" would quietly take away custom bindings.
+fn restorable(titles: impl Iterator<Item = L10nKey>) -> Vec<L10nKey> {
+    titles
+        .filter(|title| *title != L10nKey::SettingsSearchKeybindingsTitle)
+        .collect()
+}
+
+/// What the global restore sweeps, and what its button counts.
+pub(crate) fn global_restore_titles(cfg: &Config) -> Vec<L10nKey> {
+    restorable(modified_settings_titles(cfg).into_iter())
+}
+
+/// The off-default rows on one page, in catalog order. The count in the page
+/// header and the rows the page's restore button writes come from here, so the
+/// two cannot disagree.
+pub(crate) fn section_restore_titles(section: SettingsSection, cfg: &Config) -> Vec<L10nKey> {
+    restorable(
+        settings_search_entries()
+            .iter()
+            .filter(|entry| entry.modified(cfg) && search_result_section(entry) == section)
+            .map(|entry| entry.title),
+    )
 }
 
 fn settings_search_entries() -> &'static [SearchEntry] {
@@ -569,7 +645,7 @@ fn settings_search_entries() -> &'static [SearchEntry] {
             keywords: SettingsSearchPaneShadowKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsFontSize,
             keywords: SettingsSearchFontSizeKeywords,
         },
@@ -589,48 +665,53 @@ fn settings_search_entries() -> &'static [SearchEntry] {
             keywords: SettingsSearchSidebarFontKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsLineHeight,
             keywords: SettingsSearchLineHeightKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsFontFamily,
             keywords: SettingsSearchFontFamilyKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsBoldFont,
             keywords: SettingsSearchBoldFontKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsItalicFont,
             keywords: SettingsSearchItalicFontKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsFontLigatures,
             keywords: SettingsSearchFontLigaturesKeywords,
         },
         #[cfg(target_os = "macos")]
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsFontThicken,
             keywords: SettingsSearchFontThickenKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
+            title: SettingsTypography,
+            keywords: SettingsSearchTypographyKeywords,
+        },
+        SearchEntry {
+            section: Terminal,
             title: SettingsCursorShape,
             keywords: SettingsSearchCursorShapeKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsCursorBlink,
             keywords: SettingsSearchCursorBlinkKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsCursorMotion,
             keywords: SettingsSearchCursorMotionKeywords,
         },
@@ -640,12 +721,12 @@ fn settings_search_entries() -> &'static [SearchEntry] {
             keywords: SettingsSearchAnsiColorsKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsBackgroundImage,
             keywords: SettingsSearchBackgroundImageKeywords,
         },
         SearchEntry {
-            section: Appearance,
+            section: Terminal,
             title: SettingsImageOpacity,
             keywords: SettingsSearchImageOpacityKeywords,
         },
@@ -906,6 +987,11 @@ fn settings_search_entries() -> &'static [SearchEntry] {
             keywords: SettingsSearchDiffPreviewFromCountsKeywords,
         },
         SearchEntry {
+            section: WindowTabs,
+            title: SettingsAnimation,
+            keywords: SettingsSearchAnimationKeywords,
+        },
+        SearchEntry {
             section: General,
             title: SettingsNotifyOnCommandFinish,
             keywords: SettingsSearchNotifyOnCommandFinishKeywords,
@@ -956,6 +1042,7 @@ fn settings_search_entries() -> &'static [SearchEntry] {
 impl SearchEntry {
     fn config_key(&self) -> &'static str {
         match self.title {
+            L10nKey::SettingsAnimation => "animation_style",
             L10nKey::SettingsDimInactivePanes => "dim_inactive_panes",
             L10nKey::SettingsPaneShadow => "pane_shadow",
             L10nKey::SettingsCursorBlink => "cursor_blink",
@@ -1026,6 +1113,101 @@ impl SearchEntry {
             _ => "",
         }
     }
+    /// What the row is set to right now, as one line of text.
+    ///
+    /// A whitelist, deliberately: walking the serialized config would put
+    /// values like the HTTP proxy URL or the shell arguments on a list anyone
+    /// can screenshot, and it would print them in their stored form rather
+    /// than the words the control uses. Rows not named here show no value —
+    /// their detail lives on the page the row opens.
+    fn current_value(&self, cfg: &Config) -> Option<String> {
+        let on_off = |on: bool| {
+            t(if on {
+                L10nKey::SettingsValueOn
+            } else {
+                L10nKey::SettingsValueOff
+            })
+            .to_string()
+        };
+        let some = |value: String| Some(value);
+        match self.title {
+            L10nKey::SettingsFontSize => some(format!("{:.0}", cfg.font_size)),
+            L10nKey::SettingsUiFontSize => some(format!("{:.0}", cfg.ui_font_size)),
+            L10nKey::SettingsSidebarFontSize => some(format!("{:.0}", cfg.sidebar_font_size)),
+            L10nKey::SettingsLineHeight => some(format!("{:.2}", cfg.line_height)),
+            L10nKey::SettingsScrollback => some(group_thousands(cfg.scrollback_limit)),
+            L10nKey::SettingsScrollSpeed => some(format!("{:.2}×", cfg.mouse_scroll_multiplier)),
+            L10nKey::SettingsNotifyThreshold => some(format!("{}s", cfg.notify_threshold_secs)),
+            L10nKey::SettingsOpacity => some(format!("{:.0}%", cfg.window_opacity.unwrap_or(1.) * 100.)),
+            L10nKey::SettingsLanguage => some(cfg.gui_language.clone()),
+            L10nKey::SettingsFontFamily => Some(cfg.font_family.clone()),
+            L10nKey::SettingsBoldFont => cfg.font_family_bold.clone(),
+            L10nKey::SettingsItalicFont => cfg.font_family_italic.clone(),
+            L10nKey::SettingsUiFontFamily => cfg.ui_font_family.clone(),
+            L10nKey::SettingsSidebarFontFamily => cfg.sidebar_font_family.clone(),
+            L10nKey::SettingsAnimation => some(
+                t(match cfg.animation_style {
+                    crate::core::config::AnimationStyle::Natural => {
+                        L10nKey::SettingsAnimationNatural
+                    }
+                    crate::core::config::AnimationStyle::Snappy => L10nKey::SettingsAnimationSnappy,
+                    crate::core::config::AnimationStyle::Off => L10nKey::SettingsAnimationOff,
+                })
+                .to_string(),
+            ),
+            L10nKey::SettingsCursorShape => some(
+                t(match cfg.cursor_style {
+                    CursorStyle::Block => L10nKey::CursorShapeBlock,
+                    CursorStyle::Bar => L10nKey::CursorShapeBar,
+                    CursorStyle::Underline => L10nKey::CursorShapeUnderline,
+                })
+                .to_string(),
+            ),
+            L10nKey::SettingsCursorMotion => some(
+                t(match cfg.cursor_motion {
+                    CursorMotion::Off => L10nKey::CursorMotionOff,
+                    CursorMotion::Smooth => L10nKey::CursorMotionSmooth,
+                })
+                .to_string(),
+            ),
+            L10nKey::SettingsTerminalBell => some(
+                t(match cfg.bell {
+                    BellMode::None => L10nKey::SettingsBellModeOff,
+                    BellMode::Visual => L10nKey::SettingsBellModeVisual,
+                    BellMode::Audible => L10nKey::SettingsBellModeAudible,
+                    BellMode::Both => L10nKey::SettingsBellModeBoth,
+                })
+                .to_string(),
+            ),
+            L10nKey::SettingsTabBarPosition => some(
+                t(match cfg.tab_bar_position {
+                    TabBarPosition::Top => L10nKey::SettingsTop,
+                    TabBarPosition::Left => L10nKey::SettingsLeft,
+                })
+                .to_string(),
+            ),
+            L10nKey::SettingsCursorBlink => some(on_off(cfg.cursor_blink)),
+            L10nKey::SettingsSmoothScroll => some(on_off(cfg.smooth_scroll)),
+            L10nKey::SettingsCopyOnSelect => some(on_off(cfg.copy_on_select)),
+            L10nKey::SettingsSmartSelection => some(on_off(cfg.smart_select)),
+            L10nKey::DetectUrls => some(on_off(cfg.link_url)),
+            L10nKey::SettingsReportMouseToApps => some(on_off(cfg.mouse_reporting)),
+            L10nKey::SettingsFocusFollowsMouse => some(on_off(cfg.focus_follows_mouse)),
+            L10nKey::SettingsHideMouseWhileTyping => some(on_off(cfg.mouse_hide_while_typing)),
+            L10nKey::SettingsRestoreLastLayout => some(on_off(cfg.restore_session)),
+            L10nKey::SettingsPerPaneHistory => some(on_off(cfg.per_pane_history)),
+            L10nKey::SettingsShowTrayIcon => some(on_off(cfg.show_tray_icon)),
+            L10nKey::SettingsSidebarGrouping => some(on_off(cfg.sidebar_auto_grouping)),
+            L10nKey::SettingsDiffPreviewFromCounts => some(on_off(cfg.sidebar_diff_preview)),
+            L10nKey::SettingsRememberWindowSize => some(on_off(cfg.remember_window_size)),
+            L10nKey::SettingsCheckUpdatesOnLaunch => some(on_off(cfg.check_for_updates)),
+            L10nKey::SettingsAutoDownload => some(on_off(cfg.auto_download_updates)),
+            L10nKey::SettingsVerifyHostKeys => Some(on_off(cfg.verify_host_keys)),
+            L10nKey::WarnBeforeClosing => Some(on_off(cfg.ssh_warn_on_close)),
+            _ => None,
+        }
+    }
+
     fn description(&self) -> &'static str {
         match self.title {
             L10nKey::SettingsUiFontSize => t(L10nKey::SettingsUiFontSizeDesc),
@@ -1116,6 +1298,7 @@ impl SearchEntry {
             L10nKey::SettingsDimInactivePanes => {
                 cfg.dim_inactive_panes != defaults.dim_inactive_panes
             }
+            L10nKey::SettingsAnimation => cfg.animation_style != defaults.animation_style,
             L10nKey::SettingsPaneShadow => cfg.pane_shadow != defaults.pane_shadow,
             L10nKey::SettingsCursorBlink => cfg.cursor_blink != defaults.cursor_blink,
             L10nKey::SettingsCursorShape => cfg.cursor_style != defaults.cursor_style,
@@ -1411,6 +1594,13 @@ pub(crate) struct SettingsState {
     /// claims. Searching tells you "Appearance (2)"; these are what carry you
     /// to the two, which on a long page start well below the fold.
     pub(crate) content_scroll: gpui::ScrollHandle,
+    /// Where each page was last left. Switching categories puts the reader
+    /// back where they were instead of at the top of a long page again.
+    pub(crate) section_offsets:
+        std::collections::HashMap<SettingsSection, gpui::Point<gpui::Pixels>>,
+    /// Keyboard focus for each nav tile, so Up/Down can move between them
+    /// without the mouse and Tab can reach them.
+    pub(crate) nav_focus: Vec<gpui::FocusHandle>,
     pub(crate) theme_list_scroll: gpui::ScrollHandle,
     pub(crate) search_anchor: gpui::ScrollAnchor,
     /// Set when the query or the section changes, and spent by the next render
@@ -2438,7 +2628,6 @@ impl Tty7App {
             state.search_active = false;
             state.focused_setting = setting;
             state.reveal_first_hit.set(setting.is_some());
-            state.content_scroll.set_offset(gpui::point(px(0.), px(0.)));
             state.theme_panel_open = false;
             state.theme_page_open = false;
             if target == SettingsSection::Ssh
@@ -2451,6 +2640,15 @@ impl Tty7App {
             }
         }
         self.select_settings_section(target, cx);
+        if setting.is_some() {
+            if let Some(state) = self.active_settings_mut() {
+                // A jump to a row starts from the top of the page: the row it
+                // lands on is the only position worth keeping, and the saved
+                // one would fight the anchor that scrolls to it.
+                state.content_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                state.section_offsets.remove(&target);
+            }
+        }
     }
 
     /// One row of the search results. The results are a table of contents:
@@ -2476,9 +2674,15 @@ impl Tty7App {
         let open: RowAction = std::rc::Rc::new(move |this, window, cx| {
             this.navigate_settings(section, Some(title), window, cx)
         });
+        // Say where the row lives and what it is set to, so the reader can tell
+        // whether it is already the value they want before leaving the results.
+        let desc = match entry.current_value(cx.global::<Config>()) {
+            Some(value) => format!("{} · {value}", entry.description()),
+            None => entry.description().to_string(),
+        };
         self.settings_result_row(
             t(title),
-            entry.description(),
+            desc,
             chevron,
             SharedString::from(format!("search-result-{title:?}")),
             open,
@@ -2493,8 +2697,7 @@ impl Tty7App {
         };
         let query = state.search.read(cx).value().trim().to_lowercase();
         let modified_only = state.modified_only;
-        let cfg = cx.global::<Config>();
-        let matches = sorted_search_matches(&query, modified_only, cfg);
+        let matches = sorted_search_matches(&query, modified_only, cx.global::<Config>());
         let has_matches = !matches.is_empty();
         let selection = state.search_selection;
         // The results read as one list of groups: a section label, then the
@@ -2619,7 +2822,8 @@ impl Tty7App {
         // wallpaper); without it the image would blink out for as long as
         // settings is open.
         let background_layers = crate::ui::app::overlay_surface_layers(cx);
-        let (foreground, header_muted) = (theme.foreground, theme.muted_foreground);
+        let (foreground, header_muted, accent) =
+            (theme.foreground, theme.muted_foreground, theme.accent);
         let note_bg = theme.secondary.opacity(0.5);
 
         let (focus_handle, section, theme_panel_open, search) = match self.active_settings() {
@@ -2645,6 +2849,12 @@ impl Tty7App {
         let ui_scale = ui_scale(cx);
         self.settings_viewport_w.set(viewport_w);
         let cols = settings_columns_scaled(layout_section, show_theme_panel, viewport_w, ui_scale);
+        let compact_nav = viewport_w < 840.;
+        let nav_w = if compact_nav {
+            (56. * ui_scale).round()
+        } else {
+            cols.nav
+        };
         self.settings_row_width.set(settings_row_width(
             layout_section,
             show_theme_panel,
@@ -2693,6 +2903,14 @@ impl Tty7App {
         // running — how many settings inside it match.
         let nav_item = |label: &'static str, target: SettingsSection, icon: Icon| {
             let view = cx.entity();
+            let nav_index = NAV_ORDER
+                .iter()
+                .position(|&section| section == target)
+                .unwrap_or(0);
+            let nav_focus = self
+                .active_settings()
+                .map(|state| state.nav_focus[nav_index].clone())
+                .unwrap();
             let count = if !query.is_empty() {
                 section_match_count(target, &query)
             } else if modified_only {
@@ -2703,14 +2921,60 @@ impl Tty7App {
             let active = section.navigation_section() == target;
             let item = h_flex()
                 .id(SharedString::from(format!("settings-nav-{target:?}")))
-                .h(px(settings_style::NAV_ITEM_H))
+                .h(px(if compact_nav {
+                    40.
+                } else {
+                    settings_style::NAV_ITEM_H
+                }))
+                .w_full()
                 .px(px(8.))
                 .gap(px(10.))
                 .items_center()
                 .rounded(px(settings_style::NAV_ITEM_RADIUS))
+                // A border that is always there keeps the focus ring from
+                // moving the label when it appears.
+                .border_1()
+                .border_color(gpui::transparent_black())
                 .cursor_pointer()
                 .when(active, |item| item.bg(chrome.nav_active))
                 .when(!active, |item| item.hover(|item| item.bg(chrome.nav_hover)))
+                // While searching, a category with no hits steps back; the
+                // ones that do have hits stay at full contrast.
+                .when(!query.is_empty() && count == 0, |item| item.opacity(0.45))
+                .focusable()
+                .aria_label(t(target.title()))
+                .aria_selected(active)
+                .track_focus(&nav_focus)
+                .focus(|item| item.bg(chrome.nav_active).border_color(accent))
+                .on_key_down({
+                    let view = view.clone();
+                    move |ev: &KeyDownEvent, window, cx| {
+                        let key = ev.keystroke.key.as_str();
+                        if key == "enter" || key == "space" {
+                            view.update(cx, |this, cx| {
+                                this.navigate_settings(target, None, window, cx)
+                            });
+                            cx.stop_propagation();
+                            return;
+                        }
+                        let delta = match key {
+                            "up" | "left" => -1isize,
+                            "down" | "right" => 1isize,
+                            _ => return,
+                        };
+                        let next = (nav_index as isize + delta)
+                            .rem_euclid(NAV_ORDER.len() as isize)
+                            as usize;
+                        let Some(next) = view.update(cx, |this, _| {
+                            this.active_settings()
+                                .map(|state| state.nav_focus[next].clone())
+                        }) else {
+                            return;
+                        };
+                        next.focus(window, cx);
+                        cx.stop_propagation();
+                    }
+                })
                 .on_click(move |_, window, cx| {
                     view.update(cx, |this, cx| {
                         this.navigate_settings(target, None, window, cx)
@@ -2726,8 +2990,13 @@ impl Tty7App {
                         .rounded(px(settings_style::NAV_TILE_RADIUS))
                         .bg(rgba(nav_hue(target)))
                         .child(icon.size(px(15.)).text_color(rgb(0xffffff))),
-                )
-                .child(
+                );
+            // A narrow window keeps the icons and drops the labels; the
+            // name is still on hover and in the category menu.
+            if compact_nav {
+                item.justify_center()
+            } else {
+                let item = item.child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -2737,15 +3006,16 @@ impl Tty7App {
                         .text_color(foreground)
                         .child(label),
                 );
-            if count > 0 {
-                item.child(
-                    div()
-                        .text_size(px(settings_style::NAV_COUNT_SIZE))
-                        .text_color(header_muted)
-                        .child(format!("{count}")),
-                )
-            } else {
-                item
+                if count > 0 {
+                    item.child(
+                        div()
+                            .text_size(px(settings_style::NAV_COUNT_SIZE))
+                            .text_color(header_muted)
+                            .child(format!("{count}")),
+                    )
+                } else {
+                    item
+                }
             }
         };
 
@@ -2814,8 +3084,46 @@ impl Tty7App {
                     .child(t(L10nKey::SettingsModifiedOnly)),
             );
 
+        // A narrow window has no room for a label column, so the nav becomes
+        // an icon rail and the names move into a category menu.
+        let compact_category_button = {
+            let view = cx.entity();
+            Button::new("settings-nav-categories")
+                .icon(Icon::new(IconName::ChevronDown))
+                .ghost()
+                .tooltip(t(L10nKey::SettingsHeader))
+                .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, _window, _cx| {
+                    let mut menu = menu.min_w(px(180.));
+                    for target in SettingsSection::ALL {
+                        let view = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(t(target.title()))
+                                .checked(section == target)
+                                .on_click(move |_, window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.navigate_settings(target, None, window, cx)
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                })
+        };
+        let compact_search_button = Button::new("settings-nav-search")
+            .icon(Icon::empty().path("stock/icons/search.svg"))
+            .ghost()
+            .tooltip(t(L10nKey::SearchSettings))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(state) = this.active_settings() {
+                    state
+                        .search
+                        .clone()
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+            }));
+
         let nav = v_flex()
-            .w(px(cols.nav))
+            .w(px(nav_w))
             .h_full()
             .flex_shrink_0()
             .bg(chrome.nav)
@@ -2826,50 +3134,62 @@ impl Tty7App {
                     .w_full()
                     .pt(px(crate::ui::app::TITLE_BAR_HEIGHT + 14.))
                     .pb(px(10.))
-                    .px(px(12.))
+                    .px(px(if compact_nav { 8. } else { 12. }))
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .debug_selector(|| "settings-header".into())
-                            .px(px(2.))
-                            .pb(px(12.))
-                            .text_size(px(settings_style::TITLE_SIZE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(foreground)
-                            .child(t(L10nKey::SettingsHeader)),
-                    )
-                    .child(
-                        h_flex()
-                            .h(px(30.))
-                            .px(px(8.))
-                            .gap(px(6.))
-                            .items_center()
-                            .rounded(px(8.))
-                            .bg(chrome.well)
-                            .child(
-                                Icon::empty()
-                                    .path("stock/icons/search.svg")
-                                    .size(px(14.))
-                                    .text_color(header_muted),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&search).appearance(false).pl_0()),
-                            ),
-                    ),
+                    .when(compact_nav, |c| {
+                        c.child(
+                            div()
+                                .debug_selector(|| "settings-header".into())
+                                .child(compact_category_button),
+                        )
+                        .child(compact_search_button)
+                    })
+                    .when(!compact_nav, |c| {
+                        c.child(
+                            div()
+                                .debug_selector(|| "settings-header".into())
+                                .px(px(2.))
+                                .pb(px(12.))
+                                .text_size(px(settings_style::TITLE_SIZE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(foreground)
+                                .child(t(L10nKey::SettingsHeader)),
+                        )
+                        .child(
+                            h_flex()
+                                .h(px(30.))
+                                .px(px(8.))
+                                .gap(px(6.))
+                                .items_center()
+                                .rounded(px(8.))
+                                .bg(chrome.well)
+                                .child(
+                                    Icon::empty()
+                                        .path("stock/icons/search.svg")
+                                        .size(px(14.))
+                                        .text_color(header_muted),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&search).appearance(false).pl_0()),
+                                ),
+                        )
+                    }),
             )
             .child(nav_body)
-            .child(
-                v_flex()
-                    .w_full()
-                    .px(px(12.))
-                    .py(px(9.))
-                    .border_t_1()
-                    .border_color(chrome.hair)
-                    .child(modified_chip),
-            );
+            .when(!compact_nav, |n| {
+                n.child(
+                    v_flex()
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(9.))
+                        .border_t_1()
+                        .border_color(chrome.hair)
+                        .child(modified_chip),
+                )
+            });
 
         let themes_page = !searching
             && section == SettingsSection::Appearance
@@ -2929,6 +3249,13 @@ impl Tty7App {
         } else {
             t(section.title()).into()
         };
+
+        // Only a real category gets an intro. The theme picker, a host and a
+        // provider are sub-pages of their category and carry their own title.
+        let page_intro = !searching && !themes_page && !ssh_page && !providers_page;
+        // The same list the page's restore button walks, so the count in the
+        // header and the rows it writes cannot disagree.
+        let section_modified = section_restore_titles(section, cx.global::<Config>()).len();
 
         let content = if searching {
             self.render_settings_search(cx)
@@ -3045,6 +3372,87 @@ impl Tty7App {
                                                 .child(page_title.clone()),
                                         ),
                                 )
+                                .when(compact_nav, |v| {
+                                    v.mb(px(8.)).child(
+                                        h_flex()
+                                            .h(px(30.))
+                                            .px(px(8.))
+                                            .gap(px(6.))
+                                            .items_center()
+                                            .rounded(px(8.))
+                                            .bg(chrome.well)
+                                            .child(
+                                                Icon::empty()
+                                                    .path("stock/icons/search.svg")
+                                                    .size(px(14.))
+                                                    .text_color(header_muted),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(
+                                                        Input::new(&search).appearance(false).pl_0(),
+                                                    ),
+                                            ),
+                                    )
+                                })
+                                .when(page_intro, |v| {
+                                    let status = if section_modified == 0 {
+                                        t(L10nKey::SettingsPageDefaults).to_string()
+                                    } else {
+                                        t_fmt(
+                                            L10nKey::SettingsPageModifiedCount,
+                                            &[("count", &section_modified.to_string())],
+                                        )
+                                    };
+                                    v.child(
+                                        v_flex()
+                                            .mb(px(4.))
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(
+                                                        settings_style::ROW_DESC_SIZE + 1.
+                                                    ))
+                                                    .line_height(px(
+                                                        (settings_style::ROW_DESC_SIZE + 1.) * 1.5,
+                                                    ))
+                                                    .text_color(header_muted)
+                                                    .child(t(section.description())),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap_2()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(
+                                                                settings_style::CHIP_SIZE
+                                                            ))
+                                                            .text_color(header_muted)
+                                                            .child(status),
+                                                    )
+                                                    .when(section_modified > 0, |row| {
+                                                        row.child(
+                                                            Button::new("settings-restore-page")
+                                                                .label(t(
+                                                                    L10nKey::SettingsRestorePageDefaults,
+                                                                ))
+                                                                .small()
+                                                                .primary()
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        this.restore_section_defaults(
+                                                                            section, window, cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                })
                                 .when(self.theme_draft_dirty(), |v| {
                                     v.child(
                                         v_flex()
@@ -3158,6 +3566,15 @@ impl Tty7App {
             // panel the user had opened a moment ago, and left them to walk
             // back to Appearance to try again.
             .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                // ⌘F / Ctrl+F focuses the settings search from anywhere in
+                // the page, including after a nav tile has keyboard focus.
+                if ev.keystroke.modifiers.secondary() && ev.keystroke.key == "f" {
+                    if let Some(state) = this.active_settings() {
+                        state.search.clone().update(cx, |input, cx| input.focus(window, cx));
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if !searching && section == SettingsSection::Providers {
                     let key = ev.keystroke.key.as_str();
                     if key == "escape" && this.escape_settings_providers(window, cx) {
@@ -3498,6 +3915,55 @@ impl Tty7App {
         self.settings_row_built(label, desc, control, gated, None, None, false, cx)
     }
 
+    /// The General page's short list of settings that are off their default,
+    /// with each row opening the category and the exact row it names.
+    fn append_modified_settings(
+        &self,
+        mut page: settings_style::Page,
+        cx: &Context<Self>,
+    ) -> settings_style::Page {
+        let modified: Vec<(L10nKey, SettingsSection)> =
+            modified_settings_titles(cx.global::<Config>())
+                .into_iter()
+                .take(8)
+                .filter_map(|title| {
+                    let section = settings_search_entries()
+                        .iter()
+                        .find(|entry| entry.title == title)
+                        .map(search_result_section)?;
+                    Some((title, section))
+                })
+                .collect();
+        if modified.is_empty() {
+            return page;
+        }
+        page = page.child(self.subgroup_header(L10nKey::SettingsModifiedSettings, cx));
+        for (title, target) in modified {
+            let chevron = div()
+                .text_size(px(13.))
+                .text_color(cx.theme().muted_foreground)
+                .child("›")
+                .into_any_element();
+            let open: RowAction = std::rc::Rc::new(move |this, window, cx| {
+                this.navigate_settings(target, Some(title), window, cx)
+            });
+            page = page.child(self.settings_result_row(
+                t(title),
+                if t(target.title()) == t(title) {
+                    String::new()
+                } else {
+                    t(target.title()).to_string()
+                },
+                chevron,
+                SharedString::from(format!("modified-setting-{title:?}")),
+                open,
+                false,
+                cx,
+            ));
+        }
+        page
+    }
+
     /// A row of the search results: it paints like any other row but carries
     /// no control and opens its setting when clicked.
     #[allow(clippy::too_many_arguments)]
@@ -3599,8 +4065,9 @@ impl Tty7App {
                         .child(desc),
                 )
             });
-        // The badge says a row differs from its default; resetting it is the
-        // About page's single button, so a row carries no undo of its own.
+        // The badge says a row differs from its default. The undo is the two
+        // restore buttons — this page's in the header, every page's on About —
+        // so a row carries no third one of its own.
         let labels = labels.when(modified, |v| {
             v.child(
                 div()
@@ -3743,6 +4210,7 @@ impl Tty7App {
             .map(|(i, l)| (l.to_string(), Some(i)))
             .chain(custom_label.map(|l| (l, None)))
             .collect();
+        let last_bucket = options.len().saturating_sub(1);
         h_flex()
             .id(gpui::ElementId::Name(id.clone()))
             .h(px(settings_style::SEG_H))
@@ -3755,6 +4223,8 @@ impl Tty7App {
                 // custom cell (`bucket == None`) exactly when no bucket was.
                 let active = bucket == selected;
                 let on_pick = on_pick.clone();
+                let focused = selected.or(bucket).unwrap_or(last_bucket);
+                let keys = on_pick.clone();
                 let cell = h_flex()
                     .id(gpui::ElementId::NamedInteger(id.clone(), i as u64))
                     .items_center()
@@ -3766,6 +4236,30 @@ impl Tty7App {
                     .text_color(cx.theme().foreground)
                     .when(active, |s| s.bg(chrome.seg_on).shadow_sm())
                     .when(!active, |s| s.hover(|h| h.bg(chrome.hover)))
+                    // Every cell is a radio option: reachable by Tab, readable
+                    // by a screen reader, and switched with the arrow keys the
+                    // way the platform's own segmented controls are.
+                    .focusable()
+                    .aria_label(label.clone())
+                    .aria_selected(active)
+                    .focus(|s| s.border_1().border_color(cx.theme().accent))
+                    .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                        let step = match ev.keystroke.key.as_str() {
+                            "left" | "up" => -1isize,
+                            "right" | "down" => 1isize,
+                            "enter" | "space" if bucket.is_some() => {
+                                keys(this, bucket.unwrap(), window, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                            _ => return,
+                        };
+                        let next = (focused as isize + step).clamp(0, last_bucket as isize) as usize;
+                        if next != focused {
+                            keys(this, next, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }))
                     .child(label);
                 match bucket {
                     Some(ix) => cell
@@ -3801,9 +4295,11 @@ impl Tty7App {
             .menu_max_h(px(224.))
             .into_any_element();
 
-        settings_style::Page::new(cx)
+        let mut page = settings_style::Page::new(cx)
             .child(self.section_header(t(L10nKey::SettingsLanguage), cx))
-            .child(self.settings_row(t(L10nKey::SettingsLanguage), t(L10nKey::SettingsLanguageDesc), language_control, cx))
+            .child(self.settings_row(t(L10nKey::SettingsLanguage), t(L10nKey::SettingsLanguageDesc), language_control, cx));
+        page = self.append_modified_settings(page, cx);
+        page
             .child(self.section_rule(cx))
             .child(self.render_window_preferences(true, cx))
             .when(cfg!(target_os = "macos"), |this| {
@@ -3854,35 +4350,10 @@ impl Tty7App {
         let chrome = settings_style::chrome(cx);
         let stepper_bg = chrome.well;
         let stepper_hair = chrome.hair;
-        let font_size = self.font_size;
-        let (
-            font_select,
-            font_bold_select,
-            font_italic_select,
-            ui_font_select,
-            sidebar_font_select,
-        ) = match self.active_settings() {
-            Some(s) => (
-                s.font_select.clone(),
-                s.font_bold_select.clone(),
-                s.font_italic_select.clone(),
-                s.ui_font_select.clone(),
-                s.sidebar_font_select.clone(),
-            ),
+        let (ui_font_select, sidebar_font_select) = match self.active_settings() {
+            Some(s) => (s.ui_font_select.clone(), s.sidebar_font_select.clone()),
             None => return div().into_any_element(),
         };
-        let cfg = cx.global::<Config>();
-        let cursor_style = cfg.cursor_style;
-        let cursor_motion = cfg.cursor_motion;
-        let cursor_blink = cfg.cursor_blink;
-        let font_thicken = cfg.font_thicken;
-        let font_ligatures = cfg.font_features.as_ref().is_some_and(|features| {
-            features.is_calt_enabled() == Some(true)
-                || features
-                    .tag_value_list()
-                    .iter()
-                    .any(|(tag, value)| tag == "liga" && *value != 0)
-        });
 
         // A stepper is two 27x26 buttons around a 38-wide value cell, all of it
         // on one rounded fill: the cell's two hairlines are what separate the
@@ -3929,15 +4400,6 @@ impl Tty7App {
                 )
                 .into_any_element()
         };
-        let font_size_control = stepper_row(
-            step("font-dec", "−", 0).on_click(
-                cx.listener(|this, _, _w, cx| this.change_font_size(-FONT_SIZE_STEP, cx)),
-            ),
-            format!("{:.0}", font_size),
-            step("font-inc", "+", 2)
-                .on_click(cx.listener(|this, _, _w, cx| this.change_font_size(FONT_SIZE_STEP, cx))),
-        );
-
         let ui_font_size = self.ui_font_size(cx);
         let ui_font_size_control = stepper_row(
             step("ui-font-dec", "−", 0).on_click(
@@ -3957,17 +4419,6 @@ impl Tty7App {
                 .on_click(cx.listener(|this, _, _w, cx| this.change_sidebar_font_size(1.0, cx))),
         );
 
-        let line_height = self.line_height;
-        let line_height_control = stepper_row(
-            step("lh-dec", "−", 0).on_click(
-                cx.listener(|this, _, _w, cx| this.change_line_height(-LINE_HEIGHT_STEP, cx)),
-            ),
-            format!("{:.2}", line_height),
-            step("lh-inc", "+", 2).on_click(
-                cx.listener(|this, _, _w, cx| this.change_line_height(LINE_HEIGHT_STEP, cx)),
-            ),
-        );
-
         let muted_fg = theme.muted_foreground;
         let font_dropdown = |state: &Entity<SelectState<SearchableVec<String>>>| {
             Select::new(state)
@@ -3980,71 +4431,8 @@ impl Tty7App {
                 .menu_max_h(px(224.))
                 .into_any_element()
         };
-        let font_family_control = font_dropdown(&font_select);
-        let font_bold_control = font_dropdown(&font_bold_select);
-        let font_italic_control = font_dropdown(&font_italic_select);
         let ui_font_family_control = font_dropdown(&ui_font_select);
         let sidebar_font_family_control = font_dropdown(&sidebar_font_select);
-
-        let ligature_switch = settings_style::switch("font-ligatures")
-            .checked(font_ligatures)
-            .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_font_ligatures(*on, cx)))
-            .into_any_element();
-        // macOS alone dilates glyph strokes, so elsewhere there is no row.
-        let thicken_row = cfg!(target_os = "macos").then(|| {
-            let thicken_switch = settings_style::switch("font-thicken")
-                .checked(font_thicken)
-                .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_font_thicken(*on, cx)))
-                .into_any_element();
-            self.settings_row(
-                t(L10nKey::SettingsFontThicken),
-                t(L10nKey::SettingsFontThickenDesc),
-                thicken_switch,
-                cx,
-            )
-        });
-
-        let cursor_idx = match cursor_style {
-            CursorStyle::Block => 0,
-            CursorStyle::Bar => 1,
-            CursorStyle::Underline => 2,
-        };
-        let cursor_style_control = self.segmented(
-            "cursor-style",
-            &[
-                t(L10nKey::CursorShapeBlock),
-                t(L10nKey::CursorShapeBar),
-                t(L10nKey::CursorShapeUnderline),
-            ],
-            cursor_idx,
-            cx,
-            |this, ix, _w, cx| {
-                let style = match ix {
-                    0 => CursorStyle::Block,
-                    1 => CursorStyle::Bar,
-                    _ => CursorStyle::Underline,
-                };
-                this.set_cursor_style(style, cx);
-            },
-        );
-        let blink_switch = settings_style::switch("cursor-blink")
-            .checked(cursor_blink)
-            .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_cursor_blink(*on, cx)))
-            .into_any_element();
-        let cursor_motion_control = self.segmented(
-            "cursor-motion",
-            &[t(L10nKey::CursorMotionOff), t(L10nKey::CursorMotionSmooth)],
-            usize::from(cursor_motion == CursorMotion::Smooth),
-            cx,
-            |this, ix, _w, cx| {
-                let motion = if ix == 0 {
-                    CursorMotion::Off
-                } else {
-                    CursorMotion::Smooth
-                };
-                this.set_cursor_motion(motion, cx);
-            },
-        );
 
         settings_style::Page::new(cx)
             .child(self.section_intro(
@@ -4084,12 +4472,133 @@ impl Tty7App {
                 sidebar_font_size_control,
                 cx,
             ))
-            .child(self.section_rule(cx))
-            .child(self.section_header(t(L10nKey::SettingsTerminalFontGroup), cx))
+            .done()
+            .into_any_element()
+    }
+
+    /// Terminal typography: the font, size, line height, bold and italic
+    /// faces, ligatures and thickening the grid is drawn with. It lives on the
+    /// Terminal page, beside the other rows that change what the grid looks
+    /// like, and nowhere else.
+    fn render_terminal_typography(&self, cx: &mut Context<Self>) -> settings_style::Page {
+        let foreground = cx.theme().foreground;
+        let hover_bg = gpui::rgb(cx.global::<presets::Surfaces>().window.hover);
+        let chrome = settings_style::chrome(cx);
+        let (stepper_bg, stepper_hair) = (chrome.well, chrome.hair);
+        let muted_fg = cx.theme().muted_foreground;
+        let control_h = px(24.);
+        let (font_select, font_bold_select, font_italic_select) = match self.active_settings() {
+            Some(s) => (
+                s.font_select.clone(),
+                s.font_bold_select.clone(),
+                s.font_italic_select.clone(),
+            ),
+            None => return settings_style::Page::new(cx),
+        };
+        let cfg = cx.global::<Config>();
+        let font_thicken = cfg.font_thicken;
+        let font_ligatures = cfg.font_features.as_ref().is_some_and(|features| {
+            features.is_calt_enabled() == Some(true)
+                || features
+                    .tag_value_list()
+                    .iter()
+                    .any(|(tag, value)| tag == "liga" && *value != 0)
+        });
+        let font_size = self.font_size;
+        let line_height = self.line_height;
+
+        let step = move |id: &'static str, glyph: &'static str| {
+            h_flex()
+                .id(id)
+                .items_center()
+                .justify_center()
+                .w(px(27.))
+                .h(px(26.))
+                .text_size(px(13.))
+                .cursor_pointer()
+                .text_color(foreground)
+                .hover(|h| h.bg(hover_bg))
+                .child(glyph)
+        };
+        let stepper_row = move |dec: Stateful<Div>, value: String, inc: Stateful<Div>| {
+            h_flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .h(px(26.))
+                        .rounded(px(8.))
+                        .bg(stepper_bg)
+                        .overflow_hidden()
+                        .child(dec)
+                        .child(
+                            div()
+                                .min_w(px(38.))
+                                .h_full()
+                                .border_l_1()
+                                .border_r_1()
+                                .border_color(stepper_hair)
+                                .text_center()
+                                .text_size(px(12.5))
+                                .text_color(foreground)
+                                .child(value),
+                        )
+                        .child(inc),
+                )
+                .into_any_element()
+        };
+        let font_dropdown = |state: &Entity<SelectState<SearchableVec<String>>>| {
+            Select::new(state)
+                .small()
+                .appearance(false)
+                .h(control_h)
+                .text_size(px(13.))
+                .text_color(muted_fg)
+                .search_placeholder(crate::ui::i18n::t(crate::ui::i18n::L10nKey::SearchFonts))
+                .menu_max_h(px(224.))
+                .into_any_element()
+        };
+        let font_size_control = stepper_row(
+            step("font-dec", "−").on_click(
+                cx.listener(|this, _, _w, cx| this.change_font_size(-FONT_SIZE_STEP, cx)),
+            ),
+            format!("{font_size:.0}"),
+            step("font-inc", "+")
+                .on_click(cx.listener(|this, _, _w, cx| this.change_font_size(FONT_SIZE_STEP, cx))),
+        );
+        let line_height_control = stepper_row(
+            step("lh-dec", "−").on_click(
+                cx.listener(|this, _, _w, cx| this.change_line_height(-LINE_HEIGHT_STEP, cx)),
+            ),
+            format!("{line_height:.2}"),
+            step("lh-inc", "+").on_click(
+                cx.listener(|this, _, _w, cx| this.change_line_height(LINE_HEIGHT_STEP, cx)),
+            ),
+        );
+        let ligature_switch = settings_style::switch("font-ligatures").label(t(L10nKey::SettingsFontLigatures))
+            .checked(font_ligatures)
+            .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_font_ligatures(*on, cx)))
+            .into_any_element();
+        let thicken_row = cfg!(target_os = "macos").then(|| {
+            let thicken_switch = settings_style::switch("font-thicken").label(t(L10nKey::SettingsFontThicken))
+                .checked(font_thicken)
+                .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_font_thicken(*on, cx)))
+                .into_any_element();
+            self.settings_row(
+                t(L10nKey::SettingsFontThicken),
+                t(L10nKey::SettingsFontThickenDesc),
+                thicken_switch,
+                cx,
+            )
+        });
+
+        settings_style::Page::new(cx)
+            .child(self.section_header(t(L10nKey::SettingsTypography), cx))
             .child(self.settings_row(
                 t(L10nKey::SettingsFontFamily),
                 t(L10nKey::SettingsFontFamilyDesc),
-                font_family_control,
+                font_dropdown(&font_select),
                 cx,
             ))
             .child(self.settings_row(
@@ -4107,13 +4616,13 @@ impl Tty7App {
             .child(self.settings_row(
                 t(L10nKey::SettingsBoldFont),
                 t(L10nKey::SettingsBoldFontDesc),
-                font_bold_control,
+                font_dropdown(&font_bold_select),
                 cx,
             ))
             .child(self.settings_row(
                 t(L10nKey::SettingsItalicFont),
                 t(L10nKey::SettingsItalicFontDesc),
-                font_italic_control,
+                font_dropdown(&font_italic_select),
                 cx,
             ))
             .child(self.settings_row(
@@ -4122,29 +4631,7 @@ impl Tty7App {
                 ligature_switch,
                 cx,
             ))
-            .when_some(thicken_row, |v, row| v.child(row))
-            .child(self.section_rule(cx))
-            .child(self.section_header(t(L10nKey::SettingsCursor), cx))
-            .child(self.settings_row(
-                t(L10nKey::SettingsCursorShape),
-                t(L10nKey::SettingsCursorShapeDesc),
-                cursor_style_control,
-                cx,
-            ))
-            .child(self.settings_row(
-                t(L10nKey::SettingsCursorBlink),
-                t(L10nKey::SettingsCursorBlinkDesc),
-                blink_switch,
-                cx,
-            ))
-            .child(self.settings_row(
-                t(L10nKey::SettingsCursorMotion),
-                t(L10nKey::SettingsCursorMotionDesc),
-                cursor_motion_control,
-                cx,
-            ))
-            .done()
-            .into_any_element()
+            .when_some(thicken_row, |page, row| page.child(row))
     }
 
     fn render_window_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -4165,6 +4652,14 @@ impl Tty7App {
             .gap(px(8.))
             .child(
                 div()
+                    .id("settings-window-opacity-slider")
+                    .role(gpui::Role::Slider)
+                    .aria_label(t(L10nKey::SettingsOpacity))
+                    .aria_min_numeric_value(0.2)
+                    .aria_max_numeric_value(1.0)
+                    .aria_numeric_value(opacity as f64)
+                    .focusable()
+                    .focus(|s| s.border_1().border_color(cx.theme().accent))
                     .w(px(132.))
                     .flex_shrink_0()
                     .child(Slider::new(&slider)),
@@ -4209,7 +4704,7 @@ impl Tty7App {
             {
                 let theme = presets::by_id(cx, &crate::ui::theme::effective_preset_id(cx));
                 let blur = config.window_blur.unwrap_or(theme.blur);
-                settings_style::switch("window-blur")
+                settings_style::switch("window-blur").label(t(L10nKey::SettingsBlur))
                     .checked(blur)
                     .on_click(cx.listener(|this, on: &bool, window, cx| {
                         this.set_window_blur(*on, window, cx)
@@ -4227,7 +4722,7 @@ impl Tty7App {
             let theme = presets::by_id(cx, &crate::ui::theme::effective_preset_id(cx));
             let blur = config.window_blur.unwrap_or(theme.blur);
             let control =
-                settings_style::switch("window-blur")
+                settings_style::switch("window-blur").label(t(L10nKey::SettingsBlur))
                     .checked(blur)
                     .on_click(cx.listener(|this, on: &bool, window, cx| {
                         this.set_window_blur(*on, window, cx)
@@ -4246,7 +4741,7 @@ impl Tty7App {
         });
         #[cfg(not(target_os = "windows"))]
         let auto_blur_row: Option<Stateful<Div>> = None;
-        let dim_switch = settings_style::switch("dim-inactive-panes")
+        let dim_switch = settings_style::switch("dim-inactive-panes").label(t(L10nKey::SettingsDimInactivePanes))
             .checked(dim_inactive_panes)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_dim_inactive_panes(*on, cx)))
             .into_any_element();
@@ -4323,80 +4818,6 @@ impl Tty7App {
             };
             let seed: Vec<_> = editor.seed.iter().map(label_of).collect();
             let ansi: Vec<_> = editor.ansi.iter().map(label_of).collect();
-            let image_opacity_slider = editor.image_opacity_slider.clone();
-
-            let theme = presets::by_id(cx, &crate::ui::theme::effective_preset_id(cx));
-            let image = theme.image.clone();
-            let image_name = image.as_ref().map(|i| {
-                i.path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| i.path.display().to_string())
-            });
-            let image_control = h_flex()
-                .items_center()
-                .gap_2()
-                .w(px(FIELD_W))
-                .child(
-                    Button::new("pick-theme-image")
-                        .label(if image.is_some() {
-                            t(L10nKey::SettingsChangeThemeImage)
-                        } else {
-                            t(L10nKey::SettingsChooseThemeImage)
-                        })
-                        .small()
-                        .on_click(cx.listener(|this, _, _w, cx| this.pick_theme_image(cx))),
-                )
-                .when_some(image_name, |this, name| {
-                    this.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(name),
-                    )
-                    .child(
-                        Button::new("remove-theme-image")
-                            .label(t(L10nKey::SettingsRemoveThemeImage))
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.remove_theme_image(window, cx)
-                            })),
-                    )
-                })
-                .into_any_element();
-            let image_opacity_row = image_opacity_slider.map(|slider| {
-                let readout = image.as_ref().map(|i| i.opacity).unwrap_or(0.3);
-                let control = h_flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .w(px(132.))
-                            .flex_shrink_0()
-                            .child(Slider::new(&slider)),
-                    )
-                    .child(
-                        div()
-                            .min_w(px(34.))
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .text_right()
-                            .text_size(px(12.5))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{:.0}%", readout * 100.)),
-                    )
-                    .into_any_element();
-                self.settings_row(
-                    t(L10nKey::SettingsImageOpacity),
-                    t(L10nKey::SettingsImageOpacityDesc),
-                    control,
-                    cx,
-                )
-            });
-
             return v_flex()
                 .mt_5()
                 .child(self.section_intro(
@@ -4408,13 +4829,6 @@ impl Tty7App {
                     seed.into_iter()
                         .map(|(label, state)| self.render_theme_color_row(label, state, cx)),
                 )
-                .child(self.settings_row(
-                    t(L10nKey::SettingsBackgroundImage),
-                    t(L10nKey::SettingsBackgroundImageDesc),
-                    image_control,
-                    cx,
-                ))
-                .children(image_opacity_row)
                 .child(self.section_header(t(L10nKey::SettingsAnsiColors), cx))
                 .children(
                     ansi.into_iter()
@@ -4453,9 +4867,201 @@ impl Tty7App {
         label: String,
         state: Entity<ColorPickerState>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let control = ColorPicker::new(&state).small().into_any_element();
+    ) -> settings_style::SettingsRow {
+        let picker = ColorPicker::new(&state).small();
+        // The accent is the one colour most people want to pick from a row of
+        // choices rather than a hex field, so it gets the palette as well. The
+        // swatches write through the same edit the picker uses.
+        let control = if label == t(L10nKey::AppThemeColorAccent) {
+            let theme = presets::by_id(cx, &crate::ui::theme::effective_preset_id(cx));
+            let current = theme.accent;
+            let swatches = h_flex().gap(px(4.)).items_center().children(
+                ACCENT_SWATCHES.iter().map(|&(r, g, b)| {
+                    let picked = ((r as u32) << 16 | (g as u32) << 8 | b as u32) == current;
+                    div()
+                        .id(SharedString::from(format!("accent-{:02x}{:02x}{:02x}", r, g, b)))
+                        .size(px(16.))
+                        .rounded_full()
+                        .bg(rgb((r as u32) << 16 | (g as u32) << 8 | b as u32))
+                        .border_1()
+                        .border_color(if picked {
+                            cx.theme().foreground
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let color: gpui::Hsla =
+                                rgb((r as u32) << 16 | (g as u32) << 8 | b as u32).into();
+                            this.edit_active_theme(ThemeEdit::Accent, color, window, cx);
+                        }))
+                }),
+            );
+            h_flex()
+                .gap(px(10.))
+                .items_center()
+                .child(swatches)
+                .child(picker)
+                .into_any_element()
+        } else {
+            picker.into_any_element()
+        };
         self.settings_row(label, "", control, cx)
+    }
+
+    /// Terminal → Colors. The palette belongs to the theme, so this row reads
+    /// the live ANSI ramp and opens the theme editor that changes it; the image
+    /// rows below it are the terminal's own, and are edited here.
+    fn render_terminal_colors(&self, cx: &mut Context<Self>) -> settings_style::Page {
+        let theme = presets::by_id(cx, &crate::ui::theme::effective_preset_id(cx));
+        let swatches = h_flex()
+            .gap(px(3.))
+            .items_center()
+            .children(theme.ansi16.iter().map(|&(r, g, b)| {
+                div()
+                    .size(px(12.))
+                    .rounded(px(3.))
+                    .bg(rgb((r as u32) << 16 | (g as u32) << 8 | b as u32))
+            }))
+            .child(div().text_size(px(12.)).text_color(cx.theme().muted_foreground).child("›"));
+        let open: RowAction = std::rc::Rc::new(|this, window, cx| {
+            this.navigate_settings(
+                SettingsSection::Appearance,
+                Some(L10nKey::SettingsAnsiColors),
+                window,
+                cx,
+            );
+        });
+        let mut page = settings_style::Page::new(cx)
+            .child(self.section_header(t(L10nKey::SettingsColors), cx))
+            .child(self.settings_result_row(
+                t(L10nKey::SettingsAnsiColors),
+                t(L10nKey::SettingsAnsiColorsDesc),
+                swatches.into_any_element(),
+                "terminal-theme-link".into(),
+                open,
+                false,
+                cx,
+            ));
+        // A built-in theme cannot carry an image; the rows simply do not exist
+        // then, rather than showing a control that cannot be used.
+        let rows = self.theme_image_row(cx);
+        let opacity = self.theme_image_opacity_row(cx);
+        if rows.is_some() || opacity.is_some() {
+            page = page
+                .child(self.section_header(t(L10nKey::SettingsBackgroundImage), cx))
+                .children(rows)
+                .children(opacity);
+        }
+        page
+    }
+
+    /// The theme's background image. One home: the Terminal page, where the
+    /// image is what the grid is drawn over. A built-in theme cannot carry one,
+    /// so an uneditable theme draws no row at all.
+    fn theme_image_row(&self, cx: &mut Context<Self>) -> Option<settings_style::SettingsRow> {
+        let theme = presets::by_id(cx, &crate::ui::theme::effective_preset_id(cx));
+        if !theme.editable() {
+            return None;
+        }
+        let image = theme.image.clone();
+        let image_name = image.as_ref().map(|i| {
+            i.path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| i.path.display().to_string())
+        });
+        let control = h_flex()
+            .items_center()
+            .gap_2()
+            .w(px(FIELD_W))
+            .child(
+                Button::new("pick-theme-image")
+                    .label(if image.is_some() {
+                        t(L10nKey::SettingsChangeThemeImage)
+                    } else {
+                        t(L10nKey::SettingsChooseThemeImage)
+                    })
+                    .small()
+                    .on_click(cx.listener(|this, _, _w, cx| this.pick_theme_image(cx))),
+            )
+            .when_some(image_name, |this, name| {
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(name),
+                )
+                .child(
+                    Button::new("remove-theme-image")
+                        .label(t(L10nKey::SettingsRemoveThemeImage))
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.remove_theme_image(window, cx)
+                        })),
+                )
+            })
+            .into_any_element();
+        Some(self.settings_row(
+            t(L10nKey::SettingsBackgroundImage),
+            t(L10nKey::SettingsBackgroundImageDesc),
+            control,
+            cx,
+        ))
+    }
+
+    fn theme_image_opacity_row(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<settings_style::SettingsRow> {
+        let slider = self
+            .active_settings()?
+            .theme_editor
+            .as_ref()?
+            .image_opacity_slider
+            .clone()?;
+        let readout = presets::by_id(cx, &crate::ui::theme::effective_preset_id(cx))
+            .image
+            .as_ref()
+            .map(|i| i.opacity)
+            .unwrap_or(0.3);
+        let control = h_flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("settings-image-opacity-slider")
+                    .role(gpui::Role::Slider)
+                    .aria_label(t(L10nKey::SettingsImageOpacity))
+                    .aria_min_numeric_value(0.)
+                    .aria_max_numeric_value(1.)
+                    .aria_numeric_value(readout as f64)
+                    .focusable()
+                    .focus(|s| s.border_1().border_color(cx.theme().accent))
+                    .w(px(132.))
+                    .flex_shrink_0()
+                    .child(Slider::new(&slider)),
+            )
+            .child(
+                div()
+                    .min_w(px(34.))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_right()
+                    .text_size(px(12.5))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{:.0}%", readout * 100.)),
+            )
+            .into_any_element();
+        Some(self.settings_row(
+            t(L10nKey::SettingsImageOpacity),
+            t(L10nKey::SettingsImageOpacityDesc),
+            control,
+            cx,
+        ))
     }
 
     fn render_settings_ssh(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -4563,6 +5169,8 @@ impl Tty7App {
             let count = bucket.len();
             let label = ssh_group_label(&group).to_string();
             let toggled = group.clone();
+            let key_toggled = toggled.clone();
+            let click_toggled = toggled.clone();
             page = page.child(settings_style::SettingsRow(
                 div()
                     .id(SharedString::from(format!("ssh-group-{group}")))
@@ -4575,11 +5183,26 @@ impl Tty7App {
                     .text_size(px(11.5))
                     .text_color(muted)
                     .cursor_pointer()
+                    .focusable()
+                    .aria_label(label.clone())
+                    .aria_expanded(!folded)
+                    .focus(|s| s.bg(settings_style::chrome(cx).hover))
                     .hover(|s| s.bg(settings_style::chrome(cx).hover))
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            if let Some(s) = this.active_settings_mut() {
+                                if !s.ssh_collapsed_groups.remove(&key_toggled) {
+                                    s.ssh_collapsed_groups.insert(key_toggled.clone());
+                                }
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(s) = this.active_settings_mut() {
-                            if !s.ssh_collapsed_groups.remove(&toggled) {
-                                s.ssh_collapsed_groups.insert(toggled.clone());
+                            if !s.ssh_collapsed_groups.remove(&click_toggled) {
+                                s.ssh_collapsed_groups.insert(click_toggled.clone());
                             }
                         }
                         cx.notify();
@@ -5070,13 +5693,13 @@ impl Tty7App {
 
     fn render_ssh_security_block(&self, cx: &mut Context<Self>) -> AnyElement {
         let verify = cx.global::<Config>().verify_host_keys;
-        let verify_switch = settings_style::switch("ssh-verify-host-keys")
+        let verify_switch = settings_style::switch("ssh-verify-host-keys").label(t(L10nKey::SettingsVerifyHostKeys))
             .checked(verify)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_verify_host_keys(*on, cx)))
             .into_any_element();
 
         let warn_on_close = cx.global::<Config>().ssh_warn_on_close;
-        let warn_switch = settings_style::switch("ssh-warn-on-close")
+        let warn_switch = settings_style::switch("ssh-warn-on-close").label(t(L10nKey::WarnBeforeClosing))
             .checked(warn_on_close)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_ssh_warn_on_close(*on, cx)))
             .into_any_element();
@@ -6876,7 +7499,7 @@ impl Tty7App {
                 self.settings_row(
                     t(L10nKey::SettingsAgentForwarding),
                     t(L10nKey::SettingsAgentForwardingDesc),
-                    settings_style::switch("ssh-form-agent")
+                    settings_style::switch("ssh-form-agent").label(t(L10nKey::SettingsAgentForwarding))
                         .checked(form.agent_forward)
                         .on_click(cx.listener(|this, on: &bool, _w, cx| {
                             if let Some(f) = this.ssh_form_mut() {
@@ -6982,7 +7605,7 @@ impl Tty7App {
                 self.settings_row(
                     t(L10nKey::SettingsX11Forwarding),
                     t(L10nKey::SettingsX11ForwardingDesc),
-                    settings_style::switch("ssh-form-x11")
+                    settings_style::switch("ssh-form-x11").label(t(L10nKey::SettingsX11Forwarding))
                         .checked(form.x11)
                         .on_click(cx.listener(|this, on: &bool, _w, cx| {
                             if let Some(f) = this.ssh_form_mut() {
@@ -6998,7 +7621,7 @@ impl Tty7App {
                 self.settings_row(
                     t(L10nKey::SettingsShellIntegration),
                     t(L10nKey::SettingsShellIntegrationDesc),
-                    settings_style::switch("ssh-form-shell-integration")
+                    settings_style::switch("ssh-form-shell-integration").label(t(L10nKey::SettingsShellIntegration))
                         .checked(form.shell_integration)
                         .on_click(cx.listener(|this, on: &bool, _w, cx| {
                             if let Some(f) = this.ssh_form_mut() {
@@ -7021,7 +7644,7 @@ impl Tty7App {
                 self.settings_row(
                     t(L10nKey::SettingsSkipBanner),
                     t(L10nKey::SettingsSkipBannerDesc),
-                    settings_style::switch("ssh-form-banner")
+                    settings_style::switch("ssh-form-banner").label(t(L10nKey::SettingsSkipBanner))
                         .checked(form.skip_banner)
                         .on_click(cx.listener(|this, on: &bool, _w, cx| {
                             if let Some(f) = this.ssh_form_mut() {
@@ -7038,7 +7661,7 @@ impl Tty7App {
                 self.settings_row(
                     t(L10nKey::SettingsRemoteClipboardWrite),
                     t(L10nKey::SettingsRemoteClipboardWriteDesc),
-                    settings_style::switch("ssh-form-remote-clipboard-write")
+                    settings_style::switch("ssh-form-remote-clipboard-write").label(t(L10nKey::SettingsRemoteClipboardWrite))
                         .checked(form.remote_clipboard_write)
                         .on_click(cx.listener(|this, on: &bool, _w, cx| {
                             if let Some(f) = this.ssh_form_mut() {
@@ -7329,6 +7952,9 @@ impl Tty7App {
         let scroll_mult = cfg.mouse_scroll_multiplier;
         let smooth_scroll = cfg.smooth_scroll;
         let bell = cfg.bell;
+        let cursor_style = cfg.cursor_style;
+        let cursor_blink = cfg.cursor_blink;
+        let cursor_motion = cfg.cursor_motion;
         // A bucket highlights only on an exact match; any other value gets a
         // "Custom (N)" cell so the highlight never claims a number the config
         // does not have, and clicking that cell cannot overwrite it (#550).
@@ -7345,11 +7971,11 @@ impl Tty7App {
             None => return div().into_any_element(),
         };
 
-        let link_switch = settings_style::switch("term-link-url")
+        let link_switch = settings_style::switch("term-link-url").label(t(L10nKey::DetectUrls))
             .checked(link_url)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_link_url(*on, cx)))
             .into_any_element();
-        let ssh_loopback_switch = settings_style::switch("term-ssh-loopback-forward")
+        let ssh_loopback_switch = settings_style::switch("term-ssh-loopback-forward").label(t(L10nKey::ForwardSshLoopbackLinks))
             .checked(ssh_loopback_forward)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_ssh_loopback_forward(*on, cx)))
             .into_any_element();
@@ -7433,6 +8059,14 @@ impl Tty7App {
             .gap(px(8.))
             .child(
                 div()
+                    .id("settings-scroll-speed-slider")
+                    .role(gpui::Role::Slider)
+                    .aria_label(t(L10nKey::SettingsScrollSpeed))
+                    .aria_min_numeric_value(0.1)
+                    .aria_max_numeric_value(10.0)
+                    .aria_numeric_value(scroll_mult as f64)
+                    .focusable()
+                    .focus(|s| s.border_1().border_color(cx.theme().accent))
                     .w(px(132.))
                     .flex_shrink_0()
                     .child(Slider::new(&scroll_slider)),
@@ -7448,15 +8082,83 @@ impl Tty7App {
                     .child(format!("{scroll_mult:.2}×")),
             )
             .into_any_element();
-        let smooth_scroll_switch = settings_style::switch("term-smooth-scroll")
+        let smooth_scroll_switch = settings_style::switch("term-smooth-scroll").label(t(L10nKey::SettingsSmoothScroll))
             .checked(smooth_scroll)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_smooth_scroll(*on, cx)))
             .into_any_element();
+
+        // Cursor lives with the terminal, not with the window chrome: these
+        // are the three existing cursor fields, moved to the page where the
+        // caret is actually seen.
+        let cursor_idx = match cursor_style {
+            CursorStyle::Block => 0,
+            CursorStyle::Bar => 1,
+            CursorStyle::Underline => 2,
+        };
+        let cursor_style_control = self.segmented(
+            "cursor-style",
+            &[
+                t(L10nKey::CursorShapeBlock),
+                t(L10nKey::CursorShapeBar),
+                t(L10nKey::CursorShapeUnderline),
+            ],
+            cursor_idx,
+            cx,
+            |this, ix, _w, cx| {
+                let style = match ix {
+                    0 => CursorStyle::Block,
+                    1 => CursorStyle::Bar,
+                    _ => CursorStyle::Underline,
+                };
+                this.set_cursor_style(style, cx);
+            },
+        );
+        let blink_switch = settings_style::switch("cursor-blink").label(t(L10nKey::SettingsCursorBlink))
+            .checked(cursor_blink)
+            .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_cursor_blink(*on, cx)))
+            .into_any_element();
+        let cursor_motion_control = self.segmented(
+            "cursor-motion",
+            &[t(L10nKey::CursorMotionOff), t(L10nKey::CursorMotionSmooth)],
+            usize::from(cursor_motion == CursorMotion::Smooth),
+            cx,
+            |this, ix, _w, cx| {
+                let motion = if ix == 0 {
+                    CursorMotion::Off
+                } else {
+                    CursorMotion::Smooth
+                };
+                this.set_cursor_motion(motion, cx);
+            },
+        );
 
         settings_style::Page::new(cx)
             .child(self.render_shell_group(cx))
             .child(self.section_rule(cx))
             .child(self.render_input_groups(true, cx))
+            .child(self.section_rule(cx))
+            .child(self.render_terminal_typography(cx))
+            .child(self.section_rule(cx))
+            .child(self.section_header(t(L10nKey::SettingsCursor), cx))
+            .child(self.settings_row(
+                t(L10nKey::SettingsCursorShape),
+                t(L10nKey::SettingsCursorShapeDesc),
+                cursor_style_control,
+                cx,
+            ))
+            .child(self.settings_row(
+                t(L10nKey::SettingsCursorBlink),
+                t(L10nKey::SettingsCursorBlinkDesc),
+                blink_switch,
+                cx,
+            ))
+            .child(self.settings_row(
+                t(L10nKey::SettingsCursorMotion),
+                t(L10nKey::SettingsCursorMotionDesc),
+                cursor_motion_control,
+                cx,
+            ))
+            .child(self.render_terminal_colors(cx))
             .child(self.section_rule(cx))
             .child(self.section_header(t(L10nKey::SettingsScrolling), cx))
             .child(self.settings_row(
@@ -7538,17 +8240,17 @@ impl Tty7App {
         let mouse_reporting = cfg.mouse_reporting;
         let mouse_zoom = cfg.mouse_zoom_modifier;
         let right_click = cfg.terminal_right_click;
-        let focus_switch = settings_style::switch("term-focus-follows")
+        let focus_switch = settings_style::switch("term-focus-follows").label(t(L10nKey::SettingsFocusFollowsMouse))
             .checked(focus_follows)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_focus_follows_mouse(*on, cx)))
             .into_any_element();
-        let mouse_hide_switch = settings_style::switch("term-mouse-hide")
+        let mouse_hide_switch = settings_style::switch("term-mouse-hide").label(t(L10nKey::SettingsHideMouseWhileTyping))
             .checked(mouse_hide)
             .on_click(
                 cx.listener(|this, on: &bool, _w, cx| this.set_mouse_hide_while_typing(*on, cx)),
             )
             .into_any_element();
-        let mouse_report_switch = settings_style::switch("term-mouse-report")
+        let mouse_report_switch = settings_style::switch("term-mouse-report").label(t(L10nKey::SettingsReportMouseToApps))
             .checked(mouse_reporting)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_mouse_reporting(*on, cx)))
             .into_any_element();
@@ -7682,38 +8384,38 @@ impl Tty7App {
             false => format!("{} {}", t(desc), t(L10nKey::SettingsNeedsPromptEditor)),
         };
 
-        let prompt_editor_switch = settings_style::switch("term-prompt-editor")
+        let prompt_editor_switch = settings_style::switch("term-prompt-editor").label(t(L10nKey::SettingsPromptEditor))
             .checked(prompt_editor)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_prompt_editor(*on, cx)))
             .into_any_element();
-        let tab_completion_switch = settings_style::switch("term-tab-completion")
+        let tab_completion_switch = settings_style::switch("term-tab-completion").label(t(L10nKey::SettingsTabCompletion))
             .checked(tab_completion)
             .disabled(!prompt_editor)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_tab_completion(*on, cx)))
             .into_any_element();
-        let history_search_switch = settings_style::switch("term-history-search")
+        let history_search_switch = settings_style::switch("term-history-search").label(t(L10nKey::SettingsHistorySearch))
             .checked(history_search)
             .disabled(!prompt_editor)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_history_search(*on, cx)))
             .into_any_element();
-        let per_pane_history_switch = settings_style::switch("term-per-pane-history")
+        let per_pane_history_switch = settings_style::switch("term-per-pane-history").label(t(L10nKey::SettingsPerPaneHistory))
             .checked(per_pane_history)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_per_pane_history(*on, cx)))
             .into_any_element();
-        let smart_select_switch = settings_style::switch("term-smart-select")
+        let smart_select_switch = settings_style::switch("term-smart-select").label(t(L10nKey::SettingsSmartSelection))
             .checked(smart_select)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_smart_select(*on, cx)))
             .into_any_element();
-        let copy_on_select_switch = settings_style::switch("term-copy-on-select")
+        let copy_on_select_switch = settings_style::switch("term-copy-on-select").label(t(L10nKey::SettingsCopyOnSelect))
             .checked(copy_on_select)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_copy_on_select(*on, cx)))
             .into_any_element();
-        let trim_switch = settings_style::switch("term-clip-trim")
+        let trim_switch = settings_style::switch("term-clip-trim").label(t(L10nKey::SettingsTrimTrailingSpaces))
             .checked(clip_trim)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_clipboard_trim(*on, cx)))
             .into_any_element();
         let option_alt_row = cfg!(target_os = "macos").then(|| {
-            let switch = settings_style::switch("term-option-as-alt")
+            let switch = settings_style::switch("term-option-as-alt").label(t(L10nKey::SettingsOptionAsMeta))
                 .checked(option_as_alt)
                 .on_click(
                     cx.listener(|this, on: &bool, _w, cx| this.set_macos_option_as_alt(*on, cx)),
@@ -7911,6 +8613,19 @@ impl Tty7App {
                         })
                         .into_any_element();
 
+                    let control = h_flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div().size(px(32.)).flex_shrink_0().rounded(px(8.))
+                                .bg(settings_style::chrome(cx).well)
+                                .flex().items_center().justify_center()
+                                .children(crate::core::cli_agent::CLIAgent::ALL.into_iter()
+                                    .find(|candidate| crate::core::agent_hooks::HookAgent::of_detected(*candidate) == Some(agent))
+                                    .map(|candidate| Icon::empty().path(candidate.icon_path()).size(px(18.)).text_color(foreground))),
+                        )
+                        .child(control)
+                        .into_any_element();
                     page = page.child(self.settings_row(
                         agent.display_name(),
                         row.target,
@@ -7922,7 +8637,7 @@ impl Tty7App {
         }
 
         let install_cli_on_path = cx.global::<Config>().install_cli_on_path;
-        let cli_switch = settings_style::switch("install-cli-on-path")
+        let cli_switch = settings_style::switch("install-cli-on-path").label(t(L10nKey::SettingsInstallCliOnPath))
             .checked(install_cli_on_path)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_install_cli_on_path(*on, cx)));
         // Built from the same pieces as every other setting in the app: a
@@ -7944,8 +8659,8 @@ impl Tty7App {
     }
 
     fn agent_hooks_machine_picker(&self, selected: HostId, cx: &mut Context<Self>) -> Option<Div> {
-        let sf = cx.global::<presets::Surfaces>().window;
-        let border = cx.theme().border;
+        let chrome = settings_style::chrome(cx);
+        let foreground = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
         let machines = self.agent_hooks_machines(cx);
         let offline = self.agent_hooks_offline_count(cx);
@@ -7966,25 +8681,22 @@ impl Tty7App {
                             let host = machine.host;
                             h_flex()
                                 .id(("agent-hooks-machine", host.0 as usize))
-                                .h(px(24.))
+                                .h(px(settings_style::SEG_H))
                                 .px_2p5()
                                 .items_center()
-                                .rounded_lg()
+                                .rounded(px(settings_style::SEG_RADIUS))
                                 .border_1()
-                                .border_color(border)
-                                .bg(rgb(sf.base))
+                                .border_color(chrome.card_edge)
+                                .bg(chrome.well)
                                 .text_sm()
+                                .text_color(foreground)
+                                .aria_label(machine.label.clone())
+                                .aria_selected(active)
                                 .cursor_pointer()
                                 .when(active, |s| {
-                                    s.bg(rgb(sf.selected))
-                                        .text_color(rgb(sf.text_selected))
-                                        .font_weight(FontWeight::MEDIUM)
+                                    s.bg(chrome.seg_on).font_weight(FontWeight::MEDIUM)
                                 })
-                                .when(!active, |s| {
-                                    s.text_color(rgb(sf.text_resting))
-                                        .hover(|h| h.bg(rgb(sf.hover)))
-                                })
-                                .active(|s| s.bg(rgb(sf.pressed)))
+                                .when(!active, |s| s.hover(|h| h.bg(chrome.hover)))
                                 .child(machine.label)
                                 .on_click(cx.listener(move |this, _, _w, cx| {
                                     this.select_agent_hooks_host(host, cx)
@@ -8021,6 +8733,14 @@ impl Tty7App {
         };
         let sidebar_diff_preview = cfg.sidebar_diff_preview;
         let sidebar_auto_grouping = cfg.sidebar_auto_grouping;
+        // Read from the config, not from the presentation clock's mirror: the
+        // control shows what the file says, and the mirror only feeds the
+        // samplers that have no `App` to ask.
+        let animation_idx = match cfg.animation_style {
+            crate::core::config::AnimationStyle::Natural => 0,
+            crate::core::config::AnimationStyle::Snappy => 1,
+            crate::core::config::AnimationStyle::Off => 2,
+        };
         let notify_idx = match cfg.notify_on_command_finish {
             NotifyMode::Never => 0,
             NotifyMode::Unfocused => 1,
@@ -8066,15 +8786,15 @@ impl Tty7App {
             },
         );
 
-        let restore_switch = settings_style::switch("wt-restore-session")
+        let restore_switch = settings_style::switch("wt-restore-session").label(t(L10nKey::SettingsRestoreLastLayout))
             .checked(restore_session)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_restore_session(*on, cx)))
             .into_any_element();
-        let remember_window_switch = settings_style::switch("wt-remember-window")
+        let remember_window_switch = settings_style::switch("wt-remember-window").label(t(L10nKey::SettingsRememberWindowSize))
             .checked(remember_window_size)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_remember_window_size(*on, cx)))
             .into_any_element();
-        let tray_switch = settings_style::switch("wt-tray-icon")
+        let tray_switch = settings_style::switch("wt-tray-icon").label(t(L10nKey::SettingsShowTrayIcon))
             .checked(show_tray_icon)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_show_tray_icon(*on, cx)))
             .into_any_element();
@@ -8124,16 +8844,36 @@ impl Tty7App {
                 this.set_tab_bar_position(pos, cx);
             },
         );
-        let sidebar_diff_switch = settings_style::switch("wt-sidebar-diff-preview")
+        let sidebar_diff_switch = settings_style::switch("wt-sidebar-diff-preview").label(t(L10nKey::SettingsDiffPreviewFromCounts))
             .checked(sidebar_diff_preview)
             .on_click(cx.listener(|this, on: &bool, _w, cx| this.set_sidebar_diff_preview(*on, cx)))
             .into_any_element();
-        let sidebar_auto_grouping_switch = settings_style::switch("wt-sidebar-auto-grouping")
+        let sidebar_auto_grouping_switch = settings_style::switch("wt-sidebar-auto-grouping").label(t(L10nKey::SettingsSidebarGrouping))
             .checked(sidebar_auto_grouping)
             .on_click(
                 cx.listener(|this, on: &bool, _w, cx| this.set_sidebar_auto_grouping(*on, cx)),
             )
             .into_any_element();
+
+        let animation_radio = self.segmented(
+            "wt-animation",
+            &[
+                t(L10nKey::SettingsAnimationNatural),
+                t(L10nKey::SettingsAnimationSnappy),
+                t(L10nKey::SettingsAnimationOff),
+            ],
+            animation_idx,
+            cx,
+            |this, ix, _, cx| {
+                use crate::core::config::AnimationStyle;
+                this.update_config(cx, |cfg| cfg.animation_style = match ix {
+                    1 => AnimationStyle::Snappy,
+                    2 => AnimationStyle::Off,
+                    _ => AnimationStyle::Natural,
+                });
+                cx.refresh_windows();
+            },
+        );
 
         settings_style::Page::new(cx)
             .when(general, |v| {
@@ -8188,6 +8928,16 @@ impl Tty7App {
                         t(L10nKey::SettingsDiffPreviewFromCounts),
                         t(L10nKey::SettingsDiffPreviewFromCountsDesc),
                         sidebar_diff_switch,
+                        cx,
+                    ))
+            })
+            .when(!general, |v| {
+                v.child(self.section_rule(cx))
+                    .child(self.section_header(t(L10nKey::SettingsAnimation), cx))
+                    .child(self.settings_row(
+                        t(L10nKey::SettingsAnimation),
+                        t(L10nKey::SettingsAnimationDesc),
+                        animation_radio,
                         cx,
                     ))
             })
@@ -8259,21 +9009,25 @@ impl Tty7App {
     fn render_theme_selection(&self, cx: &mut Context<Self>) -> AnyElement {
         let config = cx.global::<Config>();
         let follow = config.theme_follow_system;
-        let follow_switch = settings_style::switch("theme-follow-system")
-            .checked(follow)
-            .on_click(cx.listener(|this, on: &bool, window, cx| {
-                this.set_theme_follow_system(*on, window, cx)
-            }))
-            .into_any_element();
         let legible = config.theme_legible_palette;
-        let legible_switch = settings_style::switch("theme-legible-palette")
+        let legible_switch = settings_style::switch("theme-legible-palette").label(t(L10nKey::SettingsLegiblePalette))
             .checked(legible)
             .on_click(cx.listener(|this, on: &bool, window, cx| {
                 this.set_theme_legible_palette(*on, window, cx)
             }))
             .into_any_element();
-        // The row is a way in, not a preview: the themes live on their own
-        // page, and this is the value it is set to.
+        let mode = crate::ui::app::AppearanceMode::current(cx);
+        let light = presets::by_id(cx, &config.theme_preset_light);
+        let dark = presets::by_id(cx, &config.theme_preset_dark);
+        let preview = |p: &presets::Theme, label: &str| {
+            v_flex().flex_1().min_w_0().gap(px(6.))
+                .child(self.theme_preview(p))
+                .child(div().text_sm().child(label.to_string()))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(p.name.clone()))
+        };
+        let previews = h_flex().gap(px(12.)).items_start()
+            .child(preview(&light, t(L10nKey::AppearanceLight)))
+            .child(preview(&dark, t(L10nKey::AppearanceDark)));
         let active_id = if follow {
             if crate::ui::theme::system_dark(cx) {
                 config.theme_preset_dark.clone()
@@ -8295,11 +9049,22 @@ impl Tty7App {
             )
             .child(div().text_size(px(12.)).text_color(muted_fg).child("›"))
             .into_any_element();
+        let mode_control = self.segmented(
+            "settings-appearance-mode",
+            &[t(L10nKey::AppearanceSystem), t(L10nKey::AppearanceLight), t(L10nKey::AppearanceDark)],
+            match mode { crate::ui::app::AppearanceMode::System => 0, crate::ui::app::AppearanceMode::Light => 1, crate::ui::app::AppearanceMode::Dark => 2 },
+            cx,
+            |this, ix, window, cx| {
+                use crate::ui::app::AppearanceMode;
+                this.set_appearance_mode(match ix { 1 => AppearanceMode::Light, 2 => AppearanceMode::Dark, _ => AppearanceMode::System }, window, cx);
+            },
+        );
         settings_style::Page::new(cx)
+            .child(previews.into_any_element())
             .child(self.settings_row(
                 t(L10nKey::SettingsSyncWithSystem),
                 t(L10nKey::SettingsSyncWithSystemDesc),
-                follow_switch,
+                mode_control,
                 cx,
             ))
             .child(self.settings_row(
@@ -9219,7 +9984,7 @@ impl Tty7App {
                 self.settings_row(
                     t(L10nKey::SettingsCheckUpdatesOnLaunch),
                     t(L10nKey::SettingsCheckUpdatesDesc),
-                    settings_style::switch("check-updates")
+                    settings_style::switch("check-updates").label(t(L10nKey::SettingsCheckUpdatesOnLaunch))
                         .checked(check_for_updates)
                         .on_click(cx.listener(|this, on: &bool, _w, cx| {
                             this.set_check_for_updates(*on, cx)
@@ -9232,7 +9997,7 @@ impl Tty7App {
                 self.settings_row(
                     t(L10nKey::SettingsAutoDownload),
                     t(L10nKey::SettingsAutoDownloadDesc),
-                    settings_style::switch("auto-download-updates")
+                    settings_style::switch("auto-download-updates").label(t(L10nKey::SettingsAutoDownload))
                         .checked(auto_download)
                         .on_click(cx.listener(|this, on: &bool, _w, cx| {
                             this.set_auto_download_updates(*on, cx)
@@ -9375,6 +10140,46 @@ impl Tty7App {
                     .text_color(muted_fg)
                     .child(t(L10nKey::SettingsAboutDesc1)),
             )
+            .child({
+                let daemon = match crate::daemon::spawn::local_daemon_stale_build() {
+                    Some(build) => format!("stale: {build}"),
+                    None => "current".to_string(),
+                };
+                let lines = vec![
+                    format!("tty7 {}", env!("CARGO_PKG_VERSION")),
+                    format!(
+                        "platform: {}-{}",
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    ),
+                    "renderer: gpui".to_string(),
+                    format!("server: {daemon}"),
+                ];
+                let diagnostics = lines.join("\n");
+                v_flex()
+                    .mt_3()
+                    .gap_1()
+                    .children(lines.into_iter().map(|line| {
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(line)
+                    }))
+                    .child(
+                        Button::new("copy-diagnostics")
+                            .label(t(L10nKey::SettingsCopyDiagnostics))
+                            .small()
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    diagnostics.clone(),
+                                ));
+                                window.push_notification(
+                                    t(L10nKey::SettingsDiagnosticsCopied),
+                                    cx,
+                                );
+                            })),
+                    )
+            })
             .child(self.section_rule(cx))
             .child(self.section_header(t(L10nKey::SettingsUpdates), cx))
             .child(
@@ -9566,18 +10371,24 @@ impl Tty7App {
                             }),
                     ),
             )
-            // The page offers no per-row reset, so this single group is the
-            // whole story of getting a default back.
-            .child(
+            // The same sweep the page-level buttons are not: every page at
+            // once, with the count it will touch on the button's own row.
+            .child({
+                let count = crate::ui::settings::global_restore_titles(cx.global::<Config>()).len();
+                let desc = t_fmt(
+                    L10nKey::SettingsResetAllDesc,
+                    &[("count", &count.to_string())],
+                );
                 settings_style::Page::new(cx)
                     .mt(px(settings_style::GROUP_PAD_TOP))
                     .child(
                         self.settings_row(
                             t(L10nKey::SettingsRestoreAllDefaults),
-                            t(L10nKey::SettingsResetAllDesc),
+                            desc,
                             Button::new("settings-restore-all")
                                 .label(t(L10nKey::SettingsRestoreAction))
                                 .small()
+                                .disabled(count == 0)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.restore_all_settings_defaults(window, cx)
                                 }))
@@ -9585,8 +10396,8 @@ impl Tty7App {
                             cx,
                         ),
                     )
-                    .done(),
-            )
+                    .done()
+            })
             .into_any_element()
     }
 }
@@ -9615,6 +10426,84 @@ mod tests {
         }
         assert_eq!(SettingsSection::ALL.len(), 9);
         assert!(!SettingsSection::ALL.contains(&SettingsSection::Keybindings));
+    }
+
+    #[test]
+    fn a_page_restores_only_its_own_rows_and_never_the_shortcut_map() {
+        let mut cfg = Config::default();
+        cfg.ui_font_size += 1.0;
+        cfg.smooth_scroll = !cfg.smooth_scroll;
+        cfg.keybindings = serde_json::from_value(serde_json::json!({
+            "NextTab": ["ctrl-tab"],
+        }))
+        .expect("the binding loads");
+
+        let appearance = section_restore_titles(SettingsSection::Appearance, &cfg);
+        assert!(appearance.contains(&L10nKey::SettingsUiFontSize));
+        assert!(!appearance.contains(&L10nKey::SettingsSmoothScroll));
+
+        let terminal = section_restore_titles(SettingsSection::Terminal, &cfg);
+        assert!(terminal.contains(&L10nKey::SettingsSmoothScroll));
+        assert!(!terminal.contains(&L10nKey::SettingsUiFontSize));
+
+        // The shortcut map has its own button on its own page: neither sweep
+        // names it, or "restore defaults" would take custom bindings away.
+        let global = global_restore_titles(&cfg);
+        assert!(global.contains(&L10nKey::SettingsUiFontSize));
+        assert!(!global.contains(&L10nKey::SettingsSearchKeybindingsTitle));
+    }
+
+    #[test]
+    fn search_rows_name_a_value_and_never_one_that_carries_a_secret() {
+        let mut cfg = Config::default();
+        cfg.scrollback_limit = 20_000;
+        cfg.http_proxy = Some("http://user:token@proxy.example:8080".into());
+        cfg.shell = Some(crate::core::config::ShellConfig {
+            program: "pwsh".into(),
+            args: vec!["--token".into(), "s3cret".into()],
+        });
+
+        let entry = |title: L10nKey| {
+            settings_search_entries()
+                .iter()
+                .find(|entry| entry.title == title)
+                .expect("the row is in the catalog")
+        };
+
+        assert_eq!(entry(L10nKey::SettingsScrollback).current_value(&cfg), Some("20,000".into()));
+        assert_eq!(
+            entry(L10nKey::SettingsSmoothScroll).current_value(&cfg),
+            Some(t(L10nKey::SettingsValueOn).to_string())
+        );
+        // The two that could carry a credential print nothing at all.
+        assert_eq!(entry(L10nKey::SettingsAppHttpProxy).current_value(&cfg), None);
+        assert_eq!(entry(L10nKey::SettingsArguments).current_value(&cfg), None);
+    }
+
+    #[gpui::test]
+    fn settings_chrome_keeps_descriptions_readable(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
+        app.update_in(&mut vcx, |_, _, cx| {
+            let chrome = crate::ui::settings_style::chrome(cx);
+            let ink: gpui::Rgba = cx.theme().muted_foreground.into();
+            let rgb = |color: gpui::Rgba| -> u32 {
+                ((color.r * 255.).round() as u32) << 16
+                    | ((color.g * 255.).round() as u32) << 8
+                    | (color.b * 255.).round() as u32
+            };
+            let ink = rgb(ink);
+            // Descriptions are painted on the page and inside cards. A well
+            // holds controls and their values, which use `foreground`; its
+            // muted icons only need the 3:1 non-text floor.
+            for (index, surface) in [chrome.page, chrome.card].into_iter().enumerate() {
+                let ratio = crate::ui::presets::contrast(ink, rgb(surface));
+                assert!(
+                    ratio >= 4.5,
+                    "a settings description at {ratio:.2}:1 over surface {index}"
+                );
+            }
+        });
+        vcx.run_until_parked();
     }
 
     #[gpui::test]
@@ -10431,6 +11320,8 @@ mod tests {
             // group on General, and Smooth scrolling between two rows that were
             // both findable.
             ("smooth", Terminal),
+            ("animation", WindowTabs),
+            ("typography", Terminal),
             ("nightly", General),
             ("channel", General),
             ("metered", General),
@@ -10439,9 +11330,9 @@ mod tests {
             // image" matched nothing, and typing it walked the page to About
             // because "background" alone hits Download updates in the
             // background.
-            ("background image", Appearance),
+            ("background image", Terminal),
             ("wallpaper", Appearance),
-            ("image opacity", Appearance),
+            ("image opacity", Terminal),
         ];
         #[cfg(target_os = "windows")]
         cases.extend([
@@ -10472,16 +11363,16 @@ mod tests {
     }
 
     /// The caret's movement sits beside its shape and its blink, under
-    /// Appearance, and is found by the words someone would look for it with —
+    /// Terminal, and is found by the words someone would look for it with —
     /// "smooth", not "block"/"bar".
     #[test]
-    fn the_caret_movement_is_searchable_under_appearance() {
+    fn the_caret_movement_is_searchable_under_terminal() {
         let entry = settings_search_entries()
             .iter()
             .find(|entry| entry.title == L10nKey::SettingsCursorMotion)
             .expect("the caret's movement should be searchable");
 
-        assert_eq!(entry.section.profile_label(), "settings:appearance");
+        assert_eq!(entry.section.profile_label(), "settings:terminal");
         let keywords = t(entry.keywords).to_lowercase();
         for word in ["smooth", "motion"] {
             assert!(

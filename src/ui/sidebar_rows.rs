@@ -18,81 +18,71 @@ pub(crate) mod row_metrics {
     pub(crate) const GAP: f32 = 8.;
 }
 
-/// The ink a brand field fades to when its pane is not the one in hand: the
-/// demo's neutral disc, white glyph kept for contrast.
-
-/// The tile a session row leads with: the agent's brand field when one is
-/// driving the pane, a remote mark for an SSH pane, and the plain prompt
-/// otherwise.
-pub(crate) fn session_icon(
-    agent: Option<crate::core::cli_agent::CLIAgent>,
-    remote: bool,
-    size: f32,
-    family: gpui::SharedString,
-    ink: gpui::Hsla,
-) -> gpui::Div {
-    session_icon_shaded(agent, remote, size, family, ink, false)
-}
-
-/// Same geometry as [`session_icon`]. `shaded` is retained for callers that
-/// still name the old state; the active pane is marked by the blue border, so
-/// the brand plate never washes out.
+/// The tile a session row leads with, drawn with the same brand paint,
+/// optical aspect and hairline as the sidebar's front card. The pane header
+/// uses this too, so one pane never has two different marks.
 pub(crate) fn session_icon_shaded(
     agent: Option<crate::core::cli_agent::CLIAgent>,
     remote: bool,
     size: f32,
-    family: gpui::SharedString,
-    ink: gpui::Hsla,
-    _shaded: bool,
+    dark_rail: bool,
 ) -> gpui::Div {
     use gpui::prelude::*;
 
-    let glyph = size * 0.54;
-    // A label, not a square: the same 16×15 optical box the sidebar's front
-    // card uses, so the pane title and the session row read as one shape.
-    let plate_w = size;
-    let plate_h = size * crate::ui::sidebar_panes::STACK_ASPECT;
-    gpui::div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(gpui::px(plate_w))
-        .h(gpui::px(plate_h))
-        // The same rounded plate as the session stack's cards, not a disc:
-        // the pane header's mark and the sidebar's front card name the same
-        // pane and should not draw it as two different shapes.
-        .rounded(gpui::px(size * crate::ui::sidebar_panes::STACK_RADIUS))
-        .when_some(agent, |disc, agent| {
-            // The blue border is the only active marker. Every pane keeps its
-            // brand field at full strength so a split stays legible.
-            let (plate, ink) = crate::ui::presets::agent_plate(agent);
-            let field = gpui::Hsla::from(gpui::rgb(plate));
-            let glyph_ink = gpui::Hsla::from(gpui::rgb(ink));
-            disc.bg(field).child(
-                gpui::svg()
-                    .path(agent.icon_path())
-                    .size(gpui::px(glyph))
-                    .text_color(glyph_ink),
+    let paint = crate::ui::sidebar_panes::card_paint(agent, dark_rail);
+    let edge = crate::ui::sidebar_panes::card_edge(paint.field, dark_rail);
+    // The same plate height as the sidebar's 22px front card, rounded to a
+    // whole pixel so both marks keep one aspect ratio at every size.
+    let plate_h = (size * crate::ui::sidebar_panes::STACK_ASPECT).round();
+    let plate_radius = size * crate::ui::sidebar_panes::STACK_RADIUS;
+    let glyph = match agent {
+        Some(agent) => gpui_component::Icon::empty()
+            .path(agent.icon_path())
+            .flex_none()
+            .size(gpui::px(size))
+            .text_color(gpui::rgb(paint.ink))
+            .transform(
+                gpui::Transformation::scale(gpui::size(paint.mark, paint.mark)).with_translation(
+                    gpui::point(
+                        gpui::px(size * paint.nudge.0),
+                        gpui::px(size * paint.nudge.1),
+                    ),
+                ),
             )
-        })
-        .when(agent.is_none(), |disc| {
-            if remote {
-                disc.child(
-                    gpui::svg()
-                        .path("icons/machine-remote.svg")
-                        .size(gpui::px(glyph))
-                        .text_color(ink),
-                )
-            } else {
-                disc.child(
-                    gpui::div()
-                        .font_family(family)
-                        .text_size(gpui::px(glyph))
-                        .text_color(ink)
-                        .child(">_"),
-                )
-            }
-        })
+            .into_any_element(),
+        None if remote => gpui::svg()
+            .path("icons/machine-remote.svg")
+            .flex_none()
+            .size(gpui::px(size * 0.58))
+            .text_color(gpui::rgb(paint.ink))
+            .into_any_element(),
+        // The shell has the terminal card's own chevron, exactly as the rail
+        // draws an agent-less session.
+        None => gpui_component::Icon::empty()
+            .path("icons/tty7-terminal-card.svg")
+            .flex_none()
+            .size(gpui::px(size))
+            .text_color(gpui::rgb(paint.ink))
+            .into_any_element(),
+    };
+    gpui::div()
+        .relative()
+        .flex_none()
+        .w(gpui::px(size))
+        .h(gpui::px(plate_h))
+        .rounded(gpui::px(plate_radius))
+        .bg(gpui::rgb(paint.field))
+        .border(gpui::px(crate::ui::sidebar_panes::CARD_BORDER))
+        .when_some(edge, |plate, edge| plate.border_color(gpui::rgb(edge)))
+        .child(
+            gpui::div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph),
+        )
 }
 
 /// The RECENT row's "how long ago" column: the demo's compact mono stamps

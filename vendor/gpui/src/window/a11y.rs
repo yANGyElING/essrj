@@ -42,8 +42,8 @@
 //!
 //! ### Reporting UI changes
 //!
-//! Every frame, we build a [`TreeUpdate`] and send it to the platform-specific
-//! adapter. A [`TreeUpdate`] is a representation of a subset of the UI tree.
+//! While active, we build a [`TreeUpdate`] each frame and send it to the
+//! platform-specific adapter when it differs from the last tree sent.
 //! When the adapter receives the update, it diffs it against the previous
 //! update, and calls platform-specific APIs to inform screen readers about the
 //! changes. Nodes may have been created, destroyed, or updated.
@@ -128,6 +128,7 @@ pub(crate) struct A11y {
     /// At the end of the frame, we re-call [`Self::sync_active_flag`] to
     /// determine whether we should actually send the finished [`TreeUpdate`].
     active_this_frame: bool,
+    last_sent: Option<TreeUpdate>,
     pub(crate) nodes: A11yNodeBuilder,
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
@@ -140,6 +141,7 @@ impl A11y {
             force_disabled,
             active_flag,
             active_this_frame: false,
+            last_sent: None,
             nodes: A11yNodeBuilder::new(),
             focus_ids: FxHashMap::default(),
             node_bounds: FxHashMap::default(),
@@ -153,6 +155,9 @@ impl A11y {
     /// for more commentary.
     pub(crate) fn sync_active_flag(&mut self) {
         self.active_this_frame = !self.force_disabled && self.active_flag.load(Ordering::SeqCst);
+        if !self.active_this_frame {
+            self.last_sent = None;
+        }
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -168,22 +173,19 @@ impl A11y {
     }
 
     /// Finalize the tree and produce a [`TreeUpdate`] for the platform adapter.
-    pub(crate) fn end_frame(&mut self) -> TreeUpdate {
-        let tree_update = self.nodes.finalize();
+    pub(crate) fn reset_delivery(&mut self) {
+        self.last_sent = None;
+    }
 
-        // Zed currently doesn't set any a11y APIs on *any* UI elements, so a
-        // tree with nodes other than the root indicates a bug in the
-        // `TreeUpdate`-producing logic.
-        //
-        // Remove this when adding aria attributes.
-        if tree_update.nodes.len() > 1 {
-            log::warn!(
-                "expected an empty a11y tree update (only the root node), but got {} nodes; Zed has no accessible UI elements yet",
-                tree_update.nodes.len()
-            );
+    pub(crate) fn end_frame(&mut self) -> Option<TreeUpdate> {
+        let update = self.nodes.finalize();
+        if !self.is_active() || self.last_sent.as_ref() == Some(&update) {
+            self.nodes.all_nodes = update.nodes;
+            self.nodes.all_nodes.clear();
+            return None;
         }
-
-        tree_update
+        self.last_sent = Some(update.clone());
+        Some(update)
     }
 }
 
@@ -253,6 +255,7 @@ impl A11yNodeBuilder {
         self.ids_stack.clear();
         self.nodes_stack.clear();
         self.seen_ids.clear();
+        self.seen_ids.insert(ROOT_NODE_ID);
         #[cfg(debug_assertions)]
         {
             self.has_set_focus = false;
@@ -310,14 +313,12 @@ impl A11yNodeBuilder {
             focus: self.focus,
         };
 
-        Self::repair_tree_update(update)
+        Self::repair_tree_update(update, &self.seen_ids)
     }
 
     /// Accesskit panics on invalid [`TreeUpdate`]s. This function defensively
     /// checks invariants that accesskit panics on, and tries to fix them.
-    fn repair_tree_update(mut update: TreeUpdate) -> TreeUpdate {
-        let node_ids: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
-
+    fn repair_tree_update(mut update: TreeUpdate, node_ids: &FxHashSet<NodeId>) -> TreeUpdate {
         // Focus must point to a node in the tree.
         if !node_ids.contains(&update.focus) {
             log::error!(

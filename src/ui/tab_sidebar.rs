@@ -856,21 +856,39 @@ impl Tty7App {
             .text_size(px(9. * scale))
             .text_color(muted)
             .children(months.into_iter().map(|month| div().child(month)));
-        let card = |icon: &'static str, label: &'static str, value: String| {
+        let usage_ink = gpui::rgb(if dark { 0x73AAF0 } else { 0x2F6FD0 });
+        let usage_tint = gpui::Hsla::from(usage_ink).opacity(if dark { 0.14 } else { 0.12 });
+        let cost_ink = gpui::rgb(if dark { 0xEAB763 } else { 0xB87314 });
+        let cost_tint = gpui::Hsla::from(cost_ink).opacity(if dark { 0.14 } else { 0.12 });
+        let card = |icon: &'static str,
+                    icon_ink: gpui::Rgba,
+                    icon_bg: gpui::Hsla,
+                    label: &'static str,
+                    value: String| {
             h_flex()
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(px(7. * scale))
+                .gap(px(8. * scale))
                 .px(px(8. * scale))
                 .py(px(7. * scale))
                 .rounded(px(8. * scale))
                 .bg(card_bg)
                 .child(
-                    Icon::empty()
-                        .path(icon)
-                        .size(px(14. * scale))
-                        .text_color(muted),
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(26. * scale))
+                        .rounded(px(7. * scale))
+                        .bg(icon_bg)
+                        .child(
+                            Icon::empty()
+                                .path(icon)
+                                .size(px(17. * scale))
+                                .text_color(icon_ink),
+                        ),
                 )
                 .child(
                     v_flex()
@@ -906,11 +924,15 @@ impl Tty7App {
                     .gap(px(5. * scale))
                     .child(card(
                         "icons/token-usage.svg",
+                        usage_ink,
+                        usage_tint,
                         t(L10nKey::SidebarTodayTokens),
                         latest_usage,
                     ))
                     .child(card(
                         "icons/token-cost.svg",
+                        cost_ink,
+                        cost_tint,
                         t(L10nKey::SidebarTodaySpend),
                         latest_spend,
                     )),
@@ -1758,7 +1780,7 @@ impl Tty7App {
                     sf.base
                 };
                 let stack_fill = if row_selected {
-                    crate::ui::presets::mix(sf.base, sf.selected, 0.92)
+                    sf.selected
                 } else {
                     // With motion on, the wash is a solid hover colour laid
                     // over the waiting tint at `a`; without it the row's own
@@ -4520,7 +4542,7 @@ impl Tty7App {
         let fold_ms = if folded_now { MOVE_MS } else { STATE_MS };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(fold_ms + 16))
+                .timer(crate::ui::motion::duration(fold_ms) + std::time::Duration::from_millis(16))
                 .await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
@@ -7059,118 +7081,11 @@ mod tests {
 // read the same clock and the same inline-input chrome. Those live here
 // because this module owns the rail's pacing.
 
-/// Shared timer for the unchanged strip ramp and the sidebar's two-level
-/// badge clock. Waiting rows are static and never request activity frames.
-const ACTIVITY_PHASE_MS: u64 = 50;
-
-/// One breath, up and back down, for every phase-driven indicator except the
-/// working badge — see [`BADGE_BREATH_MS`].
 pub(crate) const BREATH_MS: u64 = 2000;
-
-/// The working badge's own breath, and the reference's: one bright/dim cycle a
-/// second, the rate the stylesheet animates at. It rides the same shared ramp as
-/// everything else and simply takes two cycles per ramp, so the coarse
-/// [`ACTIVITY_PHASE_MS`] tick still lands twenty samples on every breath —
-/// enough that an eased ramp reads as a lamp rising and falling, and half the
-/// repaints a dedicated one-second clock would cost.
 pub(crate) const BADGE_BREATH_MS: u64 = 1000;
-
-/// One full turn of the running row's arc glyph. The same one-second beat the
-/// reference stylesheet spins its loader at — and the same
-/// [`ACTIVITY_PHASE_MS`] tick lands twenty samples on every turn, so the
-/// rotation reads as motion instead of a stepped sweep.
 pub(crate) const RUNNING_SPIN_MS: u64 = 1000;
 
-/// Only an uncounted working badge moves. An unread count covers the live
-/// badge, and waiting attention uses a static row hint.
-fn sidebar_phase_status(
-    _row_visible: bool,
-    _attention: Option<crate::core::cli_agent::AgentStatus>,
-    count: usize,
-    status: Option<crate::core::cli_agent::AgentStatus>,
-) -> Option<crate::core::cli_agent::AgentStatus> {
-    use crate::core::cli_agent::AgentStatus;
-    if count == 0 && status == Some(AgentStatus::Working) {
-        status
-    } else {
-        None
-    }
-}
-
-fn sidebar_activity_needed(
-    _sidebar_open: bool,
-    mut statuses: impl Iterator<Item = (bool, Option<crate::core::cli_agent::AgentStatus>)>,
-) -> bool {
-    use crate::core::cli_agent::AgentStatus;
-    statuses.any(|(visible, status)| visible && status == Some(AgentStatus::Working))
-}
-
 impl Tty7App {
-    /// Whether any row on screen wants the shared activity ramp this frame:
-    /// a working agent, a running subagent, or the viewer watching one.
-    fn activity_phase_needed(&self, cx: &gpui::App) -> bool {
-        if !crate::ui::tab_strip::badge_motion_enabled() {
-            return false;
-        }
-        // Pane target marks use the same 2200ms phase, including idle shells.
-        if self
-            .tabs
-            .get(self.active)
-            .is_some_and(|tab| !tab.pane.leaves().is_empty())
-        {
-            return true;
-        }
-        // The viewer uses the same badge phase even when its host is idle
-        // and both navigation surfaces are hidden.
-        if self.tabs.get(self.active).is_some_and(|tab| {
-            tab.subagent_view
-                .as_ref()
-                .is_some_and(|view| view.feed.running)
-        }) {
-            return true;
-        }
-        let sidebar_open = self.sidebar_open(cx);
-        let strip_open =
-            cx.global::<Config>().tab_bar_position == crate::core::config::TabBarPosition::Top;
-        let keys = self.sidebar_group_keys(cx);
-        let groups = &self.sidebar_groups;
-        sidebar_activity_needed(
-            sidebar_open,
-            self.tabs.iter().enumerate().map(|(index, tab)| {
-                let row_visible = sidebar_open
-                    && keys
-                        .get(index)
-                        .is_some_and(|key| !groups.is_folded(key.as_ref()));
-                let status = sidebar_phase_status(
-                    row_visible,
-                    tab.agent_attention_unread_status(cx),
-                    tab.agent_attention_count(cx),
-                    tab.agent_status(cx),
-                );
-                (row_visible || strip_open, status)
-            }),
-        )
-    }
-
-    /// Whether any subagent is still running, which the row's elapsed clock
-    /// has to tick once a second for.
-    pub(crate) fn subagent_clock_needed(&self, cx: &gpui::App) -> bool {
-        self.tabs.iter().any(|tab| {
-            tab.pane.leaves().iter().any(|leaf| {
-                leaf.terminal().is_some_and(|t| {
-                    let view = t.read(cx);
-                    // A stale row is frozen at its cutoff — it must not keep
-                    // the 1s clock (and its own elapsed) alive forever.
-                    view.subagents()
-                        .is_some_and(|s| s.runs.iter().any(|r| r.status.running()))
-                        && view.subagents_stale_cutoff().is_none()
-                })
-            })
-        })
-    }
-
-    /// Arm the shared clock if anything on screen is moving, and let it retire
-    /// itself the moment nothing is.
     /// The two-button replacement for a row's ✕, drawn in the row it belongs
     /// to. `mr(-ROW_PAD)` rides the cancel mark's hit target out over the row's
     /// right padding, so the ✗ lands exactly where the 8px ✕ sat and the red ✓
@@ -7246,100 +7161,6 @@ impl Tty7App {
         .into_any_element()
     }
 
-    pub(crate) fn ensure_sidebar_activity_timer(&self, cx: &mut Context<Self>) {
-        let needed = self.activity_phase_needed(cx) || self.subagent_clock_needed(cx);
-        if !needed || self.sidebar_activity_timer_armed.replace(true) {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            loop {
-                let interval = this
-                    .update(cx, |this, cx| {
-                        // The subagent clock is not just a text tick any more:
-                        // a running child row wears the spinning arc, so it
-                        // needs the animation cadence too.
-                        if this.activity_phase_needed(cx) || this.subagent_clock_needed(cx) {
-                            ACTIVITY_PHASE_MS
-                        } else {
-                            1000
-                        }
-                    })
-                    .unwrap_or(1000);
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(interval))
-                    .await;
-                let keep_running = this
-                    .update(cx, |this, cx| {
-                        let animated = this.activity_phase_needed(cx);
-                        let needed = animated || this.subagent_clock_needed(cx);
-                        if !needed {
-                            // Reset rather than left where it stopped: the
-                            // next run of indicators starts from the same
-                            // point in the breath instead of resuming mid-swell.
-                            this.sidebar_activity_phase.set(0.);
-                            this.sidebar_badge_phase.set(0.);
-                            this.pane_target_phase.set(0.);
-                            // The arc glyph picks up where it stopped too — a
-                            // spinner that reappears mid-turn reads as though
-                            // the last turn never ended.
-                            this.sidebar_running_phase.set(0.);
-                            this.sidebar_activity_timer_armed.set(false);
-                            // The tick that expires the subagent stale window
-                            // is also the last one: the live strip has to
-                            // repaint into its interrupted look, or it keeps
-                            // showing the last running frame until something
-                            // unrelated redraws the window.
-                            cx.notify();
-                            return false;
-                        }
-                        let phase = this.sidebar_activity_phase.get()
-                            + if animated {
-                                ACTIVITY_PHASE_MS as f32 / BREATH_MS as f32
-                            } else {
-                                0.
-                            };
-                        this.sidebar_activity_phase.set(phase % 1.);
-                        let badge_phase = this.sidebar_badge_phase.get()
-                            + if animated {
-                                ACTIVITY_PHASE_MS as f32
-                                    / crate::ui::presets::SIDEBAR_BADGE_BREATH_MS as f32
-                            } else {
-                                0.
-                            };
-                        this.sidebar_badge_phase.set(badge_phase % 1.);
-                        this.pane_target_phase.set(
-                            (this.pane_target_phase.get()
-                                + if animated {
-                                    ACTIVITY_PHASE_MS as f32 / 2200.
-                                } else {
-                                    0.
-                                })
-                                % 1.,
-                        );
-                        // The running arc's spin rides the same tick: unlike the
-                        // breaths it only ever advances, so a working tab says
-                        // "in motion" with the one shape that cannot say it at rest.
-                        // A running subagent's arc spins on it too — one arc
-                        // language across the whole sidebar.
-                        let running_phase = this.sidebar_running_phase.get()
-                            + if needed {
-                                ACTIVITY_PHASE_MS as f32 / RUNNING_SPIN_MS as f32
-                            } else {
-                                0.
-                            };
-                        this.sidebar_running_phase.set(running_phase % 1.);
-                        this.refresh_subagents(cx);
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep_running {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
 }
 
 #[cfg(test)]

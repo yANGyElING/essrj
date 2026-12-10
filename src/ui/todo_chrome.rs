@@ -2,7 +2,7 @@
 //! and toast.
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, BoxShadow, Context, Focusable as _, FontWeight, Hsla,
+    AnimationExt as _, AnyElement, BoxShadow, Context, Focusable as _, FontWeight, Hsla,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, SharedString, Styled,
     Transformation, Window, div, ease_out_quint, percentage, point, prelude::*, px,
 };
@@ -591,7 +591,7 @@ impl Tty7App {
         }
         menu.with_animation(
             "todo-compose-project-menu-in",
-            Animation::new(std::time::Duration::from_millis(160)).with_easing(ease_out_quint()),
+            crate::ui::motion::animation(std::time::Duration::from_millis(160)).with_easing(ease_out_quint()),
             |menu, delta| menu.opacity(delta).top(px(38. - 4. * (1. - delta))),
         )
         .into_any_element()
@@ -732,13 +732,13 @@ impl Tty7App {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .when(polishing, |slot| {
+                                    .when(polishing && crate::ui::motion::enabled(), |slot| {
                                         slot.child(
                                             Icon::new(IconName::LoaderCircle)
                                                 .size(px(15.))
                                                 .with_animation(
                                                     "todo-compose-polish-spin",
-                                                    Animation::new(
+                                                    crate::ui::motion::animation(
                                                         std::time::Duration::from_millis(900),
                                                     )
                                                     .repeat(),
@@ -749,6 +749,9 @@ impl Tty7App {
                                                     },
                                                 ),
                                         )
+                                    })
+                                    .when(polishing && !crate::ui::motion::enabled(), |slot| {
+                                        slot.child(Icon::new(IconName::LoaderCircle).size(px(15.)))
                                     })
                                     .when(!polishing, |slot| {
                                         slot.child(
@@ -797,7 +800,7 @@ impl Tty7App {
         editor
             .with_animation(
                 "todo-compose-editor-in",
-                Animation::new(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
+                crate::ui::motion::animation(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
                 |editor, delta| editor.opacity(delta),
             )
             .into_any_element()

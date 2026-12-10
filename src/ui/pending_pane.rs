@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, Context, EventEmitter, FocusHandle, Focusable, SharedString,
+    AnimationExt as _, Context, EventEmitter, FocusHandle, Focusable, SharedString,
     Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -85,18 +85,22 @@ impl Render for PendingPane {
                 .items_center()
                 .gap(px(10.))
                 .child(
+                    if crate::ui::motion::enabled() {
                     Icon::new(IconName::LoaderCircle)
                         .size(px(18.))
                         .text_color(dim)
                         .with_animation(
                             "pending-pane-spin",
-                            Animation::new(Duration::from_millis(900)).repeat(),
+                            crate::ui::motion::animation(Duration::from_millis(900)).repeat(),
                             |icon, delta| {
                                 icon.transform(gpui::Transformation::rotate(gpui::percentage(
                                     delta,
                                 )))
                             },
-                        ),
+                        ).into_any_element()
+                    } else {
+                        Icon::new(IconName::LoaderCircle).size(px(18.)).text_color(dim).into_any_element()
+                    },
                 )
                 .child(div().text_sm().text_color(muted).child(t_fmt(
                     L10nKey::PendingConnecting,

@@ -22,6 +22,64 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSaveChanges => "Save changes",
         L10nKey::SettingsThemeDraft => "Theme changes are previewed until you save.",
 
+        L10nKey::SettingsDescGeneral => {
+            "Language, startup, updates, and application-wide behavior."
+        }
+        L10nKey::SettingsDescAppearance => {
+            "Themes, light and dark mode, window surfaces, and interface text."
+        }
+        L10nKey::SettingsDescTerminal => {
+            "Typography, cursor, colors, scrolling, links, shell, and bell."
+        }
+        L10nKey::SettingsDescKeyboardMouse => {
+            "Typing, mouse and trackpad, selection, and clipboard."
+        }
+        L10nKey::SettingsDescWindowTabs => {
+            "Window layout, tab bar, sidebar, panes, and motion."
+        }
+        L10nKey::SettingsDescSsh => {
+            "Hosts, authentication, keys, port forwarding, and remote connections."
+        }
+        L10nKey::SettingsDescAgents => {
+            "Agent integrations, hooks, status, and session recovery."
+        }
+        L10nKey::SettingsDescProviders => {
+            "Model providers, accounts, and runtime configuration."
+        }
+        L10nKey::SettingsDescKeybindings => {
+            "Search, review, and change keyboard shortcuts."
+        }
+        L10nKey::SettingsDescAbout => {
+            "Version, updates, diagnostics, and project information."
+        }
+        L10nKey::SettingsPageModifiedCount => "{count} modified",
+        L10nKey::SettingsPageDefaults => "Already at defaults",
+        L10nKey::SettingsRestorePageDefaults => "Restore page defaults",
+        L10nKey::SettingsRestoreSectionTitle => "Restore {section} defaults?",
+        L10nKey::SettingsRestoreSectionBody => {
+            "{count} settings on this page will return to their defaults. Other pages are not changed."
+        }
+        L10nKey::SettingsModifiedSettings => "Modified settings",
+        L10nKey::SettingsCopyDiagnostics => "Copy diagnostics",
+        L10nKey::SettingsDiagnosticsCopied => "Diagnostics copied",
+        L10nKey::SettingsColors => "Colors",
+        L10nKey::SettingsAnsiColorsDesc => {
+            "The palette comes from the active theme. Open it to change the sixteen ANSI colours."
+        }
+        L10nKey::SettingsAnimation => "Animation",
+        L10nKey::SettingsAnimationDesc => {
+            "Natural keeps the springy transitions, Snappy shortens them, Off settles changes immediately."
+        }
+        L10nKey::SettingsAnimationNatural => "Natural",
+        L10nKey::SettingsAnimationSnappy => "Snappy",
+        L10nKey::SettingsAnimationOff => "Off",
+        L10nKey::SettingsSearchTypographyKeywords => {
+            "font typeface monospace size leading ligatures typography"
+        }
+        L10nKey::SettingsSearchAnimationKeywords => {
+            "animation motion transition spring snappy reduce motion"
+        }
+
         L10nKey::SearchFiles => "Search files…",
         L10nKey::SearchThemes => "Search themes…",
         L10nKey::SearchSettings => "Search settings…",
@@ -866,7 +924,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "Every key you have rebound goes back to its default. There is no undo."
         }
         L10nKey::SettingsResetAllDesc => {
-            "Every setting on these pages goes back to its default. There is no undo; SSH hosts and keybindings are left alone."
+            "{count} changed settings on these pages go back to their defaults. There is no undo; SSH hosts and keybindings are left alone."
         }
         L10nKey::SettingsRestoreAction => "Restore",
         L10nKey::KeybindGoToTab => "Go to Tab {n}",

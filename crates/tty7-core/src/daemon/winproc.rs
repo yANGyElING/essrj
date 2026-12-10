@@ -203,22 +203,32 @@ pub(crate) fn image_path(pid: u32) -> Option<std::path::PathBuf> {
 /// must have started *before* that file was written, or it merely inherited
 /// the writer's number.
 pub(crate) fn creation_time(pid: u32) -> Option<std::time::SystemTime> {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
-    use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+    handle_creation_time(&open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?)
+}
 
+fn open_process(pid: u32, rights: u32) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::Threading::OpenProcess;
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = OpenProcess(rights, 0, pid);
         if handle.is_null() {
-            return None;
+            return Err(std::io::Error::last_os_error());
         }
+        Ok(std::os::windows::io::OwnedHandle::from_raw_handle(handle))
+    }
+}
+
+fn handle_creation_time(handle: &std::os::windows::io::OwnedHandle) -> Option<std::time::SystemTime> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    unsafe {
         let mut creation: FILETIME = std::mem::zeroed();
         let mut exit: FILETIME = std::mem::zeroed();
         let mut kernel: FILETIME = std::mem::zeroed();
         let mut user: FILETIME = std::mem::zeroed();
-        let ok = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user);
-        CloseHandle(handle);
+        let ok = GetProcessTimes(handle.as_raw_handle(), &mut creation, &mut exit, &mut kernel, &mut user);
         if ok == 0 {
             return None;
         }
@@ -233,6 +243,30 @@ pub(crate) fn creation_time(pid: u32) -> Option<std::time::SystemTime> {
                     (unix_ticks % 10_000_000) as u32 * 100,
                 ),
         )
+    }
+}
+
+pub(crate) fn matches_live_process(pid: u32, started: Option<u128>) -> Option<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    let handle = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
+        Ok(handle) => handle,
+        Err(error) if pid != 0 && error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            return Some(false);
+        }
+        Err(_) => return None,
+    };
+    match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
+        WAIT_OBJECT_0 => Some(false),
+        WAIT_TIMEOUT => {
+            let expected = started?;
+            let actual = handle_creation_time(&handle)?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(actual.as_nanos() == expected)
+        }
+        _ => None,
     }
 }
 

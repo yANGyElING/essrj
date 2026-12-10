@@ -19,7 +19,7 @@ pub(crate) struct MenuFade {
 /// The alpha an entrance has drawn after `at`. A menu with no entrance clock
 /// (opened without motion) is fully drawn.
 pub(crate) fn menu_enter_alpha(at: Option<std::time::Instant>) -> f32 {
-    at.map(|at| sticky((at.elapsed().as_secs_f32() / MOVE.as_secs_f32()).min(1.)))
+    at.map(|at| sticky((at.elapsed().as_secs_f32() / crate::ui::motion::scale(MOVE).as_secs_f32()).min(1.)))
         .unwrap_or(1.)
 }
 
@@ -50,7 +50,7 @@ impl Tty7App {
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 // The footer menus leave on the rail's closing beat.
-                .timer(std::time::Duration::from_millis(
+                .timer(crate::ui::motion::duration(
                     crate::ui::sidebar_motion::STATE_MS,
                 ))
                 .await;

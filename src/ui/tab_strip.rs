@@ -1,5 +1,5 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, Context, Div, FontWeight,
+    AnimationExt as _, AnyElement, App, Axis, Bounds, Context, Div, FontWeight,
     MouseButton, Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint,
     linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
@@ -10,6 +10,7 @@ use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, Po
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex};
 use unicode_segmentation::UnicodeSegmentation as _;
+use crate::ui::activity_clock::{ActivityClock, Cadence};
 
 use crate::core::actions::{
     CloseActiveTab, CloseOtherTabs, CloseTabsToTheRight, CopyAgentSessionId, CopyWorkingDirectory,
@@ -1343,10 +1344,32 @@ pub(crate) fn attention_badge_width(count: usize, base: f32) -> f32 {
     base + count.to_string().chars().count().saturating_sub(1) as f32 * 5.
 }
 
-pub(crate) fn badge_motion_enabled() -> bool {
+pub(crate) fn os_motion_enabled() -> bool {
     if cfg!(test) {
         return false;
     }
+    // Every switch, badge and hover on screen asks this while it builds, so
+    // the Win32 query behind it runs once a second rather than once a widget.
+    // The system toggle is a deliberate act; a second of lag is invisible.
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    const TTL: Duration = Duration::from_secs(1);
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(cached) = cache.lock()
+        && let Some((at, enabled)) = *cached
+        && at.elapsed() < TTL
+    {
+        return enabled;
+    }
+    let enabled = query_os_motion_enabled();
+    if let Ok(mut cached) = cache.lock() {
+        *cached = Some((Instant::now(), enabled));
+    }
+    enabled
+}
+
+fn query_os_motion_enabled() -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1370,6 +1393,12 @@ pub(crate) fn badge_motion_enabled() -> bool {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         *ENABLED.get_or_init(platform_motion_enabled)
     }
+}
+
+/// The one question the rest of the app asks: OS preference layered with
+/// the settings page's Natural / Snappy / Off choice.
+pub(crate) fn badge_motion_enabled() -> bool {
+    crate::ui::motion::enabled()
 }
 
 #[cfg(target_os = "macos")]
@@ -1431,7 +1460,7 @@ pub(crate) fn confirmation_glyph(
     }
     slot.child(check.with_animation(
         (id.into(), generation as usize),
-        Animation::new(std::time::Duration::from_millis(POP_MS)),
+        crate::ui::motion::animation(std::time::Duration::from_millis(POP_MS)),
         move |icon, delta| {
             icon.size(px(glyph * badge_pop_scale(delta)))
                 .opacity(0.2 + 0.8 * delta)
@@ -1944,13 +1973,16 @@ impl Tty7App {
                 // Every live state gets a badge, from the shared palette: a tab
                 // and a sidebar row read the same status, so they must not
                 // disagree about what colour it is.
+                let animated = badge && unread == 0
+                    && status == Some(crate::core::cli_agent::AgentStatus::Working)
+                    && badge_motion_enabled();
                 let dot = badge
                     .then(|| {
                         status.map(|status| {
                             Self::status_dot(
                                 crate::ui::presets::badge_fill(
                                     status,
-                                    self.sidebar_activity_phase.get(),
+                                    self.activity_clock.read(cx).motion_phase(super::tab_sidebar::BREATH_MS, animated),
                                     cx.theme().muted_foreground,
                                     *cx.global::<crate::ui::presets::ActiveFills>(),
                                 ),
@@ -2003,6 +2035,9 @@ impl Tty7App {
                         ),
                 )
                 .when_some(dot, |b, dot| b.child(dot))
+                .when(animated, |base| {
+                    base.child(ActivityClock::marker(&self.activity_clock, Cadence::Badge))
+                })
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
@@ -2103,13 +2138,14 @@ impl Tty7App {
         };
         let hollow = status == crate::core::cli_agent::AgentStatus::Waiting;
         let fills = *cx.global::<crate::ui::presets::ActiveFills>();
+        let motion = unread == 0 && badge_motion_enabled();
+        let breathing = working_dot && status == crate::core::cli_agent::AgentStatus::Working;
         let ink = crate::ui::presets::badge_fill(
             status,
-            self.sidebar_activity_phase.get(),
+            self.activity_clock.read(cx).motion_phase(super::tab_sidebar::BREATH_MS, motion && breathing),
             cx.theme().muted_foreground,
             fills,
         );
-        let breathing = working_dot && status == crate::core::cli_agent::AgentStatus::Working;
         let fill = match status {
             crate::core::cli_agent::AgentStatus::Working if breathing => ink,
             crate::core::cli_agent::AgentStatus::Working => gpui::rgb(fills.sidebar_warning).into(),
@@ -2157,10 +2193,10 @@ impl Tty7App {
                             .path("icons/status-running-spinner.svg")
                             .size(px(15.))
                             .text_color(gpui::rgb(fills.sidebar_warning));
-                        if badge_motion_enabled() && !cfg!(test) {
+                        if motion && !cfg!(test) {
                             loader
                                 .rotate(gpui::Radians(
-                                    std::f32::consts::TAU * self.sidebar_running_phase.get(),
+                                    std::f32::consts::TAU * self.activity_clock.read(cx).phase(super::tab_sidebar::RUNNING_SPIN_MS),
                                 ))
                                 .into_any_element()
                         } else {
@@ -2174,10 +2210,10 @@ impl Tty7App {
                             .when(hollow, |d| d.border_1().border_color(fill));
                         // The waiting ring is at its drawn size; let the dot
                         // finish arriving before breathing around it.
-                        if hollow && badge_motion_enabled() && !cfg!(test) && scale >= 1. {
+                        if hollow && motion && !cfg!(test) && scale >= 1. {
                             // Waiting on the user: a ring swells off the hollow
                             // dot and fades, once per badge breath.
-                            let p = self.sidebar_badge_phase.get();
+                            let p = self.activity_clock.read(cx).phase(crate::ui::presets::SIDEBAR_BADGE_BREATH_MS);
                             let ring = ROW_STATUS_DOT + 10. * p;
                             let inset = (ROW_STATUS_DOT - ring) / 2.;
                             div()
@@ -2196,14 +2232,14 @@ impl Tty7App {
                                 )
                                 .into_any_element()
                         } else if status == crate::core::cli_agent::AgentStatus::Done
-                            && badge_motion_enabled()
+                            && motion
                             && !cfg!(test)
                             && scale >= 1.
                         {
                             // Finished: a soft halo swells out of the dot and
                             // sinks back, once per badge breath. A sine over
                             // the ramp, so it never snaps at either end.
-                            let breath = (self.sidebar_badge_phase.get() * std::f32::consts::PI)
+                            let breath = (self.activity_clock.read(cx).phase(crate::ui::presets::SIDEBAR_BADGE_BREATH_MS) * std::f32::consts::PI)
                                 .sin()
                                 .max(0.);
                             let halo = ROW_STATUS_DOT + 6. * breath;
@@ -2227,6 +2263,10 @@ impl Tty7App {
                         }
                     };
                     slot()
+                        .relative()
+                        .when(motion && (working || breathing || (scale >= 1. && (hollow || status == crate::core::cli_agent::AgentStatus::Done))), |slot| {
+                            slot.child(ActivityClock::marker(&self.activity_clock, Cadence::Badge))
+                        })
                         .child(
                             div()
                                 .when(cfg!(test), |cell| {
@@ -2425,7 +2465,7 @@ impl Tty7App {
         // second close inside the window just replaces the first.
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(CHIP_OUT_MS + 16))
+                .timer(crate::ui::motion::duration(CHIP_OUT_MS) + std::time::Duration::from_millis(16))
                 .await;
             this.update(cx, |this, cx| {
                 if this
@@ -2929,10 +2969,6 @@ impl Tty7App {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // The badge on a working tab breathes on the shared phase, and the
-        // strip is drawn whatever the sidebar is doing — so this is where the
-        // phase is asked for, too. The call is a no-op once the timer is armed.
-        self.ensure_sidebar_activity_timer(cx);
         // A subagent child terminal has no chip, so when it is on screen the
         // parent session's chip carries the highlight, and "every chip shown"
         // is measured against the visible tabs, not `self.tabs` (which still
@@ -3338,7 +3374,7 @@ impl Tty7App {
                             SharedString::from(format!("chip-slide-{}", p.generation)),
                             i,
                         ),
-                        Animation::new(std::time::Duration::from_millis(REORDER_SLIDE_MS))
+                        crate::ui::motion::animation(std::time::Duration::from_millis(REORDER_SLIDE_MS))
                             .with_easing(ease_out_quint()),
                         move |el, delta| el.left(px(offset * (1. - delta))),
                     )

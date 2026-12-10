@@ -142,6 +142,7 @@ fn apply_reloaded_config(
         log::warn!("Provider configuration reloaded, but Pi synchronization failed: {error}");
     }
     cx.set_global(config);
+    crate::ui::motion::sync(cx);
     reload_themes(cx);
     crate::ui::theme::apply_cursor_hide_mode(cx);
     // The menu bar is built once from the current locale, so editing
@@ -755,6 +756,7 @@ fn main() {
 /// Install launch-time settings and the image client before any window renders.
 fn install_initial_gui_config(cx: &mut gpui::App, config: Config) {
     cx.set_global(config);
+    crate::ui::motion::sync(cx);
     crate::core::update::install_image_client(cx);
 }
 

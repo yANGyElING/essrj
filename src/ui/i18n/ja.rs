@@ -18,6 +18,53 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsUnsavedBody => "変更を保存、破棄、または編集を続けられます。",
         L10nKey::SettingsSaveChanges => "変更を保存",
         L10nKey::SettingsThemeDraft => "テーマの変更は保存するまでプレビューされます。",
+        L10nKey::SettingsDescGeneral => "言語、起動、更新、アプリ全体の動作です。",
+        L10nKey::SettingsDescAppearance => {
+            "テーマ、ライト／ダーク、ウィンドウの表面、インターフェイスの文字です。"
+        }
+        L10nKey::SettingsDescTerminal => {
+            "文字、カーソル、色、スクロール、リンク、シェル、ベルです。"
+        }
+        L10nKey::SettingsDescKeyboardMouse => {
+            "入力、マウスとトラックパッド、選択、クリップボードです。"
+        }
+        L10nKey::SettingsDescWindowTabs => {
+            "レイアウト、タブバー、サイドバー、ペイン、モーションです。"
+        }
+        L10nKey::SettingsDescSsh => {
+            "ホスト、認証、鍵、ポート転送、リモート接続です。"
+        }
+        L10nKey::SettingsDescAgents => {
+            "エージェント連携、フック、ステータス、セッションの復元です。"
+        }
+        L10nKey::SettingsDescProviders => {
+            "モデルのプロバイダー、アカウント、実行時の設定です。"
+        }
+        L10nKey::SettingsDescKeybindings => {
+            "キーボードショートカットの検索、確認、変更ができます。"
+        }
+        L10nKey::SettingsDescAbout => "バージョン、更新、診断、プロジェクトの情報です。",
+        L10nKey::SettingsPageModifiedCount => "{count} 件変更済み",
+        L10nKey::SettingsPageDefaults => "既定値のままです",
+        L10nKey::SettingsRestorePageDefaults => "このページを既定値に戻す",
+        L10nKey::SettingsRestoreSectionTitle => "{section} の設定を既定値に戻しますか？",
+        L10nKey::SettingsRestoreSectionBody => {
+            "このページの {count} 件が既定値に戻ります。他のページは変更されません。"
+        }
+        L10nKey::SettingsModifiedSettings => "変更済みの設定",
+        L10nKey::SettingsCopyDiagnostics => "診断情報をコピー",
+        L10nKey::SettingsDiagnosticsCopied => "診断情報をコピーしました",
+        L10nKey::SettingsAnimation => "モーション",
+        L10nKey::SettingsAnimationDesc => {
+            "ナチュラルはばねの動きを保ち、スナッピーは短くし、オフは即時に切り替えます。"
+        }
+        L10nKey::SettingsAnimationNatural => "ナチュラル",
+        L10nKey::SettingsAnimationSnappy => "スナッピー",
+        L10nKey::SettingsAnimationOff => "オフ",
+        L10nKey::SettingsSearchTypographyKeywords => {
+            "フォント 書体 サイズ 行間 合字 文字組み"
+        }
+        L10nKey::SettingsSearchAnimationKeywords => "モーション アニメーション 遷移 ばね スナッピー",
         L10nKey::SettingsSaveError => "変更を保存できませんでした：{error}",
         L10nKey::SettingsRetrySave => "保存を再試行",
 
@@ -380,7 +427,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsBackgroundImage => "背景画像",
         L10nKey::SettingsBackgroundImageDesc => "背景色の上、テキストの下に表示されます",
+        L10nKey::SettingsColors => "カラー",
         L10nKey::SettingsAnsiColors => "ANSI カラー",
+        L10nKey::SettingsAnsiColorsDesc => "パレットは現在のテーマから取得します。テーマエディタで16色のANSIカラーを変更できます。",
         L10nKey::SettingsCustomThemes => "カスタムテーマ",
         L10nKey::SettingsThemesRejected => "テーマフォルダから読み込めなかったもの",
         L10nKey::ThemeDuplicateFailed => "テーマを複製できませんでした",
@@ -882,7 +931,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "変更したキーはすべてデフォルトに戻ります。元に戻すことはできません。"
         }
         L10nKey::SettingsResetAllDesc => {
-            "設定ページの各項目がデフォルトに戻ります。元に戻すことはできません。SSH ホストとキー割り当ては変更されません。"
+            "これらのページで変更済みの {count} 件がデフォルトに戻ります。元に戻すことはできません。SSH ホストとキー割り当ては変更されません。"
         }
         L10nKey::SettingsRestoreAction => "復元",
         L10nKey::KeybindGoToTab => "タブ {n} へ移動",

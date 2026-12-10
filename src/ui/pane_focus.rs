@@ -47,11 +47,11 @@ struct Handoff {
 impl Handoff {
     fn sample(&self, now: Instant) -> FocusInk {
         let elapsed = now.saturating_duration_since(self.at);
-        if elapsed >= SETTLE {
+        if elapsed >= crate::ui::motion::scale(SETTLE) {
             return self.to;
         }
         let progress =
-            |duration: Duration| (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.);
+            |duration: Duration| (elapsed.as_secs_f32() / crate::ui::motion::scale(duration).as_secs_f32()).min(1.);
         let lerp = |from: f32, to: f32, t: f32| from + (to - from) * t;
         let entering = self.to.opacity > 0.;
         let opacity_progress = progress(if entering { BRIGHTEN } else { FADE_OUT });
@@ -100,7 +100,7 @@ impl PaneFocusMotion {
             return false;
         }
         self.moving.retain(|&pane, motion| {
-            visible(pane) && now.saturating_duration_since(motion.at) < SETTLE
+            visible(pane) && now.saturating_duration_since(motion.at) < crate::ui::motion::scale(SETTLE)
         });
         if current != self.current {
             for (pane, focused) in [(self.current, false), (current, true)] {

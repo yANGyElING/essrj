@@ -625,7 +625,7 @@ pub struct TerminalView {
     /// Resize paint projects that same publication into the new bounds.
     /// Both are owned per pane and refreshed before laying out overlays.
     pub(super) grid_buf: Vec<RenderCell>,
-    pub(super) grid_snap: Option<GridSnapshot>,
+    pub(super) grid_snap: Option<Arc<GridSnapshot>>,
     /// Presentation facts from the publication selected by render.
     /// Input decisions still go through the ordered terminal owner.
     frame_alt_screen: bool,
@@ -759,10 +759,7 @@ pub struct TerminalView {
     /// toast, not one per transition.
     last_agent_question: Option<(u64, Option<String>)>,
     last_agent_session: (Option<String>, Option<Vec<String>>, Option<u64>),
-    /// (epoch, seq, running-run count) of the last seen snapshot — the count
-    /// rides along because the daemon's turn-end finalization mutates statuses
-    /// without bumping the emitter-owned seq.
-    last_subagents: Option<(String, u64, usize)>,
+    last_subagents: Option<Arc<crate::core::subagents::Snapshot>>,
     /// Unix ms when the pane's subagent snapshot last advanced. A snapshot
     /// that still claims running runs but has not advanced for
     /// [`SUBAGENT_STALE_MS`] is rendered as interrupted (display only — a
@@ -4342,7 +4339,7 @@ impl TerminalView {
             .or_else(|| self.agent())
     }
 
-    pub fn subagents(&self) -> Option<crate::core::subagents::Snapshot> {
+    pub fn subagents(&self) -> Option<Arc<crate::core::subagents::Snapshot>> {
         self.terminal.subagents()
     }
 
@@ -4357,9 +4354,8 @@ impl TerminalView {
     /// not advanced for [`SUBAGENT_STALE_MS`] is a lost channel, not a quiet
     /// one. Display layers render those rows interrupted, frozen here — the
     /// store is untouched, so a late real batch still corrects them.
-    pub fn subagents_stale_cutoff(&self) -> Option<u64> {
-        let snapshot = self.terminal.subagents()?;
-        self.subagents_stale_cutoff_for(&snapshot)
+    pub fn subagents_stale_deadline(&self) -> Option<u64> {
+        self.subagents_changed_unix.map(|changed| changed.saturating_add(subagent_stale_window_ms()))
     }
 
     /// The same cutoff for a snapshot the caller already holds — copies are
@@ -4369,12 +4365,8 @@ impl TerminalView {
         &self,
         snapshot: &crate::core::subagents::Snapshot,
     ) -> Option<u64> {
-        if !snapshot.runs.iter().any(|r| r.status.running()) {
-            return None;
-        }
-        let changed = self.subagents_changed_unix?;
-        let cutoff = changed + subagent_stale_window_ms();
-        (unix_now_ms() >= cutoff).then_some(cutoff)
+        let cutoff = self.subagents_stale_deadline()?;
+        (unix_now_ms() >= cutoff && snapshot.runs.iter().any(|r| r.status.running())).then_some(cutoff)
     }
 
     pub fn agent_session(&self) -> Option<crate::core::cli_agent::AgentSessionState> {
@@ -7621,18 +7613,16 @@ impl TerminalView {
             _ => false,
         };
 
-        let subagents = self.terminal.subagents().map(|s| {
-            (
-                s.epoch,
-                s.seq,
-                s.runs.iter().filter(|r| r.status.running()).count(),
-            )
-        });
-        if subagents != self.last_subagents {
+        let subagents = self.terminal.subagents();
+        let changed = match (&self.last_subagents, &subagents) {
+            (Some(last), Some(next)) => !Arc::ptr_eq(last, next) && last != next,
+            (last, next) => last.is_some() != next.is_some(),
+        };
+        if changed {
             self.subagents_changed_unix = subagents.is_some().then(unix_now_ms);
-            self.last_subagents = subagents;
             cx.emit(SubagentsChanged);
         }
+        self.last_subagents = subagents;
         let session = self.terminal.agent_session();
         if session.as_ref().is_some_and(|s| s.rich) {
             self.agent_was_rich = true;
@@ -9824,7 +9814,7 @@ impl TerminalView {
     }
 
     fn should_animate_scroll(&self, delta: f32, gesturing: bool, cx: &App) -> bool {
-        if gesturing || !cx.global::<Config>().smooth_scroll {
+        if gesturing || !cx.global::<Config>().smooth_scroll || !crate::ui::motion::grid_motion_enabled() {
             return false;
         }
         // Anything already in flight keeps accumulating, or a slow notch
@@ -9880,7 +9870,11 @@ impl TerminalView {
         let now = std::time::Instant::now();
         let dt = now.duration_since(anim.last);
         anim.last = now;
-        let (step, last) = scroll_anim_step(anim.remaining, dt);
+        let (step, last) = if crate::ui::motion::grid_motion_enabled() {
+            scroll_anim_step(anim.remaining, crate::ui::motion::elapsed(dt))
+        } else {
+            (anim.remaining, true)
+        };
         anim.remaining -= step;
         if last {
             self.scroll_anim = None;
@@ -9975,7 +9969,7 @@ impl TerminalView {
             cx,
             dim,
             under,
-            false,
+            self.grid_snap.as_ref(),
         );
         self.grid_buf = buf;
         self.frame_snapshot_time = start.map_or(std::time::Duration::ZERO, |start| start.elapsed());
@@ -14799,6 +14793,233 @@ mod gpui_tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    #[gpui::test]
+    fn prepared_grid_is_shared_across_quiet_repaints(cx: &mut TestAppContext) {
+        let (window, pane, _daemon) = rooted_harness(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+        pane.update(cx, |view, _| {
+            parser.advance(&mut *view.terminal.term.lock(), b"quiet\x1b[1;3H");
+            publish_test_mutation(view);
+        });
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let (initial, cells) = pane.update(cx, |view, _| {
+            assert_eq!(view.grid_buf[0].c, 'q');
+            (view.grid_snap.clone().unwrap(), view.grid_buf.clone())
+        });
+        for _ in 0..100 {
+            pane.update(cx, |view, _| {
+                view.frame_cursor = None;
+                view.frame_paint_input = (false, None);
+            });
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            pane.update(cx, |view, _| {
+                assert!(Arc::ptr_eq(view.grid_snap.as_ref().unwrap(), &initial));
+                assert_eq!(view.frame_cursor, Some((0, 2)), "render reapplies input facts");
+                assert_eq!(view.frame_paint_input.1, Some((0, 2)), "paint still ran");
+            });
+        }
+        pane.update(cx, |view, _| {
+            assert_eq!(view.grid_buf, cells);
+            parser.advance(&mut *view.terminal.term.lock(), b"\rnew");
+            publish_test_mutation(view);
+        });
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        pane.update(cx, |view, _| {
+            assert!(!Arc::ptr_eq(view.grid_snap.as_ref().unwrap(), &initial));
+            assert_eq!(view.grid_buf[0].c, 'n');
+            assert_eq!(view.frame_paint_input.1, Some((0, 3)));
+        });
+    }
+
+    #[gpui::test]
+    fn prepared_grid_tracks_presentation_changes_without_new_output(cx: &mut TestAppContext) {
+        fn prepare(view: &mut TerminalView, cx: &App) -> Arc<GridSnapshot> {
+            assert!(view.prepare_frame_grid(cx));
+            let snap = view.grid_snap.clone().unwrap();
+            snap.assert_glyph_plans_match(&view.grid_buf);
+            snap
+        }
+        let (_window, pane, _daemon) = rooted_harness_mounted(cx, false);
+        pane.update(cx, |view, cx| {
+            let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+            {
+                let mut term = view.terminal.term.lock();
+                parser.advance(&mut *term, &b"row\r\n".repeat(40));
+                parser.advance(&mut *term, b"\x1b[H\x1b[38;5;17mtext");
+            }
+            publish_test_mutation(view);
+            let plain = prepare(view, cx);
+            let first_cell = view.grid_buf[0].clone();
+            assert_eq!(first_cell.c, 't');
+            Arc::make_mut(&mut view.terminal.palette)[17].r ^= 0xff;
+            let recolored = prepare(view, cx);
+            assert!(!Arc::ptr_eq(&plain, &recolored));
+            assert_ne!(view.grid_buf[0], first_cell);
+
+            view.dim = 0.6;
+            let dimmed = prepare(view, cx);
+            assert!(!Arc::ptr_eq(&recolored, &dimmed));
+            let dim_cell = view.grid_buf[0].clone();
+            view.hovered_link = Some(HoveredLink {
+                start: Point::new(Line(0), Column(0)),
+                end: Point::new(Line(0), Column(1)),
+                armed: false,
+            });
+            let hovered = prepare(view, cx);
+            assert!(!Arc::ptr_eq(&dimmed, &hovered));
+            assert_ne!(view.grid_buf[0], dim_cell);
+            let hover_cell = view.grid_buf[0].clone();
+            assert!(Arc::ptr_eq(&hovered, &prepare(view, cx)));
+            view.hovered_link.as_mut().unwrap().armed = true;
+            let armed = prepare(view, cx);
+            assert!(!Arc::ptr_eq(&hovered, &armed));
+            assert_ne!(view.grid_buf[0], hover_cell);
+            view.hovered_link = None;
+            let cleared = prepare(view, cx);
+            assert!(!Arc::ptr_eq(&armed, &cleared));
+            assert_eq!(view.grid_buf[0], dim_cell);
+
+            view.scroll_frac = 0.5;
+            let fractional = prepare(view, cx);
+            assert!(!Arc::ptr_eq(&cleared, &fractional));
+            view.scroll_frac = 0.75;
+            assert!(Arc::ptr_eq(&fractional, &prepare(view, cx)));
+        });
+    }
+
+    #[gpui::test]
+    fn prepared_grid_tracks_search_results_navigation_and_validation(cx: &mut TestAppContext) {
+        let (window, pane, _daemon) = rooted_harness(cx);
+        print(cx, &pane, vec!["needle here and needle there".into()]);
+        window.update(cx, |_, window, cx| pane.update(cx, |view, cx| {
+            view.open_search(window, cx);
+            let input = view.search.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_value("needle", window, cx));
+            view.recompute_matches(cx);
+        })).unwrap();
+        wait_for_model(cx, &pane);
+        pane.update(cx, |view, cx| {
+            let prepare = |view: &mut TerminalView| {
+                assert!(view.prepare_frame_grid(cx));
+                view.grid_snap.clone().unwrap()
+            };
+            let search = view.search.as_mut().unwrap();
+            assert_eq!(search.matches.len(), 2);
+            search.current_index = Some(0);
+            let first = prepare(view);
+            let first_cells = view.grid_buf.clone();
+            assert!(Arc::ptr_eq(&first, &prepare(view)));
+
+            view.search.as_mut().unwrap().current_index = Some(1);
+            let second = prepare(view);
+            assert!(!Arc::ptr_eq(&first, &second));
+            assert_ne!(view.grid_buf, first_cells);
+            let both_cells = view.grid_buf.clone();
+            view.search.as_mut().unwrap().first_match = 1;
+            let trimmed = prepare(view);
+            assert!(!Arc::ptr_eq(&second, &trimmed));
+            assert_ne!(view.grid_buf, both_cells);
+
+            let search = view.search.as_mut().unwrap();
+            let revisions = search.row_revisions.clone();
+            search.row_revisions = Arc::new(vec![((u64::MAX, 0), (u64::MAX, 0), None); 2]);
+            let invalid = prepare(view);
+            assert!(!Arc::ptr_eq(&trimmed, &invalid));
+            let unmarked = view.grid_buf.clone();
+            view.search.as_mut().unwrap().row_revisions = revisions;
+            let valid = prepare(view);
+            assert_ne!(view.grid_buf, unmarked);
+            let search = view.search.as_mut().unwrap();
+            search.matches = Arc::new(vec![search.matches[0].clone(); 2]);
+            let replaced = prepare(view);
+            assert!(!Arc::ptr_eq(&valid, &replaced));
+            assert!(Arc::ptr_eq(&replaced, &prepare(view)));
+            view.search.as_mut().unwrap().scanned_topology ^= 1;
+            let stale = prepare(view);
+            assert!(!Arc::ptr_eq(&replaced, &stale));
+            assert_eq!(view.grid_buf, unmarked);
+        });
+    }
+
+    fn time_grid_preparation(view: &mut TerminalView, cx: &App, scenario: &str) {
+        assert!(view.prepare_frame_grid(cx));
+        let reference = view.grid_buf.clone();
+        let viewport = view.grid_snap.as_ref().unwrap().viewport_size;
+        for rebuild in [true, false, false, true] {
+            let start = std::time::Instant::now();
+            for _ in 0..500 {
+                if rebuild {
+                    view.grid_snap = None;
+                }
+                assert!(view.prepare_frame_grid(cx));
+                std::hint::black_box(&view.grid_buf);
+            }
+            let elapsed = start.elapsed();
+            assert_eq!(view.grid_buf, reference);
+            eprintln!(
+                "{scenario} viewport={viewport:?} frames=500 force_rebuild={rebuild} wall={elapsed:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "isolated timing comparison; run with --ignored --nocapture"]
+    fn prepared_grid_timing_against_warm_row_rebuild(cx: &mut TestAppContext) {
+        let (window, pane, _daemon) = rooted_harness(cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        pane.update(cx, |view, cx| {
+            let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+            let row = "\x1b[38;5;17mworking 界 e\u{301}\x1b[0m ".repeat(5) + "\r\n";
+            parser.advance(&mut *view.terminal.term.lock(), row.repeat(28).as_bytes());
+            publish_test_mutation(view);
+            time_grid_preparation(view, cx, "prepare");
+        });
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let reference = pane.update(cx, |view, _| view.grid_buf.clone());
+        for rebuild in [true, false, false, true] {
+            let start = std::time::Instant::now();
+            for _ in 0..100 {
+                pane.update(cx, |view, _| {
+                    if rebuild {
+                        view.grid_snap = None;
+                    }
+                    view.frame_paint_input = (false, None);
+                });
+                vcx.update(|window, _| window.refresh());
+                vcx.run_until_parked();
+                pane.update(cx, |view, _| assert!(view.frame_paint_input.1.is_some()));
+            }
+            let elapsed = start.elapsed();
+            pane.update(cx, |view, _| assert_eq!(view.grid_buf, reference));
+            eprintln!("test_window frames=100 force_rebuild={rebuild} wall={elapsed:?}");
+        }
+        vcx.update(|window, cx| pane.update(cx, |view, cx| {
+            view.open_search(window, cx);
+            let input = view.search.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_value("working", window, cx));
+            view.recompute_matches(cx);
+        }));
+        wait_for_model(cx, &pane);
+        pane.update(cx, |view, cx| {
+            assert!(view.search.as_ref().unwrap().matches.len() > 100);
+            view.hovered_link = Some(HoveredLink {
+                start: Point::new(Line(0), Column(0)),
+                end: Point::new(Line(0), Column(6)),
+                armed: true,
+            });
+            time_grid_preparation(view, cx, "search_hover");
+        });
     }
 
     fn window_view(

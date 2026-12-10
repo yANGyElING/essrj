@@ -70,6 +70,7 @@ pub(crate) struct SubagentFeed {
     pub name: SharedString,
     /// Elapsed label shown at the bottom-right (e.g. "41s").
     pub elapsed: SharedString,
+    pub live_time: Option<super::subagent_runtime::LiveTime>,
     /// Whether the run is still going (drives the live dot's breathing).
     pub running: bool,
     /// Oldest-first events.
@@ -324,8 +325,8 @@ impl Tty7App {
             .get(self.active)
             .and_then(|t| t.subagent_view.as_ref())
             .expect("viewer is rendered only when present");
-        let feed = view.feed.clone();
-        let expanded = view.expanded.clone();
+        let feed = &view.feed;
+        let expanded = &view.expanded;
         let follow = view.follow;
 
         let accent = accent();
@@ -335,13 +336,17 @@ impl Tty7App {
         let dim = muted.opacity(0.6);
         let mono = self.font_family.clone();
         let rem = window.rem_size().as_f32();
-        let phase = self.sidebar_badge_phase.get();
-        let live_alpha = if feed.running && crate::ui::tab_strip::badge_motion_enabled() {
+        let (elapsed, stale) = feed.live_time.map(|clock| clock.sample(super::subagent_runtime::now_ms()))
+            .unwrap_or_else(|| (feed.elapsed.clone(), false));
+        let running = feed.running && !stale;
+        let motion = running && crate::ui::tab_strip::badge_motion_enabled();
+        let phase = self.activity_clock.read(cx).phase(presets::SIDEBAR_BADGE_BREATH_MS);
+        let live_alpha = if motion {
             presets::badge_breath_alpha(phase)
         } else {
             1.
         };
-        let live_color = if feed.running {
+        let live_color = if running {
             accent.opacity(live_alpha)
         } else {
             gpui::Hsla::from(muted).opacity(0.5)
@@ -375,7 +380,12 @@ impl Tty7App {
                         h_flex()
                             .items_center()
                             .gap(px(5.))
-                            .child(div().text_color(live_color).child("●"))
+                            .child(div().relative().text_color(live_color).child("●")
+                                .when(motion || (running && feed.live_time.is_some()), |dot| {
+                                    dot.child(super::activity_clock::ActivityClock::marker(
+                                        &self.activity_clock, if motion { super::activity_clock::Cadence::Badge } else { super::activity_clock::Cadence::Elapsed },
+                                    ))
+                                }))
                             .child(div().min_w_0().truncate().child(SharedString::from(name))),
                     ),
             )
@@ -493,15 +503,15 @@ impl Tty7App {
                 .text_size(px(0.625 * rem))
                 .font_family(mono.clone())
                 .text_color(dim)
-                .child(if feed.running {
-                    format!("{} · esc", feed.elapsed)
+                .child(if running {
+                    format!("{elapsed} · esc")
                 } else {
                     format!(
                         "{} · {} · esc",
-                        feed.status
+                        (if stale { Some(crate::core::subagents::Status::Interrupted) } else { feed.status })
                             .map(crate::ui::subagent_runtime::status_label)
                             .unwrap_or(t(L10nKey::SubagentDone)),
-                        feed.elapsed
+                        elapsed
                     )
                 }),
         );

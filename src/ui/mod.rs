@@ -1,3 +1,4 @@
+mod activity_clock;
 #[cfg(target_os = "windows")]
 pub(crate) mod agent_ask_center;
 #[cfg(target_os = "windows")]
@@ -28,6 +29,7 @@ mod lsp;
 pub mod machine_mirror;
 pub mod menu_fade;
 pub mod model_bar;
+pub(crate) mod motion;
 pub mod notice;
 pub mod palette;
 pub mod pane;

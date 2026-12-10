@@ -106,7 +106,7 @@ pub(crate) fn sticky(t: f32) -> f32 {
 /// same curve handed to `with_animation`, so both channels read as one hand.
 /// Use the motion tokens for `length`.
 pub(crate) fn sticky_animation(length: Duration) -> gpui::Animation {
-    gpui::Animation::new(length).with_easing(sticky)
+    crate::ui::motion::animation(length).with_easing(sticky)
 }
 
 /// One scalar travelling on [`sticky`]: where it is, where it is going, and
@@ -201,10 +201,12 @@ impl StickyValue {
             return self.target;
         };
         let elapsed = now.saturating_duration_since(at);
-        if elapsed < self.delay {
+        let delay = crate::ui::motion::scale(self.delay);
+        let length = crate::ui::motion::scale(self.length);
+        if elapsed < delay {
             return self.from;
         }
-        let t = (elapsed - self.delay).as_secs_f32() / self.length.as_secs_f32();
+        let t = (elapsed - delay).as_secs_f32() / length.as_secs_f32();
         if t >= 1. {
             return self.target;
         }
@@ -214,7 +216,7 @@ impl StickyValue {
     /// Whether the value still has to move before it reaches its target.
     pub(crate) fn travelling(&self, now: Instant) -> bool {
         self.at
-            .is_some_and(|at| now.saturating_duration_since(at) < self.delay + self.length)
+            .is_some_and(|at| now.saturating_duration_since(at) < crate::ui::motion::scale(self.delay) + crate::ui::motion::scale(self.length))
     }
 }
 
@@ -265,6 +267,7 @@ struct Inner {
 }
 
 fn progress(start: Instant, length: Duration, now: Instant) -> Option<f32> {
+    let length = crate::ui::motion::scale(length);
     let t = now.saturating_duration_since(start).as_secs_f32() / length.as_secs_f32();
     (t < 1.).then(|| 1. - (1. - t).powi(3))
 }
@@ -272,6 +275,7 @@ fn progress(start: Instant, length: Duration, now: Instant) -> Option<f32> {
 /// The same clock, read through the sticky spring. Rows unfold, gaps close
 /// and status marks fade on the same iOS tail as the animated elements.
 fn spring_progress(start: Instant, length: Duration, now: Instant) -> Option<f32> {
+    let length = crate::ui::motion::scale(length);
     let t = now.saturating_duration_since(start).as_secs_f32() / length.as_secs_f32();
     (t < 1.).then(|| sticky(t))
 }
@@ -562,7 +566,7 @@ impl RowMotion {
     /// piece of structure in the rail.
     pub(crate) fn appearing(&self, id: TabId) -> Option<f32> {
         let at = *self.inner.borrow().appeared.get(&id)?;
-        let t = Instant::now().saturating_duration_since(at).as_secs_f32() / MOVE.as_secs_f32();
+        let t = Instant::now().saturating_duration_since(at).as_secs_f32() / crate::ui::motion::scale(MOVE).as_secs_f32();
         (t < 1.).then_some(t)
     }
 

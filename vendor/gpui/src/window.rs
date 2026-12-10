@@ -1415,7 +1415,10 @@ impl Window {
                 .spawn(async move {
                     while activation_receiver.recv().await.is_ok() {
                         handle
-                            .update(&mut async_cx, |_, window, _| window.refresh())
+                            .update(&mut async_cx, |_, window, _| {
+                                window.a11y.reset_delivery();
+                                window.refresh();
+                            })
                             .log_err();
                     }
                 })
@@ -2852,21 +2855,14 @@ impl Window {
         // a11y may have been activated/deactivated halfway through the frame
         let a11y_active_start_of_frame = self.a11y.is_active();
         self.a11y.sync_active_flag();
-        let a11y_active_end_of_frame = self.a11y.is_active();
-
-        let should_send_a11y_update = a11y_active_start_of_frame && a11y_active_end_of_frame;
-
-        if a11y_active_start_of_frame {
-            // clear the builder state regardless
-            let tree_update = self.a11y.end_frame();
-
-            if should_send_a11y_update {
+        if a11y_active_start_of_frame
+            && let Some(tree_update) = self.a11y.end_frame()
+        {
                 log::debug!(
                     "Sending a11y tree update: {} nodes",
                     tree_update.nodes.len()
                 );
                 self.platform_window.a11y_tree_update(tree_update);
-            }
         }
     }
 

@@ -18,6 +18,35 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsUnsavedBody => "可以保存更改、放弃更改，或继续编辑。",
         L10nKey::SettingsSaveChanges => "保存更改",
         L10nKey::SettingsThemeDraft => "正在预览主题更改。保存以保留，取消以还原。",
+        L10nKey::SettingsDescGeneral => "语言、启动、更新以及应用整体行为。",
+        L10nKey::SettingsDescAppearance => "主题、亮暗模式、窗口表面与界面文字。",
+        L10nKey::SettingsDescTerminal => "文字、光标、颜色、滚动、链接、Shell 与提示音。",
+        L10nKey::SettingsDescKeyboardMouse => "输入、鼠标与触控板、选择与剪贴板。",
+        L10nKey::SettingsDescWindowTabs => "窗口布局、标签栏、侧栏、窗格与动效。",
+        L10nKey::SettingsDescSsh => "主机、认证、密钥、端口转发与远端连接。",
+        L10nKey::SettingsDescAgents => "Agent 集成、Hook、状态与会话恢复。",
+        L10nKey::SettingsDescProviders => "模型 Provider、账户与运行时配置。",
+        L10nKey::SettingsDescKeybindings => "搜索、查看和修改键盘快捷键。",
+        L10nKey::SettingsDescAbout => "版本、更新、诊断与项目信息。",
+        L10nKey::SettingsPageModifiedCount => "{count} 项已修改",
+        L10nKey::SettingsPageDefaults => "已是默认值",
+        L10nKey::SettingsRestorePageDefaults => "恢复本页默认值",
+        L10nKey::SettingsRestoreSectionTitle => "恢复 {section} 的默认设置？",
+        L10nKey::SettingsRestoreSectionBody => {
+            "本页 {count} 项设置将恢复默认值，其它页面不受影响。"
+        }
+        L10nKey::SettingsModifiedSettings => "已修改的设置",
+        L10nKey::SettingsCopyDiagnostics => "复制诊断信息",
+        L10nKey::SettingsDiagnosticsCopied => "诊断信息已复制",
+        L10nKey::SettingsAnimation => "动效",
+        L10nKey::SettingsAnimationDesc => "自然保留弹性过渡，轻快缩短过渡，关闭则立即完成状态变化。",
+        L10nKey::SettingsAnimationNatural => "自然",
+        L10nKey::SettingsAnimationSnappy => "轻快",
+        L10nKey::SettingsAnimationOff => "关闭",
+        L10nKey::SettingsSearchTypographyKeywords => {
+            "字体 字号 行高 连字 字体族 排版"
+        }
+        L10nKey::SettingsSearchAnimationKeywords => "动效 动画 过渡 弹性 轻快 减少动态",
         L10nKey::SettingsSaveError => "无法保存更改：{error}",
         L10nKey::SettingsRetrySave => "重新保存",
 
@@ -321,7 +350,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsBackgroundImage => "背景图片",
         L10nKey::SettingsBackgroundImageDesc => "叠加在背景色之上、文字之下。",
+        L10nKey::SettingsColors => "颜色",
         L10nKey::SettingsAnsiColors => "ANSI 颜色",
+        L10nKey::SettingsAnsiColorsDesc => "调色板来自当前主题。打开主题编辑器可修改 16 个 ANSI 颜色。",
         L10nKey::SettingsCustomThemes => "自定义主题",
         L10nKey::SettingsThemesRejected => "主题文件夹里这些没能加载",
         L10nKey::ThemeDuplicateFailed => "无法复制主题",
@@ -754,7 +785,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsRestoreAllDefaults => "恢复全部默认值",
         L10nKey::SettingsRestoreAllDefaultsBody => "你改过的每一个按键都会退回默认值，且无法撤销。",
         L10nKey::SettingsResetAllDesc => {
-            "设置页上的每一项都会退回默认值，且无法撤销；SSH 主机与键位映射不受影响。"
+            "这些页面上 {count} 项已修改的设置将恢复默认值，且无法撤销；SSH 主机与键位映射不受影响。"
         }
         L10nKey::SettingsRestoreAction => "恢复",
         L10nKey::KeybindGoToTab => "跳到第 {n} 个标签页",

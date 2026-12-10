@@ -66,43 +66,13 @@ pub(super) struct Colors {
 impl Colors {
     pub(super) fn new(cx: &App) -> Self {
         let theme = cx.theme();
-        if !theme.is_dark() {
-            return Self {
-                bg: rgb(0xffffff).into(),
-                raised: rgb(0xf5f5f5).into(),
-                hover: rgb(0xebebeb).into(),
-                selected: rgb(0xedf3ff).into(),
-                line: rgb(0xe4e4e4).into(),
-                fg: rgb(0x242424).into(),
-                muted: rgb(0x666666).into(),
-                accent: rgb(0x2167e8).into(),
-                on: rgb(0x2167e8).into(),
-                on_fg: rgb(0xffffff).into(),
-                ok: theme.success,
-                danger: rgb(0xb42318).into(),
-                segment: rgb(0xffffff).into(),
-                segment_fg: rgb(0x242424).into(),
-                tile: rgb(0xffffff).into(),
-                edge: rgb(0xdddddd).into(),
-                icon_hover: rgb(0xebebeb).into(),
-                input: rgb(0xf1f1f1).into(),
-                input_edge: rgb(0xdedede).into(),
-                button: rgb(0xffffff).into(),
-                button_edge: rgb(0xd6d6d6).into(),
-                primary_hover: rgb(0x1558cf).into(),
-                segment_bg: rgb(0xededed).into(),
-                checked: rgb(0x164ea8).into(),
-                switch_off: rgb(0xb8b8b8).into(),
-                switch_thumb: rgb(0xffffff).into(),
-                dark: false,
-            };
-        }
+        let chrome = settings_style::chrome(cx);
         Self {
-            bg: theme.background,
-            raised: theme.secondary,
-            hover: theme.secondary_hover,
-            selected: theme.list_active,
-            line: theme.border,
+            bg: chrome.card.into(),
+            raised: chrome.well.into(),
+            hover: chrome.hover.into(),
+            selected: chrome.nav_active.into(),
+            line: chrome.hair,
             fg: theme.foreground,
             muted: theme.muted_foreground,
             accent: theme.primary,
@@ -110,21 +80,21 @@ impl Colors {
             on_fg: theme.primary_foreground,
             ok: theme.success,
             danger: theme.danger,
-            segment: theme.secondary_active,
-            segment_fg: theme.secondary_foreground,
-            tile: theme.secondary,
-            edge: theme.input,
-            icon_hover: theme.secondary_hover,
-            input: theme.background,
-            input_edge: theme.input,
-            button: theme.secondary,
-            button_edge: theme.input,
+            segment: chrome.seg_on.into(),
+            segment_fg: theme.foreground,
+            tile: chrome.card.into(),
+            edge: chrome.card_edge.into(),
+            icon_hover: chrome.hover.into(),
+            input: chrome.well.into(),
+            input_edge: chrome.card_edge.into(),
+            button: chrome.card.into(),
+            button_edge: chrome.card_edge.into(),
             primary_hover: theme.primary_hover,
-            segment_bg: theme.secondary,
+            segment_bg: chrome.well.into(),
             checked: theme.foreground,
-            switch_off: theme.muted_foreground,
+            switch_off: chrome.track.into(),
             switch_thumb: theme.primary_foreground,
-            dark: true,
+            dark: theme.is_dark(),
         }
     }
     pub(super) fn symbol(self, icon: &str) -> Hsla {
@@ -475,6 +445,7 @@ impl Tty7App {
                 .gap(px(10.))
                 .child(
                     settings_style::switch(SharedString::from(format!("provider-enabled-{id}")))
+                        .label(label.clone())
                         .checked(enabled)
                         .on_click(cx.listener(move |this, _: &bool, window, cx| {
                             this.change_settings_provider(switch_id.clone(), false, window, cx);

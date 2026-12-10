@@ -4073,26 +4073,11 @@ fn finish_native_process(
 
 #[cfg(windows)]
 fn native_process_liveness(pid: u32, started: Option<u128>) -> NativeProcessLiveness {
-    let processes = crate::daemon::winproc::snapshot();
-    if processes.is_empty() {
-        return NativeProcessLiveness::Unknown;
+    match crate::daemon::winproc::matches_live_process(pid, started) {
+        Some(true) => NativeProcessLiveness::Alive,
+        Some(false) => NativeProcessLiveness::Gone,
+        None => NativeProcessLiveness::Unknown,
     }
-    if !processes.iter().any(|process| process.pid == pid) {
-        return NativeProcessLiveness::Gone;
-    }
-    let Some(expected) = started else {
-        return NativeProcessLiveness::Unknown;
-    };
-    let Some(actual) = crate::daemon::winproc::creation_time(pid)
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|time| time.as_nanos())
-    else {
-        return NativeProcessLiveness::Unknown;
-    };
-    if actual != expected {
-        return NativeProcessLiveness::Gone;
-    }
-    NativeProcessLiveness::Alive
 }
 
 #[cfg(target_os = "linux")]
@@ -6465,6 +6450,20 @@ mod tests {
             native_process_liveness(u32::MAX, Some(1)),
             NativeProcessLiveness::Gone
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_process_liveness_checks_identity_not_just_pid() {
+        let pid = std::process::id();
+        let started = crate::daemon::winproc::creation_time(pid)
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        assert_eq!(native_process_liveness(pid, Some(started)), NativeProcessLiveness::Alive);
+        assert_eq!(native_process_liveness(pid, Some(started + 1)), NativeProcessLiveness::Gone);
+        assert_eq!(native_process_liveness(pid, None), NativeProcessLiveness::Unknown);
     }
 
     #[test]

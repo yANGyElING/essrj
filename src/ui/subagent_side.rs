@@ -21,8 +21,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use super::activity_clock::{ActivityClock, Cadence};
+
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, Entity, EntityId, FontWeight, Hsla, Pixels,
+    AnimationExt as _, AnyElement, Context, Entity, EntityId, FontWeight, Hsla, Pixels,
     SharedString, Styled, Subscription, Window, div, ease_out_quint, linear_color_stop,
     linear_gradient, prelude::*, px,
 };
@@ -89,7 +91,7 @@ pub(crate) struct SubagentSideUi {
     /// When this pane's strip was last built, unix milliseconds. A pane that
     /// sat on a background tab or was too narrow does not act on an agent
     /// transition it never saw.
-    built_at: u64,
+    last_render_sequence: Option<u64>,
     /// The user put the panel away. It stays away until toggled back, even
     /// across new batches — the pane header keeps a count so work is not lost.
     hidden: bool,
@@ -138,7 +140,7 @@ impl Default for SubagentSideUi {
             epoch: String::new(),
             seen: BTreeSet::new(),
             last_all_ended: false,
-            built_at: 0,
+            last_render_sequence: None,
             hidden: false,
             hovered: false,
             can_fit: false,
@@ -456,9 +458,6 @@ impl Tty7App {
                 continue;
             };
             let view = term.read(cx);
-            // Geometry first: a pane too narrow for the strip should not pay
-            // for the snapshot clone below. Runs are cloned last because both
-            // checks above are cheaper.
             let id = leaf.entity_id();
             let Some(rect) = rects.get(&id) else {
                 continue;
@@ -474,13 +473,13 @@ impl Tty7App {
                 .filter(|page| page.pane == id)
                 .and_then(|page| {
                     let snapshot = view.subagents()?;
-                    let run = snapshot.runs.iter().find(|run| run.id == page.run)?.clone();
+                    let index = snapshot.runs.iter().position(|run| run.id == page.run)?;
                     let stale_cut = view.subagents_stale_cutoff_for(&snapshot);
-                    Some((run, stale_cut))
+                    Some((snapshot, index, stale_cut))
                 });
-            if let Some((run, stale_cut)) = opened {
+            if let Some((snapshot, index, stale_cut)) = opened {
                 let width = (rect.w - 2. * PANEL_INSET).max(0.);
-                let element = self.render_subagent_page(id, &run, stale_cut, width, window, cx);
+                let element = self.render_subagent_page(id, &snapshot.runs[index], stale_cut, width, window, cx);
                 sides.insert(id, element);
                 states.insert(id, state);
                 continue;
@@ -506,13 +505,8 @@ impl Tty7App {
             let stale_cut = view.subagents_stale_cutoff_for(&snapshot);
             let stale = stale_cut.is_some();
             let status = view.agent_session().map(|state| state.status);
-            let now = now_ms();
-            // A strip that was not drawn for a while (background tab, or too
-            // narrow to show) missed whatever happened in between: it takes
-            // the current agent status as its baseline instead of reading
-            // the gap as "the next turn just started".
-            let resumed = state.built_at != 0 && now.saturating_sub(state.built_at) > 2_000;
-            state.built_at = now;
+            let resumed = state.last_render_sequence.replace(self.render_sequence)
+                .is_some_and(|previous| previous.wrapping_add(1) != self.render_sequence);
             // A new session or epoch, or new runs after every earlier run
             // finished, is a new batch: follow and review start over.
             let ended_before = state.last_all_ended;
@@ -593,7 +587,8 @@ impl Tty7App {
                 state.scroll_key = pin;
             }
             let element = self.render_subagent_side(
-                id, &snapshot, focus, stale_cut, width, cap, &state, window, cx,
+                id, &snapshot, focus, stale_cut, view.subagents_stale_deadline(),
+                width, cap, &state, window, cx,
             );
             sides.insert(id, element);
             states.insert(id, state);
@@ -958,7 +953,8 @@ impl Tty7App {
             yellow: cx.theme().yellow,
         };
         let stale = stale_cut.is_some();
-        let spin = SPIN[(now_ms() / 160) as usize % SPIN.len()];
+        let motion = super::tab_strip::badge_motion_enabled();
+        let spin = if motion { SPIN[(now_ms() / 160) as usize % SPIN.len()] } else { SPIN[0] };
         let (run_glyph, run_color) = glyph(run, stale && run.status.running(), spin);
         let elapsed = crate::ui::subagent_runtime::elapsed_at(run, stale_cut);
         let status = crate::ui::subagent_runtime::status_label(run.status);
@@ -1039,6 +1035,11 @@ impl Tty7App {
             );
         div()
             .when(cfg!(test), |d| d.debug_selector(|| "subagent-page".into()))
+            .when(run.status.running() && !stale, |page| {
+                page.child(super::activity_clock::ActivityClock::marker(
+                    &self.activity_clock, super::activity_clock::Cadence::run(motion),
+                ))
+            })
             .absolute()
             .top(px(0.))
             .left(px(0.))
@@ -1088,6 +1089,7 @@ impl Tty7App {
         snapshot: &Snapshot,
         focus: usize,
         stale_cut: Option<u64>,
+        stale_deadline: Option<u64>,
         width: f32,
         cap: f32,
         state: &SubagentSideUi,
@@ -1115,7 +1117,8 @@ impl Tty7App {
         let mauve: Hsla = gpui::rgb(0xbd93f7).into();
         let teal = cx.theme().cyan;
         let danger = cx.theme().danger;
-        let spin = SPIN[(now_ms() / 160) as usize % SPIN.len()];
+        let motion = super::tab_strip::badge_motion_enabled();
+        let spin = if motion { SPIN[(now_ms() / 160) as usize % SPIN.len()] } else { SPIN[0] };
         let key = pane.as_u64();
 
         let runs = &snapshot.runs;
@@ -1149,11 +1152,16 @@ impl Tty7App {
             if failed > 0 {
                 parts.push(format!("{failed} 失败"));
             }
-            let head = Self::panel_head(
+            let count_tick = stale_deadline.filter(|_| running > 0).map(|deadline| {
+                Cadence::At(std::time::Instant::now() + std::time::Duration::from_millis(
+                    deadline.saturating_sub(now_ms()),
+                ))
+            });
+            let head = self.panel_head(
                 pane,
                 "subagents",
-                "◆ SUBAGENTS".to_string(),
-                parts.join(" · "),
+                ("◆ SUBAGENTS".to_string(), None),
+                (parts.join(" · "), count_tick),
                 mauve,
                 dim,
                 muted,
@@ -1165,6 +1173,7 @@ impl Tty7App {
             let mut rows: Vec<AnyElement> = Vec::new();
             for (ix, run) in runs.iter().enumerate() {
                 let selected = ix == focus;
+                let live = run.status.running() && !stale;
                 let (gl, color) = glyph(run, stale && run.status.running(), spin);
                 let elapsed = crate::ui::subagent_runtime::elapsed_at(run, stale_cut);
                 let run_id = run.id.clone();
@@ -1179,7 +1188,10 @@ impl Tty7App {
                         .rounded(px(4.))
                         .hover(|row| row.bg(muted.opacity(0.07)))
                         .when(selected, |row| row.bg(mauve.opacity(0.12)))
-                        .child(div().w(px(10.)).text_size(size).text_color(color).child(gl))
+                        .child(self.timed_label(
+                            div().w(px(10.)).text_size(size).text_color(color).child(gl),
+                            (live && motion).then_some(Cadence::Glyph),
+                        ))
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -1197,14 +1209,15 @@ impl Tty7App {
                                 .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
                                 .child(SharedString::from(run.title.clone())),
                         )
-                        .child(
+                        .child(self.timed_label(
                             div()
                                 .flex_shrink_0()
                                 .text_size(tiny)
                                 .font_family(mono.clone())
                                 .text_color(dim)
                                 .child(elapsed),
-                        )
+                            live.then_some(Cadence::Elapsed),
+                        ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.subagent_side_focus(pane, run_id.clone(), cx)
                         }))
@@ -1264,8 +1277,11 @@ impl Tty7App {
             if run.truncated || hidden > 0 {
                 right.push_str(" · 裁剪");
             }
-            let head = Self::panel_head(
-                pane, "live", title, right, head_color, dim, muted, head_h, small, tiny, cx,
+            let live = run.status.running() && !stale;
+            let head = self.panel_head(
+                pane, "live", (title, (live && motion).then_some(Cadence::Glyph)),
+                (right, live.then_some(Cadence::Elapsed)), head_color, dim, muted, head_h,
+                small, tiny, cx,
             );
             let mut card = v_flex()
                 .id(SharedString::from(format!("side-{key}-live")))
@@ -1423,20 +1439,27 @@ impl Tty7App {
         panel
             .with_animation(
                 SharedString::from(format!("subagent-side-in-{key}-{}", state.appear_gen)),
-                Animation::new(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
+                crate::ui::motion::animation(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
                 |panel, delta| panel.opacity(delta),
             )
             .into_any_element()
+    }
+
+    fn timed_label(&self, label: gpui::Div, tick: Option<Cadence>) -> gpui::Div {
+        label.when_some(tick, |label, cadence| {
+            label.relative().child(ActivityClock::marker(&self.activity_clock, cadence))
+        })
     }
 
     /// A box's title line: glyph and label on the left, the counts on the
     /// right, and the fold button at the very edge.
     #[allow(clippy::too_many_arguments)]
     fn panel_head(
+        &self,
         pane: EntityId,
         slot: &'static str,
-        title: String,
-        right: String,
+        (title, title_tick): (String, Option<Cadence>),
+        (right, right_tick): (String, Option<Cadence>),
         title_color: Hsla,
         dim: Hsla,
         muted: Hsla,
@@ -1453,23 +1476,25 @@ impl Tty7App {
             .gap(px(8.))
             .pl(px(10.))
             .pr(px(5.))
-            .child(
+            .child(self.timed_label(
                 div()
                     .flex_shrink_0()
                     .text_size(size)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(title_color)
                     .child(SharedString::from(title)),
-            )
+                title_tick,
+            ))
             .child(div().flex_1())
-            .child(
+            .child(self.timed_label(
                 div()
                     .min_w_0()
                     .truncate()
                     .text_size(tiny)
                     .text_color(dim)
                     .child(SharedString::from(right)),
-            )
+                right_tick,
+            ))
             .child(
                 div()
                     .id(SharedString::from(format!("side-{key}-{slot}-fold")))

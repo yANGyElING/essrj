@@ -672,7 +672,7 @@ impl Tty7App {
                     row_el
                         .with_animation(
                             SharedString::from(format!("sidebar-recent-row-{key}")),
-                            gpui::Animation::new(std::time::Duration::from_millis(span))
+                            crate::ui::motion::animation(std::time::Duration::from_millis(span))
                                 .with_easing(move |t| {
                                     sticky(((t - hold) / (1. - hold).max(1e-3)).clamp(0., 1.))
                                 }),

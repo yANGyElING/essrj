@@ -376,15 +376,19 @@ impl WidthSpring {
 
     /// Whether another frame is still needed.
     pub(super) fn running(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.started) < SPRING_LEN
+        now.saturating_duration_since(self.started) < crate::ui::motion::scale(SPRING_LEN)
     }
 
     /// Where the width is drawn at `now`.
     pub(super) fn value(&self, now: Instant) -> f32 {
-        let t = now.saturating_duration_since(self.started).as_secs_f32();
-        if t >= SPRING_LEN.as_secs_f32() {
+        // The spring is authored in seconds against `SPRING_LEN`; under
+        // "Snappy" its clock runs faster so it lands in the shortened window.
+        let length = crate::ui::motion::scale(SPRING_LEN);
+        let elapsed = now.saturating_duration_since(self.started);
+        if elapsed >= length {
             return self.target;
         }
+        let t = elapsed.as_secs_f32() * SPRING_LEN.as_secs_f32() / length.as_secs_f32();
         let d = self.from - self.target;
         let v = self.velocity;
         let (w, z) = (self.omega, self.zeta);

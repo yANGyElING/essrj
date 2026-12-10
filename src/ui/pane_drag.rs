@@ -103,12 +103,11 @@ impl DragPane {
 }
 
 impl Render for DragPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let Some(title) = self.title.clone() else {
             return div().into_any_element();
         };
         let agent = self.agent;
-        let (plate, ink) = agent.map_or((0x20334c, 0xE6E9EE), crate::ui::presets::agent_plate);
         div()
             .flex()
             .items_center()
@@ -128,30 +127,12 @@ impl Render for DragPane {
                 inset: false,
             }])
             .text_color(gpui::rgb(0xe6e9ee))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(16.))
-                    .h(px(15.))
-                    .rounded(px(16. * crate::ui::sidebar_panes::STACK_RADIUS))
-                    .bg(gpui::rgb(plate))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(if let Some(agent) = agent {
-                        gpui::svg()
-                            .path(agent.icon_path())
-                            .size(px(9.))
-                            .text_color(gpui::rgb(ink))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .child(">_")
-                            .text_size(px(9.))
-                            .text_color(gpui::rgb(ink))
-                            .into_any_element()
-                    }),
-            )
+            .child(crate::ui::sidebar_rows::session_icon_shaded(
+                agent,
+                false,
+                crate::ui::pane_header::MARK_SIZE,
+                true,
+            ))
             .child(div().min_w_0().truncate().child(title))
             .child(
                 div()

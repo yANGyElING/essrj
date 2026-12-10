@@ -207,8 +207,24 @@ fn split_headers_keep_geometry_without_hover_actions(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(grip.left() - left.left(), gpui::px(14.));
     assert_eq!(mark.left() - left.left(), gpui::px(32.));
-    assert_eq!(mark.size.width, gpui::px(16.));
-    assert_eq!(title.left() - left.left(), gpui::px(56.));
+    assert_eq!(
+        mark.size.width,
+        gpui::px(super::super::pane_header::MARK_SIZE)
+    );
+    assert_eq!(
+        mark.size.height,
+        gpui::px(super::super::pane_header::MARK_HEIGHT),
+        "the title mark keeps the sidebar front card's 22×20 aspect"
+    );
+    assert_eq!(
+        mark.size.width / mark.size.height,
+        gpui::px(crate::ui::sidebar_panes::STACK_TILE)
+            / gpui::px(
+                (crate::ui::sidebar_panes::STACK_TILE * crate::ui::sidebar_panes::STACK_ASPECT)
+                    .round()
+            )
+    );
+    assert_eq!(title.left() - left.left(), gpui::px(62.));
     #[cfg(target_os = "windows")]
     {
         let chrome = vcx.debug_bounds("local-window-chrome").unwrap();

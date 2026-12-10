@@ -1,5 +1,5 @@
 use gpui::{
-    Animation, AnimationExt as _, App, Axis, Bounds, Context, Edges, Entity, FillRule, Focusable,
+    AnimationExt as _, App, Axis, Bounds, Context, Edges, Entity, FillRule, Focusable,
     Hsla, PathBuilder, Pixels, PromptLevel, Size, Subscription, Window, canvas, div,
     ease_out_quint, img, point, prelude::*, px, size,
 };
@@ -1371,17 +1371,12 @@ pub struct Tty7App {
     /// home page is otherwise perfectly still: it cost more than a live
     /// terminal did, on a window with nothing open in it.
     pub(crate) home_cursor_on: bool,
-    /// The top strip's original continuous working-badge phase.
-    pub(crate) sidebar_activity_phase: Cell<f32>,
-    /// Independent 1.6s sidebar phase, rendered as two brightness levels.
-    pub(crate) sidebar_badge_phase: Cell<f32>,
-    pub(crate) sidebar_running_phase: Cell<f32>,
+    pub(crate) activity_clock: Entity<crate::ui::activity_clock::ActivityClock>,
+    pub(crate) render_sequence: u64,
     #[cfg(test)]
     pub(crate) sidebar_motion_for_test: Cell<Option<bool>>,
     /// Hover, unfold, slide and status-fade timing for the session rows.
     pub(crate) sidebar_row_motion: Rc<crate::ui::sidebar_motion::RowMotion>,
-    pub(crate) sidebar_activity_timer_armed: Cell<bool>,
-    pub(crate) pane_target_phase: Cell<f32>,
     pub(crate) shells: ShellInventory,
     pub(crate) shells_host: HostId,
     pub(crate) loopback_panel: LoopbackForwardPanelState,
@@ -2197,14 +2192,11 @@ impl Tty7App {
             todo_ui: Default::default(),
             pane_picker: None,
             home_cursor_on: true,
-            sidebar_activity_phase: Cell::new(0.),
-            sidebar_badge_phase: Cell::new(0.),
-            sidebar_running_phase: Cell::new(0.),
+            activity_clock: cx.new(|_| Default::default()),
+            render_sequence: 0,
             #[cfg(test)]
             sidebar_motion_for_test: Cell::new(None),
             sidebar_row_motion: Rc::new(Default::default()),
-            sidebar_activity_timer_armed: Cell::new(false),
-            pane_target_phase: Cell::new(0.),
             shells: ShellInventory::default(),
             shells_host: HostId::LOCAL,
             loopback_panel: LoopbackForwardPanelState {
@@ -3627,7 +3619,7 @@ impl Tty7App {
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(THEME_REVEAL_CLEANUP_MS))
+                .timer(crate::ui::motion::duration(THEME_REVEAL_CLEANUP_MS))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this
@@ -4199,6 +4191,7 @@ impl Tty7App {
             .map(|s| s.saved_config.clone());
         if let Some(snapshot) = snapshot {
             cx.set_global(snapshot);
+            crate::ui::motion::sync(cx);
             if let Some(s) = self.active_settings_mut() {
                 s.save_error = None;
             }
@@ -4212,6 +4205,10 @@ impl Tty7App {
         mutate: impl FnOnce(&mut Config),
     ) {
         mutate(cx.global_mut::<Config>());
+        // Every settings write lands here, so the presentation clock the
+        // animation samplers read is refreshed in one place instead of at each
+        // call site that happens to change a duration.
+        crate::ui::motion::sync(cx);
         self.persist_settings_config(cx);
     }
 
@@ -4810,7 +4807,7 @@ impl Tty7App {
         };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(duration))
+                .timer(crate::ui::motion::duration(duration))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this
@@ -4868,7 +4865,7 @@ impl Tty7App {
         };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(duration))
+                .timer(crate::ui::motion::duration(duration))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this
@@ -7608,7 +7605,8 @@ impl Tty7App {
         self.pane_layout_motion = Some(motion);
         cx.spawn_in(window, async move |this, cx| {
             let started = std::time::Instant::now();
-            let total = crate::ui::pane::LAYOUT_MOTION_MS as f32;
+            let authored = crate::ui::pane::LAYOUT_MOTION_MS as f32;
+            let total = crate::ui::motion::duration(authored as u64).as_secs_f32() * 1000.;
             let mut landed = false;
             loop {
                 cx.background_executor()
@@ -7620,13 +7618,8 @@ impl Tty7App {
                 let progress = if t >= 1. {
                     1.
                 } else {
-                    crate::ui::pane::layout_progress(started.elapsed().as_secs_f32())
+                    crate::ui::pane::layout_progress(started.elapsed().as_secs_f32() * authored / total)
                 };
-                if !split.set(from + (to - from) * progress) {
-                    break;
-                }
-                crate::ui::pane::update_layout_progress(pane, progress);
-                landed = t >= 1.;
                 let keep = this
                     .update_in(cx, |this, _window, cx| {
                         if !this
@@ -7636,6 +7629,11 @@ impl Tty7App {
                         {
                             return false;
                         }
+                        if !split.set(from + (to - from) * progress) {
+                            return false;
+                        }
+                        crate::ui::pane::update_layout_progress(pane, progress);
+                        landed = t >= 1.;
                         cx.notify();
                         !landed
                     })
@@ -7704,7 +7702,7 @@ impl Tty7App {
         self.zoom_motion = Some(motion);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(PANE_ZOOM_CLEANUP_MS))
+                .timer(crate::ui::motion::duration(PANE_ZOOM_CLEANUP_MS))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this
@@ -8989,7 +8987,7 @@ impl Tty7App {
             view.update(cx, |view, cx| view.begin_exit(motion, cx));
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
-                    .timer(crate::ui::sidebar_motion::STATE)
+                    .timer(crate::ui::motion::scale(crate::ui::sidebar_motion::STATE))
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     // The entity is the identity: an older timer must not take
@@ -9476,6 +9474,9 @@ impl Tty7App {
             L10nKey::SettingsOpenFilesCommand => self.update_config(cx, |cfg| {
                 cfg.link_file_command = defaults.link_file_command.clone()
             }),
+            L10nKey::SettingsAnimation => {
+                self.update_config(cx, |cfg| cfg.animation_style = defaults.animation_style);
+            }
             _ => return,
         }
         self.refresh_settings_controls(title, window, cx);
@@ -9500,7 +9501,7 @@ impl Tty7App {
             // below writes `config.json` and replays the theme, so a sweep over
             // sixty untouched rows is a visible stall for no change at all.
             let cfg = cx.global::<Config>().clone();
-            for title in crate::ui::settings::modified_settings_titles(&cfg) {
+            for title in crate::ui::settings::global_restore_titles(&cfg) {
                 this.reset_settings_value(title, window, cx);
             }
             cx.notify();
@@ -9514,10 +9515,20 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Nothing to restore is not a question worth asking, and the count is
+        // the one number the reader needs to judge what the sweep touches.
+        let count = crate::ui::settings::global_restore_titles(cx.global::<Config>()).len();
+        if count == 0 {
+            return;
+        }
+        let body = t_fmt(
+            crate::ui::i18n::L10nKey::SettingsResetAllDesc,
+            &[("count", &count.to_string())],
+        );
         let answer = window.prompt(
             PromptLevel::Warning,
             t(crate::ui::i18n::L10nKey::SettingsRestoreAllDefaults),
-            Some(t(crate::ui::i18n::L10nKey::SettingsResetAllDesc)),
+            Some(body.as_str()),
             &crate::ui::confirm_answers(
                 t(crate::ui::i18n::L10nKey::SettingsRestoreAllDefaults),
                 t(crate::ui::i18n::L10nKey::Cancel),
@@ -9528,6 +9539,64 @@ impl Tty7App {
             let Ok(0) = answer.await else { return };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reset_all_settings_values(window, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// The page-level undo: reset only the rows on this page. The catalog is
+    /// shared with the global sweep, so the count on the button and the rows
+    /// this walks are the same rows.
+    pub(crate) fn reset_section_settings_values(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_settings_edits_resolved(window, cx, move |this, window, cx| {
+            let cfg = cx.global::<Config>().clone();
+            for title in crate::ui::settings::section_restore_titles(section, &cfg) {
+                this.reset_settings_value(title, window, cx);
+            }
+            cx.notify();
+        });
+    }
+
+    /// Ask once, naming the page and how many rows it touches. Other pages keep
+    /// their modifications, which is the whole point of this entry.
+    pub(crate) fn restore_section_defaults(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count =
+            crate::ui::settings::section_restore_titles(section, cx.global::<Config>()).len();
+        if count == 0 {
+            return;
+        }
+        let title = t_fmt(
+            L10nKey::SettingsRestoreSectionTitle,
+            &[("section", t(section.title()))],
+        );
+        let body = t_fmt(
+            L10nKey::SettingsRestoreSectionBody,
+            &[("count", &count.to_string())],
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            title.as_str(),
+            Some(body.as_str()),
+            &crate::ui::confirm_answers(
+                t(L10nKey::SettingsRestorePageDefaults),
+                t(L10nKey::Cancel),
+            ),
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(0) = answer.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.reset_section_settings_values(section, window, cx)
             });
         })
         .detach();
@@ -9770,6 +9839,8 @@ impl Tty7App {
             search_rows: std::cell::RefCell::new(None),
             focused_setting: None,
             content_scroll,
+            section_offsets: std::collections::HashMap::new(),
+            nav_focus: crate::ui::settings::nav_focus_handles(cx),
             theme_list_scroll: gpui::ScrollHandle::new(),
             search_anchor,
             reveal_first_hit: Cell::new(false),
@@ -11057,6 +11128,18 @@ impl Tty7App {
             if moved && let Some(providers) = s.providers.as_mut() {
                 providers.hide_for_navigation();
             }
+            if moved {
+                // Leave this page where the reader left it, and pick up the
+                // target page where it was last seen. A search jump clears the
+                // saved position afterwards and starts from the top.
+                s.section_offsets.insert(s.section, s.content_scroll.offset());
+                let offset = s
+                    .section_offsets
+                    .get(&target)
+                    .copied()
+                    .unwrap_or_else(|| gpui::point(px(0.), px(0.)));
+                s.content_scroll.set_offset(offset);
+            }
             s.section = target;
             s.recording = None;
             // Arriving on a page with a query live means arriving to look for
@@ -11910,6 +11993,8 @@ impl ForwardRoute {
 
 impl Render for Tty7App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.activity_clock.read(cx).begin_frame();
+        self.render_sequence = self.render_sequence.wrapping_add(1);
         #[cfg(test)]
         render_probe::record();
         self.cancel_inactive_definition(window, cx);
@@ -12421,7 +12506,7 @@ impl Render for Tty7App {
                             .child(content)
                             .with_animation(
                                 ("pane-zoom-transition", motion.generation as usize),
-                                Animation::new(std::time::Duration::from_millis(
+                                crate::ui::motion::animation(std::time::Duration::from_millis(
                                     PANE_ZOOM_MOTION_MS,
                                 ))
                                 .with_easing(ease_out_quint()),
@@ -12443,30 +12528,6 @@ impl Render for Tty7App {
                     .relative()
                     .py(px(crate::ui::pane_header::INSET))
                     .pr(px(crate::ui::pane_header::INSET))
-                    .child({
-                        // The pane's elevation, painted here rather than inside
-                        // the pane itself: a pane clips its own overflow, so a
-                        // shadow drawn there would be cut off at the very edge
-                        // it is meant to soften. Underneath everything, it fills
-                        // the workspace frame the panel floats over — never the
-                        // grid, which stays transparent to the preset.
-                        gpui::canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, cx| {
-                                let inset = px(crate::ui::pane_header::INSET);
-                                let area = gpui::Bounds {
-                                    origin: gpui::point(bounds.origin.x, bounds.origin.y + inset),
-                                    size: gpui::size(
-                                        bounds.size.width - inset,
-                                        bounds.size.height - inset * 2.,
-                                    ),
-                                };
-                                crate::ui::pane_surface::paint_shadow(bounds, area, window, cx);
-                            },
-                        )
-                        .absolute()
-                        .inset_0()
-                    })
                     .child(
                         // Paint only the frame, not underneath the transparent
                         // terminal: wallpaper/material must stay unobscured.
@@ -13368,7 +13429,7 @@ impl Tty7App {
                 )
                 .with_animation(
                     ("theme-reveal", motion.generation),
-                    Animation::new(std::time::Duration::from_millis(THEME_REVEAL_MS))
+                    crate::ui::motion::animation(std::time::Duration::from_millis(THEME_REVEAL_MS))
                         .with_easing(ease_out_quint()),
                     move |element, delta| {
                         animate_progress.set(delta);
@@ -14428,8 +14489,8 @@ fn watch_subagent_updates(
     cx.subscribe_in(
         view,
         window,
-        move |app, _view, _: &crate::terminal::view::SubagentsChanged, window, cx| {
-            app.refresh_subagents(cx);
+        move |app, view, _: &crate::terminal::view::SubagentsChanged, window, cx| {
+            app.refresh_subagents(&view, cx);
             // `SubagentsChanged` is emitted from the terminal's frame prep,
             // inside render. Spawning a PTY there would re-enter drawing, so
             // let the frame finish before opening child terminals.
@@ -19554,6 +19615,29 @@ mod hibernate_gpui_tests {
     use crate::ui::pending_pane::{PendingPane, PendingSpawn};
     use crate::ui::{remote_connect::HostLinks, tree_sync};
     use gpui_component::WindowExt as _;
+
+    #[gpui::test]
+    fn sleeping_sidebar_keeps_its_agent_card(cx: &mut TestAppContext) {
+        use crate::core::cli_agent::CLIAgent;
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        let (tab_id, leaf_id) = app.update_in(&mut vcx, |app, window, cx| {
+            app.put_to_sleep(1, window, cx);
+            app.tabs[1].asleep.as_mut().unwrap().view.agent = Some(CLIAgent::Pi);
+            let faces = app.tab_pane_faces(1, window, cx);
+            assert_eq!(faces.len(), 1);
+            assert_eq!(faces[0].agent, Some(CLIAgent::Pi));
+            assert!(faces[0].status.is_none());
+            assert!(!faces[0].subagents);
+            cx.notify();
+            (app.tabs[1].tree_id.get(), faces[0].leaf.as_u64())
+        });
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds(format!("stack-card-{tab_id}-{leaf_id}").leak())
+                .is_some(),
+            "a sleeping row must still draw its saved agent card"
+        );
+    }
 
     // A remote window with a negotiated hibernate feature and a primed mirror.
     // Hold the pane dial at the async boundary so tests control when it lands.

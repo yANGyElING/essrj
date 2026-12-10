@@ -96,10 +96,12 @@ pub(crate) fn chrome(cx: &App) -> Chrome {
     };
     Chrome {
         nav: rgb(nav),
-        page: rgb(match dark {
-            true => base,
-            false => presets::mix(base, 0x000000, 0.045),
-        }),
+        // The page is the window's own ground in both appearances. A light
+        // theme used to step it back from the cards with a 4.5% black wash,
+        // which pushed `muted_foreground` descriptions to 4.16:1 — under the
+        // 4.5:1 floor the design system promises. The card's border and its
+        // near-white fill already separate it from the page.
+        page: rgb(base),
         card: rgb(card),
         well: match dark {
             true => rgb(presets::mix(nav, 0xffffff, 0.08)),
@@ -356,6 +358,7 @@ pub(crate) struct Switch {
     id: gpui::ElementId,
     checked: bool,
     disabled: bool,
+    label: Option<gpui::SharedString>,
     on_click: Option<std::rc::Rc<dyn Fn(&bool, &mut gpui::Window, &mut App)>>,
 }
 
@@ -365,8 +368,14 @@ impl Switch {
             id: id.into(),
             checked: false,
             disabled: false,
+            label: None,
             on_click: None,
         }
+    }
+
+    pub(crate) fn label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub(crate) fn checked(mut self, checked: bool) -> Self {
@@ -400,9 +409,6 @@ impl IntoElement for Switch {
     }
 }
 
-/// How long the knob takes to cross the groove.
-const SWITCH_SLIDE: std::time::Duration = std::time::Duration::from_millis(150);
-
 impl gpui::RenderOnce for Switch {
     fn render(self, window: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
         let checked = self.checked;
@@ -422,7 +428,10 @@ impl gpui::RenderOnce for Switch {
         // than from a timer is what keeps a fast double click from being
         // overwritten by a stale target a fifth of a second later.
         let mut paint = *paint_state.read(cx);
-        if paint.painted != checked && paint.since.elapsed() >= SWITCH_SLIDE {
+        // The three animation styles share this one clock. Snappy shortens
+        // it; Off skips the animation entirely.
+        let slide = crate::ui::motion::duration(150);
+        if paint.painted != checked && paint.since.elapsed() >= slide {
             paint.painted = checked;
             _ = paint_state.update(cx, |state, _| *state = paint);
         }
@@ -433,10 +442,15 @@ impl gpui::RenderOnce for Switch {
             .rounded(px(SWITCH_KNOB / 2.))
             .bg(rgb(KNOB))
             .shadow_md();
-        let knob: AnyElement = if !disabled && paint.painted != checked {
+        // Reduce Motion: a value that arrives from somewhere other than a
+        // click, or an OS that asks for less motion, paints at rest instead of
+        // sliding. The state is still recorded so a later click animates from
+        // the value that is actually on screen.
+        let motion_ok = crate::ui::motion::enabled();
+        let knob: AnyElement = if !disabled && motion_ok && paint.painted != checked {
             knob.with_animation(
                 gpui::ElementId::NamedInteger("settings-switch-knob".into(), checked as u64),
-                gpui::Animation::new(SWITCH_SLIDE),
+                gpui::Animation::new(slide),
                 move |knob, delta| {
                     let x = if checked {
                         max_x * delta
@@ -454,6 +468,13 @@ impl gpui::RenderOnce for Switch {
 
         let bar = div()
             .id(self.id.clone())
+            .role(gpui::Role::Switch)
+            .when_some(self.label, |bar, label| bar.aria_label(label))
+            .aria_toggled(if checked {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
             .w(px(SWITCH_W))
             .h(px(SWITCH_H))
             .flex_shrink_0()
@@ -470,7 +491,22 @@ impl gpui::RenderOnce for Switch {
         let bar = match on_click.filter(|_| !disabled) {
             Some(on_click) => {
                 let paint_state = paint_state.clone();
-                bar.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                let keyboard_click = on_click.clone();
+                let keyboard_paint = paint_state.clone();
+                let accent = cx.theme().accent;
+                bar.focusable()
+                .focus(move |bar| bar.border_color(accent))
+                .on_key_down(move |ev, window, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "space" | "enter") && !ev.is_held {
+                        cx.stop_propagation();
+                        keyboard_paint.update(cx, |state, _| {
+                            state.painted = checked;
+                            state.since = std::time::Instant::now();
+                        });
+                        keyboard_click(&!checked, window, cx);
+                    }
+                })
+                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     _ = paint_state.update(cx, |state, _| {
                         *state = SwitchPaint {

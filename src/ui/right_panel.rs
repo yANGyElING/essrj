@@ -1,4 +1,4 @@
-use gpui::{Animation, AnimationExt as _, AnyElement, Context, Window, div, prelude::*, px, rems};
+use gpui::{AnimationExt as _, AnyElement, Context, Window, div, prelude::*, px, rems};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::{
@@ -1363,7 +1363,7 @@ impl Tty7App {
                         gpui::SharedString::from(format!("panel-info-copy-check-{i}")),
                         self.right_panel.copy_feedback_gen as usize,
                     ),
-                    Animation::new(std::time::Duration::from_millis(
+                    crate::ui::motion::animation(std::time::Duration::from_millis(
                         crate::ui::tab_strip::POP_MS,
                     )),
                     move |tile, delta| {

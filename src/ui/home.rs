@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, App, Context, KeyDownEvent, Keystroke, MouseButton, div,
+    AnimationExt as _, App, Context, KeyDownEvent, Keystroke, MouseButton, div,
     prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -217,7 +217,7 @@ impl Tty7App {
             .child(list)
             .with_animation(
                 "home-fade-in",
-                Animation::new(Duration::from_millis(crate::ui::tab_strip::TRANSITION_MS))
+                crate::ui::motion::animation(Duration::from_millis(crate::ui::tab_strip::TRANSITION_MS))
                     .with_easing(gpui::ease_out_quint()),
                 |page, delta| page.opacity(delta),
             )

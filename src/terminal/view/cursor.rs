@@ -233,6 +233,7 @@ impl TerminalView {
     ) -> Option<(f64, f64)> {
         let now = self.input_caret.clock.elapsed();
         let enabled = enabled
+            && crate::ui::motion::grid_motion_enabled()
             && cx
                 .try_global::<Config>()
                 .is_some_and(|config| config.cursor_motion == MotionSetting::Smooth);
@@ -270,7 +271,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> CursorPaint {
         let now = self.cursor_animation.clock.elapsed();
-        let enabled = cx
+        let enabled = crate::ui::motion::grid_motion_enabled() && cx
             .try_global::<Config>()
             .is_some_and(|config| config.cursor_motion == MotionSetting::Smooth)
             && focused

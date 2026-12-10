@@ -2,7 +2,7 @@
 //! the single next-step action every view shares.
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, Div, FontWeight, IntoElement, ParentElement,
+    AnimationExt as _, AnyElement, Context, Div, FontWeight, IntoElement, ParentElement,
     SharedString, Stateful, Styled, div, ease_out_quint, prelude::*, px,
 };
 use gpui_component::{Icon, IconName, InteractiveElementExt as _, h_flex, v_flex};
@@ -397,7 +397,7 @@ impl Tty7App {
         }
         view.with_animation(
             SharedString::from(format!("todo-content-{}", self.todo_ui.view_gen)),
-            Animation::new(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
+            crate::ui::motion::animation(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
             |view, delta| view.opacity(delta),
         )
         .into_any_element()

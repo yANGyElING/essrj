@@ -13,8 +13,11 @@ use crate::ui::pane_drag::{self, DragPane};
 pub(crate) const HEIGHT: f32 = crate::ui::app::TITLE_BAR_HEIGHT;
 pub(crate) const CONTENT_INSET: f32 = 6.; // Additional to the terminal grid's own padding.
 pub(crate) const INSET: f32 = 6.;
-/// Brand disc on the title row.
-const MARK_SIZE: f32 = 16.;
+/// Brand plate on the title row. The sidebar's front card is the same tile,
+/// so one pane is never drawn at two aspect ratios.
+pub(crate) const MARK_SIZE: f32 = crate::ui::sidebar_panes::STACK_TILE;
+/// The same optical aspect as the sidebar's front card: 22×20.
+pub(crate) const MARK_HEIGHT: f32 = (MARK_SIZE * crate::ui::sidebar_panes::STACK_ASPECT).round();
 /// Width of the drag grip drawn left of the mark on split panes.
 const GRIP_W: f32 = 10.;
 /// How long the title must be held before it lifts the pane. A press this long
@@ -167,11 +170,24 @@ impl Tty7App {
         several: bool,
         cx: &App,
     ) -> String {
+        // A pane can be drawn for a tab the window has already stopped
+        // pointing at — a close that lands between a layout pass and a paint.
+        // Nothing about the header is worth a panic there.
+        let Some(active) = self.tabs.get(self.active) else {
+            return match slot {
+                PaneSlot::Ready(terminal) => terminal
+                    .read(cx)
+                    .stated_title()
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+                PaneSlot::Connecting(pending) => pending.read(cx).machine.to_string(),
+            };
+        };
         if !several {
             if let Some(draft) = self
                 .renaming
                 .as_ref()
-                .filter(|r| r.pane.is_none() && r.tab == self.tabs[self.active].tree_id.get())
+                .filter(|r| r.pane.is_none() && r.tab == active.tree_id.get())
                 .map(|r| r.input.read(cx).value().to_string())
             {
                 return draft;
@@ -181,7 +197,7 @@ impl Tty7App {
         // there. A split is several independent names: every pane keeps its
         // own, and the tab's name must not be read into all of them at once.
         let tab_name = (!several)
-            .then(|| self.tabs[self.active].name.clone())
+            .then(|| active.name.clone())
             .flatten()
             .filter(|name| !name.trim().is_empty());
         // Below that: the user's name for this pane, then the agent's task
@@ -230,7 +246,9 @@ impl Tty7App {
             .renaming
             .as_ref()
             .filter(|r| {
-                r.on_pane_header(self.tabs[self.active].tree_id.get(), id, current, several)
+                self.tabs.get(self.active).is_some_and(|tab| {
+                    r.on_pane_header(tab.tree_id.get(), id, current, several)
+                })
             })
             .map(|r| r.input.clone());
         let state =
@@ -471,15 +489,14 @@ impl Tty7App {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(MARK_SIZE))
+            .w(px(MARK_SIZE))
+            .h(px(MARK_HEIGHT))
             .child(crate::ui::sidebar_rows::session_icon_shaded(
                 agent,
                 slot.terminal()
                     .is_some_and(|terminal| terminal.read(cx).remote_context().is_some()),
                 MARK_SIZE,
-                cx.theme().mono_font_family.clone(),
-                cx.theme().muted_foreground,
-                !current,
+                crate::ui::presets::surface_is_dark(cx.theme().background),
             ));
         // Everything in the header except the name drags the window, the disc
         // included — the grip is the one exception, and it rearranges panes.

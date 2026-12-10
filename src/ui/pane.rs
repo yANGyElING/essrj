@@ -48,7 +48,10 @@ fn live_layout_motions(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     table.retain(|(_, started, _, _)| {
-        now.saturating_duration_since(*started).as_millis() < LAYOUT_MOTION_MS as u128
+        // The same clock the driver in `app.rs` runs on, or a shortened
+        // "Snappy" beat would leave panes marked as moving after they landed.
+        now.saturating_duration_since(*started)
+            < crate::ui::motion::duration(LAYOUT_MOTION_MS)
     });
     table
 }

@@ -248,7 +248,7 @@ pub(crate) const STACK_SLOT: f32 = 30.;
 /// The box the cards are centred in.
 const STACK_HEIGHT: f32 = 24.;
 /// The front card: the pane in hand.
-const STACK_TILE: f32 = 22.;
+pub(crate) const STACK_TILE: f32 = 22.;
 /// How much further right each card behind ends.
 const STACK_STEP: f32 = 4.;
 /// How much smaller each card behind is than the one in front of it.
@@ -285,16 +285,16 @@ const CARD_RING: f32 = 1.;
 /// The brand card's own border, drawn inside that ring. One and a half
 /// pixels: the plate is the loudest small mark in the rail, and the old
 /// hairline let it sink into the row's hover and selected surfaces.
-const CARD_BORDER: f32 = 1.5;
+pub(crate) const CARD_BORDER: f32 = 1.5;
 /// The slot a subagent row's status dot sits in. Seven pixels — exactly the
 /// session row's state dot — so the two marks fill the same width, end on the
 /// same 15px inset (this slot carries a 3px trailing margin), and share a
 /// centre line. The old 14px slot pushed it 3px right of that column.
 const SUB_DOT_SLOT: f32 = 7.;
 
-/// The row colours a stack is cut out of. Every card wears a 1px ring of the
-/// row's own surface, which is what separates it from the card behind — so
-/// the ring has to follow the row through hover, press and selection.
+/// The row colours a stack's badges and corner marks sit on. The cards
+/// themselves keep only their own brand hairline — never a row-coloured outer
+/// ring — so hover, press and tab selection never alter a card's border.
 pub(crate) struct StackSurface {
     /// The row's surface as drawn this frame.
     pub(crate) fill: u32,
@@ -319,6 +319,8 @@ pub(crate) struct PaneFace {
     /// The pane this face draws, so a card can name the pane it activates.
     pub(crate) leaf: EntityId,
     pub(crate) agent: Option<CLIAgent>,
+    /// A sleeping card keeps its identity but uses quieter brand paint.
+    pub(crate) dimmed: bool,
     pub(crate) status: Option<AgentStatus>,
     pub(crate) ssh: Option<u32>,
     /// The machine a pane still connecting is dialling.
@@ -379,11 +381,12 @@ fn card_tilt(k: f32, fan: f32) -> f32 {
 
 /// What one card is painted with: its field, the ink of the mark on it, the
 /// mark's side as a share of the card's, and the mark's optical nudge.
-struct CardPaint {
-    field: u32,
-    ink: u32,
-    mark: f32,
-    nudge: (f32, f32),
+#[derive(Clone, Copy)]
+pub(crate) struct CardPaint {
+    pub(crate) field: u32,
+    pub(crate) ink: u32,
+    pub(crate) mark: f32,
+    pub(crate) nudge: (f32, f32),
 }
 
 /// The plate one pane's card is painted with, and the ink of its mark. The
@@ -400,7 +403,7 @@ pub(crate) fn pane_plate(agent: Option<CLIAgent>, dark_rail: bool) -> (u32, u32)
 const SHELL_DARK: (u32, u32) = (0x17171A, 0xECEAE4);
 const SHELL_LIGHT: (u32, u32) = (0xF7F7F5, 0x2A2A2E);
 
-fn card_paint(agent: Option<CLIAgent>, dark_rail: bool) -> CardPaint {
+pub(crate) fn card_paint(agent: Option<CLIAgent>, dark_rail: bool) -> CardPaint {
     let Some(agent) = agent else {
         // A shell, or a pane still connecting: the terminal's own tile, dark
         // on a dark rail and light on a light one.
@@ -437,6 +440,16 @@ fn card_paint(agent: Option<CLIAgent>, dark_rail: bool) -> CardPaint {
         mark,
         nudge: (dx, dy),
     }
+}
+
+/// Quiet the brand field and glyph while preserving their identity. This is
+/// deliberately paint-only: the card's size, radius and hairline remain the
+/// same in awake and sleeping rows.
+fn dim_card_paint(mut paint: CardPaint, dark_rail: bool) -> CardPaint {
+    let toward = if dark_rail { 0x000000 } else { 0x24262b };
+    paint.field = crate::ui::presets::mix(paint.field, toward, 0.22);
+    paint.ink = crate::ui::presets::mix(paint.ink, toward, 0.16);
+    paint
 }
 
 /// The hairline that keeps a card a card: a dark field on a dark rail and a
@@ -550,11 +563,14 @@ fn stack_card(
     left: f32,
     tilt: f32,
     opacity: f32,
+    dimmed: bool,
     surface: &StackSurface,
 ) -> gpui::Stateful<gpui::Div> {
     let paint = card_paint(agent, surface.dark);
+    let paint = dimmed
+        .then(|| dim_card_paint(paint, surface.dark))
+        .unwrap_or(paint);
     let turn = tilt.to_radians();
-    let fill = surface.fill;
     let edge = card_edge(paint.field, surface.dark);
     let plate_radius = size * STACK_RADIUS;
     // The plate is wider than it is tall; the mark keeps its square and sits
@@ -605,11 +621,9 @@ fn stack_card(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    // The ring: the plate's box grown by one pixel, so it is
-                    // cut out of the row. The plate covers all but that pixel.
-                    if let Some(path) = rounded_rect(bounds, px(plate_radius + CARD_RING), turn) {
-                        window.paint_path(path, gpui::rgb(fill));
-                    }
+                    // Paint only the plate and its own brand hairline — never a
+                    // row-coloured outer ring — so hover, press and tab
+                    // switching never change the icon's border.
                     let plate = bounds.inset(px(CARD_RING));
                     if let Some(path) = rounded_rect(plate, px(plate_radius), turn) {
                         window.paint_path(path, gpui::rgb(paint.field));
@@ -683,6 +697,7 @@ fn picker_pane_icon(
             // One card, so it stands upright.
             0.,
             1.,
+            false,
             &surface,
         ))
 }
@@ -829,6 +844,51 @@ impl Tty7App {
         let Some(tab) = self.tabs.get(index) else {
             return Vec::new();
         };
+        // A sleeping tab has no live panes to ask, but its saved layout and
+        // summary still record every pane's agent. Draw those cards so a
+        // hibernated tab never loses its icon (or its split stack).
+        if tab.is_asleep() {
+            fn collect_agents(
+                node: &crate::core::session::SessionPane,
+                out: &mut Vec<Option<CLIAgent>>,
+            ) {
+                match node {
+                    crate::core::session::SessionPane::Leaf { agent, .. } => out.push(*agent),
+                    crate::core::session::SessionPane::Split { a, b, .. } => {
+                        collect_agents(a, out);
+                        collect_agents(b, out);
+                    }
+                }
+            }
+            let mut agents = Vec::new();
+            if let Some(layout) = tab.asleep_layout() {
+                collect_agents(layout, &mut agents);
+            }
+            let view_agent = tab.asleep_agent();
+            if agents.is_empty() {
+                agents.push(view_agent);
+            } else if agents.len() == 1 && agents[0].is_none() {
+                agents[0] = view_agent;
+            } else if let Some(front_agent) = view_agent
+                && let Some(pos) = agents.iter().position(|a| *a == Some(front_agent))
+            {
+                let front = agents.remove(pos);
+                agents.insert(0, front);
+            }
+            return agents
+                .into_iter()
+                .enumerate()
+                .map(|(n, agent)| PaneFace {
+                    leaf: EntityId::from((n + 1) as u64),
+                    agent,
+                    dimmed: true,
+                    status: None,
+                    ssh: None,
+                    machine: None,
+                    subagents: false,
+                })
+                .collect();
+        }
         let leaves = tab.pane.leaves();
         let focused = if index == self.active {
             self.maximized.as_ref().map(|pane| pane.entity_id())
@@ -854,6 +914,7 @@ impl Tty7App {
                 PaneFace {
                     leaf: slot.entity_id(),
                     agent: terminal.and_then(|t| t.read(cx).agent()),
+                    dimmed: false,
                     status: terminal.and_then(|t| t.read(cx).agent_session().map(|s| s.status)),
                     ssh: self.pane_ssh_dot(slot, cx),
                     machine: match slot {
@@ -881,6 +942,7 @@ impl Tty7App {
         surface: &StackSurface,
         fans: &[f32],
         lean: bool,
+        interactive: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let mut stack = div()
@@ -923,13 +985,14 @@ impl Tty7App {
                 left,
                 tilt,
                 opacity,
+                panes[i].dimmed,
                 surface,
             );
             // Only a card behind the front one can be promoted, and a card
             // pushed past the stack is a sliver nobody can see, so neither
             // takes a click. The front card lets the click through to the
             // stack, which opens the pane list.
-            stack = stack.child(match opacity > 0.5 && k > 0.5 {
+            stack = stack.child(match interactive && opacity > 0.5 && k > 0.5 {
                 true => card
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1064,6 +1127,11 @@ impl Tty7App {
                 .w_full()
                 .flex_shrink_0()
                 .pt(px(SUB_ROW_GAP))
+                .when(run.status.running() && !stale, |row| {
+                    row.child(super::activity_clock::ActivityClock::marker(
+                        &self.activity_clock, super::activity_clock::Cadence::Elapsed,
+                    ))
+                })
                 // The elbow into this row, starting in the gap above it so the
                 // rail is one unbroken line down from the session's card.
                 .child(
@@ -1208,7 +1276,12 @@ impl Tty7App {
             window.request_animation_frame();
         }
         let sub = sub.map(|(agent, presence)| sub_mark(tab, agent, presence, surface));
-        if panes.len() <= 1 {
+        let asleep = self
+            .tabs
+            .iter()
+            .find(|item| item.tree_id.get() == tab)
+            .is_some_and(crate::ui::app::Tab::is_asleep);
+        if panes.len() <= 1 || asleep {
             // A row that loses its split mid-promotion must forget the move
             // it was in: otherwise the next split interpolates the surviving
             // card from a stale rank and it jumps before it travels.
@@ -1220,12 +1293,13 @@ impl Tty7App {
                     |_, _| RankTravel::default(),
                 )
                 .update(cx, |travel, _| travel.land(&leaves));
+            let ranks: Vec<f32> = (0..panes.len()).map(|i| i as f32).collect();
             let tip = panes
                 .first()
                 .map(PaneFace::tip)
                 .unwrap_or_else(|| t(L10nKey::PanePickerTitle).to_string());
             return self
-                .stack_body(tab, panes, &[0.], surface, &[], false, cx)
+                .stack_body(tab, panes, &ranks, surface, &[], panes.len() > 1, false, cx)
                 .children(sub)
                 .id(SharedString::from(format!("pane-stack-{tab}")))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -1281,7 +1355,7 @@ impl Tty7App {
                 .collect::<Vec<_>>()
                 .join(" · ")
         );
-        self.stack_body(tab, panes, &ranks, surface, &fans, true, cx)
+        self.stack_body(tab, panes, &ranks, surface, &fans, true, true, cx)
             .children(sub)
             .id(trigger_id)
             .when(cfg!(test), |d| {
@@ -1802,6 +1876,26 @@ impl Tty7App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sleeping_card_is_dimmer_without_changing_its_shape() {
+        use crate::core::cli_agent::CLIAgent;
+        let awake = card_paint(Some(CLIAgent::Claude), true);
+        let asleep = dim_card_paint(awake, true);
+        assert_ne!(awake.field, asleep.field);
+        assert_ne!(awake.ink, asleep.ink);
+        assert_eq!(awake.mark, asleep.mark);
+        assert_eq!(awake.nudge, asleep.nudge);
+        let luminance = |rgb: u32| {
+            let r = ((rgb >> 16) & 0xFF) as f32;
+            let g = ((rgb >> 8) & 0xFF) as f32;
+            let b = (rgb & 0xFF) as f32;
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        assert!(luminance(asleep.field) < luminance(awake.field));
+        assert!(luminance(asleep.ink) < luminance(awake.ink));
+    }
+
     #[gpui::test]
     fn background_picker_preserves_activation_and_tracks_identity_after_reorder(
         cx: &mut gpui::TestAppContext,
@@ -2002,6 +2096,29 @@ mod tests {
             }
             pending
         }))
+    }
+
+    #[gpui::test]
+    fn switching_tabs_keeps_the_same_card_geometry_and_brand(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 2);
+        let (tab, leaf) = app.update_in(&mut vcx, |app, _, _| {
+            (
+                app.tabs[0].tree_id.get(),
+                app.tabs[0].pane.first_leaf().unwrap().entity_id(),
+            )
+        });
+        vcx.run_until_parked();
+        let selector = format!("stack-card-{tab}-{}", leaf.as_u64()).leak();
+        let before = vcx.debug_bounds(selector).unwrap();
+        app.update_in(&mut vcx, |app, window, cx| app.activate(1, window, cx));
+        vcx.run_until_parked();
+        let after = vcx.debug_bounds(selector).unwrap();
+        assert_eq!(before.size, after.size);
+        app.update_in(&mut vcx, |app, window, cx| {
+            let faces = app.tab_pane_faces(0, window, cx);
+            assert_eq!(faces[0].leaf, leaf);
+            assert_eq!(faces[0].agent, None);
+        });
     }
 
     #[gpui::test]

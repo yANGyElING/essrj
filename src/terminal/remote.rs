@@ -316,7 +316,7 @@ struct ShellState {
 #[derive(Default, Clone)]
 struct AgentSlot {
     state: Option<AgentSessionState>,
-    subagents: Option<crate::core::subagents::Snapshot>,
+    subagents: Option<Arc<crate::core::subagents::Snapshot>>,
     /// `state` arrived as an attach replay and no one has adopted it yet.
     /// Cleared by the first taker — the view adopts it as a baseline rather
     /// than as an edge.
@@ -1148,7 +1148,7 @@ pub struct RemoteTerminal {
     pub(crate) published: Arc<super::published::PublishedTerminal>,
     pub events: EventReceiver,
     pub(crate) interaction_trace: Option<Arc<super::interaction_trace::InteractionTrace>>,
-    pub palette: [alacritty_terminal::vte::ansi::Rgb; 256],
+    pub palette: Arc<[alacritty_terminal::vte::ansi::Rgb; 256]>,
     pub exited: bool,
     size: TermSize,
     synced_size: bool,
@@ -1733,7 +1733,7 @@ impl RemoteTerminal {
             published,
             events: EventReceiver { rx, event_state },
             interaction_trace,
-            palette: super::palette::build(),
+            palette: Arc::new(super::palette::build()),
             exited: false,
             size,
             synced_size: false,
@@ -2441,7 +2441,7 @@ impl RemoteTerminal {
                             DaemonMsg::Subagents(state) => {
                                 flush_batch!();
                                 if let Ok(mut guard) = agent_session.lock() {
-                                    guard.subagents = state.filter(|s| s.valid());
+                                    guard.subagents = state.filter(|s| s.valid()).map(Arc::new);
                                 }
                                 proxy.send_event(AlacEvent::Wakeup);
                             }
@@ -3081,7 +3081,7 @@ impl RemoteTerminal {
         self.clipboard_write_busy.store(false, Ordering::Release);
     }
 
-    pub fn subagents(&self) -> Option<crate::core::subagents::Snapshot> {
+    pub fn subagents(&self) -> Option<Arc<crate::core::subagents::Snapshot>> {
         self.agent_session
             .lock()
             .ok()
@@ -5267,7 +5267,7 @@ mod owner_lifecycle_tests {
         terminal.ssh_endpoint = Some(("baseline-host".into(), 2222));
         terminal.ssh_user = Some("baseline-user".into());
         terminal.auto_supplied_password = true;
-        terminal.palette[17] = ansi::Rgb {
+        Arc::make_mut(&mut terminal.palette)[17] = ansi::Rgb {
             r: 11,
             g: 22,
             b: 33,

@@ -353,6 +353,11 @@ pub struct Config {
     /// bytes the child receives are unaffected either way.
     #[serde(default, deserialize_with = "de_lenient")]
     pub cursor_motion: CursorMotion,
+    /// How long transitions play, app-wide. Serialized leniently like every
+    /// other enum here, so a hand-edited value falls back to the default
+    /// instead of taking the whole config down with it.
+    #[serde(default, deserialize_with = "de_lenient")]
+    pub animation_style: AnimationStyle,
 
     pub macos_option_as_alt: bool,
     pub mouse_hide_while_typing: bool,
@@ -525,6 +530,15 @@ pub enum CursorMotion {
     #[default]
     Off,
     Smooth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnimationStyle {
+    #[default]
+    Natural,
+    Snappy,
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -761,6 +775,7 @@ impl Default for Config {
             history_search: true,
             cursor_style: CursorStyle::Block,
             cursor_motion: CursorMotion::Off,
+            animation_style: AnimationStyle::Natural,
             macos_option_as_alt: false,
             mouse_hide_while_typing: true,
             focus_follows_mouse: false,
@@ -2885,6 +2900,31 @@ mod tests {
         // directory someone ran a build from — is not a portable install.
         std::fs::remove_file(exe_dir.path().join(PORTABLE_MARKER)).unwrap();
         assert_eq!(portable_data_dir(exe_dir.path()), None, "folder only");
+    }
+
+    #[test]
+    fn animation_style_round_trips_and_survives_a_hand_edited_value() {
+        assert_eq!(Config::default().animation_style, AnimationStyle::Natural);
+
+        let written = serde_json::to_value(Config::default()).unwrap();
+        assert_eq!(
+            written["animation_style"],
+            serde_json::json!("natural"),
+            "the file spells the style the way the enum says"
+        );
+
+        // Missing entirely: an older config keeps loading.
+        let older: Config = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(older.animation_style, AnimationStyle::Natural);
+
+        // Nonsense in the field is that field's problem, not the file's.
+        let typo: Config =
+            serde_json::from_value(serde_json::json!({ "animation_style": "snappyy" })).unwrap();
+        assert_eq!(typo.animation_style, AnimationStyle::Natural);
+
+        let snappy: Config =
+            serde_json::from_value(serde_json::json!({ "animation_style": "snappy" })).unwrap();
+        assert_eq!(snappy.animation_style, AnimationStyle::Snappy);
     }
 
     #[test]

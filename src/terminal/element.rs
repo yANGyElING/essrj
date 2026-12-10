@@ -1,7 +1,8 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use alacritty_terminal::index::{Column as AlacColumn, Line as AlacLine, Point as AlacPoint};
 use alacritty_terminal::selection::SelectionRange;
@@ -86,6 +87,7 @@ enum UnderlineKind {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct RenderCell {
     pub(super) c: char,
     marks: Option<Box<[char]>>,
@@ -510,18 +512,8 @@ impl PaintColors {
         // since the glyph on top of it pays for every step.
         let fg_rgb = super::palette::hsla_to_rgb(default_fg);
         let bg_rgb = super::palette::hsla_to_rgb(default_bg);
-        let bg_packed = pack_rgb(bg_rgb);
-        let tint = match_tint(cx);
-        let (hit_target, current_target) =
-            crate::ui::presets::match_wash_targets(bg_packed, pack_rgb(fg_rgb));
-        let match_bg = to_hsla(unpack_rgb(crate::ui::presets::wash(
-            bg_packed, tint, hit_target,
-        )));
-        let current_match_bg = to_hsla(unpack_rgb(crate::ui::presets::wash(
-            bg_packed,
-            tint,
-            current_target,
-        )));
+        let (match_bg, current_match_bg) =
+            Self::match_washes(pack_rgb(bg_rgb), pack_rgb(fg_rgb), match_tint(cx));
         Self {
             default_fg,
             default_bg,
@@ -535,6 +527,26 @@ impl PaintColors {
                 .try_global::<Config>()
                 .is_none_or(|c| c.theme_legible_palette),
         }
+    }
+
+    fn match_washes(bg: u32, fg: u32, tint: u32) -> (Hsla, Hsla) {
+        type Entry = ([u32; 3], (Hsla, Hsla));
+        thread_local! {
+            static LAST: std::cell::Cell<Option<Entry>> = const { std::cell::Cell::new(None) };
+        }
+        let key = [bg, fg, tint];
+        LAST.with(|last| {
+            if let Some((previous, washes)) = last.get()
+                && previous == key
+            {
+                return washes;
+            }
+            let (hit, current) = crate::ui::presets::match_wash_targets(bg, fg);
+            let wash = |target| to_hsla(unpack_rgb(crate::ui::presets::wash(bg, tint, target)));
+            let washes = (wash(hit), wash(current));
+            last.set(Some((key, washes)));
+            washes
+        })
     }
 
     /// Blends every colour toward `under` for a dimmed pane. The alpha of each
@@ -765,7 +777,7 @@ enum RowSeg {
     Run {
         start: usize,
         cells: usize,
-        text: String,
+        text: SharedString,
     },
     Wide {
         start: usize,
@@ -778,7 +790,7 @@ enum RowSeg {
     Cluster {
         col: usize,
         cells: usize,
-        text: String,
+        text: SharedString,
         wide_base: bool,
     },
 }
@@ -856,7 +868,7 @@ fn segment_row(row: &[RenderCell]) -> Vec<RowSeg> {
             segs.push(RowSeg::Run {
                 start,
                 cells: col - start,
-                text,
+                text: text.into(),
             });
             continue;
         }
@@ -871,7 +883,7 @@ fn segment_row(row: &[RenderCell]) -> Vec<RowSeg> {
             segs.push(RowSeg::Cluster {
                 col,
                 cells: 2,
-                text,
+                text: text.into(),
                 wide_base: false,
             });
             col += 2;
@@ -892,7 +904,7 @@ fn segment_row(row: &[RenderCell]) -> Vec<RowSeg> {
             segs.push(RowSeg::Cluster {
                 col,
                 cells,
-                text,
+                text: text.into(),
                 wide_base,
             });
             col += cells;
@@ -938,7 +950,7 @@ fn segment_row(row: &[RenderCell]) -> Vec<RowSeg> {
                 segs.push(RowSeg::Cluster {
                     col,
                     cells: 2,
-                    text,
+                    text: text.into(),
                     wide_base: false,
                 });
                 col += 2;
@@ -982,81 +994,34 @@ fn segment_row(row: &[RenderCell]) -> Vec<RowSeg> {
             cells += 1;
             col += 1;
         }
-        segs.push(RowSeg::Run { start, cells, text });
+        segs.push(RowSeg::Run { start, cells, text: text.into() });
     }
     segs
 }
 
-#[derive(Default)]
-struct SegmentCache {
-    rows: HashMap<u64, (Vec<RenderCell>, Arc<Vec<RowSeg>>)>,
-    order: VecDeque<u64>,
-    cells: usize,
+type RowSegments = Arc<OnceLock<Vec<RowSeg>>>;
+
+#[derive(Clone, Copy)]
+struct GlyphGrid<'a> {
+    cells: &'a [RenderCell],
+    plans: &'a [Option<RowSegments>],
+    inverted_row: Option<usize>,
 }
 
-fn same_glyphs(a: &[RenderCell], b: &[RenderCell]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(a, b)| {
-            a.c == b.c
-                && a.marks == b.marks
-                && a.spacer == b.spacer
-                && GlyphStyle::of(a) == GlyphStyle::of(b)
-        })
-}
-
-fn prepared_segments(row: &[RenderCell], geometry: u64) -> Arc<Vec<RowSeg>> {
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    geometry.hash(&mut hash);
-    for cell in row {
-        cell.c.hash(&mut hash);
-        cell.marks.hash(&mut hash);
-        cell.spacer.hash(&mut hash);
-        cell.bold.hash(&mut hash);
-        cell.italic.hash(&mut hash);
-        cell.strikeout.hash(&mut hash);
-        (cell.underline as u8).hash(&mut hash);
-        cell.link_hover.hash(&mut hash);
-        for color in [Some(cell.fg), cell.underline_color] {
-            color.is_some().hash(&mut hash);
-            if let Some(color) = color {
-                for value in [color.h, color.s, color.l, color.a] {
-                    value.to_bits().hash(&mut hash);
-                }
-            }
+impl GlyphGrid<'_> {
+    fn segments(&self, row: usize, cols: usize) -> Cow<'_, [RowSeg]> {
+        let cells = &self.cells[row * cols..(row + 1) * cols];
+        if self.inverted_row == Some(row) {
+            return Cow::Owned(segment_row(cells));
+        }
+        match &self.plans[row] {
+            Some(plan) => Cow::Borrowed(plan.get_or_init(|| segment_row(cells))),
+            None => Cow::Borrowed(&[]),
         }
     }
-    let key = hash.finish();
-    SEGMENTS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((cells, segments)) = cache.rows.get(&key)
-            && same_glyphs(cells, row)
-        {
-            return segments.clone();
-        }
-        let segments = Arc::new(segment_row(row));
-        while cache.cells + row.len() > 65_536 || cache.rows.len() >= 256 {
-            let Some(old) = cache.order.pop_front() else {
-                break;
-            };
-            if let Some((cells, _)) = cache.rows.remove(&old) {
-                cache.cells -= cells.len();
-            }
-        }
-        if row.len() <= 65_536 {
-            if let Some((old, _)) = cache.rows.remove(&key) {
-                cache.cells -= old.len();
-                cache.order.retain(|old| *old != key);
-            }
-            cache.cells += row.len();
-            cache.order.push_back(key);
-            cache.rows.insert(key, (row.to_vec(), segments.clone()));
-        }
-        segments
-    })
 }
 
 thread_local! {
-    static SEGMENTS: RefCell<SegmentCache> = RefCell::new(SegmentCache::default());
     static CHAR_STRINGS: RefCell<HashMap<char, SharedString>> = RefCell::new(HashMap::new());
 
                         /// Measured ink bounds and the font size they were measured at.
@@ -1624,7 +1589,7 @@ fn paint_glyphs(
     window: &mut Window,
     cx: &mut App,
     geom: &CellGeom,
-    buf: &[RenderCell],
+    grid: GlyphGrid<'_>,
     font_size: Pixels,
     base_font: &Font,
     bold_font: Option<&Font>,
@@ -1634,7 +1599,7 @@ fn paint_glyphs(
         window,
         cx,
         geom,
-        buf,
+        grid,
         0..geom.rows,
         font_size,
         base_font,
@@ -1656,7 +1621,7 @@ fn paint_glyphs_in_rows(
     window: &mut Window,
     cx: &mut App,
     geom: &CellGeom,
-    buf: &[RenderCell],
+    grid: GlyphGrid<'_>,
     rows: std::ops::Range<usize>,
     font_size: Pixels,
     base_font: &Font,
@@ -1683,24 +1648,14 @@ fn paint_glyphs_in_rows(
         strikethrough: None,
     }];
 
-    let mut geometry = std::collections::hash_map::DefaultHasher::new();
-    format!("{:?}{:?}{:?}", base_font, bold_font, italic_font).hash(&mut geometry);
-    for value in [
-        font_size.as_f32(),
-        geom.cell_width.as_f32(),
-        geom.line_height.as_f32(),
-        window.scale_factor(),
-    ] {
-        value.to_bits().hash(&mut geometry);
-    }
-    let geometry = geometry.finish();
+    let buf = grid.cells;
     for row in rows.start.min(geom.rows)..rows.end.min(geom.rows) {
         let row_base = row * geom.cols;
         let y = geom.origin.y + geom.line_height * (row as f32);
 
         let row_cells = &buf[row_base..row_base + geom.cols];
 
-        for seg in prepared_segments(row_cells, geometry).iter().cloned() {
+        for seg in grid.segments(row, geom.cols).iter().cloned() {
             // A `Run` is one glyph per cell in the main font, which by
             // definition already fits; the rest can carry a glyph from a
             // fallback face that is wider than the cells it was handed.
@@ -1715,7 +1670,7 @@ fn paint_glyphs_in_rows(
                 RowSeg::Run { start, cells, text } => (
                     start,
                     cells,
-                    SharedString::from(text),
+                    text,
                     Some(geom.cell_width),
                     false,
                 ),
@@ -1774,7 +1729,7 @@ fn paint_glyphs_in_rows(
                 } => (
                     col,
                     cells,
-                    SharedString::from(text),
+                    text,
                     (cells == 2).then(|| geom.cell_width * if wide_base { 2. } else { 1. }),
                     cells == 1,
                 ),
@@ -2043,6 +1998,24 @@ fn paint_cursor(
     }
 }
 
+struct CursorCellRestore {
+    index: usize,
+    fg: Hsla,
+    bg: Hsla,
+    draw_bg: bool,
+    underline_color: Option<Hsla>,
+}
+
+impl CursorCellRestore {
+    fn restore(self, buf: &mut [RenderCell]) {
+        let cell = &mut buf[self.index];
+        cell.fg = self.fg;
+        cell.bg = self.bg;
+        cell.draw_bg = self.draw_bg;
+        cell.underline_color = self.underline_color;
+    }
+}
+
 /// Turn the cell under a focused block cursor into reverse video: opaque caret
 /// fill, glyph redrawn on top of it. Every other terminal paints a block this
 /// way, and a translucent tint would give back most of the contrast the theme
@@ -2053,7 +2026,7 @@ fn invert_cursor_cell(
     row: usize,
     col: usize,
     colors: &PaintColors,
-) {
+) -> Option<CursorCellRestore> {
     let ink = crate::ui::presets::caret_ink(colors.caret, colors.default_bg, colors.default_fg);
     // A TUI can park the cursor on the second half of a wide character. The
     // glyph lives on the lead cell, so inverting the spacer would fill half a
@@ -2063,8 +2036,14 @@ fn invert_cursor_cell(
         Some(c) if c.spacer && col > 0 => col - 1,
         _ => col,
     };
-    let Some(cell) = buf.get_mut(row * cols + col) else {
-        return;
+    let index = row * cols + col;
+    let cell = buf.get_mut(index)?;
+    let restore = CursorCellRestore {
+        index,
+        fg: cell.fg,
+        bg: cell.bg,
+        draw_bg: cell.draw_bg,
+        underline_color: cell.underline_color,
     };
     cell.bg = colors.caret;
     cell.draw_bg = true;
@@ -2075,6 +2054,7 @@ fn invert_cursor_cell(
     // A wide character's trailing spacer is absorbed into the lead cell's
     // background run by `paint_backgrounds`, so the fill already covers both
     // columns and only the lead cell carries the glyph.
+    Some(restore)
 }
 
 /// Draw the caret in flight: a solid block at the sliding position, with the
@@ -2090,7 +2070,7 @@ fn paint_moving_cursor(
     window: &mut Window,
     cx: &mut App,
     geom: &CellGeom,
-    buf: &[RenderCell],
+    grid: GlyphGrid<'_>,
     position: Position,
     colors: &PaintColors,
     font_size: Pixels,
@@ -2105,7 +2085,7 @@ fn paint_moving_cursor(
     let col = (position.col.max(0.).floor() as usize).min(geom.cols - 1);
     // A wide character's block covers both of its cells once it lands; match
     // that width in flight, so the caret does not shrink as it arrives.
-    let rect = caret_block(geom, position, caret_covers_wide(buf, geom.cols, row, col));
+    let rect = caret_block(geom, position, caret_covers_wide(grid.cells, geom.cols, row, col));
     window.paint_quad(fill(rect, colors.caret));
     let ink = crate::ui::presets::caret_ink(colors.caret, colors.default_bg, colors.default_fg);
     window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
@@ -2113,7 +2093,7 @@ fn paint_moving_cursor(
             window,
             cx,
             geom,
-            buf,
+            grid,
             row..row + 1,
             font_size,
             base_font,
@@ -2209,27 +2189,33 @@ struct RowKey {
 
 #[derive(Default)]
 pub(super) struct RowCache {
-    rows: HashMap<RowKey, Arc<[RenderCell]>>,
+    rows: HashMap<RowKey, CachedRow>,
     order: VecDeque<RowKey>,
     cells: usize,
 }
 
+#[derive(Clone)]
+struct CachedRow {
+    cells: Arc<[RenderCell]>,
+    segments: RowSegments,
+}
+
 impl RowCache {
-    fn get(&mut self, key: RowKey, build: impl FnOnce() -> Vec<RenderCell>) -> Arc<[RenderCell]> {
+    fn get(&mut self, key: RowKey, build: impl FnOnce() -> Vec<RenderCell>) -> CachedRow {
         if let Some(row) = self.rows.get(&key) {
             return row.clone();
         }
-        let row: Arc<[RenderCell]> = build().into();
-        while self.cells + row.len() > 65_536 || self.rows.len() >= 256 {
+        let row = CachedRow { cells: build().into(), segments: RowSegments::default() };
+        while self.cells + row.cells.len() > 65_536 || self.rows.len() >= 256 {
             let Some(old) = self.order.pop_front() else {
                 break;
             };
             if let Some(old) = self.rows.remove(&old) {
-                self.cells -= old.len();
+                self.cells -= old.cells.len();
             }
         }
-        if row.len() <= 65_536 {
-            self.cells += row.len();
+        if row.cells.len() <= 65_536 {
+            self.cells += row.cells.len();
             self.order.push_back(key);
             self.rows.insert(key, row.clone());
         }
@@ -2237,11 +2223,55 @@ impl RowCache {
     }
 }
 
-#[derive(Clone)]
+#[derive(PartialEq)]
+struct ProjectionColors {
+    ansi16: Option<[Rgb; 16]>,
+    fg: Rgb,
+    bg: Rgb,
+    legible_dim: bool,
+    dim: f32,
+    under: Rgba,
+}
+
+struct SearchProjection {
+    matches: std::sync::Weak<Vec<alacritty_terminal::term::search::Match>>,
+    revisions: std::sync::Weak<Vec<super::search::SearchRevision>>,
+    scanned: (u64, u64, u64),
+    first: usize,
+    current: Option<usize>,
+}
+
+impl From<&super::search::SearchState> for SearchProjection {
+    fn from(search: &super::search::SearchState) -> Self {
+        Self {
+            matches: Arc::downgrade(&search.matches),
+            revisions: Arc::downgrade(&search.row_revisions),
+            scanned: (search.scanned_screen, search.scanned_topology, search.scanned_scrolled),
+            first: search.first_match,
+            current: search.current_index,
+        }
+    }
+}
+
+impl PartialEq for SearchProjection {
+    fn eq(&self, other: &Self) -> bool {
+        self.scanned == other.scanned
+            && self.first == other.first
+            && self.current == other.current
+            && self.matches.ptr_eq(&other.matches)
+            && self.revisions.ptr_eq(&other.revisions)
+    }
+}
+
 pub(super) struct GridSnapshot {
     /// The publication selected by render, retained through resize paint.
     publication: std::sync::Arc<super::published::PublishedSnapshot>,
     selection: Option<SelectionRange>,
+    palette: Arc<[Rgb; 256]>,
+    projection_colors: ProjectionColors,
+    search: Option<SearchProjection>,
+    hovered_link: Option<super::view::HoveredLink>,
+    glyph_plans: Vec<Option<RowSegments>>,
     #[cfg(feature = "performance-probe")]
     probe_top_row: Option<(u64, u64, u64)>,
     pub(super) mode: TermMode,
@@ -2262,6 +2292,20 @@ pub(super) struct GridSnapshot {
 }
 
 impl GridSnapshot {
+    #[cfg(test)]
+    pub(super) fn assert_glyph_plans_match(&self, cells: &[RenderCell]) {
+        let (rows, cols) = self.viewport_size;
+        let (plans, sliver_plans) = self.glyph_plans.split_at(rows);
+        let grid = GlyphGrid { cells, plans, inverted_row: None };
+        for (row, cells) in cells.chunks_exact(cols).enumerate() {
+            assert_eq!(grid.segments(row, cols).as_ref(), segment_row(cells));
+        }
+        if let Some(sliver) = &self.sliver {
+            let grid = GlyphGrid { cells: sliver, plans: sliver_plans, inverted_row: None };
+            assert_eq!(grid.segments(0, cols).as_ref(), segment_row(sliver));
+        }
+    }
+
     /// The terminal caret this frame paints, if any. None while the program
     /// has the cursor hidden: alacritty reports a DECTCEM-reset cursor
     /// (`?25l`) as `CursorShape::Hidden`, and a TUI that hides it is usually
@@ -2297,8 +2341,8 @@ impl TerminalElement {
         cx: &App,
         dim: f32,
         under: Rgba,
-        must_block: bool,
-    ) -> Option<GridSnapshot> {
+        _must_block: bool,
+    ) -> Option<Arc<GridSnapshot>> {
         Self::build_grid_for_view(
             self.view.read(cx),
             colors,
@@ -2309,7 +2353,7 @@ impl TerminalElement {
             cx,
             dim,
             under,
-            must_block,
+            None,
         )
     }
 
@@ -2325,8 +2369,8 @@ impl TerminalElement {
         cx: &App,
         dim: f32,
         under: Rgba,
-        _must_block: bool,
-    ) -> Option<GridSnapshot> {
+        previous: Option<&Arc<GridSnapshot>>,
+    ) -> Option<Arc<GridSnapshot>> {
         let snapshot = view.terminal.published.snapshot();
         let offset = view.projected_offset(&snapshot) as i32;
         let selection = view.presentation_selection(&snapshot);
@@ -2343,6 +2387,7 @@ impl TerminalElement {
             cx,
             dim,
             under,
+            previous,
         )
     }
 
@@ -2359,7 +2404,8 @@ impl TerminalElement {
         cx: &App,
         dim: f32,
         under: Rgba,
-    ) -> Option<GridSnapshot> {
+        previous: Option<&Arc<GridSnapshot>>,
+    ) -> Option<Arc<GridSnapshot>> {
         let mut cursor: Option<GridCursor> = None;
         let mut sliver: Option<Vec<RenderCell>> = None;
         let mut any_selected = false;
@@ -2368,13 +2414,39 @@ impl TerminalElement {
         let grid_size;
         let cursor_cell;
         let has_selection;
+        let mut glyph_plans;
+        let projection_colors = ProjectionColors {
+            ansi16: cx.try_global::<super::palette::ActivePalette>().map(|active| active.ansi16),
+            fg: colors.fg_rgb,
+            bg: colors.bg_rgb,
+            legible_dim: colors.legible_dim,
+            dim,
+            under,
+        };
+        let search = view.search.as_ref().map(SearchProjection::from);
         {
-            let mut palette = view.terminal.palette;
-            if let Some(active) = cx.try_global::<crate::terminal::palette::ActivePalette>() {
-                palette[..16].copy_from_slice(&active.ansi16);
-            }
             if !snapshot.ready {
                 view.terminal.published.request_refresh();
+            }
+            let has_sliver = want_sliver && (display_offset as usize) < snapshot.history_size;
+            if let Some(previous) = previous
+                && snapshot.ready
+                && Arc::ptr_eq(&previous.publication, &snapshot)
+                && Arc::ptr_eq(&previous.palette, &view.terminal.palette)
+                && previous.viewport_size == (rows, cols)
+                && buf.len() == rows * cols
+                && previous.display_offset == display_offset
+                && previous.selection == selection
+                && previous.sliver.is_some() == has_sliver
+                && previous.hovered_link == view.hovered_link
+                && previous.search == search
+                && previous.projection_colors == projection_colors
+            {
+                return Some(previous.clone());
+            }
+            let mut palette = *view.terminal.palette;
+            if let Some(ansi16) = &projection_colors.ansi16 {
+                palette[..16].copy_from_slice(ansi16);
             }
             for (index, color) in palette.iter_mut().enumerate() {
                 if let Some(override_color) = snapshot.colors[index] {
@@ -2383,6 +2455,7 @@ impl TerminalElement {
             }
             buf.clear();
             buf.resize(rows * cols, RenderCell::default());
+            glyph_plans = Vec::with_capacity(rows + usize::from(has_sliver));
             mode = snapshot.mode;
             grid_size = (snapshot.screen_lines, snapshot.columns);
             history_size = snapshot.history_size;
@@ -2425,6 +2498,7 @@ impl TerminalElement {
             for row_index in 0..rows {
                 let line = row_index as i32 - display_offset;
                 let Some(raw_row) = snapshot.line(line) else {
+                    glyph_plans.push(None);
                     continue;
                 };
                 let cached = cache.get(
@@ -2459,6 +2533,7 @@ impl TerminalElement {
                             .collect()
                     },
                 );
+                glyph_plans.push(Some(cached.segments));
                 for (col, cell) in raw_row.cells.iter().enumerate().take(cols) {
                     let row = row_index as i32;
                     let point = AlacPoint::new(AlacLine(line), AlacColumn(col));
@@ -2474,7 +2549,7 @@ impl TerminalElement {
                             _ => inverse_runs.push((col, 1)),
                         }
                     }
-                    let mut rc = cached[col].clone();
+                    let mut rc = cached.cells[col].clone();
                     rc.selected = selection
                         .as_ref()
                         .is_some_and(|selection| selection.contains(point));
@@ -2483,7 +2558,7 @@ impl TerminalElement {
                 }
             }
 
-            if want_sliver && (display_offset as usize) < history_size {
+            if has_sliver {
                 let line = AlacLine(-display_offset - 1);
                 let mut row_buf = vec![RenderCell::default(); cols];
                 for (col, slot) in row_buf
@@ -2504,6 +2579,7 @@ impl TerminalElement {
                     *slot = rc;
                 }
                 sliver = Some(row_buf);
+                glyph_plans.push(Some(RowSegments::default()));
             }
 
             let row = cursor_row;
@@ -2527,8 +2603,8 @@ impl TerminalElement {
 
         let (any_match, any_current) =
             Self::flag_search_matches(view, &snapshot, buf, rows, cols, display_offset);
-        Self::flag_hovered_link(view, buf, rows, cols, display_offset);
-        Some(GridSnapshot {
+        Self::flag_hovered_link(view, buf, &mut glyph_plans, rows, cols, display_offset);
+        Some(Arc::new(GridSnapshot {
             #[cfg(feature = "performance-probe")]
             probe_top_row: snapshot
                 .line(-display_offset)
@@ -2547,7 +2623,12 @@ impl TerminalElement {
             history_size,
             publication: snapshot,
             selection,
-        })
+            palette: view.terminal.palette.clone(),
+            projection_colors,
+            search,
+            hovered_link: view.hovered_link.clone(),
+            glyph_plans,
+        }))
     }
 
     fn visible_match_lines(
@@ -2564,6 +2645,7 @@ impl TerminalElement {
     fn flag_hovered_link(
         view: &TerminalView,
         buf: &mut [RenderCell],
+        glyph_plans: &mut [Option<RowSegments>],
         rows: usize,
         cols: usize,
         display_offset: i32,
@@ -2576,6 +2658,7 @@ impl TerminalElement {
             let grid_row = line + display_offset;
             if grid_row >= 0 && (grid_row as usize) < rows {
                 let grid_row = grid_row as usize;
+                glyph_plans[grid_row] = Some(RowSegments::default());
                 let col_start = if line == start.line.0 {
                     start.column.0
                 } else {
@@ -3007,6 +3090,7 @@ impl Element for TerminalElement {
                 cx,
                 dim,
                 under,
+                None,
             )
             .expect("published frame can always be projected");
             self.view.update(cx, |view, cx| {
@@ -3061,15 +3145,14 @@ impl Element for TerminalElement {
         // same reason — and a caret in flight is not on a cell at all: it is a
         // rectangle drawn after the glyphs, so the cell it is crossing keeps
         // its own colours until the caret lands on it.
-        if let Some((row, col)) = block_caret_cell(
+        let cursor_restore = block_caret_cell(
             moving,
             editor_active,
             focused,
             cursor_visible,
             render_cursor,
-        ) {
-            invert_cursor_cell(&mut buf, geom.cols, row, col, &colors);
-        }
+        )
+        .and_then(|(row, col)| invert_cursor_cell(&mut buf, geom.cols, row, col, &colors));
 
         // With the input bar up, the IME composes into the bar, which starts a
         // row below the prompt when the prompt left it too little room.
@@ -3106,6 +3189,12 @@ impl Element for TerminalElement {
         let retired_images = image_store.take_retired();
         let images = image_store.snapshot();
 
+        let (grid_plans, sliver_plans) = snap.glyph_plans.split_at(geom.rows);
+        let glyphs = GlyphGrid {
+            cells: &buf,
+            plans: grid_plans,
+            inverted_row: cursor_restore.as_ref().map(|saved| saved.index / geom.cols),
+        };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             paint_backgrounds(window, &geom, &buf);
             if snap.any_selected {
@@ -3130,7 +3219,7 @@ impl Element for TerminalElement {
                 window,
                 cx,
                 &geom,
-                &buf,
+                glyphs,
                 font_size,
                 &base_font,
                 bold_font.as_ref(),
@@ -3221,7 +3310,7 @@ impl Element for TerminalElement {
                     window,
                     cx,
                     &sg,
-                    row,
+                    GlyphGrid { cells: row, plans: sliver_plans, inverted_row: None },
                     font_size,
                     &base_font,
                     bold_font.as_ref(),
@@ -3242,7 +3331,7 @@ impl Element for TerminalElement {
                         window,
                         cx,
                         &geom,
-                        &buf,
+                        glyphs,
                         position,
                         &colors,
                         font_size,
@@ -3314,6 +3403,9 @@ impl Element for TerminalElement {
                 window.viewport_size(),
                 window.scale_factor(),
             );
+        }
+        if let Some(original) = cursor_restore {
+            original.restore(&mut buf);
         }
         self.view.update(cx, |view, _| view.grid_buf = buf);
 
@@ -3457,7 +3549,9 @@ mod tests {
         let mut buf = vec![RenderCell::default(); 6];
         buf[3].c = 'o';
         buf[3].fg = to_hsla(Rgb { r: 1, g: 2, b: 3 });
-        invert_cursor_cell(&mut buf, 3, 1, 0, &colors);
+        buf[3].underline_color = Some(buf[3].fg);
+        let original = buf.clone();
+        let restore = invert_cursor_cell(&mut buf, 3, 1, 0, &colors).unwrap();
 
         let cell = &buf[3];
         assert!(cell.draw_bg, "the caret fill has to be painted");
@@ -3474,6 +3568,42 @@ mod tests {
                 assert!(!other.draw_bg, "cell {i} was not the cursor cell");
             }
         }
+        restore.restore(&mut buf);
+        assert_eq!(buf, original);
+    }
+
+    #[test]
+    fn inverted_glyphs_do_not_populate_or_overwrite_the_normal_row_plan() {
+        let mut cells: Vec<_> = "abcd".chars().map(cell).collect();
+        let plans = [Some(RowSegments::default())];
+        let plan = plans[0].as_ref().unwrap();
+        let colors = caret_colors();
+        for _ in 0..2 {
+            let restore = invert_cursor_cell(&mut cells, 4, 0, 1, &colors).unwrap();
+            let grid = GlyphGrid { cells: &cells, plans: &plans, inverted_row: Some(0) };
+            assert_eq!(grid.segments(0, 4).as_ref(), segment_row(&cells));
+            restore.restore(&mut cells);
+            let grid = GlyphGrid { cells: &cells, plans: &plans, inverted_row: None };
+            assert_eq!(grid.segments(0, 4).as_ref(), [run(0, 4, "abcd")]);
+            assert_eq!(plan.get().unwrap(), &[run(0, 4, "abcd")]);
+        }
+    }
+
+    #[test]
+    fn cached_match_washes_follow_the_surface_ink_and_accent() {
+        for [bg, fg, tint] in [
+            [0xffffff, 0x000000, 0x095cdf],
+            [0xffffff, 0x000000, 0xf23b29],
+            [0xffffff, 0x999999, 0xf23b29],
+            [0x171717, 0x999999, 0xf23b29],
+            [0xffffff, 0x000000, 0x095cdf],
+        ] {
+            let (hit, current) = crate::ui::presets::match_wash_targets(bg, fg);
+            let wash = |target| to_hsla(unpack_rgb(crate::ui::presets::wash(bg, tint, target)));
+            for _ in 0..2 {
+                assert_eq!(PaintColors::match_washes(bg, fg, tint), (wash(hit), wash(current)));
+            }
+        }
     }
 
     #[test]
@@ -3482,19 +3612,22 @@ mod tests {
         let mut buf = vec![RenderCell::default(); 4];
         buf[1].c = '世';
         buf[2].spacer = true;
+        let original = buf.clone();
 
         // Cursor reported on the trailing spacer: the lead cell is the one
         // that gets the fill, so it can absorb the spacer into its run.
-        invert_cursor_cell(&mut buf, 4, 0, 2, &colors);
+        let restore = invert_cursor_cell(&mut buf, 4, 0, 2, &colors).unwrap();
         assert!(buf[1].draw_bg, "the glyph's own cell carries the caret");
         assert!(!buf[2].draw_bg, "the spacer is absorbed, not painted");
         assert_eq!(buf[1].bg, colors.caret);
+        restore.restore(&mut buf);
+        assert_eq!(buf, original);
 
         // A spacer in column 0 has no lead to step back to; leave it alone
         // rather than wrapping to the previous row.
         let mut edge = vec![RenderCell::default(); 4];
         edge[0].spacer = true;
-        invert_cursor_cell(&mut edge, 4, 0, 0, &colors);
+        invert_cursor_cell(&mut edge, 4, 0, 0, &colors).unwrap();
         assert!(edge[0].draw_bg);
     }
 
@@ -3666,7 +3799,7 @@ mod tests {
         let mut buf = vec![RenderCell::default(); 3];
         buf[1].c = 'v';
         buf[1].fg = to_hsla(fg);
-        invert_cursor_cell(&mut buf, 3, 0, 1, &colors);
+        invert_cursor_cell(&mut buf, 3, 0, 1, &colors).unwrap();
         assert_eq!(buf[1].bg, colors.caret);
         assert_eq!(buf[1].fg, colors.default_bg);
         assert_eq!(buf[1].c, 'v');
@@ -4027,7 +4160,7 @@ mod tests {
         RowSeg::Run {
             start,
             cells,
-            text: text.to_string(),
+            text: text.into(),
         }
     }
 
@@ -4619,7 +4752,7 @@ mod tests {
         RowSeg::Cluster {
             col,
             cells,
-            text: text.to_string(),
+            text: text.into(),
             wide_base: false,
         }
     }
@@ -4628,7 +4761,7 @@ mod tests {
         RowSeg::Cluster {
             col,
             cells,
-            text: text.to_string(),
+            text: text.into(),
             wide_base: true,
         }
     }

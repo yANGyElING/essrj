@@ -30,16 +30,18 @@ pub(crate) struct RunTarget {
 /// for a run the pane has stopped hearing from while its snapshot still
 /// claims it is running; without it a lost completion would count forever.
 pub(crate) fn elapsed_at(run: &Run, stale_cut: Option<u64>) -> SharedString {
-    let now = std::time::SystemTime::now()
+    elapsed_label(run.started_at, run.completed_at.or(stale_cut).unwrap_or_else(now_ms))
+}
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis() as u64;
-    let seconds = run
-        .completed_at
-        .or(stale_cut)
-        .unwrap_or(now)
-        .saturating_sub(run.started_at)
-        / 1000;
+        .as_millis() as u64
+}
+
+fn elapsed_label(start: u64, end: u64) -> SharedString {
+    let seconds = end.saturating_sub(start) / 1000;
     if seconds >= 60 {
         format!("{}m {}s", seconds / 60, seconds % 60).into()
     } else {
@@ -47,7 +49,34 @@ pub(crate) fn elapsed_at(run: &Run, stale_cut: Option<u64>) -> SharedString {
     }
 }
 
-fn feed(run: &Run, stale_cut: Option<u64>) -> SubagentFeed {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LiveTime {
+    pub start: u64,
+    pub stale_at: Option<u64>,
+}
+
+impl LiveTime {
+    pub(crate) fn sample(self, now: u64) -> (SharedString, bool) {
+        let stale = self.stale_at.is_some_and(|at| now >= at);
+        (elapsed_label(self.start, self.stale_at.map_or(now, |at| at.min(now))), stale)
+    }
+}
+
+#[cfg(test)]
+mod live_time_tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_freezes_at_the_stale_deadline() {
+        let clock = LiveTime { start: 2_000, stale_at: Some(63_000) };
+        assert_eq!(clock.sample(1_000), ("0s".into(), false));
+        assert_eq!(clock.sample(62_999), ("1m 0s".into(), false));
+        assert_eq!(clock.sample(63_000), ("1m 1s".into(), true));
+        assert_eq!(clock.sample(180_000), clock.sample(63_000));
+    }
+}
+
+fn feed(run: &Run, stale_cut: Option<u64>, deadline: Option<u64>) -> SubagentFeed {
     // Stale is display-only: the store still says Running, but the pane has
     // not heard a snapshot advance for the staleness window, so the row is
     // settled as interrupted until a late real batch corrects it.
@@ -55,6 +84,10 @@ fn feed(run: &Run, stale_cut: Option<u64>) -> SubagentFeed {
     SubagentFeed {
         name: run.name.clone().into(),
         elapsed: elapsed_at(run, stale_cut),
+        live_time: (run.status.running() && !stale).then_some(LiveTime {
+            start: run.started_at,
+            stale_at: deadline,
+        }),
         running: run.status.running() && !stale,
         status: Some(if stale {
             Status::Interrupted
@@ -91,34 +124,21 @@ fn feed(run: &Run, stale_cut: Option<u64>) -> SubagentFeed {
 }
 
 impl Tty7App {
-    pub(crate) fn refresh_subagents(&mut self, cx: &mut Context<Self>) {
-        let mut updates = Vec::new();
-        for (index, tab) in self.tabs.iter().enumerate() {
-            let Some(target) = tab.subagent_view.as_ref().and_then(|v| v.target.as_ref()) else {
+    pub(crate) fn refresh_subagents(&mut self, source: &gpui::Entity<crate::terminal::view::TerminalView>, cx: &mut Context<Self>) {
+        let terminal = source.read(cx);
+        let snapshot = terminal.subagents();
+        for tab in &mut self.tabs {
+            let Some(view) = tab.subagent_view.as_mut() else { continue };
+            let Some(target) = view.target.as_ref().filter(|target| target.pane == source.entity_id()) else {
                 continue;
             };
-            let data = tab
-                .pane
-                .leaves()
-                .into_iter()
-                .find(|leaf| leaf.entity_id() == target.pane)
-                .and_then(|leaf| {
-                    leaf.terminal().and_then(|t| {
-                        let view = t.read(cx);
-                        view.subagents().map(|s| (s, view.subagents_stale_cutoff()))
-                    })
-                })
-                .filter(|(s, _)| s.session_id == target.session && s.epoch == target.epoch)
-                .and_then(|(s, stale_cut)| {
-                    s.runs
-                        .into_iter()
+            let data = snapshot.as_ref()
+                .filter(|s| s.session_id == target.session && s.epoch == target.epoch)
+                .and_then(|s| {
+                    s.runs.iter()
                         .find(|r| r.id == target.run)
-                        .map(|run| feed(&run, stale_cut))
+                        .map(|run| feed(run, terminal.subagents_stale_cutoff_for(s), terminal.subagents_stale_deadline()))
                 });
-            updates.push((index, data));
-        }
-        for (index, data) in updates {
-            let view = self.tabs[index].subagent_view.as_mut().unwrap();
             if let Some(data) = data {
                 let expanded_ids: Vec<_> = view
                     .expanded
@@ -134,11 +154,13 @@ impl Tty7App {
                     .collect();
                 view.feed = data;
             } else if view.feed.running {
+                if let Some(clock) = view.feed.live_time.take() {
+                    view.feed.elapsed = clock.sample(now_ms()).0;
+                }
                 view.feed.running = false;
                 view.feed.status = Some(Status::Interrupted);
                 view.feed.mode = Some(Mode::Unavailable);
             }
         }
-        self.ensure_sidebar_activity_timer(cx);
     }
 }

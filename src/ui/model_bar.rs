@@ -6,7 +6,7 @@
 //! pane, process instance, selection revision and configuration revision.
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, MouseButton, SharedString, Window, canvas,
+    AnimationExt as _, AnyElement, Context, MouseButton, SharedString, Window, canvas,
     div, prelude::*, px, radians,
 };
 use gpui_component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
@@ -1455,7 +1455,7 @@ impl Tty7App {
                             SharedString::from(format!("model-row-{reveal_gen}-{pi}")),
                             mi,
                         ),
-                        Animation::new(MOVE).with_easing(move |t| {
+                        crate::ui::motion::animation(MOVE).with_easing(move |t| {
                             let stagger = (mi as f32 * 0.05).min(0.15);
                             sticky(((t - stagger) / (1. - stagger)).max(0.))
                         }),
