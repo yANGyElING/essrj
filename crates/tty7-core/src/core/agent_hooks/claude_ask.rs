@@ -18,7 +18,7 @@ const FALLBACK_STATUS_WAIT: Duration = Duration::from_millis(100);
 const MAX_ASK_STDIN: usize = 256 * 1024;
 // Give native fallback status a separate bounded read budget. Never infer
 // tool identity or emit status from an incomplete JSON prefix.
-const MAX_STATUS_STDIN: usize = 1024 * 1024;
+pub(super) const MAX_STATUS_STDIN: usize = 1024 * 1024;
 const MAX_FRAME: usize = 256 * 1024;
 
 fn ask_from_input(tool_input: &Value, deadline_at: u64) -> Option<Ask> {
@@ -145,7 +145,7 @@ enum Outcome {
 impl Outcome {
     fn status(&self) -> &'static str {
         match self {
-            Self::Native => unreachable!(),
+            Self::Native => "native",
             Self::Answered(_) => "answered",
             Self::Cancelled => "cancelled",
             Self::Timeout => "timeout",
@@ -166,6 +166,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     ask: &Ask,
     answer_deadline: Instant,
+    trace: &str,
     deliver: impl FnOnce(Outcome) -> io::Result<()>,
 ) -> Outcome {
     let mut stream = BufReader::new(stream);
@@ -173,7 +174,11 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         return Outcome::Native;
     };
     frame["type"] = json!("ask");
-    if write_frame(stream.get_mut(), &frame).await.is_err() {
+    if let Err(error) = write_frame(stream.get_mut(), &frame).await {
+        log::info!(
+            "claude_ask {trace} stage=ask_write_failed kind={:?}",
+            error.kind()
+        );
         return Outcome::Native;
     }
     let claim_deadline = (Instant::now() + CLAIM_WAIT).min(answer_deadline);
@@ -183,6 +188,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     ) || Instant::now() >= claim_deadline
         || ask.expired()
     {
+        log::info!("claude_ask {trace} stage=claim_not_accepted");
         return Outcome::Native;
     }
 
@@ -191,9 +197,11 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         .await
         .is_err()
     {
+        log::warn!("claude_ask {trace} stage=claimed_write_failed");
         let _ = deliver(Outcome::Disconnected);
         return Outcome::Disconnected;
     }
+    log::info!("claude_ask {trace} stage=claim_accepted");
     let outcome = loop {
         let message = timeout_at(answer_deadline, read_frame(&mut stream)).await;
         if Instant::now() >= answer_deadline || ask.expired() {
@@ -202,9 +210,15 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         match message {
             Ok(Ok(FromHost::Cancel)) => break Outcome::Cancelled,
             Ok(Ok(FromHost::Answer { answers, note })) => {
+                log::info!(
+                    "claude_ask {trace} stage=answer_received count={}",
+                    answers.len()
+                );
                 if let Some(answer) = answers_for_input(ask, &answers, note.as_deref()) {
+                    log::info!("claude_ask {trace} stage=answer_validated");
                     break Outcome::Answered(answer);
                 }
+                log::info!("claude_ask {trace} stage=answer_rejected");
                 if write_frame(stream.get_mut(), &json!({"type": "rejected"}))
                     .await
                     .is_err()
@@ -217,18 +231,22 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
             Err(_) => break Outcome::Timeout,
         }
     };
-    if let Err(error) = deliver(outcome.clone()) {
-        log::warn!("cannot deliver tty7 question decision to Claude: {error}");
+    if deliver(outcome.clone()).is_err() {
         return Outcome::Disconnected;
     }
     // A malformed frame or other protocol violation closes the connection;
     // an already broken stream cannot receive a terminal frame either.
     if !matches!(outcome, Outcome::Disconnected | Outcome::Aborted) {
-        let _ = write_frame(
+        let sent = write_frame(
             stream.get_mut(),
             &json!({"type": "closed", "status": outcome.status()}),
         )
-        .await;
+        .await
+        .is_ok();
+        log::info!(
+            "claude_ask {trace} stage=closed status={} sent={sent}",
+            outcome.status()
+        );
     }
     outcome
 }
@@ -263,6 +281,57 @@ async fn connect(endpoint: &std::path::Path) -> io::Result<impl AsyncRead + Asyn
 }
 
 const ASK_TOOL: &str = super::CLAUDE_ASK_MATCHER;
+
+fn trace_ids(payload: &Value) -> String {
+    fn id(value: Option<&Value>) -> &str {
+        value
+            .and_then(Value::as_str)
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 128
+                    && value.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+            })
+            .unwrap_or("-")
+    }
+    format!(
+        "session_id={} tool_use_id={}",
+        id(payload.get("session_id")),
+        id(payload
+            .get("tool_use_id")
+            .or_else(|| payload.get("tool_call_id")))
+    )
+}
+
+fn completion_record(input: &str) -> Option<String> {
+    if input.len() > MAX_STATUS_STDIN || !input.contains(ASK_TOOL) {
+        return None;
+    }
+    let payload = serde_json::from_str::<Value>(input).ok()?;
+    if payload["tool_name"] != ASK_TOOL || payload["hook_event_name"] != "PostToolUse" {
+        return None;
+    }
+    let count = |field: &str| {
+        payload
+            .pointer(field)
+            .and_then(Value::as_object)
+            .map(|map| map.len())
+    };
+    Some(format!(
+        "{} stage=post_tool_use input_answers={:?} response_answers={:?}",
+        trace_ids(&payload),
+        count("/tool_input/answers"),
+        count("/tool_response/answers")
+    ))
+}
+
+pub(super) fn trace_completion(input: &str) {
+    if let Some(record) = completion_record(input) {
+        crate::core::logfile::install("claude-ask");
+        log::info!("claude_ask {record}");
+    }
+}
 
 #[derive(Deserialize)]
 struct StatusInput {
@@ -326,47 +395,78 @@ fn emit_fallback_status(input: &[u8]) {
 /// decision means native presentation; after claim even an I/O failure must
 /// yield a deny rather than reopen the native questionnaire.
 pub(super) fn run(input: impl io::Read) {
-    let Ok(bytes) = read_input(input) else {
-        return;
+    let bytes = match read_input(input) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            log::warn!(
+                "claude_ask stage=native_fallback reason=stdin_read kind={:?}",
+                error.kind()
+            );
+            return;
+        }
     };
     if bytes.len() > MAX_ASK_STDIN {
+        log::info!("claude_ask stage=native_fallback reason=stdin_size");
         emit_fallback_status(&bytes);
         return;
     }
     let Ok(mut payload) = serde_json::from_slice::<Value>(&bytes) else {
+        log::warn!("claude_ask stage=native_fallback reason=invalid_json");
         return;
     };
     if payload.get("tool_name").and_then(Value::as_str) != Some(ASK_TOOL) {
         return;
     }
-    let outcome = (|| {
-        let endpoint = std::path::PathBuf::from(std::env::var_os("ASK_V1_SOCKET")?);
+    let trace = trace_ids(&payload);
+    log::info!("claude_ask {trace} stage=pre_tool_use");
+    let outcome = (|| -> Result<Outcome, &'static str> {
+        let endpoint =
+            std::path::PathBuf::from(std::env::var_os("ASK_V1_SOCKET").ok_or("no_endpoint")?);
         let ask = ask_from_input(
-            payload.get("tool_input")?,
+            &payload["tool_input"],
             now_ms() + ANSWER_WAIT.as_millis() as u64,
-        )?;
+        )
+        .ok_or("unsupported_input")?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .ok()?;
+            .map_err(|_| "runtime")?;
         runtime.block_on(async {
             let start = Instant::now();
             let endpoint = timeout_at(start + CLAIM_WAIT, connect(&endpoint))
                 .await
-                .ok()?
-                .ok()?;
-            Some(
-                exchange(endpoint, &ask, start + ANSWER_WAIT, |outcome| {
-                    emit_decision(io::stdout().lock(), &mut payload, outcome)
+                .map_err(|_| "connect_timeout")?
+                .map_err(|_| "connect_failed")?;
+            Ok(
+                exchange(endpoint, &ask, start + ANSWER_WAIT, &trace, |outcome| {
+                    let status = outcome.status();
+                    let result = emit_decision(io::stdout().lock(), &mut payload, outcome);
+                    match &result {
+                        Ok(()) => log::info!(
+                            "claude_ask {trace} stage=hook_stdout_flushed status={status}"
+                        ),
+                        Err(error) => log::warn!(
+                            "claude_ask {trace} stage=hook_stdout_failed status={status} kind={:?}",
+                            error.kind()
+                        ),
+                    }
+                    result
                 })
                 .await,
             )
         })
     })()
-    .unwrap_or(Outcome::Native);
+    .unwrap_or_else(|reason| {
+        log::info!("claude_ask {trace} stage=native_fallback reason={reason}");
+        Outcome::Native
+    });
     if outcome == Outcome::Native {
         emit_fallback_status(&bytes);
     }
+    log::info!(
+        "claude_ask {trace} stage=hook_end status={}",
+        outcome.status()
+    );
 }
 
 fn emit_decision(mut out: impl io::Write, payload: &mut Value, outcome: Outcome) -> io::Result<()> {
@@ -400,6 +500,44 @@ mod tests {
             "question": "Which databases?", "header": "DB", "multiSelect": true,
             "options": [{"label": "Postgres", "description": "Relational", "preview": "**Preview**"}, {"label": "SQLite"}]
         }, {"question": "Why?"}]})
+    }
+
+    #[test]
+    fn completion_records_only_ids_and_answer_counts() {
+        let mut payload = json!({
+            "hook_event_name": "PostToolUse", "tool_name": ASK_TOOL,
+            "session_id": "trace-id", "tool_use_id": "toolu_123",
+            "tool_input": {"answers": {"private question": "private answer"}},
+            "tool_response": {"answers": {"private question": "private answer"}},
+            "padding": "a".repeat(super::super::MAX_STDIN as usize),
+        });
+        assert_eq!(
+            completion_record(&payload.to_string()).as_deref(),
+            Some(
+                "session_id=trace-id tool_use_id=toolu_123 stage=post_tool_use input_answers=Some(1) response_answers=Some(1)"
+            )
+        );
+        payload["tool_name"] = json!("Read");
+        payload["message"] = json!(ASK_TOOL);
+        assert!(completion_record(&payload.to_string()).is_none());
+        payload["tool_name"] = json!(ASK_TOOL);
+        payload["hook_event_name"] = json!("PreToolUse");
+        assert!(completion_record(&payload.to_string()).is_none());
+        payload["hook_event_name"] = json!("PostToolUse");
+        payload["padding"] = json!("x".repeat(MAX_STATUS_STDIN));
+        assert!(completion_record(&payload.to_string()).is_none());
+    }
+
+    #[test]
+    fn trace_ids_omit_malformed_and_oversize_fields() {
+        assert_eq!(
+            trace_ids(&json!({"tool_call_id": "call.1"})),
+            "session_id=- tool_use_id=call.1"
+        );
+        assert_eq!(
+            trace_ids(&json!({"tool_use_id": "call\nprivate", "session_id": "a".repeat(129)})),
+            "session_id=- tool_use_id=-"
+        );
     }
 
     #[test]
@@ -530,6 +668,7 @@ mod tests {
                 adapter,
                 &ask,
                 Instant::now() + Duration::from_secs(5),
+                "test",
                 |_| Ok(())
             ),
             async {
@@ -572,6 +711,7 @@ mod tests {
                     adapter,
                     &ask,
                     Instant::now() + Duration::from_secs(2),
+                    "test",
                     |_| Ok(())
                 ),
                 async {
@@ -609,6 +749,7 @@ mod tests {
                 adapter,
                 &ask,
                 Instant::now() + Duration::from_secs(2),
+                "test",
                 |outcome| {
                     assert!(matches!(outcome, Outcome::Answered(_)));
                     Err(io::ErrorKind::BrokenPipe.into())
@@ -649,16 +790,19 @@ mod tests {
         let (adapter, _peer) = tokio::io::duplex(4096);
         let deadline = Instant::now() + Duration::from_secs(5);
         assert_eq!(
-            exchange(adapter, &ask, deadline, |_| Ok(())).await,
+            exchange(adapter, &ask, deadline, "test", |_| Ok(())).await,
             Outcome::Native
         );
         let (adapter, peer) = tokio::io::duplex(4096);
-        let (outcome, ()) = tokio::join!(exchange(adapter, &ask, deadline, |_| Ok(())), async {
-            let mut peer = BufReader::new(peer);
-            assert_eq!(frame(&mut peer).await["type"], "ask");
-            send(&mut peer, json!({"type":"claim"})).await;
-            assert_eq!(frame(&mut peer).await["type"], "claimed");
-        });
+        let (outcome, ()) = tokio::join!(
+            exchange(adapter, &ask, deadline, "test", |_| Ok(())),
+            async {
+                let mut peer = BufReader::new(peer);
+                assert_eq!(frame(&mut peer).await["type"], "ask");
+                send(&mut peer, json!({"type":"claim"})).await;
+                assert_eq!(frame(&mut peer).await["type"], "claimed");
+            }
+        );
         assert_eq!(outcome, Outcome::Disconnected);
     }
 }

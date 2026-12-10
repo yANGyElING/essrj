@@ -26,6 +26,7 @@ pub fn run_agent_hook(agent: &str, event: &str) {
     // The Claude ask adapter owns stdout and has separate input limits.
     if event == "ask-block" {
         if agent == "claude" && !io::stdin().is_terminal() {
+            crate::core::logfile::install("claude-ask");
             claude_ask::run(io::stdin().lock());
         }
         return;
@@ -34,6 +35,8 @@ pub fn run_agent_hook(agent: &str, event: &str) {
     if !io::stdin().is_terminal() {
         let limit = if event == "subagents" {
             crate::core::subagents::MAX_BYTES as u64 + 1
+        } else if agent == "claude" && event == "tool-complete" {
+            claude_ask::MAX_STATUS_STDIN as u64 + 1
         } else {
             MAX_STDIN
         };
@@ -48,6 +51,9 @@ pub fn run_agent_hook(agent: &str, event: &str) {
     let Some(event) = effective_event(agent, event, &input) else {
         return;
     };
+    if agent == "claude" && event == "tool-complete" {
+        claude_ask::trace_completion(&input);
+    }
     write_to_controlling_tty(&build_hook_sequence(agent, event, &input));
 }
 
