@@ -78,8 +78,12 @@ pub(crate) fn backdrop(inactive: f32, cx: &App) -> impl IntoElement {
     .size_full()
 }
 
-/// Paint only the focused pane's crisp border in workspace space.
-/// No shadow or halo: the narrow gutters must stay free of top/bottom bands.
+/// Paint the focused pane's border and an outward glow in workspace space.
+///
+/// The ring used to live inside the pane, but the pane clips its own overflow
+/// so any glow spilling past the border was cut off. Painting here — in a
+/// workspace canvas above the pane elements — lets the border sit on the pane's
+/// edge and the glow halo spread into the workspace frame around it.
 pub(crate) fn paint_focus_ring(
     pane_bounds: gpui::Bounds<gpui::Pixels>,
     ink: super::pane_focus::FocusInk,
@@ -109,8 +113,21 @@ pub(crate) fn paint_focus_ring(
         ring.size.height.as_f32(),
     );
 
-    // Focus is a crisp outline only. A halo also spills into the narrow
-    // workspace gutters and reads as another top/bottom shadow band.
+    // One crisp border and one soft outside halo. No spread: a spread reads as
+    // a thicker border in the six-pixel workspace frame; blur alone fades out.
+    window.paint_drop_shadows(
+        ring,
+        gpui::Corners::all(px(r)),
+        &[gpui::BoxShadow {
+            color: accent.opacity(0.20 * ink.opacity),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(14.),
+            spread_radius: px(0.),
+            inset: false,
+        }],
+    );
+
+    // The sharp border on top.
     window.paint_quad(quad(
         ring,
         px(r),

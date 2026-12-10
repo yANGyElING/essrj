@@ -30,6 +30,8 @@ pub(crate) struct ActivityClock {
     sample: Cell<Duration>,
     wanted: Cell<Option<Cadence>>,
     pending: Option<(Instant, Task<()>)>,
+    glyph_face: Cell<usize>,
+    glyph_at: Cell<Instant>,
 }
 
 impl Default for ActivityClock {
@@ -39,6 +41,8 @@ impl Default for ActivityClock {
             sample: Cell::default(),
             wanted: Cell::default(),
             pending: None,
+            glyph_face: Cell::new(0),
+            glyph_at: Cell::new(Instant::now()),
         }
     }
 }
@@ -48,12 +52,28 @@ impl ActivityClock {
         let now = Instant::now();
         if self.wanted.take().is_none() {
             self.origin.set(now);
+            self.glyph_face.set(0);
+            self.glyph_at.set(now);
         }
         self.sample.set(now - self.origin.get());
     }
 
     pub(crate) fn phase(&self, period_ms: u64) -> f32 {
         (self.sample.get().as_millis() % u128::from(period_ms)) as f32 / period_ms as f32
+    }
+
+    /// The running arc's visible frame. A frame advances at most once per
+    /// repaint, so a late timer can hold a face a little longer but never skip
+    /// one: the face is what the reader sees, and skipping reads as a stutter.
+    pub(crate) fn glyph_step(&self) -> usize {
+        const PERIOD: Duration = Duration::from_millis(160);
+        const FACES: usize = 4;
+        let now = Instant::now();
+        if now.saturating_duration_since(self.glyph_at.get()) >= PERIOD {
+            self.glyph_at.set(now);
+            self.glyph_face.set(self.glyph_face.get().wrapping_add(1));
+        }
+        self.glyph_face.get() % FACES
     }
 
     pub(crate) fn motion_phase(&self, period_ms: u64, enabled: bool) -> f32 {
@@ -94,13 +114,20 @@ impl ActivityClock {
     fn request(&mut self, cadence: Cadence, cx: &mut Context<Self>) {
         let now = Instant::now();
         let deadline = cadence.deadline(now);
-        if self.pending.as_ref().is_some_and(|(due, _)| *due <= deadline) {
+        if self.pending.as_ref().is_some_and(|(pending, _)| *pending <= deadline) {
             return;
         }
         let timer = cx.background_executor().timer(deadline.saturating_duration_since(now));
         let task = cx.spawn(async move |clock, cx| {
             timer.await;
             let _ = clock.update(cx, |clock, cx| {
+                if !clock
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(pending, _)| *pending == deadline)
+                {
+                    return;
+                }
                 clock.pending.take();
                 if let Some(wanted) = clock.wanted.get() {
                     if let Cadence::At(at) = wanted
@@ -132,6 +159,26 @@ mod tests {
         clock.sample.set(Duration::from_millis(500));
         assert_eq!(clock.motion_phase(2000, false), 0.);
         assert_eq!(clock.motion_phase(2000, true), 0.25);
+    }
+
+    #[test]
+    fn a_late_glyph_wake_advances_one_face_without_skipping() {
+        let clock = ActivityClock::default();
+        clock
+            .glyph_at
+            .set(Instant::now() - Duration::from_millis(320));
+        assert_eq!(clock.glyph_step(), 1);
+        assert_eq!(clock.glyph_step(), 1);
+        for expected in 2..=4 {
+            clock
+                .glyph_at
+                .set(Instant::now() - Duration::from_millis(160));
+            assert_eq!(clock.glyph_step(), expected % 4);
+        }
+        clock
+            .glyph_at
+            .set(Instant::now() - Duration::from_millis(160));
+        assert_eq!(clock.glyph_step(), 1);
     }
 
     #[test]

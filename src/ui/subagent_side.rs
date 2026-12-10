@@ -954,7 +954,11 @@ impl Tty7App {
         };
         let stale = stale_cut.is_some();
         let motion = super::tab_strip::badge_motion_enabled();
-        let spin = if motion { SPIN[(now_ms() / 160) as usize % SPIN.len()] } else { SPIN[0] };
+        let spin = if motion {
+            SPIN[self.activity_clock.read(cx).glyph_step()]
+        } else {
+            SPIN[0]
+        };
         let (run_glyph, run_color) = glyph(run, stale && run.status.running(), spin);
         let elapsed = crate::ui::subagent_runtime::elapsed_at(run, stale_cut);
         let status = crate::ui::subagent_runtime::status_label(run.status);
@@ -1118,7 +1122,11 @@ impl Tty7App {
         let teal = cx.theme().cyan;
         let danger = cx.theme().danger;
         let motion = super::tab_strip::badge_motion_enabled();
-        let spin = if motion { SPIN[(now_ms() / 160) as usize % SPIN.len()] } else { SPIN[0] };
+        let spin = if motion {
+            SPIN[self.activity_clock.read(cx).glyph_step()]
+        } else {
+            SPIN[0]
+        };
         let key = pane.as_u64();
 
         let runs = &snapshot.runs;
