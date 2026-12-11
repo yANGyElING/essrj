@@ -2005,6 +2005,16 @@ fn pi_extension_ts(target: &HookTarget, agent: HookAgent) -> Option<String> {
         _ => return None,
     };
     let exe = serde_json::to_string(&target.exe.display().to_string()).ok()?;
+    // Every agent's bridge shares tty7's one control folder (the one
+    // `managed_pi::control_dir()` names), not the folder its own index.ts is
+    // installed in, so Oh My Pi and Prime Agent see the same ask/gate/model files.
+    let control_dir = serde_json::to_string(
+        &target
+            .under_home(&[".pi", "agent", "extensions", "tty7"])
+            .display()
+            .to_string(),
+    )
+    .ok()?;
     let subagent_sender = include_str!("subagent_sender.mjs").replace(
         "export function createSubagentSender",
         "function createSubagentSender",
@@ -2093,7 +2103,8 @@ const installAskUiBridge = (() => {{
 return installAskUiBridge;
 }})();
 const EXE = {exe};
-const __DIR = fileURLToPath(new URL(".", import.meta.url));
+const __DIR = {control_dir};
+try {{ mkdirSync(__DIR, {{ recursive: true }}); }} catch {{}}
 const PANE = process.env["TTY7_PANE"]?.trim() ?? "";
 const EFFORT_FILE = join(__DIR, PANE ? `effort-${{PANE}}` : "effort");
 const MODEL_FILE = join(__DIR, PANE ? `model-${{PANE}}` : "model");
@@ -4225,6 +4236,27 @@ mod tests {
         );
     }
 
+    /// Point a generated bridge's shared control folder at a test directory, so
+    /// Node fixtures stay in their tempdir instead of the real `~/.pi`.
+    fn with_control_dir(bridge: &str, dir: &std::path::Path) -> String {
+        let dir = serde_json::to_string(&dir.display().to_string()).unwrap();
+        let mut replaced = false;
+        let out = bridge
+            .lines()
+            .map(|line| {
+                if !replaced && line.starts_with("const __DIR = ") {
+                    replaced = true;
+                    format!("const __DIR = {dir};")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(replaced, "bridge declares __DIR");
+        out
+    }
+
     #[test]
     fn generated_pi_bridge_confirm_writes_permission_description() {
         let host = local_host();
@@ -4236,7 +4268,7 @@ mod tests {
                 "const spawnSync = (...args: any[]) => { (globalThis as any).emitted.push(args); };",
             );
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("index.ts"), bridge).unwrap();
+        std::fs::write(dir.path().join("index.ts"), with_control_dir(&bridge, dir.path())).unwrap();
         std::fs::write(dir.path().join("test.mjs"), r#"
 import assert from 'node:assert/strict';
 import { copyFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -4344,7 +4376,7 @@ for (const [fixture, detail] of [['regular', 'Save to build: ✓'], ['at-limit',
                 "const spawnSync = () => ({ status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });",
             );
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("index.ts"), bridge).unwrap();
+        std::fs::write(dir.path().join("index.ts"), with_control_dir(&bridge, dir.path())).unwrap();
         std::fs::write(
             dir.path().join("test.mjs"),
             r#"
@@ -4408,7 +4440,7 @@ assert.equal(claimed, 1, 'a finished tool can no longer open a gate');
             "const spawnSync = (...args: any[]) => { (globalThis as any).emitted.push(args); };",
         );
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("index.ts"), bridge).unwrap();
+        std::fs::write(dir.path().join("index.ts"), with_control_dir(&bridge, dir.path())).unwrap();
         std::fs::write(dir.path().join("test.mjs"), r#"
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -4515,7 +4547,7 @@ Date.now = originalNow;
         // The forks retain the legacy watcher; native Pi now has a separate
         // capability/instance channel covered by native_pi_control.test.mjs.
         let bridge = pi_extension_ts(&target, HookAgent::OhMyPi).unwrap();
-        std::fs::write(dir.path().join("index.ts"), bridge).unwrap();
+        std::fs::write(dir.path().join("index.ts"), with_control_dir(&bridge, dir.path())).unwrap();
         let runner = r#"
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';

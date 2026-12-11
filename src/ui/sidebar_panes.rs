@@ -420,11 +420,9 @@ pub(crate) fn card_paint(agent: Option<CLIAgent>, dark_rail: bool) -> CardPaint 
         };
     };
     let (scale, dx, dy) = agent.mark_geometry();
-    let (field, ink) = match crate::ui::presets::agent_plate(agent) {
-        // White on pure black is the terminal's card again. These brands
-        // (Codex, Grok) take the light card instead, so a sliver of one
-        // behind a shell still says which is which.
-        (0x000000, 0xFFFFFF) => (0xF4F4F2, 0x111214),
+    // Pi, Codex and Grok sit on a neutral card that turns over with the
+    // theme; see `agent_plate_on`.
+    let (field, ink) = match crate::ui::presets::agent_plate_on(agent, dark_rail) {
         (field, _) if agent == CLIAgent::Claude => (field, 0xFFF4EC),
         pair => pair,
     };

@@ -1235,6 +1235,10 @@ pub struct Tty7App {
     _activation_watch: Subscription,
     _git_status_watch: Subscription,
     _appearance_watch: Subscription,
+    /// The light/dark answer the panes were last told (`997`). A reload that
+    /// repaints without moving it — every config write, a sidebar drag
+    /// included — must not make each agent re-query its palette.
+    reported_dark: bool,
     pub(crate) palette: Option<Entity<PaletteView>>,
     /// A palette that was just closed and is drawing its exit: it sits under
     /// every other overlay and takes no input, and a timer drops it one
@@ -1275,6 +1279,13 @@ pub struct Tty7App {
         (u64, std::time::SystemTime, i64),
         Vec<tty7_core::core::usage_ledger::DailyUsage>,
     )>,
+    /// Whether the sidebar usage heatmap is unfolded. Collapsed by default so
+    /// the footer shows only today's tokens and spend; clicking the cards
+    /// toggles it.
+    pub(crate) usage_expanded: bool,
+    /// How far the usage heatmap is drawn open, 0 shut to 1 open, on the
+    /// sidebar's sticky spring so it unfolds with the same hand as a group.
+    pub(crate) usage_fold: crate::ui::sidebar_motion::StickyValue,
     pub(crate) sidebar_recent_scroll: gpui::ScrollHandle,
     /// Per-group fold animation state: generation, the progress it started
     /// from, and the progress the group's rows are currently drawn at. A
@@ -2030,6 +2041,7 @@ impl Tty7App {
             });
         });
         apply_theme(Some(window), cx);
+        let reported_dark = crate::ui::theme::theme_dark(cx);
         set_menus(cx);
         let mut startup_error: Option<gpui::SharedString> = None;
         let (tabs, active) = match session {
@@ -2133,6 +2145,7 @@ impl Tty7App {
             _activation_watch: activation_watch,
             _git_status_watch: git_status_watch,
             _appearance_watch: appearance_watch,
+            reported_dark,
             palette: None,
             palette_exit: None,
             palette_motion_gen: 0,
@@ -2147,6 +2160,8 @@ impl Tty7App {
             recent_refresh_inflight: false,
             recent_refresh_dirty: false,
             usage_cache: None,
+            usage_expanded: false,
+            usage_fold: crate::ui::sidebar_motion::StickyValue::new(0.),
             sidebar_recent_scroll: gpui::ScrollHandle::new(),
             sidebar_group_fold: std::collections::HashMap::new(),
             renaming: None,
@@ -5332,8 +5347,19 @@ impl Tty7App {
     /// for it. A preview is deliberately not pushed: it repaints the picker,
     /// not the theme the user chose.
     fn report_color_scheme_all(&mut self, cx: &mut Context<Self>) {
+        self.reported_dark = crate::ui::theme::theme_dark(cx);
         for leaf in self.tabs.iter().flat_map(|tab| tab.pane.terminals()) {
             leaf.update(cx, |view, cx| view.report_color_scheme(cx));
+        }
+    }
+
+    /// Reports only when the committed theme actually crossed light/dark —
+    /// for paths that repaint on every config write (hand edits, theme files,
+    /// another window's picker, sync), where an unconditional `997` would make
+    /// every agent re-query its palette for nothing.
+    pub(crate) fn report_color_scheme_if_changed(&mut self, cx: &mut Context<Self>) {
+        if crate::ui::theme::theme_dark(cx) != self.reported_dark {
+            self.report_color_scheme_all(cx);
         }
     }
 
@@ -7609,6 +7635,8 @@ impl Tty7App {
             let total = crate::ui::motion::duration(authored as u64).as_secs_f32() * 1000.;
             let mut landed = false;
             loop {
+                // A timer, not `on_next_frame`: a minimized or occluded window
+                // presents no frames, and a closing pane must still be removed.
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(16))
                     .await;
@@ -10812,6 +10840,9 @@ impl Tty7App {
                 });
             }
         }
+        // The `apply_theme` at the top repainted from whatever the reload
+        // brought in; tell the agents if that crossed light/dark.
+        self.report_color_scheme_if_changed(cx);
         cx.notify();
     }
 

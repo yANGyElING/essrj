@@ -763,6 +763,26 @@ pub(crate) fn agent_plate(agent: crate::core::cli_agent::CLIAgent) -> (u32, u32)
     }
 }
 
+/// [`agent_plate`] resolved against the theme. The marks that sit on a
+/// neutral plate (Pi's light card; Codex and Grok's pure black) turn over
+/// with the theme: a light card on a light surface, a dark one on a dark
+/// surface. The dark card is a step above the shell tile so an agent still
+/// reads apart from a plain terminal.
+pub(crate) fn agent_plate_on(agent: crate::core::cli_agent::CLIAgent, dark: bool) -> (u32, u32) {
+    const LIGHT: (u32, u32) = (0xF4F4F2, 0x111214);
+    const DARK: (u32, u32) = (0x26272C, 0xF4F4F2);
+    match agent_plate(agent) {
+        LIGHT | (0x000000, 0xFFFFFF) => {
+            if dark {
+                DARK
+            } else {
+                LIGHT
+            }
+        }
+        pair => pair,
+    }
+}
+
 pub(crate) fn needs_edge(fill: u32, surface: Hsla) -> bool {
     let rgb = crate::terminal::palette::hsla_to_rgb(surface);
     let packed = (rgb.r as u32) << 16 | (rgb.g as u32) << 8 | rgb.b as u32;

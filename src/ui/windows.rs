@@ -131,6 +131,21 @@ impl WindowRegistry {
         }
     }
 
+    /// Tells every window's agents if a theme reload that bypassed the app —
+    /// the failed-config branch reloads theme files only — crossed light/dark.
+    pub fn report_color_scheme_if_changed(cx: &mut App) {
+        Self::sweep(cx);
+        let apps: Vec<_> = cx
+            .global::<Self>()
+            .windows
+            .iter()
+            .map(|entry| entry.app.clone())
+            .collect();
+        for app in apps {
+            let _ = app.update(cx, |app, cx| app.report_color_scheme_if_changed(cx));
+        }
+    }
+
     /// Rebuilds every window's shell inventory from disk.
     ///
     /// `custom_shells` is read while that inventory is assembled, and it lives

@@ -351,7 +351,7 @@ fn stated_title(view: &tty7_core::core::tab_view::TabView, remote: bool) -> Opti
     (remote && head.contains('@') && !head.contains(['/', '\\'])).then(|| head.to_string())
 }
 
-fn tabular() -> gpui::FontFeatures {
+pub(crate) fn tabular() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)]))
 }
 
@@ -753,8 +753,17 @@ impl Tty7App {
         let columns = ((available + GAP) / (CELL + GAP)).floor().max(7.) as usize;
         let visible = DAYS.min(columns * 7);
         let start = DAYS - visible;
-        let mut columns_view = Vec::with_capacity(visible.div_ceil(7));
-        for column in 0..visible.div_ceil(7) {
+        let expanded = self.usage_expanded;
+        let now = std::time::Instant::now();
+        let fold = self.usage_fold.value(now).clamp(0., 1.);
+        if self.usage_fold.travelling(now) {
+            // Ask for the next frame while the spring is still moving.
+            cx.notify();
+        }
+        let drawn = expanded || fold > 0.001;
+        let column_count = if drawn { visible.div_ceil(7) } else { 0 };
+        let mut columns_view = Vec::with_capacity(column_count);
+        for column in 0..column_count {
             let mut cells: Vec<AnyElement> = Vec::with_capacity(7);
             for row in 0..7 {
                 let offset = column * 7 + row;
@@ -856,90 +865,103 @@ impl Tty7App {
             .text_size(px(9. * scale))
             .text_color(muted)
             .children(months.into_iter().map(|month| div().child(month)));
-        let usage_ink = gpui::rgb(if dark { 0x73AAF0 } else { 0x2F6FD0 });
-        let usage_tint = gpui::Hsla::from(usage_ink).opacity(if dark { 0.14 } else { 0.12 });
-        let cost_ink = gpui::rgb(if dark { 0xEAB763 } else { 0xB87314 });
-        let cost_tint = gpui::Hsla::from(cost_ink).opacity(if dark { 0.14 } else { 0.12 });
-        let card = |icon: &'static str,
-                    icon_ink: gpui::Rgba,
-                    icon_bg: gpui::Hsla,
-                    label: &'static str,
-                    value: String| {
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(px(8. * scale))
-                .px(px(8. * scale))
-                .py(px(7. * scale))
-                .rounded(px(8. * scale))
-                .bg(card_bg)
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(26. * scale))
-                        .rounded(px(7. * scale))
-                        .bg(icon_bg)
-                        .child(
-                            Icon::empty()
-                                .path(icon)
-                                .size(px(17. * scale))
-                                .text_color(icon_ink),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .gap(px(1. * scale))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(9. * scale))
-                                .text_color(muted)
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12. * scale))
-                                .text_color(text)
-                                .font_family(cx.theme().font_family.clone())
-                                .child(value),
-                        ),
-                )
+        // Collapsed, the footer is one quiet status line: no fill, no tinted
+        // icon tiles, numbers that name themselves. The chevron only shows
+        // up when the pointer is on the line.
+        let empty_day = latest_usage == "—" && latest_spend == "—";
+        let mono = cx.theme().mono_font_family.clone();
+        let value_color = if expanded {
+            text
+        } else {
+            text.opacity(0.88)
         };
-        v_flex()
+        let summary = h_flex()
+            .id("token-usage-summary")
+            .group("usage-summary")
+            .w_full()
+            .h(px(24. * scale))
+            .px(px(6. * scale))
+            .items_center()
+            .gap(px(6. * scale))
+            .rounded(px(6. * scale))
+            .cursor_pointer()
+            .when(empty_day && !expanded, |row| row.opacity(0.5))
+            .hover(|row| row.bg(card_bg))
+            .tooltip(move |window, cx| {
+                Tooltip::new(format!(
+                    "{} · {}",
+                    t(L10nKey::SidebarTodayTokens),
+                    t(L10nKey::SidebarTodaySpend)
+                ))
+                .build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.usage_expanded = !this.usage_expanded;
+                let target = if this.usage_expanded { 1. } else { 0. };
+                this.usage_fold.set(target, std::time::Instant::now());
+                cx.notify();
+            }))
+            .child(
+                Icon::empty()
+                    .path("icons/token-usage.svg")
+                    .size(px(13. * scale))
+                    .text_color(muted),
+            )
+            .child(
+                div()
+                    .text_size(px(11. * scale))
+                    .text_color(value_color)
+                    .font_family(mono.clone())
+                    .child(latest_usage),
+            )
+            .child(div().text_size(px(11. * scale)).text_color(muted).child("·"))
+            .child(
+                div()
+                    .text_size(px(11. * scale))
+                    .text_color(value_color)
+                    .font_family(mono)
+                    .child(latest_spend),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .opacity(if expanded { 0.7 } else { 0. })
+                    .group_hover("usage-summary", |chevron| chevron.opacity(1.))
+                    .child(
+                        Icon::empty()
+                            .path("icons/chevrons-up-down.svg")
+                            .size(px(11. * scale))
+                            .text_color(muted),
+                    ),
+            );
+        let mut root = v_flex()
             .flex_shrink_0()
             .w_full()
-            .gap(px(5. * scale))
             .px(px(8. * scale))
             .pt(px(3. * scale))
             .pb(px(1. * scale))
-            .child(
-                h_flex()
+            .child(summary);
+        if drawn {
+            // Grows out from under the line on the sidebar's spring: height
+            // and opacity both read the one progress, like a group fold.
+            // top pad + grid + gap + month axis (1px margin, ~12px line)
+            let open_h = 7. * CELL + 6. * GAP + 24. * scale;
+            root = root.child(
+                div()
                     .w_full()
-                    .gap(px(5. * scale))
-                    .child(card(
-                        "icons/token-usage.svg",
-                        usage_ink,
-                        usage_tint,
-                        t(L10nKey::SidebarTodayTokens),
-                        latest_usage,
-                    ))
-                    .child(card(
-                        "icons/token-cost.svg",
-                        cost_ink,
-                        cost_tint,
-                        t(L10nKey::SidebarTodaySpend),
-                        latest_spend,
-                    )),
-            )
-            .child(heatmap)
-            .child(axis)
-            .into_any_element()
+                    .h(px(open_h * fold))
+                    .opacity(fold)
+                    .overflow_hidden()
+                    .child(
+                        v_flex()
+                            .pt(px(5. * scale))
+                            .gap(px(5. * scale))
+                            .child(heatmap)
+                            .child(axis),
+                    ),
+            );
+        }
+        root.into_any_element()
     }
 
     pub(crate) fn tab_sidebar(

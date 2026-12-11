@@ -74,28 +74,21 @@ pub(crate) const SELECTION_TRAVEL: Duration = Duration::from_millis(SELECTION_TR
 /// leaves a visible last third without feeling slow.
 const STICKY_OMEGA: f32 = 7.0;
 
-fn spring_raw(t: f32, zeta: f32, omega: f32) -> f32 {
-    if zeta >= 1. {
-        return 1. - (-omega * t).exp() * (1. + omega * t);
-    }
-    let wd = omega * (1. - zeta * zeta).sqrt();
-    1. - (-zeta * omega * t).exp() * ((wd * t).cos() + (zeta * omega / wd) * (wd * t).sin())
-}
+/// `spring_raw(1., 1., STICKY_OMEGA)`, kept as a constant so every card can
+/// sample the shared curve without recomputing the same exponential endpoint.
+/// This is presentation math only; keeping the exact normalisation preserves
+/// the authored curve and all of its existing fixed-clock tests.
+const STICKY_NORMALIZER: f32 = 0.99270493;
 
-fn spring(t: f32, zeta: f32, omega: f32) -> f32 {
+/// The iOS spring: critically damped, 0 to 1, no overshoot, long tail.
+pub(crate) fn sticky(t: f32) -> f32 {
     if t <= 0. {
         return 0.;
     }
     if t >= 1. {
         return 1.;
     }
-    let end = spring_raw(1., zeta, omega);
-    spring_raw(t, zeta, omega) / end
-}
-
-/// The iOS spring: critically damped, 0 to 1, no overshoot, long tail.
-pub(crate) fn sticky(t: f32) -> f32 {
-    spring(t, 1., STICKY_OMEGA)
+    (1. - (-STICKY_OMEGA * t).exp() * (1. + STICKY_OMEGA * t)) / STICKY_NORMALIZER
 }
 
 /// The app's spring on gpui's animation channel.

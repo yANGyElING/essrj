@@ -117,6 +117,9 @@ fn apply_reloaded_config(
         // the app restarts. They read the global config, which is deliberately
         // still the one the app is running on.
         reload_themes(cx);
+        // This branch never reaches the apps' `reload_from_config`, so a theme
+        // file that crossed light/dark is reported from here.
+        crate::ui::windows::WindowRegistry::report_color_scheme_if_changed(cx);
         cx.refresh_windows();
         return false;
     }

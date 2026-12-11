@@ -2007,7 +2007,10 @@ impl Tty7App {
                 // light plate — and the same lighter ink — as its sidebar
                 // card. The disc's own geometry stays whatever every other
                 // agent's is.
-                let (accent, ink) = crate::ui::presets::agent_plate(agent);
+                let (accent, ink) = crate::ui::presets::agent_plate_on(
+                    agent,
+                    crate::ui::presets::surface_is_dark(cx.theme().background),
+                );
                 let glyph = match agent {
                     crate::core::cli_agent::CLIAgent::Pi => 0.55,
                     _ => 0.69,
@@ -3037,7 +3040,16 @@ impl Tty7App {
         } else {
             document_w
         };
-        let fixed_w = 3. * CHIP_GAP + titlebar_tile_width() + corner_w;
+        // Inbox and Recent ride the strip's leading edge when there is no rail
+        // to hold them; charge them here so the New Tab button is not pushed out.
+        let top_nav = show_chips
+            && cx.global::<Config>().tab_bar_position == TabBarPosition::Top;
+        let nav_w = if top_nav {
+            2. * titlebar_tile_width() + 2. + CHIP_GAP
+        } else {
+            0.
+        };
+        let fixed_w = 3. * CHIP_GAP + titlebar_tile_width() + corner_w + nav_w;
         let chips_avail = (strip_w - px(fixed_w + GRAB_HANDLE_W)).max(px(80.));
         let mut chips = h_flex()
             .items_center()
@@ -3433,6 +3445,9 @@ impl Tty7App {
             .pl_0()
             .min_w_0()
             .when_some(left_group, |this, g| this.child(g))
+            .when_some(top_nav.then(|| self.top_nav_tiles(cx)), |this, nav| {
+                this.child(nav)
+            })
             .child(chips)
             .when(show_chips, move |this| this.child(add_button))
             .child(div().flex_1().min_w(px(GRAB_HANDLE_W)))
@@ -3448,6 +3463,65 @@ impl Tty7App {
                 ),
                 None => this.child(chrome),
             })
+    }
+
+    /// Inbox and Recent for the top-tab layout: the rail that normally lists
+    /// them is gone, so they stay pinned ahead of the chips. Same handlers and
+    /// the same selected rule as the rail rows.
+    pub(crate) fn top_nav_tiles(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let inbox_active = self.todo_open && !self.recent_open;
+        let recent_active = self.todo_open && self.recent_open;
+        let inbox_count = self.todo_attention(cx);
+        let badge_ink = cx.theme().muted_foreground;
+        let inbox = chrome_tile_sized(
+            Button::new("titlebar-inbox")
+                .when(cfg!(test), |b| b.debug_selector(|| "titlebar-inbox".into()))
+                .icon(Icon::empty().path("icons/sidebar-group-inbox.svg")),
+            titlebar_tile_width(),
+            TILE_GLYPH,
+            inbox_active,
+            cx,
+        )
+        .tooltip("Inbox")
+        .on_click(cx.listener(|this, _, window, cx| this.open_todo(window, cx)));
+        let recent = chrome_tile_sized(
+            Button::new("titlebar-recent")
+                .when(cfg!(test), |b| b.debug_selector(|| "titlebar-recent".into()))
+                .icon(Icon::empty().path("icons/clock.svg")),
+            titlebar_tile_width(),
+            TILE_GLYPH,
+            recent_active,
+            cx,
+        )
+        .tooltip(t(L10nKey::SidebarRecentGroup))
+        .on_click(cx.listener(|this, _, window, cx| this.open_recent(window, cx)));
+        h_flex()
+            .h_full()
+            .occlude()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                div()
+                    .relative()
+                    .child(inbox)
+                    .when(inbox_count > 0, |slot| {
+                        slot.child(
+                            div()
+                                .absolute()
+                                .top(px(-2.))
+                                .right(px(-3.))
+                                .when(cfg!(test), |d| {
+                                    d.debug_selector(|| "titlebar-inbox-count".into())
+                                })
+                                .text_size(px(9.))
+                                .font_features(crate::ui::tab_sidebar::tabular())
+                                .text_color(badge_ink)
+                                .child(inbox_count.to_string()),
+                        )
+                    }),
+            )
+            .child(recent)
     }
 
     pub(crate) fn collapsed_window_chrome(
