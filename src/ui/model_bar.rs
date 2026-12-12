@@ -929,7 +929,8 @@ impl Tty7App {
         let model = self.current_model(cx);
         let mark = self.current_mark(cx);
         let icon = self.current_icon(cx);
-        let dark = crate::ui::theme::theme_dark(cx);
+        let surface = cx.theme().background;
+        let edge = cx.theme().border;
         let effort = self.current_effort(cx);
         // Nothing configured yet. The trigger becomes the way in rather than
         // showing a model that does not exist: with no provider there is no
@@ -947,7 +948,7 @@ impl Tty7App {
         // Use the provider's brand mark, or its monogram for an unknown brand.
         let trigger_mark = icon
             .as_deref()
-            .and_then(|key| crate::ui::sidebar_brand::provider_brand_mark(key, 15., dark))
+            .and_then(|key| crate::ui::sidebar_brand::provider_brand_mark(key, 15., surface, edge))
             .unwrap_or_else(|| {
                 div()
                     .text_color(accent)
@@ -1150,7 +1151,8 @@ impl Tty7App {
             gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0).into();
         let mono = self.font_family.clone();
         let rem = window.rem_size().as_f32();
-        let dark = crate::ui::theme::theme_dark(cx);
+        let surface = cx.theme().background;
+        let edge = cx.theme().border;
         // The tree is structure, not content: half-strength so it guides the
         // eye down the list without competing with the names on it.
         let line = border.opacity(0.5);
@@ -1248,8 +1250,9 @@ impl Tty7App {
                         .child(
                             crate::ui::sidebar_brand::provider_brand_mark(
                                 &provider.icon,
-                                13.,
-                                dark,
+                                16.,
+                                surface,
+                                edge,
                             )
                             .unwrap_or_else(|| {
                                 div()
