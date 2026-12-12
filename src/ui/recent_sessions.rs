@@ -55,8 +55,16 @@ const MAX_REPLY_CHARS: usize = 600;
 /// Replies already read, keyed by agent and session, stamped with the log's
 /// mtime. Hovering the same row twice must not read the file twice; a running
 /// session appends, so the stamp is what invalidates the entry.
+/// A reply plus the time the agent wrote it. The timestamp is optional because
+/// older logs and a few bridge writers do not put one on every record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReplyPreview {
+    pub text: String,
+    pub at_unix_secs: Option<u64>,
+}
+
 thread_local! {
-    static REPLIES: RefCell<HashMap<(String, String), (u64, Option<String>)>> =
+    static REPLIES: RefCell<HashMap<(String, String), (u64, Option<ReplyPreview>)>> =
         RefCell::new(HashMap::new());
 }
 
@@ -307,6 +315,13 @@ fn last_text_at(path: &Path, agent: CLIAgent, complete: Option<&Vec<u8>>) -> Opt
 /// the UI thread, so it is bounded (a reply, not a transcript) and cached
 /// against the log's mtime.
 pub(crate) fn last_reply(agent: CLIAgent, session_id: &str) -> Option<String> {
+    last_reply_preview(agent, session_id).map(|reply| reply.text)
+}
+
+/// The newest assistant reply and its source timestamp. The cache is shared
+/// with [`last_reply`] so opening a preview and rendering the recent page do
+/// not read the same log twice.
+pub(crate) fn last_reply_preview(agent: CLIAgent, session_id: &str) -> Option<ReplyPreview> {
     let path = session_log_path(agent, session_id)?;
     let stamp = fs::metadata(&path)
         .ok()?
@@ -321,7 +336,7 @@ pub(crate) fn last_reply(agent: CLIAgent, session_id: &str) -> Option<String> {
             .borrow()
             .get(&key)
             .filter(|(at, _)| *at == stamp)
-            .map(|(_, text)| text.clone())
+            .map(|(_, reply)| reply.clone())
     }) {
         return hit;
     }
@@ -329,7 +344,7 @@ pub(crate) fn last_reply(agent: CLIAgent, session_id: &str) -> Option<String> {
     let reply = loop {
         let (bytes, truncated) = read_suffix(&path, window).ok()?;
         let text = String::from_utf8_lossy(&bytes);
-        if let Some(reply) = last_reply_in(agent, &text) {
+        if let Some(reply) = last_reply_preview_in(agent, &text) {
             break Some(reply);
         }
         if !truncated || window >= MAX_TAIL_BYTES {
@@ -391,6 +406,10 @@ fn session_log_path(agent: CLIAgent, session_id: &str) -> Option<PathBuf> {
 /// text — a tool call, a bookkeeping entry — are skipped the same way the
 /// prompt reader skips them.
 fn last_reply_in(agent: CLIAgent, text: &str) -> Option<String> {
+    last_reply_preview_in(agent, text).map(|reply| reply.text)
+}
+
+fn last_reply_preview_in(agent: CLIAgent, text: &str) -> Option<ReplyPreview> {
     for line in text.lines().rev() {
         let line = line.trim();
         if !line.starts_with('{') {
@@ -399,7 +418,7 @@ fn last_reply_in(agent: CLIAgent, text: &str) -> Option<String> {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if let Some(reply) = reply_from(agent, &record) {
+        if let Some(reply) = reply_preview_from(agent, &record) {
             return Some(reply);
         }
     }
@@ -407,6 +426,10 @@ fn last_reply_in(agent: CLIAgent, text: &str) -> Option<String> {
 }
 
 fn reply_from(agent: CLIAgent, record: &Value) -> Option<String> {
+    reply_preview_from(agent, record).map(|reply| reply.text)
+}
+
+fn reply_preview_from(agent: CLIAgent, record: &Value) -> Option<ReplyPreview> {
     let message = match agent {
         CLIAgent::Pi => {
             if record.get("type")?.as_str()? != "message" {
@@ -440,7 +463,14 @@ fn reply_from(agent: CLIAgent, record: &Value) -> Option<String> {
             .join("\n"),
         _ => return None,
     };
-    reply_prose(&raw)
+    let at_unix_secs = record
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(iso_unix_seconds);
+    Some(ReplyPreview {
+        text: reply_prose(&raw)?,
+        at_unix_secs,
+    })
 }
 
 /// A reply as the card shows it: one paragraph of plain text. Markdown markers

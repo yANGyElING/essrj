@@ -13304,10 +13304,20 @@ impl Tty7App {
                 preview.cancel();
             }
         }
+        // The card is deliberately a live snapshot, not a one-second-old
+        // tooltip. Terminal publication, agent status and the log mtime all
+        // advance independently while the pointer remains over the row.
+        if let Some(tab) = preview.displayed_tab() {
+            if let Some(content) = self.preview_content(tab, lines, window, cx) {
+                preview.refresh_content(tab, content);
+            } else {
+                preview.cancel();
+            }
+        }
         if preview.travelling(now) {
             window.request_animation_frame();
         }
-        preview.render(now, viewport, sidebar_edge, cx)
+        preview.render(now, viewport, sidebar_edge, &self.activity_clock, cx)
     }
 
     /// What the card says about `tab`.
@@ -13324,7 +13334,6 @@ impl Tty7App {
         cx: &App,
     ) -> Option<crate::ui::sidebar_preview::CardContent> {
         use crate::core::cli_agent::AgentStatus;
-        use crate::ui::i18n::{L10nKey, t};
         use crate::ui::sidebar_preview::{CardContent, State};
 
         let index = self
@@ -13333,54 +13342,18 @@ impl Tty7App {
             .position(|tab| tab.tree_id.get() == tab_id)?;
         let tab = &self.tabs[index];
         let view = tab.title_leaf(Some(window), cx)?;
-        let snapshot = view.read(cx).terminal.published.snapshot();
         let (label, home) = tab.label_view_for_leaf(Some(&view), cx);
-
-        let branch = tab
-            .git_status(Some(window), cx)
-            .map(|status| status.branch)
-            .filter(|branch| !branch.is_empty())
-            .map(gpui::SharedString::from);
-        let agent = tab.agent_with_session(cx);
-        let (agent, session) = match agent {
-            Some((agent, session)) => (Some(agent), session),
-            None => (None, None),
-        };
-        // Who is answering: the agent's own name, and the model the session
-        // reported when it named one.
-        let meta = agent.map(|agent| {
-            let mut parts = vec![agent.display_name().to_string()];
-            if let Some(model) = session.as_ref().and_then(|session| session.model.as_ref()) {
-                parts.push(model.clone());
-            }
-            gpui::SharedString::from(parts.join(" · "))
-        });
-        // What it last said. Read from the session log, not the screen: by the
-        // time a reply is painted into a TUI it is no longer a paragraph.
+        let view_data = view.read(cx);
+        let snapshot = view_data.terminal.published.snapshot();
+        let icon_agent = view_data.agent();
+        let session_agent = view_data.status_agent();
+        let session = view_data.agent_session();
         let answer = session
             .as_ref()
-            .and_then(|session| Some((agent?, session.session_id.as_deref()?)))
-            .and_then(|(agent, id)| crate::ui::recent_sessions::last_reply(agent, id))
-            .map(gpui::SharedString::from);
-        let status = session.as_ref().and_then(|session| {
-            let label = match session.status {
-                AgentStatus::Idle => return None,
-                AgentStatus::Working => t(L10nKey::AgentStatusWorking),
-                AgentStatus::Waiting => t(L10nKey::AgentStatusWaiting),
-                AgentStatus::Done => t(L10nKey::AgentStatusDone),
-                AgentStatus::Error => t(L10nKey::AgentStatusError),
-            };
-            let age = session.since_ms.map(|since| {
-                crate::ui::scm::path::relative_time(
-                    crate::ui::todo::unix_now() as i64,
-                    (since / 1000) as i64,
-                )
+            .and_then(|session| {
+                let id = session.session_id.as_deref()?;
+                crate::ui::recent_sessions::last_reply_preview(session_agent?, id)
             });
-            Some(gpui::SharedString::from(match age {
-                Some(age) => format!("{label} · {age}"),
-                None => label.to_string(),
-            }))
-        });
         let state = match session.as_ref().map(|session| session.status) {
             Some(AgentStatus::Working) => State::Working,
             Some(AgentStatus::Waiting) => State::Waiting,
@@ -13388,25 +13361,30 @@ impl Tty7App {
             Some(AgentStatus::Error) => State::Error,
             _ => State::Quiet,
         };
-        // A tab with no agent conversation still gets a footer: the workspace
-        // it is sitting in, which is what the row above it is too narrow to say.
-        let status = status.or_else(|| {
-            let cwd = view.read(cx).effective_cwd()?;
-            Some(gpui::SharedString::from(
-                cwd.file_name()?.to_string_lossy().into_owned(),
-            ))
-        });
-        let lines = match &answer {
-            Some(_) => Vec::new(),
-            None => crate::ui::sidebar_preview::tail_lines(&snapshot, line_count),
-        };
+        // Keep the whole card anchored to the same leaf: title, screen,
+        // agent identity and session metadata must never cross a split.
+        let lines = crate::ui::sidebar_preview::tail_lines(&snapshot, line_count);
         Some(CardContent {
             title: crate::ui::tab_strip::full_label_of(&label, index, home.as_deref()).into(),
-            meta,
-            branch,
-            answer,
+            agent: session_agent.or(icon_agent),
+            remote: view_data.remote_context().is_some(),
+            model: session
+                .as_ref()
+                .and_then(|session| session.model.clone())
+                .map(gpui::SharedString::from),
+            provider: session
+                .as_ref()
+                .and_then(|session| session.provider.clone())
+                .map(gpui::SharedString::from),
+            thinking_level: session
+                .as_ref()
+                .and_then(|session| session.thinking_level.clone())
+                .map(gpui::SharedString::from),
+            turns: session.as_ref().map(|session| session.turns).filter(|&turns| turns > 0),
+            since_ms: session.as_ref().and_then(|session| session.since_ms),
+            answer: answer.as_ref().map(|reply| reply.text.clone().into()),
+            reply_at_secs: answer.and_then(|reply| reply.at_unix_secs),
             lines,
-            status,
             state,
         })
     }

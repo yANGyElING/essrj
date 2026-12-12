@@ -8,13 +8,13 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, DispatchPhase, Hsla, Pixels, SharedString, Size, Window, canvas, div,
-    prelude::*, px,
+    AnyElement, App, Bounds, DispatchPhase, Entity, Hsla, Pixels, SharedString, Size, Window,
+    canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use gpui_component::ActiveTheme as _;
+use tty7_core::core::{cli_agent::CLIAgent, machine::TabId};
 
 use crate::ui::sidebar_motion::StickyValue;
-use tty7_core::core::machine::TabId;
 
 /// How long the pointer has to stay on a row before the card opens. Short
 /// enough to feel like an answer to the hover; long enough that crossing the
@@ -29,33 +29,24 @@ const TRAVEL: Duration = Duration::from_millis(230);
 /// The card's width. The title is allowed two lines, and this is the width
 /// where a real session title — a sentence, not a word — fits.
 const CARD_W: f32 = 380.;
-/// The card's three bands. Each is fixed even when its content is shorter, so
-/// moving down the rail slides the card instead of resizing it under the
-/// pointer.
-const HEAD_H: f32 = 82.;
-const BODY_H: f32 = 76.;
-const FOOT_H: f32 = 34.;
-const CARD_H: f32 = HEAD_H + BODY_H + FOOT_H + 2.;
+/// The compact, continuous card: a 30px identity row, a 160px terminal well,
+/// and a quiet 24px metadata row. There are no hard separators between them.
+const HEAD_H: f32 = 30.;
+const BODY_H: f32 = 160.;
+const FOOT_H: f32 = 24.;
+const CARD_INSET: f32 = 6.;
+const CARD_R: f32 = 14.;
+const WELL_R: f32 = 8.;
+const WELL_GAP_Y: f32 = 2.;
+const CARD_H: f32 = CARD_INSET * 2. + HEAD_H + BODY_H + FOOT_H + WELL_GAP_Y * 2.;
 /// Air between the rail's edge and the card.
 const GAP: f32 = 10.;
 /// Keep the card off the window's edge.
 const MARGIN: f32 = 8.;
-/// How many lines of a plain shell's screen the card shows in place of a reply.
-const TAIL_LINES: usize = 3;
-/// The card's inner margin.
-const PAD_X: f32 = 14.;
-/// Title: two lines of a sentence.
-const TITLE_SIZE: f32 = 13.5;
-const TITLE_LINE: f32 = 18.;
-/// The agent, its model and its branch, on one muted line.
-const META_SIZE: f32 = 11.5;
-const META_LINE: f32 = 18.;
-/// The reply: three lines, a step down from the title.
-const PROSE_SIZE: f32 = 12.;
-const PROSE_LINE: f32 = 21.;
-
+/// How many terminal rows the preview shows. The 160px body has room for seven
+/// compact rows with the same breathing room as the approved card.
+const TAIL_LINES: usize = 7;
 /// What the card's state line says, and the colour of its dot.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum State {
     /// Nothing to report: a plain shell, or an agent that never opened a session.
     #[default]
@@ -66,21 +57,22 @@ pub(crate) enum State {
     Error,
 }
 
-/// What a card shows. Built off the terminal and the agent's session once, when
-/// the second runs out.
+/// What a card shows. Built from one leaf's terminal and session snapshot.
 pub(crate) struct CardContent {
     pub title: SharedString,
-    /// Who answered, already joined: "Claude Code · claude-sonnet-4-5".
-    pub meta: Option<SharedString>,
-    /// The branch the session is on, read off the rail's row.
-    pub branch: Option<SharedString>,
-    /// The agent's last reply, flattened to one paragraph of plain text.
+    pub agent: Option<CLIAgent>,
+    pub remote: bool,
+    pub model: Option<SharedString>,
+    pub provider: Option<SharedString>,
+    pub thinking_level: Option<SharedString>,
+    pub turns: Option<u64>,
+    /// Seconds elapsed since the current status transition, when known.
+    pub since_ms: Option<u64>,
+    /// The newest assistant reply, shown as a compact secondary line.
     pub answer: Option<SharedString>,
-    /// The tail of the screen, newest last, already trimmed. Shown when the tab
-    /// has no agent session to quote — a plain shell still deserves a preview.
+    pub reply_at_secs: Option<u64>,
+    /// The tail of the selected leaf's screen, newest last.
     pub lines: Vec<String>,
-    /// What the session is doing now, and when it started: "运行中 · 2 分钟前".
-    pub status: Option<SharedString>,
     pub state: State,
 }
 
@@ -488,6 +480,19 @@ impl SidebarPreview {
         Self::show(inner, now, motion);
     }
 
+    pub(crate) fn displayed_tab(&self) -> Option<TabId> {
+        self.0.borrow().card.as_ref().map(|card| card.row.tab)
+    }
+
+    pub(crate) fn refresh_content(&self, tab: TabId, content: CardContent) -> bool {
+        let mut inner = self.0.borrow_mut();
+        let Some(card) = inner.card.as_mut().filter(|card| card.row.tab == tab) else {
+            return false;
+        };
+        card.content = content;
+        true
+    }
+
     pub(crate) fn travelling(&self, now: Instant) -> bool {
         let inner = self.0.borrow();
         inner.card.as_ref().is_some_and(|card| {
@@ -513,6 +518,7 @@ impl SidebarPreview {
         now: Instant,
         viewport: Size<Pixels>,
         sidebar_edge: Pixels,
+        activity_clock: &Entity<crate::ui::activity_clock::ActivityClock>,
         cx: &App,
     ) -> Option<AnyElement> {
         let inner = self.0.borrow();
@@ -534,26 +540,12 @@ impl SidebarPreview {
         let surfaces = cx.global::<crate::ui::presets::Surfaces>();
         let popover = surfaces.popover;
         let fill: Hsla = gpui::rgb(popover.base).into();
-        let hairline: Hsla = gpui::rgb(crate::ui::presets::mix(
-            popover.base,
-            popover.text_resting,
-            0.16,
-        ))
-        .into();
         let ink: Hsla = gpui::rgb(popover.text_resting).into();
-        // The reply sits a step below the title: still readable as body, not
-        // competing with the sentence that names the session.
-        let prose_ink: Hsla = gpui::rgb(crate::ui::presets::mix(
-            popover.base,
-            popover.text_resting,
-            0.84,
-        ))
-        .into();
         let dim = cx.theme().muted_foreground;
-        let foot_fill: Hsla = gpui::rgb(crate::ui::presets::mix(
+        let well: Hsla = gpui::rgb(crate::ui::presets::mix(
             popover.base,
-            popover.text_resting,
-            0.04,
+            if crate::ui::presets::surface_is_dark(fill) { 0x000000 } else { 0x000000 },
+            if crate::ui::presets::surface_is_dark(fill) { 0.22 } else { 0.035 },
         ))
         .into();
         let fills = *cx.global::<crate::ui::presets::ActiveFills>();
@@ -565,35 +557,109 @@ impl SidebarPreview {
             State::Quiet => popover.text_resting,
         })
         .into();
+        let dark_rail = crate::ui::presets::surface_is_dark(fill);
+        let elapsed = (card.content.state == State::Working)
+            .then(|| card.content.since_ms)
+            .flatten()
+            .map(|since| format_elapsed((crate::ui::todo::unix_now() * 1000).saturating_sub(since)));
+        let reply_age = card.content.reply_at_secs.map(|at| {
+            crate::ui::scm::path::relative_time(crate::ui::todo::unix_now() as i64, at as i64)
+        });
 
-        // The body is the agent's reply; a tab with no session to quote falls
-        // back to the last lines of its screen, kept monospaced.
-        let body: AnyElement = match card.content.answer.clone() {
-            Some(answer) => div()
-                .line_clamp(3)
-                .text_ellipsis()
-                .text_size(px(PROSE_SIZE))
-                .line_height(px(PROSE_LINE))
-                .text_color(prose_ink)
-                .child(answer)
-                .into_any_element(),
-            None => div()
+        // The card is one continuous surface. The terminal is the only inset
+        // well; title and metadata sit directly on the same material.
+        let body: AnyElement = if !card.content.lines.is_empty() {
+            div()
                 .font(gpui::Font {
                     family: "Hack".into(),
                     ..Default::default()
                 })
-                .text_size(px(PROSE_SIZE))
-                .line_height(px(PROSE_LINE))
+                .text_size(px(10.5))
+                .line_height(px(18.))
                 .text_color(dim)
-                .children(card.content.lines.iter().map(|line| {
+                .children(card.content.lines.iter().enumerate().map(|(index, line)| {
+                    let opacity = match index {
+                        0 => 1.,
+                        1 => 0.78,
+                        _ => 0.52,
+                    };
                     div()
-                        .h(px(PROSE_LINE))
+                        .h(px(18.))
                         .overflow_hidden()
                         .whitespace_nowrap()
+                        .opacity(opacity)
                         .child(SharedString::from(line.clone()))
                         .into_any_element()
                 }))
-                .into_any_element(),
+                .into_any_element()
+        } else {
+            card.content
+                .answer
+                .clone()
+                .map(|answer| {
+                    div()
+                        .line_clamp(6)
+                        .text_ellipsis()
+                        .text_size(px(12.))
+                        .line_height(px(21.))
+                        .text_color(dim)
+                        .child(answer)
+                        .into_any_element()
+                })
+                .unwrap_or_else(|| div().into_any_element())
+        };
+
+        let state_label = match card.content.state {
+            State::Working => Some(crate::ui::i18n::t(crate::ui::i18n::L10nKey::AgentStatusWorking)),
+            State::Waiting => Some(crate::ui::i18n::t(crate::ui::i18n::L10nKey::AgentStatusWaiting)),
+            State::Done => Some(crate::ui::i18n::t(crate::ui::i18n::L10nKey::AgentStatusDone)),
+            State::Error => Some(crate::ui::i18n::t(crate::ui::i18n::L10nKey::AgentStatusError)),
+            State::Quiet => None,
+        };
+        let state_text = match (state_label, elapsed) {
+            (Some(label), Some(elapsed)) => Some(format!("{label} · {elapsed}")),
+            (Some(label), None) => Some(label.to_string()),
+            (None, _) => None,
+        };
+        let agent_icon = crate::ui::sidebar_rows::session_icon_shaded(
+            card.content.agent,
+            card.content.remote,
+            22.,
+            dark_rail,
+        );
+        let terminal_bg = linear_gradient(
+            0.,
+            linear_color_stop(well, 0.),
+            linear_color_stop(gpui::transparent_black(), 1.),
+        );
+        let footer_model = card.content.model.clone().map(|model| {
+            div()
+                .flex_none()
+                .text_color(ink)
+                .child(model)
+                .into_any_element()
+        });
+        let footer_provider = card.content.provider.clone().map(|provider| {
+            div()
+                .flex_none()
+                .child(provider)
+                .into_any_element()
+        });
+        let footer_thinking = card.content.thinking_level.clone().map(|level| {
+            div()
+                .flex_none()
+                .child(SharedString::from(format!("think {level}")))
+                .into_any_element()
+        });
+        let footer_right = {
+            let mut right = div().flex().items_center().gap(px(8.));
+            if let Some(turns) = card.content.turns {
+                right = right.child(div().flex_none().child(SharedString::from(format!("{turns} turns"))));
+            }
+            if let Some(age) = reply_age {
+                right = right.child(div().flex_none().child(SharedString::from(format!("reply {age}"))));
+            }
+            right
         };
 
         let left = (left - 5. * (1. - p)).max(MARGIN);
@@ -607,13 +673,16 @@ impl SidebarPreview {
                 .left(px(left))
                 .top(px(top))
                 .w(px(placement.width))
+                .p(px(CARD_INSET))
                 .opacity(p)
-                .rounded(px(12.))
+                .rounded(px(CARD_R))
                 .bg(fill)
-                .border_1()
-                .border_color(hairline)
                 .shadow_lg()
                 .overflow_hidden()
+                .child(crate::ui::activity_clock::ActivityClock::marker(
+                    activity_clock,
+                    crate::ui::activity_clock::Cadence::Elapsed,
+                ))
                 // Keep the hitbox for exactly as long as the card is drawn.
                 // Re-entering a visible card can reverse an in-flight exit.
                 .block_mouse_except_scroll_while(card.hitbox_enabled.clone())
@@ -647,38 +716,35 @@ impl SidebarPreview {
                         })
                         .h(px(HEAD_H))
                         .w_full()
-                        .px(px(PAD_X))
-                        .pt(px(13.))
+                        .px(px(8.))
                         .overflow_hidden()
                         .flex()
-                        .flex_col()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(agent_icon)
                         .child(
                             div()
-                                .line_clamp(2)
-                                .text_ellipsis()
-                                .text_size(px(TITLE_SIZE))
-                                .line_height(px(TITLE_LINE))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(ink)
                                 .child(card.content.title.clone()),
                         )
-                        .when_some(card.content.meta.clone(), |head, meta| {
+                        .when_some(state_text, |head, text| {
                             head.child(
                                 div()
-                                    .mt(px(5.))
-                                    .h(px(META_LINE))
+                                    .flex_none()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.))
-                                    .min_w_0()
-                                    .text_size(px(META_SIZE))
+                                    .gap(px(5.))
+                                    .text_size(px(10.5))
                                     .text_color(dim)
-                                    .child(div().min_w_0().truncate().child(meta))
-                                    .when_some(card.content.branch.clone(), |row, branch| {
-                                        row.child(
-                                            div().flex_none().whitespace_nowrap().child(branch),
-                                        )
-                                    }),
+                                    .when(card.content.state != State::Quiet, |status| {
+                                        status.child(div().size(px(6.)).rounded_full().bg(state_ink))
+                                    })
+                                    .child(SharedString::from(text)),
                             )
                         }),
                 )
@@ -690,8 +756,10 @@ impl SidebarPreview {
                         })
                         .h(px(BODY_H))
                         .w_full()
-                        .px(px(PAD_X))
-                        .pb(px(13.))
+                        .my(px(WELL_GAP_Y))
+                        .p(px(10.))
+                        .rounded(px(WELL_R))
+                        .bg(terminal_bg)
                         .overflow_hidden()
                         .child(body),
                 )
@@ -703,30 +771,37 @@ impl SidebarPreview {
                         })
                         .h(px(FOOT_H))
                         .w_full()
-                        .border_t_1()
-                        .border_color(hairline)
-                        .bg(foot_fill)
-                        .px(px(PAD_X))
+                        .px(px(8.))
                         .flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(6.))
                         .overflow_hidden()
-                        .when(card.content.state != State::Quiet, |foot| {
-                            foot.child(div().size(px(6.)).flex_none().rounded_full().bg(state_ink))
+                        .text_size(px(10.))
+                        .text_color(dim)
+                        .when_some(footer_model, |foot, model| foot.child(model))
+                        .when_some(footer_provider, |foot, provider| {
+                            foot.child(div().child("·")).child(provider)
                         })
-                        .when_some(card.content.status.clone(), |foot, status| {
-                            foot.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(META_SIZE))
-                                    .text_color(dim)
-                                    .child(status),
-                            )
-                        }),
+                        .when_some(footer_thinking, |foot, thinking| {
+                            foot.child(div().child("·")).child(thinking)
+                        })
+                        .child(div().flex_1())
+                        .child(footer_right),
                 )
                 .into_any_element(),
         )
+    }
+}
+
+fn format_elapsed(ms: u64) -> String {
+    let total = ms / 1000;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
     }
 }
 
@@ -860,11 +935,16 @@ mod tests {
     fn content(title: &'static str) -> CardContent {
         CardContent {
             title: title.into(),
-            meta: None,
-            branch: None,
+            agent: None,
+            remote: false,
+            model: None,
+            provider: None,
+            thinking_level: None,
+            turns: None,
+            since_ms: None,
             answer: None,
+            reply_at_secs: None,
             lines: vec![],
-            status: None,
             state: State::Quiet,
         }
     }
@@ -910,13 +990,13 @@ mod tests {
     #[test]
     fn placement_fits_beside_the_rail_even_when_narrow_or_short() {
         let anchor = row(580.).bounds;
-        let viewport = size(px(540.), px(240.));
+        let viewport = size(px(540.), px(260.));
         let p = place(anchor, viewport, px(260.)).unwrap();
         assert_eq!(p.x, 270.);
-        assert!(p.x + p.width <= 540. - MARGIN && p.y + p.height <= 240. - MARGIN);
+        assert!(p.x + p.width <= 540. - MARGIN && p.y + p.height <= 260. - MARGIN);
         assert!(place(anchor, size(px(300.), px(600.)), px(260.)).is_none());
-        // The three bands are fixed, so a window too short for the whole card
-        // opens nothing rather than a card with its footer cut off.
+        // The compact card remains fixed-height, so a short window opens
+        // nothing rather than cutting off its footer.
         assert!(place(anchor, size(px(540.), px(180.)), px(260.)).is_none());
     }
 
