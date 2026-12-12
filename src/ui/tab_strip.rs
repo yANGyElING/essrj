@@ -3505,6 +3505,13 @@ impl Tty7App {
         )
         .tooltip(t(L10nKey::SidebarRecentGroup))
         .on_click(cx.listener(|this, _, window, cx| this.open_recent(window, cx)));
+        // Icon-only tiles: the tooltip is not a name a screen reader reads,
+        // so each carries one, and the Inbox's says how much is waiting.
+        let inbox_name: SharedString = match inbox_count {
+            0 => "Inbox".into(),
+            n => format!("Inbox, {n}").into(),
+        };
+        let badge_plate = cx.theme().background;
         h_flex()
             .h_full()
             .occlude()
@@ -3513,25 +3520,50 @@ impl Tty7App {
             .gap(px(2.))
             .child(
                 div()
+                    .id("titlebar-inbox-slot")
+                    .role(gpui::Role::Button)
+                    .aria_label(inbox_name)
+                    .aria_selected(inbox_active)
                     .relative()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
                     .child(inbox)
                     .when(inbox_count > 0, |slot| {
+                        // Kept inside the tile's own box: the neighbour is
+                        // only 2px away, and a figure hanging past the edge
+                        // landed on the Recent tile. A plate behind it keeps
+                        // it legible over the glyph and the hover fill.
                         slot.child(
                             div()
                                 .absolute()
-                                .top(px(-2.))
-                                .right(px(-3.))
+                                .top(px(1.))
+                                .right(px(1.))
                                 .when(cfg!(test), |d| {
                                     d.debug_selector(|| "titlebar-inbox-count".into())
                                 })
+                                .px(px(2.))
+                                .rounded(px(3.))
+                                .bg(badge_plate)
                                 .text_size(px(9.))
+                                .line_height(px(10.))
                                 .font_features(crate::ui::tab_sidebar::tabular())
                                 .text_color(badge_ink)
                                 .child(inbox_count.to_string()),
                         )
                     }),
             )
-            .child(recent)
+            .child(
+                div()
+                    .id("titlebar-recent-slot")
+                    .role(gpui::Role::Button)
+                    .aria_label(t(L10nKey::SidebarRecentGroup))
+                    .aria_selected(recent_active)
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(recent),
+            )
     }
 
     pub(crate) fn collapsed_window_chrome(
