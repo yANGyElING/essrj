@@ -1293,6 +1293,7 @@ l10n_keys! {
     OverviewRunning,
     OverviewEmpty,
     OverviewOpenInbox,
+    OverviewInboxAttentionCount,
     OverviewAnswer,
     OverviewReview,
     OverviewOther,

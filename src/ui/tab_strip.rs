@@ -3504,8 +3504,7 @@ impl Tty7App {
             inbox_active,
             cx,
         )
-        .tooltip("Inbox")
-        .on_click(cx.listener(|this, _, window, cx| this.open_todo(window, cx)));
+        .tooltip(t(L10nKey::OverviewOpenInbox));
         let recent = chrome_tile_sized(
             Button::new("titlebar-recent")
                 .when(cfg!(test), |b| b.debug_selector(|| "titlebar-recent".into()))
@@ -3515,15 +3514,19 @@ impl Tty7App {
             recent_active,
             cx,
         )
-        .tooltip(t(L10nKey::SidebarRecentGroup))
-        .on_click(cx.listener(|this, _, window, cx| this.open_recent(window, cx)));
+        .tooltip(t(L10nKey::SidebarRecentGroup));
         // Icon-only tiles: the tooltip is not a name a screen reader reads,
         // so each carries one, and the Inbox's says how much is waiting.
-        let inbox_name: SharedString = match inbox_count {
-            0 => "Inbox".into(),
-            n => format!("Inbox, {n}").into(),
+        let inbox_count_text = (inbox_count > 0).then(|| inbox_count.to_string());
+        let inbox_name: SharedString = match inbox_count_text.as_deref() {
+            Some(count) => t_fmt(
+                L10nKey::OverviewInboxAttentionCount,
+                &[("count", count)],
+            )
+            .into(),
+            None => t(L10nKey::OverviewOpenInbox).into(),
         };
-        let badge_plate = cx.theme().background;
+        let badge_plate = cx.theme().background.alpha(1.0);
         h_flex()
             .h_full()
             .occlude()
@@ -3536,12 +3539,13 @@ impl Tty7App {
                     .role(gpui::Role::Button)
                     .aria_label(inbox_name)
                     .aria_selected(inbox_active)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_todo(window, cx)))
                     .relative()
                     .flex()
                     .items_center()
                     .flex_shrink_0()
                     .child(inbox)
-                    .when(inbox_count > 0, |slot| {
+                    .when_some(inbox_count_text, |slot, count| {
                         // Kept inside the tile's own box: the neighbour is
                         // only 2px away, and a figure hanging past the edge
                         // landed on the Recent tile. A plate behind it keeps
@@ -3561,7 +3565,7 @@ impl Tty7App {
                                 .line_height(px(10.))
                                 .font_features(crate::ui::tab_sidebar::tabular())
                                 .text_color(badge_ink)
-                                .child(inbox_count.to_string()),
+                                .child(count),
                         )
                     }),
             )
@@ -3571,6 +3575,7 @@ impl Tty7App {
                     .role(gpui::Role::Button)
                     .aria_label(t(L10nKey::SidebarRecentGroup))
                     .aria_selected(recent_active)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_recent(window, cx)))
                     .flex()
                     .items_center()
                     .flex_shrink_0()

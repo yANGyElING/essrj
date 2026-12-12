@@ -2327,6 +2327,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::OverviewRunning => "In progress",
         L10nKey::OverviewEmpty => "Nothing running right now",
         L10nKey::OverviewOpenInbox => "Open Inbox",
+        L10nKey::OverviewInboxAttentionCount => "Inbox, {count}",
         L10nKey::OverviewAnswer => "Answer",
         L10nKey::OverviewReview => "Review",
         L10nKey::OverviewOther => "Other…",

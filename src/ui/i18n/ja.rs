@@ -2406,6 +2406,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::OverviewRunning => "進行中",
         L10nKey::OverviewEmpty => "実行中のタスクはありません",
         L10nKey::OverviewOpenInbox => "Inbox を開く",
+        L10nKey::OverviewInboxAttentionCount => "Inbox、{count} 件の対応待ち",
         L10nKey::OverviewAnswer => "回答",
         L10nKey::OverviewReview => "確認する",
         L10nKey::OverviewOther => "その他…",

@@ -2154,6 +2154,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::OverviewRunning => "进行中",
         L10nKey::OverviewEmpty => "暂无进行中的任务",
         L10nKey::OverviewOpenInbox => "打开 Inbox",
+        L10nKey::OverviewInboxAttentionCount => "Inbox，有 {count} 项待处理",
         L10nKey::OverviewAnswer => "回答",
         L10nKey::OverviewReview => "查看确认",
         L10nKey::OverviewOther => "其他…",
