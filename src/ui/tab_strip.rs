@@ -2049,7 +2049,7 @@ impl Tty7App {
                 )
                 .when_some(dot, |b, dot| b.child(dot))
                 .when(animated, |base| {
-                    base.child(ActivityClock::marker(&self.activity_clock, Cadence::Badge))
+                    base.child(ActivityClock::marker(&self.activity_clock, Cadence::Glyph))
                 })
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -2277,9 +2277,21 @@ impl Tty7App {
                     };
                     slot()
                         .relative()
-                        .when(motion && (working || breathing || (scale >= 1. && (hollow || status == crate::core::cli_agent::AgentStatus::Done))), |slot| {
-                            slot.child(ActivityClock::marker(&self.activity_clock, Cadence::Badge))
-                        })
+                        .when(
+                            motion
+                                && (working
+                                    || breathing
+                                    || (scale >= 1.
+                                        && (hollow
+                                            || status
+                                                == crate::core::cli_agent::AgentStatus::Done))),
+                            |slot| {
+                                slot.child(ActivityClock::marker(
+                                    &self.activity_clock,
+                                    Cadence::Glyph,
+                                ))
+                            },
+                        )
                         .child(
                             div()
                                 .when(cfg!(test), |cell| {

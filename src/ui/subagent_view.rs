@@ -383,7 +383,7 @@ impl Tty7App {
                             .child(div().relative().text_color(live_color).child("●")
                                 .when(motion || (running && feed.live_time.is_some()), |dot| {
                                     dot.child(super::activity_clock::ActivityClock::marker(
-                                        &self.activity_clock, if motion { super::activity_clock::Cadence::Badge } else { super::activity_clock::Cadence::Elapsed },
+                                        &self.activity_clock, if motion { super::activity_clock::Cadence::Glyph } else { super::activity_clock::Cadence::Elapsed },
                                     ))
                                 }))
                             .child(div().min_w_0().truncate().child(SharedString::from(name))),

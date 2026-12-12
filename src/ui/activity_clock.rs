@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cadence {
-    Badge,
     Glyph,
     Elapsed,
     At(Instant),
@@ -13,7 +12,6 @@ pub(crate) enum Cadence {
 impl Cadence {
     fn deadline(self, now: Instant) -> Instant {
         now + Duration::from_millis(match self {
-            Self::Badge => 50,
             Self::Glyph => 160,
             Self::Elapsed => 1000,
             Self::At(at) => return at,
@@ -187,7 +185,7 @@ mod tests {
             let clock = ActivityClock::default();
             for _ in 0..2 {
                 clock.begin_frame();
-                let requests = (0..markers).filter(|_| clock.register_visible(Cadence::Badge)).count();
+                let requests = (0..markers).filter(|_| clock.register_visible(Cadence::Glyph)).count();
                 assert_eq!(requests, 1);
             }
         }
@@ -199,8 +197,8 @@ mod tests {
         assert!(clock.register_visible(Cadence::Elapsed));
         assert!(clock.register_visible(Cadence::Glyph));
         assert!(!clock.register_visible(Cadence::Elapsed));
-        assert!(clock.register_visible(Cadence::Badge));
-        assert!(!clock.register_visible(Cadence::Glyph));
+        clock.begin_frame();
+        assert!(clock.register_visible(Cadence::Elapsed));
         clock.begin_frame();
         assert!(clock.register_visible(Cadence::Elapsed));
         clock.begin_frame();
