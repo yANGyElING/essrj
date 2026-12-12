@@ -1002,7 +1002,10 @@ pub(crate) fn titlebar_tile(button: Button, glyph: f32, cx: &App) -> Button {
 /// panel toggle alone while the rail hosts the appearance and app-menu tiles,
 /// three in the strip layout, which has no rail to host them.
 pub(crate) fn chrome_tiles(cx: &App) -> f32 {
-    match cx.global::<Config>().tab_bar_position {
+    let cfg = cx.global::<Config>();
+    match cfg.tab_bar_position {
+        // Collapsed, the appearance tile moves here beside the panel toggle.
+        TabBarPosition::Left if cfg.sidebar_collapsed => 2.,
         TabBarPosition::Left => 1.,
         TabBarPosition::Top => 3.,
     }
@@ -1028,13 +1031,17 @@ pub(crate) fn trailing_chrome_w(fullscreen: bool, tiles: f32) -> f32 {
 }
 
 pub(crate) fn collapsed_chrome_w() -> f32 {
-    // Window mark + its padding, the four tiles that ride this row when the
-    // rail is down (appearance, new tab, expand, app menu) and their gaps.
+    // Window mark + its padding, then the tiles that ride this row when the
+    // rail is down: the ask bell (Windows only) and expand, with the 2px gap
+    // between each pair. Must match `collapsed_window_chrome` exactly.
+    let tiles: f32 = if cfg!(target_os = "windows") { 2. } else { 1. };
     crate::ui::app::CONTENT_INSET - tile_trailing_inset()
         + crate::ui::app::WINDOW_MARK_SIZE
         + 4.
         + 4.
-        + 4. * titlebar_tile_width()
+        + tiles * titlebar_tile_width()
+        + (tiles - 1.).max(0.) * 2.
+        + 2.
 }
 
 pub(crate) fn chrome_tile_sized(
@@ -1768,7 +1775,10 @@ impl Tty7App {
         // otherwise a top-tab window would have no way into the palette or
         // settings short of a chord.
         let rail_hosts_tiles = cx.global::<Config>().tab_bar_position == TabBarPosition::Left;
+        // Same flag `chrome_tiles` reads, so the reservation and the row agree.
+        let rail_collapsed = rail_hosts_tiles && cx.global::<Config>().sidebar_collapsed;
         let mut chrome = h_flex()
+            .when(rail_collapsed, |row| row.child(self.theme_mode_tile(cx)))
             .h_full()
             .flex_shrink_0()
             .items_center()
@@ -3550,15 +3560,11 @@ impl Tty7App {
             // the rail is up. With the rail gone they come back here rather
             // than disappearing with it: a window that loses its way into
             // settings the moment it is narrowed is a window with no way back.
-            .child(self.theme_mode_tile(cx))
+            // Collapsed, this row holds only the bell and the way back to the
+            // rail. The theme moves to the trailing cluster, `+` is answered by
+            // ⌘T, and the app menu waits for the rail: anything more here
+            // overran `collapsed_chrome_w` and landed on the first tab.
             .child(self.ask_notification_tile(window, cx))
-            .child(
-                h_flex()
-                    .occlude()
-                    .flex_shrink_0()
-                    .h_full()
-                    .child(self.new_tab_button("titlebar-add-collapsed", cx)),
-            )
             .child(
                 h_flex().h_full().occlude().flex_shrink_0().child(
                     titlebar_tile(
@@ -3580,7 +3586,6 @@ impl Tty7App {
                     ),
                 ),
             )
-            .child(self.app_menu_tile(window, cx))
     }
 }
 
