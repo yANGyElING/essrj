@@ -3789,6 +3789,22 @@ mod tests {
     }
 
     #[test]
+    fn every_pi_family_bridge_shares_the_pi_control_folder() {
+        let host = FakeRemote::shared();
+        let target = HookTarget::remote(&*host, PathBuf::from("/home/me"));
+        for agent in [HookAgent::Pi, HookAgent::OhMyPi, HookAgent::PrimeAgent] {
+            let bridge = pi_extension_ts(&target, agent)
+                .unwrap_or_else(|| panic!("{agent:?} bridge builds"));
+            assert!(
+                bridge
+                    .lines()
+                    .any(|line| line == "const __DIR = \"/home/me/.pi/agent/extensions/tty7\";"),
+                "{agent:?} bridge uses the shared Pi control folder"
+            );
+        }
+    }
+
+    #[test]
     fn the_hook_command_names_the_binary_on_that_machine() {
         let host = FakeRemote::shared();
         let target = HookTarget::remote(&*host, PathBuf::from("/home/me"));
@@ -4268,7 +4284,11 @@ mod tests {
                 "const spawnSync = (...args: any[]) => { (globalThis as any).emitted.push(args); };",
             );
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("index.ts"), with_control_dir(&bridge, dir.path())).unwrap();
+        std::fs::write(
+            dir.path().join("index.ts"),
+            with_control_dir(&bridge, dir.path()),
+        )
+        .unwrap();
         std::fs::write(dir.path().join("test.mjs"), r#"
 import assert from 'node:assert/strict';
 import { copyFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -4376,7 +4396,11 @@ for (const [fixture, detail] of [['regular', 'Save to build: ✓'], ['at-limit',
                 "const spawnSync = () => ({ status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });",
             );
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("index.ts"), with_control_dir(&bridge, dir.path())).unwrap();
+        std::fs::write(
+            dir.path().join("index.ts"),
+            with_control_dir(&bridge, dir.path()),
+        )
+        .unwrap();
         std::fs::write(
             dir.path().join("test.mjs"),
             r#"
@@ -4440,7 +4464,11 @@ assert.equal(claimed, 1, 'a finished tool can no longer open a gate');
             "const spawnSync = (...args: any[]) => { (globalThis as any).emitted.push(args); };",
         );
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("index.ts"), with_control_dir(&bridge, dir.path())).unwrap();
+        std::fs::write(
+            dir.path().join("index.ts"),
+            with_control_dir(&bridge, dir.path()),
+        )
+        .unwrap();
         std::fs::write(dir.path().join("test.mjs"), r#"
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -4547,7 +4575,11 @@ Date.now = originalNow;
         // The forks retain the legacy watcher; native Pi now has a separate
         // capability/instance channel covered by native_pi_control.test.mjs.
         let bridge = pi_extension_ts(&target, HookAgent::OhMyPi).unwrap();
-        std::fs::write(dir.path().join("index.ts"), with_control_dir(&bridge, dir.path())).unwrap();
+        std::fs::write(
+            dir.path().join("index.ts"),
+            with_control_dir(&bridge, dir.path()),
+        )
+        .unwrap();
         let runner = r#"
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';

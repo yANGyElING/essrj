@@ -6461,9 +6461,18 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        assert_eq!(native_process_liveness(pid, Some(started)), NativeProcessLiveness::Alive);
-        assert_eq!(native_process_liveness(pid, Some(started + 1)), NativeProcessLiveness::Gone);
-        assert_eq!(native_process_liveness(pid, None), NativeProcessLiveness::Unknown);
+        assert_eq!(
+            native_process_liveness(pid, Some(started)),
+            NativeProcessLiveness::Alive
+        );
+        assert_eq!(
+            native_process_liveness(pid, Some(started + 1)),
+            NativeProcessLiveness::Gone
+        );
+        assert_eq!(
+            native_process_liveness(pid, None),
+            NativeProcessLiveness::Unknown
+        );
     }
 
     #[test]

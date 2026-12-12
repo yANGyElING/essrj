@@ -219,7 +219,9 @@ fn open_process(pid: u32, rights: u32) -> std::io::Result<std::os::windows::io::
     }
 }
 
-fn handle_creation_time(handle: &std::os::windows::io::OwnedHandle) -> Option<std::time::SystemTime> {
+fn handle_creation_time(
+    handle: &std::os::windows::io::OwnedHandle,
+) -> Option<std::time::SystemTime> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::GetProcessTimes;
@@ -228,7 +230,13 @@ fn handle_creation_time(handle: &std::os::windows::io::OwnedHandle) -> Option<st
         let mut exit: FILETIME = std::mem::zeroed();
         let mut kernel: FILETIME = std::mem::zeroed();
         let mut user: FILETIME = std::mem::zeroed();
-        let ok = GetProcessTimes(handle.as_raw_handle(), &mut creation, &mut exit, &mut kernel, &mut user);
+        let ok = GetProcessTimes(
+            handle.as_raw_handle(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        );
         if ok == 0 {
             return None;
         }
@@ -263,7 +271,9 @@ pub(crate) fn matches_live_process(pid: u32, started: Option<u128>) -> Option<bo
         WAIT_OBJECT_0 => Some(false),
         WAIT_TIMEOUT => {
             let expected = started?;
-            let actual = handle_creation_time(&handle)?.duration_since(std::time::UNIX_EPOCH).ok()?;
+            let actual = handle_creation_time(&handle)?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?;
             Some(actual.as_nanos() == expected)
         }
         _ => None,
