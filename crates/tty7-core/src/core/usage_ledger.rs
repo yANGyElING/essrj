@@ -62,6 +62,117 @@ pub struct DailyUsage {
     pub cost_complete: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsageBucket {
+    pub total_tokens: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub turns: u64,
+    pub cost_micros: Option<u64>,
+    pub cost_complete: bool,
+}
+
+impl UsageBucket {
+    pub fn record(&mut self, record: &UsageRecord) {
+        if self.turns == 0 {
+            self.cost_complete = true;
+        }
+        self.turns = self.turns.saturating_add(1);
+        self.total_tokens = self.total_tokens.saturating_add(record.total_tokens());
+        self.input_tokens = self.input_tokens.saturating_add(record.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(record.output_tokens);
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(record.cache_read_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(record.cache_write_tokens);
+        match (&mut self.cost_micros, record.cost_micros) {
+            (Some(total), Some(cost)) => *total = total.saturating_add(cost),
+            (None, Some(cost)) => self.cost_micros = Some(cost),
+            (_, None) => self.cost_complete = false,
+        }
+    }
+
+    pub fn merge(&mut self, other: &UsageBucket) {
+        if other.turns == 0 {
+            return;
+        }
+        if self.turns == 0 {
+            *self = *other;
+            return;
+        }
+        self.turns = self.turns.saturating_add(other.turns);
+        self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(other.cache_write_tokens);
+        self.cost_complete = self.cost_complete && other.cost_complete;
+        match (&mut self.cost_micros, other.cost_micros) {
+            (Some(total), Some(cost)) => *total = total.saturating_add(cost),
+            (None, Some(cost)) => self.cost_micros = Some(cost),
+            (_, None) => {}
+        }
+    }
+
+    /// Complete known spend in micro-dollars, or `None` if any turn lacked a price.
+    pub fn known_cost_micros(&self) -> Option<u64> {
+        if self.turns == 0 || !self.cost_complete {
+            return None;
+        }
+        self.cost_micros
+    }
+
+    /// Rounded percentage of total tokens served from cache read (0..=100).
+    pub fn cache_hit_pct(&self) -> u8 {
+        if self.total_tokens == 0 {
+            return 0;
+        }
+        ((self.cache_read_tokens as f64 / self.total_tokens as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8
+    }
+
+    /// Non-cached input tokens (fresh input + cache write) so
+    /// `cache_read_tokens + non_cache_input_tokens() + output_tokens == total_tokens`.
+    pub fn non_cache_input_tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.cache_write_tokens)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelUsage {
+    pub model: String,
+    pub tokens: u64,
+    pub cost_micros: Option<u64>,
+    pub cost_complete: bool,
+}
+
+impl ModelUsage {
+    pub fn known_cost_micros(&self) -> Option<u64> {
+        self.cost_complete.then_some(self.cost_micros).flatten()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsageSummary {
+    /// Local-day buckets keyed by epoch day (up to 60 days ending at today).
+    pub by_day: std::collections::BTreeMap<i64, UsageBucket>,
+    /// Today's 12 two-hour local buckets (`00:00`..`22:00`).
+    pub today_hours: [UsageBucket; 12],
+    /// Ranked model totals for today, last 7 days, and last 30 days.
+    pub models_today: Vec<ModelUsage>,
+    pub models_7d: Vec<ModelUsage>,
+    pub models_30d: Vec<ModelUsage>,
+}
+
 pub fn ledger_path() -> Option<PathBuf> {
     Some(managed_pi::control_dir().ok()?.join("usage.jsonl"))
 }
@@ -113,22 +224,25 @@ fn valid_ymd(value: i64) -> Option<(i64, i64, i64)> {
         .then_some((year, month, day))
 }
 
-/// Read the bounded ledger into local-day aggregates. Malformed lines are
-/// skipped: a torn append must never make the sidebar disappear.
-pub fn daily_at(path: &Path, today_days: i64, span_days: i64) -> Vec<DailyUsage> {
+fn for_each_record_in_window(
+    path: &Path,
+    today_days: i64,
+    span_days: i64,
+    mut visit: impl FnMut(i64, &UsageRecord),
+) {
     use std::io::Read as _;
     const MAX_LEDGER_BYTES: u64 = 16 * 1024 * 1024;
     let Ok(metadata) = std::fs::metadata(path) else {
-        return Vec::new();
+        return;
     };
     let start_offset = metadata.len().saturating_sub(MAX_LEDGER_BYTES);
     let Ok(mut file) = std::fs::File::open(path) else {
-        return Vec::new();
+        return;
     };
     if start_offset > 0
         && std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start_offset)).is_err()
     {
-        return Vec::new();
+        return;
     }
     let mut bytes = Vec::new();
     if file
@@ -136,17 +250,17 @@ pub fn daily_at(path: &Path, today_days: i64, span_days: i64) -> Vec<DailyUsage>
         .read_to_end(&mut bytes)
         .is_err()
     {
-        return Vec::new();
+        return;
     }
     if start_offset > 0 {
         if let Some(pos) = bytes.iter().position(|byte| *byte == b'\n') {
             bytes.drain(..=pos);
         } else {
-            return Vec::new();
+            return;
         }
     }
+    let min_day = today_days - span_days + 1;
     let mut seen = std::collections::HashSet::new();
-    let mut by_day: std::collections::BTreeMap<i64, DailyUsage> = std::collections::BTreeMap::new();
     for line in bytes.split(|byte| *byte == b'\n') {
         if line.is_empty() {
             continue;
@@ -164,9 +278,18 @@ pub fn daily_at(path: &Path, today_days: i64, span_days: i64) -> Vec<DailyUsage>
         } else {
             record.day
         };
-        if days < today_days - span_days + 1 || days > today_days {
+        if days < min_day || days > today_days {
             continue;
         }
+        visit(days, &record);
+    }
+}
+
+/// Read the bounded ledger into local-day aggregates. Malformed lines are
+/// skipped: a torn append must never make the sidebar disappear.
+pub fn daily_at(path: &Path, today_days: i64, span_days: i64) -> Vec<DailyUsage> {
+    let mut by_day: std::collections::BTreeMap<i64, DailyUsage> = std::collections::BTreeMap::new();
+    for_each_record_in_window(path, today_days, span_days, |days, record| {
         let entry = by_day.entry(days).or_insert(DailyUsage {
             day: days,
             cost_complete: true,
@@ -178,8 +301,71 @@ pub fn daily_at(path: &Path, today_days: i64, span_days: i64) -> Vec<DailyUsage>
             (None, Some(cost)) => entry.cost_micros = Some(cost),
             (_, None) => entry.cost_complete = false,
         }
-    }
+    });
     by_day.into_values().collect()
+}
+
+fn add_model_usage(
+    map: &mut std::collections::HashMap<String, ModelUsage>,
+    record: &UsageRecord,
+) {
+    let key = if record.model.trim().is_empty() {
+        "unknown".to_string()
+    } else {
+        record.model.trim().to_string()
+    };
+    let entry = map.entry(key.clone()).or_insert_with(|| ModelUsage {
+        model: key,
+        tokens: 0,
+        cost_micros: None,
+        cost_complete: true,
+    });
+    entry.tokens = entry.tokens.saturating_add(record.total_tokens());
+    match (&mut entry.cost_micros, record.cost_micros) {
+        (Some(total), Some(cost)) => *total = total.saturating_add(cost),
+        (None, Some(cost)) => entry.cost_micros = Some(cost),
+        (_, None) => entry.cost_complete = false,
+    }
+}
+
+fn sort_models(map: std::collections::HashMap<String, ModelUsage>) -> Vec<ModelUsage> {
+    let mut list: Vec<ModelUsage> = map.into_values().collect();
+    list.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.model.cmp(&b.model)));
+    list
+}
+
+/// Read the bounded ledger into rich rollups for the sidebar usage dock and
+/// inspector popover: 60 days of daily buckets (for 30d + prior-30d delta),
+/// today's 12 two-hour local buckets, and ranked model breakdowns.
+pub fn summary_at(path: &Path, today_days: i64, local_offset_secs: i64) -> UsageSummary {
+    const SPAN_DAYS: i64 = 60;
+    let mut summary = UsageSummary::default();
+    let mut m_today = std::collections::HashMap::new();
+    let mut m_7d = std::collections::HashMap::new();
+    let mut m_30d = std::collections::HashMap::new();
+
+    for_each_record_in_window(path, today_days, SPAN_DAYS, |days, record| {
+        summary.by_day.entry(days).or_default().record(record);
+        if days == today_days {
+            let local_sec = (record.timestamp_ms / 1000) as i64 + local_offset_secs;
+            let bucket = (local_sec.rem_euclid(86_400) / 7_200) as usize;
+            if bucket < summary.today_hours.len() {
+                summary.today_hours[bucket].record(record);
+            }
+            add_model_usage(&mut m_today, record);
+        }
+        if days >= today_days - 6 {
+            add_model_usage(&mut m_7d, record);
+        }
+        if days >= today_days - 29 {
+            add_model_usage(&mut m_30d, record);
+        }
+    });
+
+    summary.models_today = sort_models(m_today);
+    summary.models_7d = sort_models(m_7d);
+    summary.models_30d = sort_models(m_30d);
+    summary
 }
 
 #[cfg(test)]
@@ -269,5 +455,81 @@ mod tests {
         .unwrap();
         let today = 19_676; // 2023-11-15
         assert_eq!(daily_at(&path, today, 1)[0].cost_micros, None);
+    }
+
+    #[test]
+    fn summary_at_aggregates_hours_composition_and_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.jsonl");
+        let today = days_from_civil(2026, 12, 13);
+        let day_start_sec = today * 86_400;
+        // Two records today at 14:30 UTC (bucket 7) and 16:10 UTC (bucket 8)
+        append_at(
+            &path,
+            &UsageRecord {
+                id: "t1".into(),
+                timestamp_ms: ((day_start_sec + 14 * 3600 + 1800) as u64) * 1000,
+                day: 20_261_213,
+                provider_uuid: "p1".into(),
+                provider: "anthropic".into(),
+                model: "claude-opus-4".into(),
+                input_tokens: 200,
+                output_tokens: 100,
+                cache_read_tokens: 700,
+                cache_write_tokens: 0,
+                cost_micros: Some(500_000),
+            },
+        )
+        .unwrap();
+        append_at(
+            &path,
+            &UsageRecord {
+                id: "t2".into(),
+                timestamp_ms: ((day_start_sec + 16 * 3600 + 600) as u64) * 1000,
+                day: 20_261_213,
+                provider_uuid: "p1".into(),
+                provider: "anthropic".into(),
+                model: "claude-sonnet-4".into(),
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 350,
+                cache_write_tokens: 0,
+                cost_micros: Some(120_000),
+            },
+        )
+        .unwrap();
+        // One record 10 days ago (included in 30d, excluded from 7d)
+        append_at(
+            &path,
+            &UsageRecord {
+                id: "old".into(),
+                timestamp_ms: (((today - 10) * 86_400 + 3600) as u64) * 1000,
+                day: 20_261_203,
+                provider_uuid: "p2".into(),
+                provider: "openai".into(),
+                model: "codex-mini".into(),
+                input_tokens: 400,
+                output_tokens: 100,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_micros: Some(90_000),
+            },
+        )
+        .unwrap();
+
+        let summary = summary_at(&path, today, 0);
+        let today_bucket = summary.by_day.get(&today).unwrap();
+        assert_eq!(today_bucket.total_tokens, 1500);
+        assert_eq!(today_bucket.turns, 2);
+        assert_eq!(today_bucket.cache_hit_pct(), 70);
+        assert_eq!(today_bucket.known_cost_micros(), Some(620_000));
+        assert_eq!(summary.today_hours[7].total_tokens, 1000);
+        assert_eq!(summary.today_hours[8].total_tokens, 500);
+
+        assert_eq!(summary.models_today.len(), 2);
+        assert_eq!(summary.models_today[0].model, "claude-opus-4");
+        assert_eq!(summary.models_7d.len(), 2);
+        assert_eq!(summary.models_30d.len(), 3);
+        assert_eq!(summary.models_30d[2].model, "codex-mini");
     }
 }

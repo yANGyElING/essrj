@@ -1274,18 +1274,8 @@ pub struct Tty7App {
     )>,
     recent_refresh_inflight: bool,
     recent_refresh_dirty: bool,
-    /// Sidebar token aggregates, keyed by ledger length, modification time and local day.
-    pub(crate) usage_cache: Option<(
-        (u64, std::time::SystemTime, i64),
-        Vec<tty7_core::core::usage_ledger::DailyUsage>,
-    )>,
-    /// Whether the sidebar usage heatmap is unfolded. Collapsed by default so
-    /// the footer shows only today's tokens and spend; clicking the cards
-    /// toggles it.
-    pub(crate) usage_expanded: bool,
-    /// How far the usage heatmap is drawn open, 0 shut to 1 open, on the
-    /// sidebar's sticky spring so it unfolds with the same hand as a group.
-    pub(crate) usage_fold: crate::ui::sidebar_motion::StickyValue,
+    /// Sidebar bottom usage dock and side-anchored inspector popover state.
+    pub(crate) sidebar_usage: crate::ui::sidebar_usage::SidebarUsageState,
     pub(crate) sidebar_recent_scroll: gpui::ScrollHandle,
     /// Per-group fold animation state: generation, the progress it started
     /// from, and the progress the group's rows are currently drawn at. A
@@ -2159,9 +2149,7 @@ impl Tty7App {
             recent_cache: None,
             recent_refresh_inflight: false,
             recent_refresh_dirty: false,
-            usage_cache: None,
-            usage_expanded: false,
-            usage_fold: crate::ui::sidebar_motion::StickyValue::new(0.),
+            sidebar_usage: Default::default(),
             sidebar_recent_scroll: gpui::ScrollHandle::new(),
             sidebar_group_fold: std::collections::HashMap::new(),
             renaming: None,
@@ -12898,6 +12886,7 @@ impl Render for Tty7App {
             || worktree_prompt.is_some()
             || ssh_prompt.is_some()
             || self.pane_picker.is_some()
+            || self.sidebar_usage.open
             || self.palette.is_some();
         let sidebar_preview = self.render_sidebar_preview(block_preview, window, cx);
         let preview_layer = self.sidebar_preview.active().then(|| {
@@ -13243,6 +13232,7 @@ impl Render for Tty7App {
                 // not stop at the terminal area.
                 .children(ssh_prompt)
                 .children(self.render_pane_picker(window, cx))
+                .children(self.render_usage_popover(window, cx))
                 .children(self.render_model_menu(window, cx))
                 .children(self.render_think_menu(window, cx))
                 .when_some(self.palette.clone(), |this, palette| this.child(palette))

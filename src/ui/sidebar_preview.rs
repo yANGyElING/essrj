@@ -1,4 +1,4 @@
-//! Read-only, window-level terminal preview for a hovered sidebar row.
+//! Read-only, window-level summary peek card for a hovered sidebar row.
 
 use std::{
     cell::{Cell as FlagCell, RefCell},
@@ -8,12 +8,13 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, DispatchPhase, Entity, Hsla, Pixels, SharedString, Size, Window,
-    canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, App, Bounds, BoxShadow, DispatchPhase, Entity, Hsla, Pixels, SharedString, Size,
+    Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px,
 };
 use gpui_component::ActiveTheme as _;
 use tty7_core::core::{cli_agent::CLIAgent, machine::TabId};
 
+use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::sidebar_motion::StickyValue;
 
 /// How long the pointer has to stay on a row before the card opens. Short
@@ -26,27 +27,21 @@ const ENTER: Duration = Duration::from_millis(240);
 const EXIT: Duration = Duration::from_millis(140);
 const TRAVEL: Duration = Duration::from_millis(230);
 
-/// The card's width. The title is allowed two lines, and this is the width
-/// where a real session title — a sentence, not a word — fits.
-const CARD_W: f32 = 380.;
-/// The compact, continuous card: a 30px identity row, a 160px terminal well,
-/// and a quiet 24px metadata row. There are no hard separators between them.
-const HEAD_H: f32 = 30.;
-const BODY_H: f32 = 160.;
-const FOOT_H: f32 = 24.;
-const CARD_INSET: f32 = 6.;
-const CARD_R: f32 = 14.;
-const WELL_R: f32 = 8.;
-const WELL_GAP_Y: f32 = 2.;
-const CARD_H: f32 = CARD_INSET * 2. + HEAD_H + BODY_H + FOOT_H + WELL_GAP_Y * 2.;
+/// Pure summary card width: roomy enough for two lines of real title and crisp
+/// prose without feeling like a floating modal.
+const CARD_W: f32 = 318.;
+const CARD_R: f32 = 13.;
+const CARD_PAD_X: f32 = 14.;
+const PROSE_MAX_H: f32 = 78.;
+const FOOT_FADE_H: f32 = 52.;
+/// Minimum viewport height required to display even the most compact card.
+const MIN_CARD_H: f32 = 92.;
 /// Air between the rail's edge and the card.
 const GAP: f32 = 10.;
 /// Keep the card off the window's edge.
 const MARGIN: f32 = 8.;
-/// How many terminal rows the preview shows. The 160px body has room for seven
-/// compact rows with the same breathing room as the approved card.
-const TAIL_LINES: usize = 7;
-/// What the card's state line says, and the colour of its dot.
+
+/// What the card's status pill says, and the colour of its dot and tint.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum State {
     /// Nothing to report: a plain shell, or an agent that never opened a session.
@@ -58,23 +53,74 @@ pub(crate) enum State {
     Error,
 }
 
-/// What a card shows. Built from one leaf's terminal and session snapshot.
+/// What a card shows. Built from one leaf's session and workspace snapshot.
 pub(crate) struct CardContent {
     pub title: SharedString,
     pub agent: Option<CLIAgent>,
     pub remote: bool,
+    /// Compact location shown beside the agent/host identity (e.g. `essrj · main`).
+    pub location: Option<SharedString>,
+    /// Abbreviated working directory / remote target for the footer fallback.
+    pub cwd: Option<SharedString>,
+    /// Number of terminal panes in the tab; shown as a subtle chip when > 1.
+    pub panes: usize,
     pub model: Option<SharedString>,
     pub provider: Option<SharedString>,
     pub thinking_level: Option<SharedString>,
     pub turns: Option<u64>,
-    /// Seconds elapsed since the current status transition, when known.
+    /// Daemon epoch milliseconds at the current status transition, when known.
     pub since_ms: Option<u64>,
-    /// The newest assistant reply, shown as a compact secondary line.
+    /// Status-specific callout text (waiting prompt or error reason).
+    pub message: Option<SharedString>,
+    /// The newest assistant reply summary.
     pub answer: Option<SharedString>,
     pub reply_at_secs: Option<u64>,
-    /// The tail of the selected leaf's screen, newest last.
-    pub lines: Vec<String>,
     pub state: State,
+}
+
+impl CardContent {
+    fn callout(&self) -> Option<&SharedString> {
+        matches!(self.state, State::Waiting | State::Error)
+            .then_some(self.message.as_ref())
+            .flatten()
+            .filter(|text| !text.trim().is_empty())
+    }
+
+    fn prose(&self) -> Option<&SharedString> {
+        if self.callout().is_some() {
+            return None;
+        }
+        self.answer
+            .as_ref()
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| self.message.as_ref().filter(|text| !text.trim().is_empty()))
+    }
+
+    fn has_footer(&self, has_reply_age: bool) -> bool {
+        self.model.is_some()
+            || self.cwd.as_ref().is_some_and(|cwd| !cwd.trim().is_empty())
+            || has_reply_age
+    }
+
+    /// Estimated height for vertical anchoring and viewport clamping; the card
+    /// itself sizes naturally to its content so compact tabs never carry dead space.
+    fn estimated_height(&self) -> f32 {
+        let head = if self.title.chars().count() > 24 {
+            82.
+        } else {
+            63.
+        };
+        let has_foot = self.has_footer(self.reply_at_secs.is_some());
+        if self.callout().is_some() {
+            head + 48. + if has_foot { 38. } else { 12. }
+        } else if self.prose().is_some() {
+            head + 7. + PROSE_MAX_H + if has_foot { 32. } else { 12. }
+        } else if has_foot {
+            head + 42.
+        } else {
+            head + 12.
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -351,7 +397,7 @@ impl SidebarPreview {
                     && wait.phase == Wait::CheckLayout
                 {
                     // The timer ran before this frame's layout. Confirm the
-                    // source is still here before reading its terminal.
+                    // source is still here before reading its session.
                     wait.phase = Wait::Ready;
                     window.defer(cx, |window, _| window.refresh());
                 }
@@ -434,7 +480,8 @@ impl SidebarPreview {
         now: Instant,
     ) {
         let mut inner = self.0.borrow_mut();
-        let Some(placement) = place(bounds, viewport, sidebar_edge) else {
+        let Some(placement) = place(bounds, content.estimated_height(), viewport, sidebar_edge)
+        else {
             inner.dismiss(now, motion_enabled());
             return;
         };
@@ -528,7 +575,12 @@ impl SidebarPreview {
         if p <= 0.004 {
             return None;
         }
-        let placement = place(card.row.bounds, viewport, sidebar_edge)?;
+        let placement = place(
+            card.row.bounds,
+            card.content.estimated_height(),
+            viewport,
+            sidebar_edge,
+        )?;
         let left = card.position[0].value(now).clamp(
             MARGIN,
             (viewport.width.as_f32() - placement.width - MARGIN).max(MARGIN),
@@ -541,14 +593,79 @@ impl SidebarPreview {
         let surfaces = cx.global::<crate::ui::presets::Surfaces>();
         let popover = surfaces.popover;
         let fill: Hsla = gpui::rgb(popover.base).into();
+        let dark = crate::ui::presets::surface_is_dark(fill);
         let ink: Hsla = gpui::rgb(popover.text_resting).into();
+        let ink_2: Hsla = ink.opacity(if dark { 0.70 } else { 0.68 });
         let dim = cx.theme().muted_foreground;
-        let well: Hsla = gpui::rgb(crate::ui::presets::mix(
+        let mono_family = cx.theme().mono_font_family.clone();
+
+        // Subtle surface border and ambient elevation shadow.
+        let border_color: Hsla = if dark {
+            gpui::rgba(0xffffff19).into()
+        } else {
+            gpui::rgba(0x00000017).into()
+        };
+        let chip_bg: Hsla = if dark {
+            gpui::rgba(0xffffff13).into()
+        } else {
+            gpui::rgba(0x0000000e).into()
+        };
+        let shadows = if dark {
+            vec![
+                BoxShadow {
+                    color: gpui::rgba(0x00000099).into(),
+                    offset: point(px(0.), px(16.)),
+                    blur_radius: px(36.),
+                    spread_radius: px(-10.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: gpui::rgba(0x0000005c).into(),
+                    offset: point(px(0.), px(6.)),
+                    blur_radius: px(16.),
+                    spread_radius: px(-4.),
+                    inset: false,
+                },
+            ]
+        } else {
+            vec![
+                BoxShadow {
+                    color: gpui::rgba(0x0f14232e).into(),
+                    offset: point(px(0.), px(16.)),
+                    blur_radius: px(36.),
+                    spread_radius: px(-10.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: gpui::rgba(0x0f142316).into(),
+                    offset: point(px(0.), px(4.)),
+                    blur_radius: px(12.),
+                    spread_radius: px(-4.),
+                    inset: false,
+                },
+            ]
+        };
+
+        // Footer gradient tone: a shade deeper than the card base so long prose
+        // feathers softly into a unified metadata band with zero hard divider.
+        let fade_bottom: Hsla = gpui::rgb(crate::ui::presets::mix(
             popover.base,
-            if crate::ui::presets::surface_is_dark(fill) { 0x000000 } else { 0x000000 },
-            if crate::ui::presets::surface_is_dark(fill) { 0.22 } else { 0.035 },
+            0x000000,
+            if dark { 0.18 } else { 0.032 },
         ))
         .into();
+        let fade_top = fade_bottom.opacity(0.);
+        let foot_fade_bg = linear_gradient(
+            180.,
+            linear_color_stop(fade_top, 0.),
+            linear_color_stop(fade_bottom, 0.70),
+        );
+        let foot_compact_bg = linear_gradient(
+            180.,
+            linear_color_stop(fade_top, 0.),
+            linear_color_stop(fade_bottom, 0.56),
+        );
+
         let fills = *cx.global::<crate::ui::presets::ActiveFills>();
         let state_ink: Hsla = gpui::rgb(match card.content.state {
             State::Working => fills.working,
@@ -558,115 +675,192 @@ impl SidebarPreview {
             State::Quiet => popover.text_resting,
         })
         .into();
-        let dark_rail = crate::ui::presets::surface_is_dark(fill);
+
+        let unix_now = crate::ui::todo::unix_now();
         let elapsed = (card.content.state == State::Working)
             .then(|| card.content.since_ms)
             .flatten()
-            .map(|since| format_elapsed((crate::ui::todo::unix_now() * 1000).saturating_sub(since)));
-        let reply_age = card.content.reply_at_secs.map(|at| {
-            crate::ui::scm::path::relative_time(crate::ui::todo::unix_now() as i64, at as i64)
-        });
+            .map(|since| format_elapsed((unix_now * 1000).saturating_sub(since)));
+        let reply_age = card
+            .content
+            .reply_at_secs
+            .map(|at| crate::ui::sidebar_rows::compact_time_ago(unix_now, at));
 
-        // The card is one continuous surface. The terminal is the only inset
-        // well; title and metadata sit directly on the same material.
-        let body: AnyElement = if !card.content.lines.is_empty() {
-            div()
-                .font(gpui::Font {
-                    family: "Hack".into(),
-                    ..Default::default()
-                })
-                .text_size(px(10.5))
-                .line_height(px(18.))
-                .text_color(dim)
-                .children(card.content.lines.iter().enumerate().map(|(index, line)| {
-                    let opacity = match index {
-                        0 => 1.,
-                        1 => 0.78,
-                        _ => 0.52,
-                    };
-                    div()
-                        .h(px(18.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .opacity(opacity)
-                        .child(SharedString::from(line.clone()))
-                        .into_any_element()
-                }))
-                .into_any_element()
-        } else {
-            card.content
-                .answer
-                .clone()
-                .map(|answer| {
-                    div()
-                        .line_clamp(6)
-                        .text_ellipsis()
-                        .text_size(px(12.))
-                        .line_height(px(21.))
-                        .text_color(dim)
-                        .child(answer)
-                        .into_any_element()
-                })
-                .unwrap_or_else(|| div().into_any_element())
-        };
-
-        let state_label = match card.content.state {
-            State::Working => Some(crate::ui::i18n::t(crate::ui::i18n::L10nKey::AgentStatusWorking)),
-            State::Waiting => Some(crate::ui::i18n::t(crate::ui::i18n::L10nKey::AgentStatusWaiting)),
-            State::Done => Some(crate::ui::i18n::t(crate::ui::i18n::L10nKey::AgentStatusDone)),
-            State::Error => Some(crate::ui::i18n::t(crate::ui::i18n::L10nKey::AgentStatusError)),
-            State::Quiet => None,
-        };
-        let state_text = match (state_label, elapsed) {
-            (Some(label), Some(elapsed)) => Some(format!("{label} · {elapsed}")),
-            (Some(label), None) => Some(label.to_string()),
-            (None, _) => None,
-        };
+        // Tier 1: Brand badge + Agent/Host identity · location + optional panes chip + status pill.
         let agent_icon = crate::ui::sidebar_rows::session_icon_shaded(
             card.content.agent,
             card.content.remote,
-            22.,
-            dark_rail,
+            19.,
+            dark,
         );
-        let terminal_bg = linear_gradient(
-            0.,
-            linear_color_stop(well, 0.),
-            linear_color_stop(gpui::transparent_black(), 1.),
+        let identity_name: SharedString = match card.content.agent {
+            Some(agent) => agent.display_name().into(),
+            None if card.content.remote => "SSH".into(),
+            None => t(L10nKey::SettingsShell).into(),
+        };
+        let status_pill = status_pill_element(
+            card.content.state,
+            state_ink,
+            dark,
+            elapsed.as_deref(),
+            reply_age.as_deref(),
+            &mono_family,
         );
-        let footer_model = card.content.model.clone().map(|model| {
+        let panes_chip = (card.content.panes > 1).then(|| {
             div()
                 .flex_none()
-                .text_color(ink)
-                .child(model)
-                .into_any_element()
+                .px(px(5.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .bg(chip_bg)
+                .font_family(mono_family.clone())
+                .text_size(px(10.))
+                .line_height(px(12.))
+                .text_color(dim)
+                .child(SharedString::from(format!(
+                    "{} {}",
+                    card.content.panes,
+                    t(L10nKey::PanePickerTitle)
+                )))
         });
-        let footer_provider = card.content.provider.clone().map(|provider| {
-            div()
-                .flex_none()
-                .child(provider)
-                .into_any_element()
-        });
-        let footer_thinking = card.content.thinking_level.clone().map(|level| {
-            div()
-                .flex_none()
-                .child(SharedString::from(format!("think {level}")))
-                .into_any_element()
-        });
-        let footer_right = {
-            let mut right = div().flex().items_center().gap(px(8.));
-            if let Some(turns) = card.content.turns {
-                right = right.child(div().flex_none().child(SharedString::from(format!("{turns} turns"))));
+
+        let footer_row = build_footer_row(
+            &card.content,
+            reply_age.as_deref(),
+            ink,
+            ink_2,
+            dim,
+            chip_bg,
+            &mono_family,
+        );
+
+        // Tier 2 + 3: Unified summary & gradient metadata band (zero divider lines).
+        let bottom_band: Option<AnyElement> = if let Some(callout_text) = card.content.callout() {
+            let callout_bg = state_ink.opacity(if dark { 0.13 } else { 0.095 });
+            let callout_el = div()
+                .id("sidebar-preview-body")
+                .when(cfg!(test), |el| {
+                    el.debug_selector(|| "sidebar-preview-body".into())
+                })
+                .px(px(CARD_PAD_X))
+                .pt(px(8.))
+                .pb(px(2.))
+                .child(
+                    div()
+                        .relative()
+                        .rounded(px(7.))
+                        .bg(callout_bg)
+                        .pl(px(11.))
+                        .pr(px(10.))
+                        .py(px(7.))
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(6.))
+                                .bottom(px(6.))
+                                .w(px(2.5))
+                                .rounded(px(2.))
+                                .bg(state_ink),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(17.5))
+                                .text_color(ink)
+                                .line_clamp(3)
+                                .text_ellipsis()
+                                .child(callout_text.clone()),
+                        ),
+                );
+            let mut stack = div().flex().flex_col().child(callout_el);
+            if let Some(foot) = footer_row {
+                stack = stack.child(
+                    div()
+                        .id("sidebar-preview-foot")
+                        .when(cfg!(test), |el| {
+                            el.debug_selector(|| "sidebar-preview-foot".into())
+                        })
+                        .mt(px(4.))
+                        .pt(px(14.))
+                        .pb(px(10.))
+                        .px(px(CARD_PAD_X))
+                        .bg(foot_compact_bg)
+                        .child(foot),
+                );
+            } else {
+                stack = stack.pb(px(10.));
             }
-            if let Some(age) = reply_age {
-                right = right.child(div().flex_none().child(SharedString::from(format!("reply {age}"))));
-            }
-            right
+            Some(stack.into_any_element())
+        } else if let Some(prose_text) = card.content.prose() {
+            let has_foot = footer_row.is_some();
+            let wrap = div()
+                .id("sidebar-preview-body")
+                .when(cfg!(test), |el| {
+                    el.debug_selector(|| "sidebar-preview-body".into())
+                })
+                .relative()
+                .mt(px(7.))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .px(px(CARD_PAD_X))
+                        .pb(px(if has_foot { 32. } else { 12. }))
+                        .child(
+                            div()
+                                .max_h(px(PROSE_MAX_H))
+                                .overflow_hidden()
+                                .text_size(px(12.))
+                                .line_height(px(19.5))
+                                .text_color(ink_2)
+                                .line_clamp(4)
+                                .child(prose_text.clone()),
+                        ),
+                )
+                .when_some(footer_row, |wrap, foot| {
+                    wrap.child(
+                        div()
+                            .id("sidebar-preview-foot")
+                            .when(cfg!(test), |el| {
+                                el.debug_selector(|| "sidebar-preview-foot".into())
+                            })
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(FOOT_FADE_H))
+                            .px(px(CARD_PAD_X))
+                            .pb(px(10.))
+                            .flex()
+                            .items_end()
+                            .bg(foot_fade_bg)
+                            .child(foot),
+                    )
+                });
+            Some(wrap.into_any_element())
+        } else {
+            footer_row.map(|foot| {
+                div()
+                    .id("sidebar-preview-foot")
+                    .when(cfg!(test), |el| {
+                        el.debug_selector(|| "sidebar-preview-foot".into())
+                    })
+                    .mt(px(6.))
+                    .pt(px(14.))
+                    .pb(px(10.))
+                    .px(px(CARD_PAD_X))
+                    .bg(foot_compact_bg)
+                    .child(foot)
+                    .into_any_element()
+            })
         };
 
         let left = (left - 5. * (1. - p)).max(MARGIN);
         let preview = self.clone();
         let motion = preview.clone();
         let leave = preview.clone();
+        let has_bottom = bottom_band.is_some();
+
         Some(
             div()
                 .id("sidebar-preview-card")
@@ -674,11 +868,12 @@ impl SidebarPreview {
                 .left(px(left))
                 .top(px(top))
                 .w(px(placement.width))
-                .p(px(CARD_INSET))
                 .opacity(p)
                 .rounded(px(CARD_R))
                 .bg(fill)
-                .shadow_lg()
+                .border_1()
+                .border_color(border_color)
+                .shadow(shadows)
                 .overflow_hidden()
                 .child(crate::ui::activity_clock::ActivityClock::marker(
                     activity_clock,
@@ -715,83 +910,256 @@ impl SidebarPreview {
                         .when(cfg!(test), |head| {
                             head.debug_selector(|| "sidebar-preview-head".into())
                         })
-                        .h(px(HEAD_H))
                         .w_full()
-                        .px(px(8.))
-                        .overflow_hidden()
+                        .pt(px(12.))
+                        .px(px(CARD_PAD_X))
+                        .when(!has_bottom, |head| head.pb(px(12.)))
                         .flex()
-                        .items_center()
+                        .flex_col()
                         .gap(px(8.))
-                        .child(agent_icon)
                         .child(
                             div()
-                                .flex_1()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
                                 .min_w_0()
-                                .truncate()
-                                .text_size(px(12.5))
+                                .child(agent_icon)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(11.))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(ink_2)
+                                                .child(identity_name),
+                                        )
+                                        .when_some(card.content.location.clone(), |who, loc| {
+                                            who.child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(px(11.))
+                                                    .text_color(dim)
+                                                    .opacity(0.55)
+                                                    .child("·"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_family(mono_family.clone())
+                                                    .text_size(px(10.5))
+                                                    .text_color(dim)
+                                                    .child(loc),
+                                            )
+                                        }),
+                                )
+                                .when_some(panes_chip, |meta, chip| meta.child(chip))
+                                .when_some(status_pill, |meta, pill| meta.child(pill)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(px(13.5))
+                                .line_height(px(19.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(ink)
+                                .line_clamp(2)
+                                .text_ellipsis()
                                 .child(card.content.title.clone()),
-                        )
-                        .when_some(state_text, |head, text| {
-                            head.child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .text_size(px(10.5))
-                                    .text_color(dim)
-                                    .when(card.content.state != State::Quiet, |status| {
-                                        status.child(div().size(px(6.)).rounded_full().bg(state_ink))
-                                    })
-                                    .child(SharedString::from(text)),
-                            )
-                        }),
+                        ),
                 )
-                .child(
-                    div()
-                        .id("sidebar-preview-body")
-                        .when(cfg!(test), |body| {
-                            body.debug_selector(|| "sidebar-preview-body".into())
-                        })
-                        .h(px(BODY_H))
-                        .w_full()
-                        .my(px(WELL_GAP_Y))
-                        .p(px(10.))
-                        .rounded(px(WELL_R))
-                        .bg(terminal_bg)
-                        .overflow_hidden()
-                        .child(body),
-                )
-                .child(
-                    div()
-                        .id("sidebar-preview-foot")
-                        .when(cfg!(test), |foot| {
-                            foot.debug_selector(|| "sidebar-preview-foot".into())
-                        })
-                        .h(px(FOOT_H))
-                        .w_full()
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .overflow_hidden()
-                        .text_size(px(10.))
-                        .text_color(dim)
-                        .when_some(footer_model, |foot, model| foot.child(model))
-                        .when_some(footer_provider, |foot, provider| {
-                            foot.child(div().child("·")).child(provider)
-                        })
-                        .when_some(footer_thinking, |foot, thinking| {
-                            foot.child(div().child("·")).child(thinking)
-                        })
-                        .child(div().flex_1())
-                        .child(footer_right),
-                )
+                .when_some(bottom_band, |card, band| card.child(band))
                 .into_any_element(),
         )
     }
+}
+
+fn status_pill_element(
+    state: State,
+    state_ink: Hsla,
+    dark: bool,
+    elapsed: Option<&str>,
+    reply_age: Option<&str>,
+    mono_family: &SharedString,
+) -> Option<AnyElement> {
+    let (label, time) = match state {
+        State::Working => (t(L10nKey::AgentStatusWorking), elapsed),
+        State::Waiting => (t(L10nKey::AgentStatusWaiting), None),
+        State::Done => (t(L10nKey::AgentStatusDone), reply_age),
+        State::Error => (t(L10nKey::AgentStatusError), None),
+        State::Quiet => return None,
+    };
+    let pill_bg = state_ink.opacity(if dark { 0.14 } else { 0.10 });
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .px(px(7.5))
+            .py(px(2.5))
+            .rounded_full()
+            .bg(pill_bg)
+            .text_color(state_ink)
+            .child(div().flex_none().size(px(5.5)).rounded_full().bg(state_ink))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.5))
+                    .line_height(px(12.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(label),
+            )
+            .when_some(time, |pill, stamp| {
+                pill.child(
+                    div()
+                        .flex_none()
+                        .font_family(mono_family.clone())
+                        .text_size(px(10.))
+                        .line_height(px(12.5))
+                        .opacity(0.88)
+                        .child(SharedString::from(stamp.to_owned())),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+fn build_footer_row(
+    content: &CardContent,
+    reply_age: Option<&str>,
+    ink: Hsla,
+    ink_2: Hsla,
+    dim: Hsla,
+    chip_bg: Hsla,
+    mono_family: &SharedString,
+) -> Option<AnyElement> {
+    let mut left_items: Vec<AnyElement> = Vec::new();
+    let mut right_items: Vec<SharedString> = Vec::new();
+
+    if let Some(model) = content.model.clone() {
+        left_items.push(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(ink)
+                .child(model)
+                .into_any_element(),
+        );
+        if let Some(level) = content.thinking_level.clone() {
+            left_items.push(
+                div()
+                    .flex_none()
+                    .px(px(5.5))
+                    .py(px(1.5))
+                    .rounded(px(4.))
+                    .bg(chip_bg)
+                    .text_size(px(9.5))
+                    .line_height(px(12.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(ink_2)
+                    .child(level)
+                    .into_any_element(),
+            );
+        }
+        if let Some(provider) = content.provider.clone() {
+            left_items.push(
+                div()
+                    .flex_none()
+                    .text_color(dim)
+                    .opacity(0.45)
+                    .child("·")
+                    .into_any_element(),
+            );
+            left_items.push(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(dim)
+                    .child(provider)
+                    .into_any_element(),
+            );
+        }
+        if let Some(turns) = content.turns {
+            let count = turns.to_string();
+            right_items.push(SharedString::from(t_fmt(
+                L10nKey::SidebarUsageTurns,
+                &[("count", count.as_str())],
+            )));
+        }
+        if let Some(age) = reply_age
+            && content.state != State::Done
+        {
+            right_items.push(SharedString::from(age.to_owned()));
+        }
+    } else {
+        if let Some(cwd) = content.cwd.clone().filter(|cwd| !cwd.trim().is_empty()) {
+            left_items.push(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(ink)
+                    .child(cwd)
+                    .into_any_element(),
+            );
+        }
+        if let Some(age) = reply_age {
+            right_items.push(SharedString::from(age.to_owned()));
+        }
+    }
+
+    if left_items.is_empty() && right_items.is_empty() {
+        return None;
+    }
+
+    let mut right = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_color(dim);
+    for (index, item) in right_items.into_iter().enumerate() {
+        if index > 0 {
+            right = right.child(div().flex_none().opacity(0.45).child("·"));
+        }
+        right = right.child(div().flex_none().child(item));
+    }
+
+    Some(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .font_family(mono_family.clone())
+            .text_size(px(10.5))
+            .line_height(px(13.))
+            .text_color(ink_2)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .overflow_hidden()
+                    .children(left_items),
+            )
+            .child(right)
+            .into_any_element(),
+    )
 }
 
 fn format_elapsed(ms: u64) -> String {
@@ -818,20 +1186,25 @@ struct Placement {
     height: f32,
 }
 
-fn layout_size(viewport: Size<Pixels>, sidebar_edge: Pixels) -> Option<(f32, f32)> {
+fn layout_width(viewport: Size<Pixels>, sidebar_edge: Pixels) -> Option<f32> {
     let available = viewport.width.as_f32() - sidebar_edge.as_f32() - GAP - MARGIN;
-    let height = CARD_H.min(viewport.height.as_f32() - 2. * MARGIN);
-    // In a very narrow window, leave the source row usable. In a short one,
-    // a whole card is the only card worth showing: its three bands are fixed.
-    (available >= 160. && height >= CARD_H).then_some((CARD_W.min(available), height))
+    let max_h = viewport.height.as_f32() - 2. * MARGIN;
+    (available >= 160. && max_h >= MIN_CARD_H).then_some(CARD_W.min(available))
+}
+
+pub(crate) fn fits_viewport(viewport: Size<Pixels>, sidebar_edge: Pixels) -> bool {
+    layout_width(viewport, sidebar_edge).is_some()
 }
 
 fn place(
     anchor: Bounds<Pixels>,
+    estimated_height: f32,
     viewport: Size<Pixels>,
     sidebar_edge: Pixels,
 ) -> Option<Placement> {
-    let (width, height) = layout_size(viewport, sidebar_edge)?;
+    let width = layout_width(viewport, sidebar_edge)?;
+    let max_h = viewport.height.as_f32() - 2. * MARGIN;
+    let height = estimated_height.clamp(MIN_CARD_H, max_h);
     Some(Placement {
         x: sidebar_edge.as_f32() + GAP,
         y: (anchor.center().y.as_f32() - height / 2.).clamp(
@@ -841,84 +1214,6 @@ fn place(
         width,
         height,
     })
-}
-
-pub(crate) fn line_count(viewport: Size<Pixels>, sidebar_edge: Pixels) -> Option<usize> {
-    layout_size(viewport, sidebar_edge).map(|_| TAIL_LINES)
-}
-
-/// Keep the newest visible content and the visible cursor's row. A new shell
-/// often has its prompt near the top of an otherwise empty viewport.
-pub(crate) fn tail_lines(
-    snapshot: &crate::terminal::published::PublishedSnapshot,
-    count: usize,
-) -> Vec<String> {
-    use alacritty_terminal::vte::ansi::CursorShape;
-    let offset = snapshot.display_offset.min(snapshot.history_size);
-    let cursor = (snapshot.cursor.shape != CursorShape::Hidden)
-        .then(|| i64::from(snapshot.cursor.point.line.0) + offset as i64)
-        .and_then(|row| usize::try_from(row).ok())
-        .filter(|&row| row < snapshot.screen_lines);
-    preview_lines(snapshot.screen_lines, cursor, count, |row| {
-        snapshot
-            .viewport_line(row, offset)
-            .map(|row| row.cells.as_slice())
-    })
-}
-
-use alacritty_terminal::term::cell::{Cell, Flags};
-
-fn preview_lines<'a>(
-    total: usize,
-    cursor: Option<usize>,
-    count: usize,
-    row: impl Fn(usize) -> Option<&'a [Cell]>,
-) -> Vec<String> {
-    let last_output = (0..total).rev().find(|&i| {
-        row(i).is_some_and(|cells| {
-            cells.iter().any(|cell| {
-                !cell.flags.intersects(
-                    Flags::HIDDEN | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER,
-                ) && !cell.c.is_whitespace()
-                    && !cell.c.is_control()
-            })
-        })
-    });
-    let end = match (last_output, cursor) {
-        (Some(output), Some(cursor)) if cursor >= output && cursor - output < count => Some(cursor),
-        (Some(output), _) => Some(output),
-        (None, cursor) => cursor,
-    };
-    let Some(end) = end else {
-        return Vec::new();
-    };
-    ((end + 1).saturating_sub(count)..=end)
-        .map(|i| row(i).map(masked_row_text).unwrap_or_default())
-        .collect()
-}
-
-fn masked_row_text(cells: &[Cell]) -> String {
-    let mut text = String::new();
-    for cell in cells {
-        if cell
-            .flags
-            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-        {
-            continue;
-        }
-        if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
-            text.push(' ');
-            if cell.flags.contains(Flags::WIDE_CHAR) {
-                text.push(' ');
-            }
-            continue;
-        }
-        text.push(cell.c);
-        if let Some(marks) = cell.zerowidth() {
-            text.extend(marks.iter().filter(|mark| !mark.is_control()));
-        }
-    }
-    text.trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -938,14 +1233,17 @@ mod tests {
             title: title.into(),
             agent: None,
             remote: false,
+            location: None,
+            cwd: None,
+            panes: 1,
             model: None,
             provider: None,
             thinking_level: None,
             turns: None,
             since_ms: None,
+            message: None,
             answer: None,
             reply_at_secs: None,
-            lines: vec![],
             state: State::Quiet,
         }
     }
@@ -966,12 +1264,20 @@ mod tests {
         let mut inner = Inner::default();
         let (first, second) = (row(100.), row(300.));
         let viewport = size(px(1200.), px(800.));
-        let a = place(first.bounds, viewport, px(260.)).unwrap();
-        let b = place(second.bounds, viewport, px(260.)).unwrap();
+        let first_content = content("first");
+        let second_content = content("second");
+        let a = place(first.bounds, first_content.estimated_height(), viewport, px(260.)).unwrap();
+        let b = place(
+            second.bounds,
+            second_content.estimated_height(),
+            viewport,
+            px(260.),
+        )
+        .unwrap();
         let start = Instant::now();
-        SidebarPreview::show_card(&mut inner, first, content("first"), a, start, true);
+        SidebarPreview::show_card(&mut inner, first, first_content, a, start, true);
         let switch = start + ENTER;
-        SidebarPreview::show_card(&mut inner, second, content("second"), b, switch, true);
+        SidebarPreview::show_card(&mut inner, second, second_content, b, switch, true);
         let card = inner.card.as_ref().unwrap();
         assert_eq!(card.content.title.as_ref(), "second");
         assert_eq!(inner.fade.value(switch), 1.);
@@ -992,60 +1298,21 @@ mod tests {
     fn placement_fits_beside_the_rail_even_when_narrow_or_short() {
         let anchor = row(580.).bounds;
         let viewport = size(px(540.), px(260.));
-        let p = place(anchor, viewport, px(260.)).unwrap();
+        let p = place(anchor, 150., viewport, px(260.)).unwrap();
         assert_eq!(p.x, 270.);
         assert!(p.x + p.width <= 540. - MARGIN && p.y + p.height <= 260. - MARGIN);
-        assert!(place(anchor, size(px(300.), px(600.)), px(260.)).is_none());
-        // The compact card remains fixed-height, so a short window opens
-        // nothing rather than cutting off its footer.
-        assert!(place(anchor, size(px(540.), px(180.)), px(260.)).is_none());
+        assert!(place(anchor, 150., size(px(300.), px(600.)), px(260.)).is_none());
+        // Too short for even a compact summary card opens nothing.
+        assert!(place(anchor, 150., size(px(540.), px(90.)), px(260.)).is_none());
     }
 
     #[test]
-    fn conceal_masks_text_combining_marks_and_preserves_cell_width() {
-        let mut mark = Cell {
-            c: '秘',
-            flags: Flags::HIDDEN | Flags::WIDE_CHAR,
-            ..Cell::default()
-        };
-        mark.push_zerowidth('́');
-        let cells = [
-            Cell {
-                c: 'a',
-                ..Cell::default()
-            },
-            mark,
-            Cell {
-                flags: Flags::WIDE_CHAR_SPACER,
-                ..Cell::default()
-            },
-            Cell {
-                c: 's',
-                flags: Flags::HIDDEN,
-                ..Cell::default()
-            },
-            Cell {
-                c: 'b',
-                ..Cell::default()
-            },
-        ];
-        assert_eq!(masked_row_text(&cells), "a   b");
-    }
-
-    #[test]
-    fn a_new_shell_prompt_and_cursor_survive_trailing_blank_rows() {
-        let mut rows = vec![vec![Cell::default(); 10]; 30];
-        rows[1][0].c = '$';
-        rows[1][1].c = 'x';
-        let read = |row: usize| rows.get(row).map(Vec::as_slice);
-        assert_eq!(preview_lines(30, Some(1), 9, read), ["", "$x"]);
-        assert_eq!(preview_lines(30, Some(2), 2, read), ["$x", ""]);
-        assert_eq!(preview_lines(30, None, 1, read), ["$x"]);
-        assert_eq!(preview_lines(30, Some(29), 9, read), ["", "$x"]);
-
-        rows[29][0].c = '#';
-        let read = |row: usize| rows.get(row).map(Vec::as_slice);
-        assert_eq!(preview_lines(30, Some(1), 2, read), ["", "#"]);
+    fn compact_cards_estimate_shorter_than_summary_cards() {
+        let compact = content("cargo watch");
+        let mut with_summary = content("Redesign sidebar hover summary card");
+        with_summary.answer = Some("Updated gradient footer and removed terminal well.".into());
+        with_summary.model = Some("opus-4.5".into());
+        assert!(compact.estimated_height() < with_summary.estimated_height());
     }
 
     #[gpui::test]
@@ -1147,7 +1414,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_card_stacks_a_head_a_body_and_a_state_line(cx: &mut gpui::TestAppContext) {
+    fn compact_card_omits_empty_body_and_stays_compact(cx: &mut gpui::TestAppContext) {
         let (_app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 1);
         vcx.run_until_parked();
         let source = vcx.debug_bounds("sidebar-row-0").unwrap().center();
@@ -1158,14 +1425,94 @@ mod tests {
             .debug_bounds("sidebar-preview")
             .expect("the card is open");
         let head = vcx.debug_bounds("sidebar-preview-head").unwrap();
+        assert!(vcx.debug_bounds("sidebar-preview-body").is_none());
+        assert!(card.size.height >= head.size.height);
+        assert!(
+            card.size.height < px(140.),
+            "a plain shell without summary stays compact instead of painting a 160px box"
+        );
+    }
+
+    #[gpui::test]
+    fn summary_card_layers_gradient_footer_over_prose_body(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 1);
+        vcx.run_until_parked();
+        let clock = app.read_with(&vcx, |app, _| app.activity_clock.clone());
+        let preview = SidebarPreview::default();
+        let source = row(120.);
+        let viewport = size(px(900.), px(600.));
+        let mut rich = content("Redesign sidebar hover summary card");
+        rich.agent = Some(CLIAgent::Claude);
+        rich.state = State::Working;
+        rich.location = Some("essrj · main".into());
+        rich.answer = Some(
+            "Removed the dark terminal well and layered a soft gradient footer carrying model, thinking level, turns, and activity age."
+                .into(),
+        );
+        rich.model = Some("opus-4.5".into());
+        rich.thinking_level = Some("high".into());
+        rich.turns = Some(7);
+        preview.open(
+            source.tab,
+            source.bounds,
+            rich,
+            viewport,
+            px(260.),
+            Instant::now(),
+        );
+        vcx.draw(point(px(0.), px(0.)), viewport, |_, cx| {
+            let card = preview
+                .render(Instant::now(), viewport, px(260.), &clock, cx)
+                .expect("summary card renders");
+            div().size_full().relative().child(card)
+        });
+        let head = vcx.debug_bounds("sidebar-preview-head").unwrap();
         let body = vcx.debug_bounds("sidebar-preview-body").unwrap();
         let foot = vcx.debug_bounds("sidebar-preview-foot").unwrap();
-        // Three fixed bands: a card that slides down the rail must not resize
-        // under the pointer.
-        assert_eq!(head.size.height, px(HEAD_H));
-        assert_eq!(body.size.height, px(BODY_H));
-        assert_eq!(foot.size.height, px(FOOT_H));
-        assert!(head.bottom() <= body.top() && body.bottom() <= foot.top());
-        assert!(card.size.height >= px(HEAD_H + BODY_H + FOOT_H));
+        assert!(head.bottom() <= body.top());
+        assert!(
+            foot.top() >= body.top() && foot.bottom() <= body.bottom() + px(1.),
+            "the gradient footer overlays the lower edge of the summary body"
+        );
+    }
+
+    #[gpui::test]
+    fn waiting_callout_stays_above_footer_without_overlap(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 1);
+        vcx.run_until_parked();
+        let clock = app.read_with(&vcx, |app, _| app.activity_clock.clone());
+        let preview = SidebarPreview::default();
+        let source = row(120.);
+        let viewport = size(px(900.), px(600.));
+        let mut waiting = content("Fix split mouse reporting");
+        waiting.agent = Some(CLIAgent::Codex);
+        waiting.state = State::Waiting;
+        waiting.panes = 2;
+        waiting.message = Some("Approve cargo test --workspace split_hit".into());
+        waiting.model = Some("gpt-5.3-codex".into());
+        waiting.thinking_level = Some("medium".into());
+        waiting.turns = Some(4);
+        preview.open(
+            source.tab,
+            source.bounds,
+            waiting,
+            viewport,
+            px(260.),
+            Instant::now(),
+        );
+        vcx.draw(point(px(0.), px(0.)), viewport, |_, cx| {
+            let card = preview
+                .render(Instant::now(), viewport, px(260.), &clock, cx)
+                .expect("waiting card renders");
+            div().size_full().relative().child(card)
+        });
+        let head = vcx.debug_bounds("sidebar-preview-head").unwrap();
+        let body = vcx.debug_bounds("sidebar-preview-body").unwrap();
+        let foot = vcx.debug_bounds("sidebar-preview-foot").unwrap();
+        assert!(head.bottom() <= body.top());
+        assert!(
+            body.bottom() <= foot.top(),
+            "callout text sits cleanly above the gradient footer so it is never obscured"
+        );
     }
 }

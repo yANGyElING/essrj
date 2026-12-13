@@ -1021,6 +1021,7 @@ impl Tty7App {
                 // corner they both open into. The displaced menu keeps its
                 // exit fade — being replaced is still a close.
                 this.close_think_menu(cx);
+                this.close_usage_popover(cx);
                 this.model_menu_open = !this.model_menu_open;
                 if this.model_menu_open {
                     this.model_menu_gen = this.menu_enter_gen();
@@ -1097,6 +1098,7 @@ impl Tty7App {
             .on_click(cx.listener(|this, _, _window, cx| {
                 cx.stop_propagation();
                 this.close_model_menu(cx);
+                this.close_usage_popover(cx);
                 this.think_menu_open = !this.think_menu_open;
                 if this.think_menu_open {
                     this.think_menu_gen = this.menu_enter_gen();

@@ -84,7 +84,8 @@ impl Tty7App {
     /// over a freshly opened card, with rows that still take clicks, would
     /// intercept the input meant for it.
     pub(crate) fn fading_visible(&self, overlay: &str) -> bool {
-        self.menu_fade_gen(overlay).is_some() && !(self.model_menu_open || self.think_menu_open)
+        self.menu_fade_gen(overlay).is_some()
+            && !(self.model_menu_open || self.think_menu_open || self.sidebar_usage.open)
     }
 }
 

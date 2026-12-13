@@ -64,6 +64,7 @@ pub(crate) mod sidebar_panes;
 pub(crate) mod sidebar_preview;
 pub mod sidebar_recent;
 pub mod sidebar_rows;
+pub(crate) mod sidebar_usage;
 pub(crate) mod sidebar_width;
 pub mod ssh_connect;
 pub mod ssh_prompt;

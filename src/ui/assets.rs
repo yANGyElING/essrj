@@ -64,6 +64,8 @@ fn agent_icon(path: &str) -> Option<&'static [u8]> {
         "icons/overview.svg" => include_bytes!("../../assets/icons/overview.svg"),
         "icons/token-usage.svg" => include_bytes!("../../assets/icons/token-usage.svg"),
         "icons/token-cost.svg" => include_bytes!("../../assets/icons/token-cost.svg"),
+        "icons/usage-table.svg" => include_bytes!("../../assets/icons/usage-table.svg"),
+        "icons/usage-chart.svg" => include_bytes!("../../assets/icons/usage-chart.svg"),
         "icons/circle-check.svg" => include_bytes!("../../assets/icons/circle-check.svg"),
         "icons/todo-board.svg" => include_bytes!("../../assets/icons/todo-board.svg"),
         "icons/pencil.svg" => include_bytes!("../../assets/icons/pencil.svg"),
