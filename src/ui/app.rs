@@ -13280,25 +13280,25 @@ impl Tty7App {
         }
         let viewport = window.viewport_size();
         let sidebar_edge = px(self.sidebar_drawn_px(window, cx));
-        let Some(lines) = crate::ui::sidebar_preview::line_count(viewport, sidebar_edge) else {
+        if !crate::ui::sidebar_preview::fits_viewport(viewport, sidebar_edge) {
             preview.cancel();
             return None;
-        };
+        }
         preview.retain_tabs(|id| self.tabs.iter().any(|tab| tab.tree_id.get() == id));
         let now = std::time::Instant::now();
         preview.settle(now);
         if let Some((tab, anchor)) = preview.take_ready(window.mouse_position()) {
-            if let Some(content) = self.preview_content(tab, lines, window, cx) {
+            if let Some(content) = self.preview_content(tab, window, cx) {
                 preview.open(tab, anchor, content, viewport, sidebar_edge, now);
             } else {
                 preview.cancel();
             }
         }
         // The card is deliberately a live snapshot, not a one-second-old
-        // tooltip. Terminal publication, agent status and the log mtime all
-        // advance independently while the pointer remains over the row.
+        // tooltip. Agent status, metadata and the log mtime all advance
+        // independently while the pointer remains over the row.
         if let Some(tab) = preview.displayed_tab() {
-            if let Some(content) = self.preview_content(tab, lines, window, cx) {
+            if let Some(content) = self.preview_content(tab, window, cx) {
                 preview.refresh_content(tab, content);
             } else {
                 preview.cancel();
@@ -13310,20 +13310,19 @@ impl Tty7App {
         preview.render(now, viewport, sidebar_edge, &self.activity_clock, cx)
     }
 
-    /// What the card says about `tab`.
+    /// What the summary card says about `tab`.
     ///
-    /// The screen is read once, here, off the publication the terminal already
-    /// keeps for the UI — never off the parser's term lock, which belongs to
-    /// another thread. A tab that is still connecting has no screen to show and
-    /// opens nothing.
+    /// Keeps every field anchored to the same leaf so title, agent identity,
+    /// workspace context and session metadata never cross a split. A tab that
+    /// is still connecting has no leaf to inspect and opens nothing.
     fn preview_content(
         &self,
         tab_id: tty7_core::core::machine::TabId,
-        line_count: usize,
         window: &Window,
         cx: &App,
     ) -> Option<crate::ui::sidebar_preview::CardContent> {
         use crate::core::cli_agent::AgentStatus;
+        use crate::daemon::protocol::RemoteKind;
         use crate::ui::sidebar_preview::{CardContent, State};
 
         let index = self
@@ -13334,16 +13333,13 @@ impl Tty7App {
         let view = tab.title_leaf(Some(window), cx)?;
         let (label, home) = tab.label_view_for_leaf(Some(&view), cx);
         let view_data = view.read(cx);
-        let snapshot = view_data.terminal.published.snapshot();
         let icon_agent = view_data.agent();
         let session_agent = view_data.status_agent();
         let session = view_data.agent_session();
-        let answer = session
-            .as_ref()
-            .and_then(|session| {
-                let id = session.session_id.as_deref()?;
-                crate::ui::recent_sessions::last_reply_preview(session_agent?, id)
-            });
+        let answer = session.as_ref().and_then(|session| {
+            let id = session.session_id.as_deref()?;
+            crate::ui::recent_sessions::last_reply_preview(session_agent?, id)
+        });
         let state = match session.as_ref().map(|session| session.status) {
             Some(AgentStatus::Working) => State::Working,
             Some(AgentStatus::Waiting) => State::Waiting,
@@ -13351,13 +13347,49 @@ impl Tty7App {
             Some(AgentStatus::Error) => State::Error,
             _ => State::Quiet,
         };
-        // Keep the whole card anchored to the same leaf: title, screen,
-        // agent identity and session metadata must never cross a split.
-        let lines = crate::ui::sidebar_preview::tail_lines(&snapshot, line_count);
+        let remote_ctx = view_data.remote_context();
+        let ssh_target = remote_ctx
+            .as_ref()
+            .filter(|r| matches!(r.kind, RemoteKind::Ssh | RemoteKind::NativeSsh))
+            .map(|r| r.target.as_str())
+            .filter(|target| !target.trim().is_empty());
+        let raw_cwd = label
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty());
+        let abbrev_cwd = raw_cwd
+            .map(|cwd| crate::ui::tab_strip::abbreviate_home(cwd, home.as_deref()).into_owned());
+        let full_cwd = match (ssh_target, abbrev_cwd.as_deref()) {
+            (Some(host), Some(path)) => Some(gpui::SharedString::from(format!("{host}:{path}"))),
+            (Some(host), None) => Some(gpui::SharedString::from(host.to_owned())),
+            (None, Some(path)) => Some(gpui::SharedString::from(path.to_owned())),
+            (None, None) => None,
+        };
+        let dir_leaf = raw_cwd.and_then(|cwd| {
+            cwd.split(['/', '\\'])
+                .filter(|part| !part.is_empty())
+                .next_back()
+        });
+        let branch = view_data
+            .git_status(cx)
+            .map(|git| git.branch)
+            .filter(|branch| !branch.trim().is_empty());
+        let location = match (ssh_target.or(dir_leaf), branch.as_deref()) {
+            (Some(place), Some(branch)) => {
+                Some(gpui::SharedString::from(format!("{place} · {branch}")))
+            }
+            (Some(place), None) => Some(gpui::SharedString::from(place.to_owned())),
+            (None, Some(branch)) => Some(gpui::SharedString::from(branch.to_owned())),
+            (None, None) => None,
+        };
         Some(CardContent {
             title: crate::ui::tab_strip::full_label_of(&label, index, home.as_deref()).into(),
             agent: session_agent.or(icon_agent),
-            remote: view_data.remote_context().is_some(),
+            remote: remote_ctx.is_some(),
+            location,
+            cwd: full_cwd,
+            panes: label.panes,
             model: session
                 .as_ref()
                 .and_then(|session| session.model.clone())
@@ -13370,11 +13402,17 @@ impl Tty7App {
                 .as_ref()
                 .and_then(|session| session.thinking_level.clone())
                 .map(gpui::SharedString::from),
-            turns: session.as_ref().map(|session| session.turns).filter(|&turns| turns > 0),
+            turns: session
+                .as_ref()
+                .map(|session| session.turns)
+                .filter(|&turns| turns > 0),
             since_ms: session.as_ref().and_then(|session| session.since_ms),
+            message: session
+                .as_ref()
+                .and_then(|session| session.message.clone())
+                .map(gpui::SharedString::from),
             answer: answer.as_ref().map(|reply| reply.text.clone().into()),
             reply_at_secs: answer.and_then(|reply| reply.at_unix_secs),
-            lines,
             state,
         })
     }
@@ -18318,25 +18356,13 @@ mod tab_focus_memory_tests {
     fn sidebar_preview_reads_the_remembered_pane_and_uses_its_full_title(cx: &mut TestAppContext) {
         use crate::terminal::view::quiet_test_pane;
         use crate::ui::app::test_window::harness_with_tabs;
-        use alacritty_terminal::vte::ansi::Handler as _;
 
         let (app, mut vcx, _main_streams) = harness_with_tabs(cx, 1);
         let long_title = "Review the sidebar preview in the right split after switching tabs";
-        let (id, ready, _split_streams) = app.update_in(&mut vcx, |app, window, cx| {
+        let (id, _split_streams) = app.update_in(&mut vcx, |app, window, cx| {
             let (left, left_stream) = quiet_test_pane(2, window, cx);
             let (right, right_stream) = quiet_test_pane(3, window, cx);
-            let ready = [(&left, "left prompt"), (&right, "right prompt")].map(|(view, text)| {
-                view.read(cx)
-                    .terminal
-                    .published
-                    .enqueue_with_result(move |term| {
-                        for ch in text.chars() {
-                            term.input(ch);
-                        }
-                    })
-                    .ok()
-                    .expect("queue test output")
-            });
+            left.update(cx, |view, _| view.title = "left pane".to_string());
             right.update(cx, |view, _| view.title = long_title.to_string());
             let tab = Tab::new(Pane::split_node(
                 Axis::Horizontal,
@@ -18348,24 +18374,13 @@ mod tab_focus_memory_tests {
             app.tabs.push(tab);
             remember_leaf_in(&mut app.tabs, right.entity_id());
             cx.notify();
-            (id, ready, (left_stream, right_stream))
+            (id, (left_stream, right_stream))
         });
-        for rx in ready {
-            smol::block_on(async {
-                smol::future::race(async { rx.recv().await.is_ok() }, async {
-                    smol::Timer::after(std::time::Duration::from_secs(2)).await;
-                    false
-                })
-                .await
-            })
-            .then_some(())
-            .expect("terminal published test output");
-        }
         app.update_in(&mut vcx, |app, window, cx| {
             assert_eq!(app.active, 0);
-            let card = app.preview_content(id, 9, window, cx).unwrap();
+            let card = app.preview_content(id, window, cx).unwrap();
             assert_eq!(card.title.as_ref(), long_title);
-            assert_eq!(card.lines, ["right prompt"]);
+            assert_eq!(card.panes, 2);
         });
     }
 
