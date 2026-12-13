@@ -47,6 +47,7 @@ const MARGIN: f32 = 8.;
 /// compact rows with the same breathing room as the approved card.
 const TAIL_LINES: usize = 7;
 /// What the card's state line says, and the colour of its dot.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum State {
     /// Nothing to report: a plain shell, or an agent that never opened a session.
     #[default]

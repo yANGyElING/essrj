@@ -32,3 +32,6 @@ repomix-output.*
 # Local Emma and Pi runtime state
 /.emma/
 /.pi/
+.cargo-test-logs/
+.demo-shots/
+dist-backup-*/
