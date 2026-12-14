@@ -16,8 +16,8 @@ pub(crate) fn workspace_color(cx: &App) -> Hsla {
 
 fn pane_radius(position: crate::core::config::TabBarPosition) -> f32 {
     match position {
-        crate::core::config::TabBarPosition::Left => 13.,
-        crate::core::config::TabBarPosition::Top => 13.,
+        crate::core::config::TabBarPosition::Left => 10.,
+        crate::core::config::TabBarPosition::Top => 10.,
     }
 }
 
@@ -206,12 +206,12 @@ mod tests {
     #[test]
     fn decoration_radius_tracks_layout_and_fits_small_panes() {
         use crate::core::config::TabBarPosition;
-        assert_eq!(super::pane_radius(TabBarPosition::Left), 13.);
-        assert_eq!(super::pane_radius(TabBarPosition::Top), 13.);
-        assert_eq!(super::fitted_radius(13., 100., 80.), 13.);
-        assert_eq!(super::fitted_radius(13., 12., 80.), 6.);
-        assert_eq!(super::fitted_radius(13., 100., 8.), 4.);
-        assert_eq!(super::fitted_radius(13., 0., 0.), 0.);
+        assert_eq!(super::pane_radius(TabBarPosition::Left), 10.);
+        assert_eq!(super::pane_radius(TabBarPosition::Top), 10.);
+        assert_eq!(super::fitted_radius(10., 100., 80.), 10.);
+        assert_eq!(super::fitted_radius(10., 12., 80.), 6.);
+        assert_eq!(super::fitted_radius(10., 100., 8.), 4.);
+        assert_eq!(super::fitted_radius(10., 0., 0.), 0.);
     }
 
     #[test]
