@@ -323,6 +323,50 @@ struct AgentSlot {
     replayed: bool,
 }
 
+struct ColorSchemeQueryScanner {
+    state: u8,
+}
+
+impl ColorSchemeQueryScanner {
+    fn feed(&mut self, bytes: &[u8], proxy: &EventProxy) {
+        for &byte in bytes {
+            self.state = match (self.state, byte) {
+                (0, 0x1b) => 1,
+                (1, b'[') => 2,
+                (2, b'?') => 3,
+                (3, b'9') => 4,
+                (4, b'9') => 5,
+                (5, b'6') => 6,
+                (6, b'n') => {
+                    proxy.send_event(color_scheme_query_event());
+                    0
+                }
+                (_, 0x1b) => 1,
+                _ => 0,
+            };
+        }
+    }
+}
+
+fn color_scheme_query_event() -> AlacEvent {
+    AlacEvent::ColorRequest(
+        257,
+        Arc::new(|rgb| {
+            let channel = |value: u8| {
+                let value = f32::from(value) / 255.;
+                if value <= 0.03928 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let luminance =
+                0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b);
+            format!("\x1b[?997;{}n", if luminance < 0.5 { 1 } else { 2 })
+        }),
+    )
+}
+
 struct ReaderSignals {
     cwd: Arc<Mutex<Option<PathBuf>>>,
     shell: Arc<Mutex<ShellState>>,
@@ -714,6 +758,10 @@ struct LinkWriter {
     thread: Option<JoinHandle<()>>,
     input_lease: Mutex<InputOwnership>,
     protocol_reply: Mutex<Option<Vec<u8>>>,
+    /// Latest theme report waiting for protected writer admission. Theme
+    /// changes are sideband notifications, so they need their own retained
+    /// slot rather than competing with an in-flight OSC/clipboard reply.
+    color_scheme_report: Mutex<Option<Vec<u8>>>,
 }
 
 impl LinkWriter {
@@ -732,6 +780,7 @@ impl LinkWriter {
             thread: Some(thread),
             input_lease: Mutex::new(InputOwnership::default()),
             protocol_reply: Mutex::new(None),
+            color_scheme_report: Mutex::new(None),
         })
     }
 }
@@ -1907,6 +1956,7 @@ impl RemoteTerminal {
                 // against the bytes before its `D`, not the whole batch.
                 let mut command_tok = OscTokenizer::new(&[b"133"]);
                 let mut command_cursor = CommandCursorStyle::default();
+                let mut color_scheme_queries = ColorSchemeQueryScanner { state: 0 };
                 let mut pending: Vec<u8> = buffered;
                 // Kitty-graphics decode runs on its own thread with newest-frame
                 // coalescing (issue #213): inflating a full-window browser frame
@@ -1998,6 +2048,7 @@ impl RemoteTerminal {
                                     });
                                 }
                                 command_cuts(&mut command_tok, &out_batch, &mut cuts);
+                                color_scheme_queries.feed(&out_batch, &proxy);
                                 {
                                     let t0 = trace.then(std::time::Instant::now);
                                     let interaction_start = proxy.interaction_trace.as_ref().and_then(std::sync::Weak::upgrade).map(|_| std::time::Instant::now());
@@ -2748,6 +2799,31 @@ impl RemoteTerminal {
 
     pub(super) fn protocol_pending(&self) -> bool {
         self.link.protocol_reply.lock().unwrap().is_some()
+    }
+
+    pub(super) fn try_write_color_scheme_report(
+        &self,
+        bytes: &'static [u8],
+    ) -> std::io::Result<()> {
+        {
+            let mut pending = self.link.color_scheme_report.lock().unwrap();
+            *pending = Some(bytes.to_vec());
+        }
+        self.retry_color_scheme_report()
+    }
+
+    pub(super) fn retry_color_scheme_report(&self) -> std::io::Result<()> {
+        let Some(bytes) = self.link.color_scheme_report.lock().unwrap().take() else {
+            return Ok(());
+        };
+        match self.try_write_protected(bytes.clone()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                *self.link.color_scheme_report.lock().unwrap() = Some(bytes);
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn write_protected<B: Into<Cow<'static, [u8]>>>(&self, bytes: B) {

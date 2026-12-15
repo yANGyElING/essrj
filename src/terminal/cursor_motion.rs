@@ -361,7 +361,8 @@ impl CursorMotion {
         let Some(slide) = self.slide.take() else {
             return;
         };
-        let progress = now.saturating_sub(slide.started).as_secs_f64() / crate::ui::motion::scale(DURATION).as_secs_f64();
+        let progress = now.saturating_sub(slide.started).as_secs_f64()
+            / crate::ui::motion::scale(DURATION).as_secs_f64();
         if progress >= 1.0 {
             self.visual = slide.target;
             return;

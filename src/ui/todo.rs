@@ -3,25 +3,30 @@
 //!
 //! This file is the shell — open/compose lifecycle, the frame, keyboard and
 //! the helpers every part shares. The parts live beside it: `todo_chrome`
-//! (header, project rail, composer), `todo_list`, `todo_board`, `todo_panel`.
-//! State and actions are in `todo_state`; the model in `inbox_tasks`.
+//! (header, filters, inline card composer, floating menus/bulk bar),
+//! `todo_list`, `todo_board`, `todo_panel`. State and actions are in
+//! `todo_state`; the model in `inbox_tasks`.
+
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Div, Focusable as _, FontWeight, Hsla, IntoElement, KeyDownEvent,
-    ParentElement, Styled, Window, div, prelude::*, px,
+    AnimationExt as _, AnyElement, App, Context, Div, Focusable as _, FontWeight, Hsla,
+    IntoElement, KeyDownEvent, ParentElement, SharedString, Styled, Window, canvas, div,
+    prelude::*, px,
 };
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 
-use crate::core::config::Config;
+use crate::core::{cli_agent::CLIAgent, config::Config};
 use crate::ui::{
     app::Tty7App,
     ideas::{IdeaKind, IdeaPriority},
     inbox_tasks::{Phase, Stage, Task, ViewMode},
+    todo_state::StatusFilter,
 };
 
 /// Shared content width of the Inbox page. Keeping both views on the same
 /// column means switching between them does not shift the surrounding chrome.
-pub(crate) const INBOX_MAX_WIDTH: f32 = 1360.;
+pub(crate) const INBOX_MAX_WIDTH: f32 = 1440.;
 
 /// Room under the content for the floating bulk bar and toast, which sit 22px
 /// off the bottom edge and are 42 high. Both views reserve it so the last row
@@ -31,23 +36,35 @@ pub(crate) const INBOX_BOTTOM_INSET: f32 = 84.;
 #[derive(Clone, Copy)]
 pub(crate) struct Colors {
     pub(crate) board: Hsla,
+    pub(crate) tray: Hsla,
+    pub(crate) tray_line: Hsla,
     pub(crate) column: Hsla,
     pub(crate) card: Hsla,
+    pub(crate) card_active: Hsla,
     pub(crate) hover: Hsla,
     pub(crate) chip: Hsla,
     pub(crate) line: Hsla,
-    /// The quieter hairline inside columns and above the composer's actions.
+    /// The quieter hairline inside cards and panels.
     pub(crate) line_soft: Hsla,
     pub(crate) text: Hsla,
-    /// Readable secondary text: counts, card metadata, and quiet hints.
+    /// Readable secondary text: counts, metadata, and quiet labels.
     pub(crate) sub: Hsla,
-    /// Decorative only: group labels and inactive icons. Keep text on `sub`.
+    /// User's raw original words below the optimized title.
+    pub(crate) orig: Hsla,
+    /// Decorative only: group labels and inactive icons.
     pub(crate) faint: Hsla,
     /// Card hover edges and the composer's focus edge: a step above `line`.
     pub(crate) line_strong: Hsla,
     pub(crate) blue: Hsla,
+    pub(crate) blue_bg: Hsla,
     pub(crate) green: Hsla,
+    pub(crate) green_bg: Hsla,
+    pub(crate) amber: Hsla,
+    pub(crate) amber_bg: Hsla,
+    pub(crate) amber_soft: Hsla,
+    pub(crate) amber_border: Hsla,
     pub(crate) red: Hsla,
+    pub(crate) red_bg: Hsla,
 }
 
 impl Colors {
@@ -55,21 +72,36 @@ impl Colors {
         let dark = crate::ui::presets::surface_is_dark(cx.theme().background);
         let color =
             |dark_value, light_value| gpui::rgb(if dark { dark_value } else { light_value }).into();
+        let blue: Hsla = color(0x82aaff, 0x2f6fe4);
+        let green: Hsla = color(0x4cc38a, 0x1a7f52);
+        let amber: Hsla = color(0xf0c25c, 0xb8780a);
+        let red: Hsla = color(0xff7b85, 0xc93c45);
         Self {
-            board: color(0x0a0b0e, 0xf7f7f9),
-            column: color(0x14151a, 0xffffff),
-            card: color(0x14151a, 0xffffff),
-            hover: color(0x181920, 0xf5f5f8),
-            chip: color(0x1c1d24, 0xeeeef2),
-            line: color(0x21232a, 0xe4e4ea),
-            line_strong: color(0x333640, 0xcfd0d8),
-            line_soft: color(0x191b21, 0xededf1),
-            text: color(0xeef0f5, 0x1b1c21),
-            sub: color(0x9da0ac, 0x63666f),
-            faint: color(0x8d909c, 0x6d717d),
-            blue: color(0x82aaff, 0x2f6fe4),
-            green: color(0x4cc38a, 0x1a7f52),
-            red: color(0xff7b85, 0xc93c45),
+            board: color(0x0a0b0e, 0xf6f7f9),
+            tray: color(0x101116, 0xeff1f5),
+            tray_line: color(0x1b1d24, 0xe3e6ed),
+            column: color(0x13141a, 0xffffff),
+            card: color(0x16171f, 0xffffff),
+            card_active: color(0x191e2c, 0xf2f6ff),
+            hover: color(0x1b1d26, 0xfcfcfd),
+            chip: color(0x1d1f28, 0xebedf2),
+            line: color(0x232530, 0xdfe2ea),
+            line_strong: color(0x343847, 0xc6cbd6),
+            line_soft: color(0x1b1d26, 0xeaecf2),
+            text: color(0xeef0f5, 0x191b22),
+            sub: color(0x969aa8, 0x5c606e),
+            orig: color(0x787d8e, 0x7b8091),
+            faint: color(0x5d6170, 0x9095a4),
+            blue,
+            blue_bg: blue.opacity(if dark { 0.13 } else { 0.10 }),
+            green,
+            green_bg: green.opacity(if dark { 0.13 } else { 0.10 }),
+            amber,
+            amber_bg: amber.opacity(if dark { 0.14 } else { 0.14 }),
+            amber_soft: amber.opacity(if dark { 0.065 } else { 0.09 }),
+            amber_border: amber.opacity(if dark { 0.36 } else { 0.40 }),
+            red,
+            red_bg: red.opacity(if dark { 0.13 } else { 0.10 }),
         }
     }
 }
@@ -99,8 +131,7 @@ impl Tty7App {
         cx.notify();
     }
 
-    /// Unfolds the composer and puts the cursor in it. A draft survives a
-    /// glance back at the terminal.
+    /// Opens the inline card composer at the bottom of `待办` and focuses it.
     pub(crate) fn begin_todo_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.todo_compose_open && self.todo_ui.compose_project.is_none() {
             self.todo_ui.compose_project = self.recent_workspace_key(cx).map(|path| {
@@ -111,11 +142,15 @@ impl Tty7App {
                 (name, path.display().to_string())
             });
         }
+        self.todo_ui.expand_lane(StatusFilter::Pending);
+        self.todo_ui.close_menu();
         self.todo_compose_open = true;
         self.todo_compose_error = None;
-        self.todo_compose_title = None;
-        self.todo_ui.compose_project_open = false;
-        let handle = self.todo_compose.read(cx).focus_handle(cx);
+        let handle = if self.todo_compose_title.is_some() {
+            self.todo_compose_title_input.read(cx).focus_handle(cx)
+        } else {
+            self.todo_compose.read(cx).focus_handle(cx)
+        };
         window.focus(&handle, cx);
         cx.notify();
     }
@@ -125,7 +160,10 @@ impl Tty7App {
         self.todo_compose_open = false;
         self.todo_compose_error = None;
         self.todo_compose_title = None;
-        self.todo_ui.compose_project_open = false;
+        self.todo_compose_title_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.todo_compose_kind_manual = false;
+        self.todo_ui.close_menu();
         window.focus(&self.todo_focus, cx);
         cx.notify();
     }
@@ -142,9 +180,9 @@ impl Tty7App {
         }
     }
 
-    /// Rewrites the draft through one isolated Pi call: the same note, said
-    /// more clearly, with a short title for the idea's row. The answer only
-    /// replaces text that still matches what the helper read.
+    /// Generates an optimized title + inferred kind through one isolated Pi
+    /// call while preserving the user's original words directly below it so the
+    /// composer card mirrors a registered card.
     pub(crate) fn polish_todo_compose(&mut self, cx: &mut Context<Self>) {
         if self.todo_compose_busy || self.todo_compose_polishing {
             return;
@@ -155,8 +193,6 @@ impl Tty7App {
             cx.notify();
             return;
         }
-        // The same route session titles use: an explicit title route, then the
-        // user's default agent route, then Pi's own authenticated default.
         let mut options = cx.global::<Config>().session_titles.clone();
         if options.provider_uuid.is_none() && options.model.is_none() {
             let config = cx.global::<Config>();
@@ -171,14 +207,11 @@ impl Tty7App {
         self.todo_compose_polish_cancel = Some(cancel.clone());
         self.todo_compose_polishing = true;
         self.todo_compose_error = None;
-        // The old name named the old draft; this call is replacing both.
-        self.todo_compose_title = None;
+        self.todo_ui.close_menu();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    // The helper blocks on a child process and its own poll
-                    // loop; keep it off the executor's async workers.
                     smol::unblock(move || {
                         crate::core::pi_one_shot::polish(&options, &providers, &original, || {
                             cancel.load(std::sync::atomic::Ordering::Relaxed)
@@ -198,20 +231,24 @@ impl Tty7App {
                         // Typing during the call outranks the answer.
                         let current = app.todo_compose.read(cx).value().trim().to_string();
                         if app.todo_compose_open && current == expected {
-                            // One surface: the rewrite takes the draft's place
-                            // in the input, ready to be typed over.
-                            app.todo_compose
-                                .update(cx, |state, cx| state.set_value(polished.note, window, cx));
-                            app.todo_compose_title = Some(polished.title.into());
-                            // The type is Pi's to name; nobody picks it.
-                            if let Some(kind) = polished
-                                .kind
-                                .as_deref()
-                                .and_then(crate::ui::ideas::IdeaKind::from_key)
-                            {
-                                app.todo_compose_kind = Some(kind);
+                            // Keep the user's original words intact below and
+                            // lift the generated title into the editable header.
+                            let title = polished.title.trim().to_string();
+                            app.todo_compose_title_input.update(cx, |state, cx| {
+                                state.set_value(title.clone(), window, cx);
+                            });
+                            app.todo_compose_title = Some(title.into());
+                            if !app.todo_compose_kind_manual {
+                                let inferred = polished
+                                    .kind
+                                    .as_deref()
+                                    .and_then(IdeaKind::from_key)
+                                    .unwrap_or_else(|| infer_idea_kind(&current));
+                                app.todo_compose_kind = Some(inferred);
                             }
                             app.todo_compose_error = None;
+                            let handle = app.todo_compose_title_input.read(cx).focus_handle(cx);
+                            window.focus(&handle, cx);
                         }
                     }
                     Err(error) => {
@@ -225,29 +262,51 @@ impl Tty7App {
         .detach();
     }
 
-    /// Writes the composer's text as a pending Emma idea. The store takes a
-    /// lock and touches the disk, so the write runs in the background.
+    /// Writes the composer's text as a pending Emma idea.
     pub(crate) fn submit_todo_compose(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.todo_compose_busy {
             return;
         }
         self.invalidate_todo_polish();
         let note = self.todo_compose.read(cx).value().trim().to_string();
-        if note.is_empty() {
+        let edited_title = self
+            .todo_compose_title
+            .as_ref()
+            .map(|_| {
+                self.todo_compose_title_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string()
+            })
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                self.todo_compose_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(ToOwned::to_owned)
+            });
+        if note.is_empty() && edited_title.is_none() {
             self.todo_compose_error = Some("先写点内容，再添加".into());
             cx.notify();
             return;
         }
-        // The idea's row shows the first line of the original note, so the
-        // title leads it; the understanding stays the note itself.
-        let original = composed_original(self.todo_compose_title.as_deref(), &note);
+        let body = if note.is_empty() {
+            edited_title.clone().unwrap_or_default()
+        } else {
+            note
+        };
+        let original = composed_original(edited_title.as_deref(), &body);
         let project = self.todo_ui.compose_project.clone();
-        // The kind is Pi's read of the note. A draft added without 优化 keeps
-        // the badge honest rather than absent: a task is always one of five.
-        let kind = Some(self.todo_compose_kind.unwrap_or_default());
+        let kind = Some(
+            self.todo_compose_kind
+                .unwrap_or_else(|| infer_idea_kind(&body)),
+        );
         let priority = self.todo_compose_priority;
         self.todo_compose_busy = true;
         self.todo_compose_error = None;
+        self.todo_ui.close_menu();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -255,27 +314,29 @@ impl Tty7App {
                     let project = project
                         .as_ref()
                         .map(|(name, path)| (name.as_str(), path.as_str()));
-                    crate::ui::ideas::create_idea(&original, &note, kind, priority, project)
+                    crate::ui::ideas::create_idea(&original, &body, kind, priority, project)
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
                 app.todo_compose_busy = false;
                 match result {
                     Ok(idea) => {
-                        // Kind, priority and project stay: the next task is
-                        // usually filed the same way.
                         app.todo_compose
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        app.todo_compose_title_input
                             .update(cx, |state, cx| state.set_value("", window, cx));
                         app.todo_compose_title = None;
                         app.todo_compose_kind = None;
-                        app.todo_ui.compose_project_open = false;
-                        // A leftover filter or search would hide the new row.
+                        app.todo_compose_kind_manual = false;
+                        app.todo_compose_open = false;
+                        app.todo_ui.close_menu();
                         if app.todo_project.is_some() && app.todo_project != idea.project_name {
                             app.todo_project = None;
                         }
                         app.todo_search
                             .update(cx, |state, cx| state.set_value("", window, cx));
                         app.todo_ui.cursor = Some(idea.id);
+                        app.todo_toast("已添加到待办", Vec::new(), cx);
                         app.refresh_recent_ideas(cx);
                     }
                     Err(error) => app.todo_compose_error = Some(error.into()),
@@ -294,6 +355,14 @@ impl Tty7App {
             .iter()
             .filter(|task| {
                 let idea = &task.idea;
+                let dir_match = task
+                    .project_dir()
+                    .is_some_and(|name| name.to_lowercase().contains(&query));
+                let model_match = task
+                    .record
+                    .as_ref()
+                    .and_then(|r| r.model.as_deref())
+                    .is_some_and(|m| m.to_lowercase().contains(&query));
                 self.todo_project
                     .as_ref()
                     .is_none_or(|project| idea.project_name.as_ref() == Some(project))
@@ -304,6 +373,8 @@ impl Tty7App {
                     && (query.is_empty()
                         || idea.original.to_lowercase().contains(&query)
                         || idea.id.to_lowercase().contains(&query)
+                        || dir_match
+                        || model_match
                         || idea
                             .project_name
                             .as_ref()
@@ -312,9 +383,7 @@ impl Tty7App {
             .collect()
     }
 
-    /// Visible tasks of one list group. An interrupted task needs the user
-    /// as much as a failed one, so the list files it with them; the board
-    /// keeps it in the column of the work it was doing.
+    /// Visible tasks of one list group.
     pub(crate) fn todo_list_group<'a>(
         &self,
         visible: &[&'a Task],
@@ -347,11 +416,6 @@ impl Tty7App {
             .collect()
     }
 
-    /// A pointer click on a card or a list row. One click moves the selection,
-    /// and only a double click opens the detail panel: the panel reflows the
-    /// page, so it should not appear just because the pointer passed through.
-    /// While the panel is open, a single click retargets it, so two tasks never
-    /// look current at once.
     pub(crate) fn todo_point_at(&mut self, id: &str, open_panel: bool, cx: &mut Context<Self>) {
         self.todo_ui.cursor = Some(id.to_string());
         if open_panel || self.todo_ui.panel.is_some() {
@@ -392,19 +456,19 @@ impl Tty7App {
         let key = ev.keystroke.key.as_str();
         if key == "escape" {
             cx.stop_propagation();
-            let ui = &mut self.todo_ui;
-            if ui.panel.take().is_some() {
-            } else if !ui.selected.is_empty() {
-                ui.selected.clear();
+            if self.todo_ui.menu.is_some() || self.todo_ui.compose_project_open {
+                self.todo_ui.close_menu();
+            } else if self.todo_ui.panel.take().is_some() {
+            } else if !self.todo_ui.selected.is_empty() {
+                self.todo_ui.selected.clear();
             } else if self.todo_compose_open {
                 self.cancel_todo_compose(window, cx);
+                return;
             }
             window.focus(&self.todo_focus, cx);
             cx.notify();
             return;
         }
-        // Letters are shortcuts only on the workbench itself; inside the
-        // composer or the search box they are text.
         let modifiers = ev.keystroke.modifiers;
         if !self.todo_focus.is_focused(window)
             || modifiers.control
@@ -450,16 +514,15 @@ impl Tty7App {
         let colors = Colors::new(cx);
         let visible = self.todo_visible(cx);
         let content = match self.todo_ui.index.view {
-            ViewMode::List => self.todo_list(&visible, cx).into_any_element(),
-            ViewMode::Board => self.todo_board(&visible, cx).into_any_element(),
+            ViewMode::List => self.todo_list(&visible, window, cx).into_any_element(),
+            ViewMode::Board => self.todo_board(&visible, window, cx).into_any_element(),
         };
         let panel = self
             .todo_ui
             .panel
             .as_deref()
             .and_then(|id| self.todo_ui.task(id));
-        // Header and filters share one centered rail with the cards. On a
-        // narrow terminal column they fall back to the same 24px page margin.
+        let bounds_cell = self.todo_ui.workbench_bounds.clone();
         let rail = |child: AnyElement| {
             div()
                 .w_full()
@@ -483,6 +546,14 @@ impl Tty7App {
             .min_h_0()
             .bg(colors.board)
             .text_color(colors.text)
+            .child(
+                canvas(
+                    move |bounds, _window, _cx| bounds_cell.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(rail(self.todo_header(window, cx).into_any_element()))
             .child(rail(self.todo_filters(cx).into_any_element()))
             .child(
@@ -503,20 +574,18 @@ impl Tty7App {
                             .min_w_0()
                             .h_full()
                             .min_h_0()
-                            .child(self.todo_composer(window, cx))
                             .child(content),
                     )
                     .when_some(panel, |row, task| row.child(self.todo_panel(task, cx))),
             )
-            .child(self.todo_overlays(cx))
+            .child(self.todo_overlays(window, cx))
     }
 }
 
 // ---------------------------------------------------------------------------
 // Shared pieces.
 
-/// One short sentence for the composer. The raw reason goes to the log; the
-/// note itself and the provider's stderr never reach the screen.
+/// One short sentence for the composer.
 fn polish_error_message(error: crate::core::pi_one_shot::Error) -> &'static str {
     use crate::core::pi_one_shot::Error;
     match error {
@@ -531,16 +600,100 @@ fn polish_error_message(error: crate::core::pi_one_shot::Error) -> &'static str 
     }
 }
 
-/// What Emma stores as the idea's original text: the title on its own line, so
-/// the row's title is the title, then the note. Without a title the note is
-/// the original, and the row falls back to showing the note itself.
-fn composed_original(title: Option<&str>, note: &str) -> String {
+/// What Emma stores as the idea's original text: the optimized title on its own
+/// leading paragraph, followed by the user's raw note.
+pub(crate) fn composed_original(title: Option<&str>, note: &str) -> String {
     let title = title.map(str::trim).unwrap_or_default();
-    if title.is_empty() {
+    if title.is_empty() || title == note.trim() {
         note.to_string()
     } else {
         format!("{title}\n\n{note}")
     }
+}
+
+/// Optimized title (first non-empty line of `original`).
+pub(crate) fn card_title(task: &Task) -> String {
+    task.idea
+        .original
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// User's original body shown beneath the optimized title without duplicating
+/// the title itself.
+pub(crate) fn card_original(task: &Task) -> Option<String> {
+    let title = card_title(task);
+    let raw = task.idea.original.trim();
+    if let Some((lead, rest)) = raw.split_once("\n\n") {
+        let rest = rest.trim();
+        if !rest.is_empty() && lead.trim() == title && rest != title {
+            return Some(rest.to_string());
+        }
+    }
+    let note = task.idea.understanding.trim();
+    if !note.is_empty() && note != title {
+        return Some(note.to_string());
+    }
+    None
+}
+
+/// Chinese display name for Inbox kind pills and filters.
+pub(crate) fn todo_kind_label(kind: IdeaKind) -> &'static str {
+    match kind {
+        IdeaKind::Feature => "功能",
+        IdeaKind::Bug => "Bug",
+        IdeaKind::Enhance => "优化",
+        IdeaKind::Refactor => "重构",
+        IdeaKind::Docs => "文档",
+    }
+}
+
+/// Lightweight local heuristic used as the user types in the composer (and as
+/// a fallback when 优化 did not return a kind).
+pub(crate) fn infer_idea_kind(text: &str) -> IdeaKind {
+    let lower = text.to_lowercase();
+    if [
+        "修复",
+        "bug",
+        "报错",
+        "重叠",
+        "穿透",
+        "异常",
+        "崩溃",
+        "失效",
+        "卡死",
+        "没刷新",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return IdeaKind::Bug;
+    }
+    if ["文档", "说明", "readme", "注释", "手册"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return IdeaKind::Docs;
+    }
+    if ["重构", "清理", "拆分", "解耦", "架构"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return IdeaKind::Refactor;
+    }
+    if [
+        "优化", "样式", "间距", "动画", "延迟", "体验", "更好", "美化", "对齐", "呼吸",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return IdeaKind::Enhance;
+    }
+    IdeaKind::Feature
 }
 
 fn by_urgency(mut tasks: Vec<&Task>) -> Vec<&Task> {
@@ -568,7 +721,7 @@ pub(crate) fn pill(label: impl Into<gpui::SharedString>, primary: bool, cx: &App
         .flex_shrink_0()
         .h(px(26.))
         .px(px(11.))
-        .rounded(px(13.))
+        .rounded(px(9.))
         .items_center()
         .justify_center()
         .bg(fill)
@@ -576,7 +729,7 @@ pub(crate) fn pill(label: impl Into<gpui::SharedString>, primary: bool, cx: &App
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
         .cursor_pointer()
-        .hover(|pill| pill.opacity(0.85))
+        .hover(|pill| pill.opacity(0.86))
         .child(label.into())
 }
 
@@ -591,39 +744,187 @@ pub(crate) fn stage_ink(stage: Stage, cx: &App) -> Hsla {
     }
 }
 
-/// 设计 / 实现 / 验收 as three short bars: filled when done, half-lit while
-/// in flight, red where a run failed.
-pub(crate) fn track(stage: Stage, phase: Option<Phase>, cx: &App) -> impl IntoElement + use<> {
+/// 3-segment micro progress bar (`设计 / 实现 / 验收`) tucked above a card's footer.
+pub(crate) fn track_bar(
+    stage: Stage,
+    phase: Option<Phase>,
+    waiting: bool,
+    paused: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let colors = Colors::new(cx);
     let (done, active) = stage.track(phase);
-    let ink = stage_ink(stage, cx);
     h_flex()
-        .flex_shrink_0()
-        .gap(px(3.))
+        .w_full()
+        .gap(px(4.))
         .children((0..3).map(move |segment| {
             let fill = if segment < done {
-                if stage == Stage::Failed {
-                    colors.sub
+                if stage == Stage::Done {
+                    colors.green
                 } else {
-                    ink
+                    colors.blue
                 }
-            } else if segment == done && stage == Stage::Failed {
-                colors.red
-            } else if segment == done && active {
-                ink.opacity(0.45)
+            } else if segment == done {
+                if paused {
+                    colors.amber.opacity(0.75)
+                } else if waiting {
+                    colors.amber
+                } else if stage == Stage::Failed {
+                    colors.red
+                } else if active {
+                    colors.blue.opacity(0.48)
+                } else {
+                    colors.chip
+                }
             } else {
                 colors.chip
             };
-            div().w(px(14.)).h(px(4.)).rounded(px(2.)).bg(fill)
+            div().flex_1().h(px(2.5)).rounded(px(2.)).bg(fill)
         }))
 }
 
-pub(crate) fn priority_label(priority: IdeaPriority) -> &'static str {
-    match priority {
-        IdeaPriority::High => "高",
-        IdeaPriority::Medium => "中",
-        IdeaPriority::Low => "低",
+/// Agent brand badge reusing the global Rex-style 6:5 `agent_icon` component
+/// (with a matching-footprint folder badge when no agent is assigned yet).
+/// Gently hops with spring timing when the task is waiting for a user decision.
+pub(crate) fn brand_mark(
+    agent: Option<CLIAgent>,
+    waiting: bool,
+    anim_id: &str,
+    cx: &App,
+) -> AnyElement {
+    let colors = Colors::new(cx);
+    let size = crate::ui::sidebar_panes::STACK_TILE;
+    let badge = match agent {
+        Some(agent) => crate::ui::sidebar_rows::agent_icon(
+            agent,
+            size,
+            crate::ui::presets::surface_is_dark(colors.card),
+        ),
+        None => {
+            let h = (size * crate::ui::sidebar_panes::STACK_ASPECT).round();
+            div()
+                .flex_shrink_0()
+                .w(px(size))
+                .h(px(h))
+                .rounded(px(size * crate::ui::sidebar_panes::STACK_RADIUS))
+                .bg(if waiting {
+                    colors.amber_bg
+                } else {
+                    colors.chip
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::empty()
+                        .path("icons/folder.svg")
+                        .size(px(12.))
+                        .text_color(colors.faint),
+                )
+        }
+    };
+
+    if waiting && crate::ui::motion::enabled() && crate::ui::tab_strip::badge_motion_enabled() {
+        badge
+            .with_animation(
+                SharedString::from(format!("todo-brand-hop-{anim_id}")),
+                crate::ui::motion::animation(Duration::from_millis(2100)).repeat(),
+                |el, delta| {
+                    // Calm rest on [0.0, 0.55), playful double-hop on [0.55, 1.0).
+                    let lift = if delta < 0.55 {
+                        0.0
+                    } else if delta < 0.77 {
+                        let t = (delta - 0.55) / 0.22;
+                        (t * std::f32::consts::PI).sin() * 4.5
+                    } else if delta < 0.94 {
+                        let t = (delta - 0.77) / 0.17;
+                        (t * std::f32::consts::PI).sin() * 2.0
+                    } else {
+                        0.0
+                    };
+                    el.relative().top(px(-lift))
+                },
+            )
+            .into_any_element()
+    } else {
+        badge.into_any_element()
     }
+}
+
+/// Compact `model | thinking` micro-pill for the card top-right.
+pub(crate) fn model_thinking_pill(
+    model: Option<&str>,
+    thinking: Option<&str>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let model = model.map(str::trim).filter(|m| !m.is_empty())?;
+    let thinking = thinking
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("off"));
+    let colors = Colors::new(cx);
+    let strong =
+        thinking.is_some_and(|t| t.eq_ignore_ascii_case("xhigh") || t.eq_ignore_ascii_case("max"));
+    Some(
+        h_flex()
+            .min_w_0()
+            .max_w(px(164.))
+            .h(px(19.))
+            .px(px(6.))
+            .gap(px(4.))
+            .rounded(px(5.))
+            .items_center()
+            .bg(colors.chip)
+            .text_size(px(10.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colors.sub)
+            .child(div().min_w_0().truncate().child(model.to_string()))
+            .when_some(thinking, |row, level| {
+                row.child(div().w(px(1.)).h(px(9.)).flex_shrink_0().bg(colors.line))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(if strong { colors.amber } else { colors.faint })
+                            .child(level.to_string()),
+                    )
+            })
+            .into_any_element(),
+    )
+}
+
+/// Editable task-type dropdown trigger pill (`• 优化 ▾`).
+pub(crate) fn kind_dropdown_pill(
+    id: impl Into<SharedString>,
+    kind: IdeaKind,
+    expanded: bool,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let ink = kind_ink(kind, cx);
+    let bg = kind_bg(kind, cx);
+    h_flex()
+        .id(id.into())
+        .flex_shrink_0()
+        .h(px(20.))
+        .px(px(6.5))
+        .gap(px(4.5))
+        .rounded(px(5.5))
+        .items_center()
+        .bg(bg)
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .cursor_pointer()
+        .hover(|p| p.opacity(0.88))
+        .child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(ink))
+        .child(todo_kind_label(kind))
+        .child(
+            Icon::new(if expanded {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            })
+            .size(px(10.))
+            .text_color(ink.opacity(0.7)),
+        )
 }
 
 pub(crate) fn kind_ink(kind: IdeaKind, cx: &App) -> Hsla {
@@ -638,10 +939,13 @@ pub(crate) fn kind_ink(kind: IdeaKind, cx: &App) -> Hsla {
     gpui::rgb(if dark { dark_ink } else { light_ink }).into()
 }
 
+pub(crate) fn kind_bg(kind: IdeaKind, cx: &App) -> Hsla {
+    let dark = crate::ui::presets::surface_is_dark(cx.theme().background);
+    kind_ink(kind, cx).opacity(if dark { 0.12 } else { 0.095 })
+}
+
 /// The board card's date, as a page of the calendar would print it.
 pub(crate) fn day_label(then: u64) -> String {
-    // Civil date from days since the epoch, in UTC: the card only needs the
-    // day, and a timestamp read from disk carries no zone to be wrong about.
     let days = (then / 86_400) as i64;
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -684,8 +988,6 @@ mod tests {
         assert_eq!(relative_time(500, 100), "刚刚");
     }
 
-    /// Every 优化 failure leaves the draft alone and says what to do next, in
-    /// one short Chinese sentence. Provider or runtime detail stays in the log.
     #[test]
     fn polish_failures_say_what_to_do() {
         use crate::core::pi_one_shot::Error;
@@ -720,9 +1022,6 @@ mod tests {
         }
     }
 
-    /// A title leads the stored original, because the row's title is its first
-    /// line; the note follows on its own paragraph. Without a title the note
-    /// stands alone.
     #[test]
     fn a_title_leads_the_original_note() {
         assert_eq!(
@@ -737,5 +1036,18 @@ mod tests {
             composed_original(None, "把窄窗口下的间距统一。"),
             "把窄窗口下的间距统一。"
         );
+        assert_eq!(composed_original(Some("相同内容"), "相同内容"), "相同内容");
+    }
+
+    #[test]
+    fn infer_kind_classifies_common_chinese_drafts() {
+        assert_eq!(infer_idea_kind("修复窄窗口下按钮重叠的问题"), IdeaKind::Bug);
+        assert_eq!(
+            infer_idea_kind("补齐 worktree 清理说明文档"),
+            IdeaKind::Docs
+        );
+        assert_eq!(infer_idea_kind("重构侧栏用量缓存逻辑"), IdeaKind::Refactor);
+        assert_eq!(infer_idea_kind("优化卡片悬停动画与间距"), IdeaKind::Enhance);
+        assert_eq!(infer_idea_kind("支持导出任务快照"), IdeaKind::Feature);
     }
 }

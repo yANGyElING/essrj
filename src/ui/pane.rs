@@ -50,8 +50,7 @@ fn live_layout_motions(
     table.retain(|(_, started, _, _)| {
         // The same clock the driver in `app.rs` runs on, or a shortened
         // "Snappy" beat would leave panes marked as moving after they landed.
-        now.saturating_duration_since(*started)
-            < crate::ui::motion::duration(LAYOUT_MOTION_MS)
+        now.saturating_duration_since(*started) < crate::ui::motion::duration(LAYOUT_MOTION_MS)
     });
     table
 }

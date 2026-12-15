@@ -336,11 +336,16 @@ impl Tty7App {
         let dim = muted.opacity(0.6);
         let mono = self.font_family.clone();
         let rem = window.rem_size().as_f32();
-        let (elapsed, stale) = feed.live_time.map(|clock| clock.sample(super::subagent_runtime::now_ms()))
+        let (elapsed, stale) = feed
+            .live_time
+            .map(|clock| clock.sample(super::subagent_runtime::now_ms()))
             .unwrap_or_else(|| (feed.elapsed.clone(), false));
         let running = feed.running && !stale;
         let motion = running && crate::ui::tab_strip::badge_motion_enabled();
-        let phase = self.activity_clock.read(cx).phase(presets::SIDEBAR_BADGE_BREATH_MS);
+        let phase = self
+            .activity_clock
+            .read(cx)
+            .phase(presets::SIDEBAR_BADGE_BREATH_MS);
         let live_alpha = if motion {
             presets::badge_breath_alpha(phase)
         } else {
@@ -380,12 +385,19 @@ impl Tty7App {
                         h_flex()
                             .items_center()
                             .gap(px(5.))
-                            .child(div().relative().text_color(live_color).child("●")
-                                .when(motion || (running && feed.live_time.is_some()), |dot| {
+                            .child(div().relative().text_color(live_color).child("●").when(
+                                motion || (running && feed.live_time.is_some()),
+                                |dot| {
                                     dot.child(super::activity_clock::ActivityClock::marker(
-                                        &self.activity_clock, if motion { super::activity_clock::Cadence::Glyph } else { super::activity_clock::Cadence::Elapsed },
+                                        &self.activity_clock,
+                                        if motion {
+                                            super::activity_clock::Cadence::Glyph
+                                        } else {
+                                            super::activity_clock::Cadence::Elapsed
+                                        },
                                     ))
-                                }))
+                                },
+                            ))
                             .child(div().min_w_0().truncate().child(SharedString::from(name))),
                     ),
             )
@@ -508,9 +520,13 @@ impl Tty7App {
                 } else {
                     format!(
                         "{} · {} · esc",
-                        (if stale { Some(crate::core::subagents::Status::Interrupted) } else { feed.status })
-                            .map(crate::ui::subagent_runtime::status_label)
-                            .unwrap_or(t(L10nKey::SubagentDone)),
+                        (if stale {
+                            Some(crate::core::subagents::Status::Interrupted)
+                        } else {
+                            feed.status
+                        })
+                        .map(crate::ui::subagent_runtime::status_label)
+                        .unwrap_or(t(L10nKey::SubagentDone)),
                         elapsed
                     )
                 }),

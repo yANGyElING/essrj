@@ -1040,27 +1040,7 @@ fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<gpui::BoxShadow> {
 /// The agent's plate, as the sidebar draws it, so an ask is recognised by
 /// the same mark as the row it came from.
 fn agent_mark(agent: Option<CLIAgent>, size: f32, dark: bool) -> gpui::Div {
-    use crate::ui::sidebar_panes::{STACK_ASPECT, STACK_RADIUS, card_edge, pane_plate};
-    let (field, mark) = pane_plate(agent, dark);
-    let glyph = match agent {
-        Some(agent) => Icon::empty().path(agent.icon_path()).size(px(size * 0.64)),
-        None => Icon::empty()
-            .path("icons/tty7-terminal-card.svg")
-            .size(px(size)),
-    };
-    div()
-        .flex_none()
-        .w(px(size))
-        .h(px((size * STACK_ASPECT).round()))
-        .rounded(px(size * STACK_RADIUS))
-        .bg(gpui::rgb(field))
-        .when_some(card_edge(field, dark), |plate, edge| {
-            plate.border_1().border_color(gpui::rgb(edge))
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(glyph.text_color(gpui::rgb(mark)))
+    crate::ui::sidebar_rows::session_icon_shaded(agent, false, size, dark)
 }
 
 /// Who is asking: the pane's agent and the name of the tab it lives in.
@@ -1322,22 +1302,14 @@ fn render_sheet(
         live(ask, cx)
     };
     let viewport = window.viewport_size();
-    // Center over the visible terminal area, or over the window on pages
-    // without a terminal (Inbox, Recent and Home).
-    let area = if app.todo_open || app.tabs.is_empty() {
-        None
-    } else {
-        app.pane_viewport.get().or_else(|| app.pane_area.get())
-    };
-    let (left, top, area_width, area_height) = match area {
-        Some(area) => (
-            area.left().as_f32(),
-            area.top().as_f32(),
-            area.size.width.as_f32(),
-            area.size.height.as_f32(),
-        ),
-        None => (0., 0., viewport.width.as_f32(), viewport.height.as_f32()),
-    };
+    // Center over the entire terminal window so the sheet matches the
+    // full-window modal scrim visually instead of pulling off-center to the right.
+    let (left, top, area_width, area_height) = (
+        0.,
+        0.,
+        viewport.width.as_f32(),
+        viewport.height.as_f32(),
+    );
     let width = if gate || ask.document() {
         GATE_WIDTH
     } else {
@@ -2584,15 +2556,14 @@ mod tests {
         push(&mut vcx, "near", front, questionnaire());
         vcx.executor().advance_clock(MOVE);
         vcx.run_until_parked();
-        // With a visible pane, center on its viewport.
+        // Center over the entire terminal window so the sheet matches the
+        // full-window modal scrim visually.
         let sheet = vcx.debug_bounds("ask-sheet").expect("a sheet");
-        let area = app
-            .update_in(&mut vcx, |app, _, _| app.pane_viewport.get())
-            .expect("the panes were painted");
+        let viewport = app.update_in(&mut vcx, |_, window, _| window.viewport_size());
         assert!(
-            (sheet.center().x - area.center().x).abs() <= px(1.)
-                && (sheet.center().y - area.center().y).abs() <= px(1.),
-            "the sheet is centred on the panes: {sheet:?} vs {area:?}"
+            (sheet.center().x - viewport.width / 2.).abs() <= px(1.)
+                && (sheet.center().y - viewport.height / 2.).abs() <= px(1.),
+            "the sheet is centred on the window: {sheet:?} vs {viewport:?}"
         );
         assert!(vcx.debug_bounds("sidebar-preview").is_none());
         assert!(!app.update_in(&mut vcx, |app, _, _| app.sidebar_preview.active()));

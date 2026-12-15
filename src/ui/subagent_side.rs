@@ -479,7 +479,14 @@ impl Tty7App {
                 });
             if let Some((snapshot, index, stale_cut)) = opened {
                 let width = (rect.w - 2. * PANEL_INSET).max(0.);
-                let element = self.render_subagent_page(id, &snapshot.runs[index], stale_cut, width, window, cx);
+                let element = self.render_subagent_page(
+                    id,
+                    &snapshot.runs[index],
+                    stale_cut,
+                    width,
+                    window,
+                    cx,
+                );
                 sides.insert(id, element);
                 states.insert(id, state);
                 continue;
@@ -505,7 +512,9 @@ impl Tty7App {
             let stale_cut = view.subagents_stale_cutoff_for(&snapshot);
             let stale = stale_cut.is_some();
             let status = view.agent_session().map(|state| state.status);
-            let resumed = state.last_render_sequence.replace(self.render_sequence)
+            let resumed = state
+                .last_render_sequence
+                .replace(self.render_sequence)
                 .is_some_and(|previous| previous.wrapping_add(1) != self.render_sequence);
             // A new session or epoch, or new runs after every earlier run
             // finished, is a new batch: follow and review start over.
@@ -587,8 +596,16 @@ impl Tty7App {
                 state.scroll_key = pin;
             }
             let element = self.render_subagent_side(
-                id, &snapshot, focus, stale_cut, view.subagents_stale_deadline(),
-                width, cap, &state, window, cx,
+                id,
+                &snapshot,
+                focus,
+                stale_cut,
+                view.subagents_stale_deadline(),
+                width,
+                cap,
+                &state,
+                window,
+                cx,
             );
             sides.insert(id, element);
             states.insert(id, state);
@@ -1041,7 +1058,8 @@ impl Tty7App {
             .when(cfg!(test), |d| d.debug_selector(|| "subagent-page".into()))
             .when(run.status.running() && !stale, |page| {
                 page.child(super::activity_clock::ActivityClock::marker(
-                    &self.activity_clock, super::activity_clock::Cadence::run(motion),
+                    &self.activity_clock,
+                    super::activity_clock::Cadence::run(motion),
                 ))
             })
             .absolute()
@@ -1161,9 +1179,10 @@ impl Tty7App {
                 parts.push(format!("{failed} 失败"));
             }
             let count_tick = stale_deadline.filter(|_| running > 0).map(|deadline| {
-                Cadence::At(std::time::Instant::now() + std::time::Duration::from_millis(
-                    deadline.saturating_sub(now_ms()),
-                ))
+                Cadence::At(
+                    std::time::Instant::now()
+                        + std::time::Duration::from_millis(deadline.saturating_sub(now_ms())),
+                )
             });
             let head = self.panel_head(
                 pane,
@@ -1217,15 +1236,17 @@ impl Tty7App {
                                 .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
                                 .child(SharedString::from(run.title.clone())),
                         )
-                        .child(self.timed_label(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(tiny)
-                                .font_family(mono.clone())
-                                .text_color(dim)
-                                .child(elapsed),
-                            live.then_some(Cadence::Elapsed),
-                        ))
+                        .child(
+                            self.timed_label(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(tiny)
+                                    .font_family(mono.clone())
+                                    .text_color(dim)
+                                    .child(elapsed),
+                                live.then_some(Cadence::Elapsed),
+                            ),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.subagent_side_focus(pane, run_id.clone(), cx)
                         }))
@@ -1287,9 +1308,17 @@ impl Tty7App {
             }
             let live = run.status.running() && !stale;
             let head = self.panel_head(
-                pane, "live", (title, (live && motion).then_some(Cadence::Glyph)),
-                (right, live.then_some(Cadence::Elapsed)), head_color, dim, muted, head_h,
-                small, tiny, cx,
+                pane,
+                "live",
+                (title, (live && motion).then_some(Cadence::Glyph)),
+                (right, live.then_some(Cadence::Elapsed)),
+                head_color,
+                dim,
+                muted,
+                head_h,
+                small,
+                tiny,
+                cx,
             );
             let mut card = v_flex()
                 .id(SharedString::from(format!("side-{key}-live")))
@@ -1447,7 +1476,8 @@ impl Tty7App {
         panel
             .with_animation(
                 SharedString::from(format!("subagent-side-in-{key}-{}", state.appear_gen)),
-                crate::ui::motion::animation(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
+                crate::ui::motion::animation(std::time::Duration::from_millis(140))
+                    .with_easing(ease_out_quint()),
                 |panel, delta| panel.opacity(delta),
             )
             .into_any_element()
@@ -1455,7 +1485,9 @@ impl Tty7App {
 
     fn timed_label(&self, label: gpui::Div, tick: Option<Cadence>) -> gpui::Div {
         label.when_some(tick, |label, cadence| {
-            label.relative().child(ActivityClock::marker(&self.activity_clock, cadence))
+            label
+                .relative()
+                .child(ActivityClock::marker(&self.activity_clock, cadence))
         })
     }
 
@@ -1484,25 +1516,29 @@ impl Tty7App {
             .gap(px(8.))
             .pl(px(10.))
             .pr(px(5.))
-            .child(self.timed_label(
-                div()
-                    .flex_shrink_0()
-                    .text_size(size)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(title_color)
-                    .child(SharedString::from(title)),
-                title_tick,
-            ))
+            .child(
+                self.timed_label(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(size)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(title_color)
+                        .child(SharedString::from(title)),
+                    title_tick,
+                ),
+            )
             .child(div().flex_1())
-            .child(self.timed_label(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(tiny)
-                    .text_color(dim)
-                    .child(SharedString::from(right)),
-                right_tick,
-            ))
+            .child(
+                self.timed_label(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(tiny)
+                        .text_color(dim)
+                        .child(SharedString::from(right)),
+                    right_tick,
+                ),
+            )
             .child(
                 div()
                     .id(SharedString::from(format!("side-{key}-{slot}-fold")))

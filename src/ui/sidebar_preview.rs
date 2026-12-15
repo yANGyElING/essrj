@@ -1266,7 +1266,13 @@ mod tests {
         let viewport = size(px(1200.), px(800.));
         let first_content = content("first");
         let second_content = content("second");
-        let a = place(first.bounds, first_content.estimated_height(), viewport, px(260.)).unwrap();
+        let a = place(
+            first.bounds,
+            first_content.estimated_height(),
+            viewport,
+            px(260.),
+        )
+        .unwrap();
         let b = place(
             second.bounds,
             second_content.estimated_height(),

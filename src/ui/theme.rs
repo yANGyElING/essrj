@@ -592,7 +592,24 @@ pub(crate) fn apply_theme(mut window: Option<&mut Window>, cx: &mut App) {
     let surfaces = theme.surfaces();
     let sem = theme.semantics();
     let interaction = theme.interactions();
-    let active = theme.active_palette(config.theme_legible_palette);
+    let mut active = theme.active_palette(config.theme_legible_palette);
+    active.generation = cx
+        .try_global::<crate::terminal::palette::ActivePalette>()
+        .map(|previous| {
+            if previous.dark == active.dark
+                && previous.foreground == active.foreground
+                && previous.background == active.background
+                && previous.cursor == active.cursor
+                && previous.selection == active.selection
+                && previous.ansi16 == active.ansi16
+                && previous.sel_bg == active.sel_bg
+            {
+                previous.generation
+            } else {
+                previous.generation.wrapping_add(1)
+            }
+        })
+        .unwrap_or(1);
 
     let backdrop = config.window_backdrop;
     let ui_font_family = config.ui_font_family.clone();

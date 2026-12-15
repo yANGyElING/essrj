@@ -64,6 +64,7 @@ pub(super) fn invalid_thinking(draft: &Provider, model: &str) -> bool {
 }
 
 impl Tty7App {
+    #[cfg(test)]
     pub(super) fn open_provider_thinking(
         &mut self,
         model: &str,

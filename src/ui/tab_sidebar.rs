@@ -6,6 +6,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent};
 use gpui_component::menu::{ContextMenu, ContextMenuExt as _, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -66,9 +67,9 @@ const ROW_CHROME: f32 = row_metrics::BORDER
 const GRAB_HANDLE_W: f32 = 48.;
 
 /// Air between two session rows, so a hovered row never fuses with the
-/// selected one into a single block. 46 for the row plus this 2px is the
-/// list's 48px pitch.
-pub(crate) const ROW_GAP: f32 = 2.;
+/// selected one into a single block. 46 for the row plus this 3px is the
+/// list's 49px pitch.
+pub(crate) const ROW_GAP: f32 = 3.;
 
 /// What marks a kept group, and what the header button that keeps one reads.
 ///
@@ -86,10 +87,17 @@ const PIN_MARK_SIZE: f32 = 10.;
 const ROW_HEIGHT: f32 = 48.;
 
 /// One session row, named or not. Two lines of title and directory are 34,
-/// leaving 6 above and below — the same air the row keeps at its sides — and a
-/// list whose rows never change height needs no interpolation, no group-fold
-/// sum and no selection pill of a second size.
+/// leaving 6 above and below, and a list whose rows never change height needs
+/// no interpolation, no group-fold sum and no selection pill of a second size.
 const ROW_HEIGHT_SESSION: f32 = 46.;
+
+/// Single-column icon rail tile geometry: `44 × 38` rounded tiles centred on
+/// the rail's vertical axis, framing the `28 × 23` front card cleanly.
+const ICON_RAIL_TILE_W: f32 = 44.;
+const ICON_RAIL_TILE_H: f32 = 38.;
+const ICON_RAIL_GAP: f32 = 4.;
+const ICON_RAIL_GROUP_H: f32 = 14.;
+const ICON_RAIL_BRAND_SIZE: f32 = 28.;
 
 /// The selected row's surface as it crosses the list.
 ///
@@ -182,11 +190,11 @@ impl PillTravel {
     }
 }
 
-/// A small, deliberate separation between group blocks.
+/// A deliberate separation between group blocks.
 const GROUP_GAP: f32 = 12.;
 
 /// Group headers are the primary visual anchor of a grouped sidebar.
-const HEADER_HEIGHT: f32 = 30.;
+const HEADER_HEIGHT: f32 = 22.;
 
 /// The pool the tab list's own group draws its name from.
 const DEFAULT_GROUP_NAMES: &[&str] = &[
@@ -273,9 +281,9 @@ mod row_metrics {
     /// The sidebar keeps its hairline boundary; text measurement includes it.
     pub(super) const BORDER: f32 = 1.;
     /// The scrolling list uses the rail's own side rhythm.
-    pub(super) const LIST_PAD: f32 = 6.;
+    pub(super) const LIST_PAD: f32 = crate::ui::sidebar_rows::row_metrics::LIST_PAD;
     /// Fixed pixel padding shared by session rows and navigation rows.
-    pub(super) const ROW_PAD: f32 = 6.;
+    pub(super) const ROW_PAD: f32 = crate::ui::sidebar_rows::row_metrics::ROW_PAD;
     /// The slot the session's card stack sits in: a front card and the two
     /// slivers behind it fill it exactly, so a label starts at the same x
     /// however many panes the session has.
@@ -292,7 +300,7 @@ mod row_metrics {
     /// `gap_1p5`, between a branch and the counts after it.
     pub(super) const META_GAP: f32 = 6.;
     /// `px(row_metrics::ROW_PAD)` on a group header.
-    pub(super) const HEADER_PAD: f32 = 6. + 6.;
+    pub(super) const HEADER_PAD: f32 = 2. * ROW_PAD;
     /// The chevron a header opens with, and the pin that marks a folder
     /// group: both `xsmall` icons, which resolve to 12px.
     pub(super) const HEADER_ICON: f32 = 10.;
@@ -392,24 +400,6 @@ impl Tty7App {
                 .sidebar_motion
                 .filter(|_| self.sidebar_motion_enabled())
                 .is_some_and(|motion| motion.closing)
-    }
-
-    /// The app menu at the rail's footer, left of the model trigger: the same
-    /// card the title bar used to hang off its ellipsis — the command palette
-    /// and settings — drawn as the rail's own three-bar mark. It opens upward
-    /// (the trigger is the last row in the rail, so a card hung from its
-    /// bottom edge would be off-screen when the rail is at the window's foot).
-    pub(crate) fn sidebar_menu_tile(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .occlude()
-            .flex_shrink_0()
-            .when(cfg!(test), |row| {
-                row.debug_selector(|| "sidebar-app-menu".into())
-            })
-            // Hung from the trigger's bottom edge, so the card rises above the
-            // rail's footer instead of running off the window.
-            .child(self.app_menu_trigger(gpui::Anchor::BottomLeft, window, cx))
-            .into_any_element()
     }
 
     /// The width the rail occupies in the layout right now. The wrapper takes
@@ -543,6 +533,31 @@ impl Tty7App {
                 .renaming
                 .as_ref()
                 .is_some_and(|rename| rename.on_sidebar())
+    }
+
+    /// Expand the single-column icon rail back to the fitted resting width.
+    fn expand_icon_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let max = self.sidebar_max_px(window, cx);
+        let target = self
+            .sidebar_ideal
+            .get()
+            .max(crate::ui::sidebar_width::COMFY)
+            .min(max);
+        if self.sidebar_motion_enabled() {
+            *self.sidebar_width_spring.borrow_mut() = Some(WidthSpring::new(
+                Instant::now(),
+                self.sidebar_width.get(),
+                target,
+                0.,
+                FIT_SPRING,
+            ));
+        } else {
+            self.sidebar_width.set(target);
+        }
+        if cx.global::<Config>().sidebar_width != target {
+            self.update_config(cx, |cfg| cfg.sidebar_width = target);
+        }
+        cx.notify();
     }
 
     /// Each row's `(title, directory, tooltip)`. Keep the directory visible
@@ -682,6 +697,15 @@ impl Tty7App {
         let show_badges = self.mod_hint_badges;
         let width = self.sidebar_px(window, cx);
         let icons_only = icon_only(width, row_metrics::AVATAR);
+        let session_row_h = if icons_only {
+            ICON_RAIL_TILE_H
+        } else {
+            ROW_HEIGHT_SESSION
+        };
+        let session_row_gap = if icons_only { ICON_RAIL_GAP } else { ROW_GAP };
+        // Centre every 40px tile horizontally inside the single-column rail
+        // (exact 8px inset at the 56px resting width).
+        let icon_tile_inset = ((width - ICON_RAIL_TILE_W) / 2.).max(0.);
         // Row motion reads last frame's rectangles too, before the blanking:
         // a closed row's neighbours slide up from where they were drawn.
         let motion_on = badge_motion_enabled();
@@ -714,7 +738,7 @@ impl Tty7App {
                 &unread,
                 &second,
                 &self.sidebar_slots.borrow(),
-                ROW_HEIGHT_SESSION + ROW_GAP,
+                session_row_h + session_row_gap,
             );
             if self.sidebar_row_motion.running() {
                 window.request_animation_frame();
@@ -785,13 +809,13 @@ impl Tty7App {
             .w_full()
             .overflow_y_scroll()
             .px(px(if icons_only {
-                0.
+                icon_tile_inset
             } else {
                 row_metrics::LIST_PAD
             }))
-            .pt(px(4.))
+            .pt(px(if icons_only { 2. } else { 4. }))
             .pb(px(8.))
-            .gap(px(GROUP_GAP));
+            .gap(px(if icons_only { 6. } else { GROUP_GAP }));
 
         // The section heading names the whole stack and owns its two actions,
         // the way a grouped sidebar does: new group on the plus, the list's
@@ -868,6 +892,9 @@ impl Tty7App {
                 h_flex()
                     .w_full()
                     .h(px(HEADER_HEIGHT))
+                    // Pull the first section right under the default group header
+                    // (3px = ROW_GAP instead of the list's 12px GROUP_GAP).
+                    .mb(px(-(GROUP_GAP - ROW_GAP)))
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(4.))
@@ -926,13 +953,18 @@ impl Tty7App {
         // standing in the list is the placeholder box the lift replaced.
         let pill_lifted = active_row.is_some_and(|(_, id)| lifted_tab == Some(id));
         if active_top.is_some() && !pill_lifted {
+            let pill_inset = if icons_only {
+                icon_tile_inset
+            } else {
+                row_metrics::LIST_PAD
+            };
             list = list.child(
                 div()
                     .absolute()
-                    .left(px(row_metrics::LIST_PAD))
-                    .right(px(row_metrics::LIST_PAD))
+                    .left(px(pill_inset))
+                    .right(px(pill_inset))
                     .top(px(selection_pill.y()))
-                    .h(px(ROW_HEIGHT_SESSION * pill_share))
+                    .h(px(session_row_h * pill_share))
                     .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                     .bg(gpui::rgb(sf.selected))
                     .opacity(pill_share)
@@ -1283,10 +1315,14 @@ impl Tty7App {
                 let pane_faces = self.tab_pane_faces(i, window, cx);
                 // Double-clicking a row whose pane in hand has subagents opens
                 // them under it instead of renaming.
-                let has_subs = pane_faces.first().is_some_and(|face| face.subagents);
+                let front_face = pane_faces.first();
+                let has_subs = front_face.is_some_and(|face| face.subagents);
+                let sub_count = front_face.map(|face| face.subagent_count).unwrap_or(0);
+                let sub_running = front_face.is_some_and(|face| face.subagent_running);
                 let sub_state =
                     crate::ui::sidebar_panes::sub_rows_state(tab.tree_id.get(), window, cx);
                 let sub_open = sub_state.clone();
+                let sub_pill_state = sub_state.clone();
                 let badge_extra = if show_badges && badge_pos < 9 {
                     row_metrics::BADGE + row_metrics::GAP
                 } else {
@@ -1592,10 +1628,11 @@ impl Tty7App {
                 // prefill instead of moving the row title the drag card needs.
                 let rename_prefill = title_text.to_string();
 
-                // One row height, named or not. A row that gains its name
-                // draws the directory under the title and fades it in, without
-                // moving anything else in the list.
-                let row_h = ROW_HEIGHT_SESSION;
+                // One row height per mode (`46px` in the full rail, `36px` in
+                // the single-column icon rail). A row that gains its name draws
+                // the directory under the title and fades it in, without moving
+                // anything else in the list.
+                let row_h = session_row_h;
                 let second_ink = motion_on
                     .then(|| motion.second_line(tab.tree_id.get()))
                     .flatten()
@@ -1687,18 +1724,96 @@ impl Tty7App {
                                 .justify_center()
                                 .gap(px(2.))
                                 .child(
-                                    h_flex().w_full().items_center().child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .line_height(px(17.))
-                                            .when(row_selected, |d| {
-                                                d.font_weight(FontWeight::MEDIUM)
-                                            })
-                                            .child(shown_title),
-                                    ),
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .line_height(px(17.))
+                                                .when(row_selected, |d| {
+                                                    d.font_weight(FontWeight::MEDIUM)
+                                                })
+                                                .child(shown_title),
+                                        )
+                                        .when(has_subs, |line| {
+                                            let pill_bg =
+                                                cx.theme().foreground.opacity(if cx.theme().is_dark() {
+                                                    0.075
+                                                } else {
+                                                    0.06
+                                                });
+                                            let pill_edge =
+                                                cx.theme().foreground.opacity(if cx.theme().is_dark() {
+                                                    0.11
+                                                } else {
+                                                    0.10
+                                                });
+                                            let accent = cx.theme().accent;
+                                            let sub_pill_toggle = sub_pill_state.clone();
+                                            let count_txt = if sub_count > 0 {
+                                                format!("↳ {sub_count}")
+                                            } else {
+                                                "↳".to_string()
+                                            };
+                                            line.child(
+                                                h_flex()
+                                                    .id(SharedString::from(format!(
+                                                        "stack-sub-{row_id}"
+                                                    )))
+                                                    .when(cfg!(test), |pill| {
+                                                        pill.debug_selector(move || {
+                                                            format!("pane-trigger-sub-{row_id}")
+                                                                .into()
+                                                        })
+                                                    })
+                                                    .flex_shrink_0()
+                                                    .h(px(16.))
+                                                    .px(px(5.))
+                                                    .gap(px(3.))
+                                                    .items_center()
+                                                    .rounded_full()
+                                                    .bg(pill_bg)
+                                                    .border_1()
+                                                    .border_color(pill_edge)
+                                                    .text_size(px(10.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .cursor_pointer()
+                                                    .hover(move |s| {
+                                                        s.bg(accent.opacity(0.16))
+                                                            .border_color(accent.opacity(0.4))
+                                                            .text_color(accent)
+                                                    })
+                                                    .when(sub_running, |pill| {
+                                                        pill.child(
+                                                            div()
+                                                                .size(px(4.5))
+                                                                .rounded_full()
+                                                                .bg(accent),
+                                                        )
+                                                    })
+                                                    .child(count_txt)
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            cx.stop_propagation();
+                                                            this.activate(i, window, cx);
+                                                            sub_pill_toggle.update(cx, |rows, cx| {
+                                                                rows.toggle(std::time::Instant::now());
+                                                                cx.notify();
+                                                            });
+                                                        },
+                                                    )),
+                                            )
+                                        }),
                                 )
                                 .when_some(second.clone(), |col, dir| {
                                     col.child(second_line(dir, cx).opacity(second_ink))
@@ -1806,7 +1921,7 @@ impl Tty7App {
                                     slot,
                                     slots.borrow().clone(),
                                     Axis::Vertical,
-                                    px(ROW_GAP),
+                                    px(session_row_gap),
                                     grab,
                                 )
                                 .of_tab(id),
@@ -1905,13 +2020,14 @@ impl Tty7App {
                     // The waiting accent: a short bar on the leading edge, above
                     // the pill so a selected waiting row still shows it.
                     .when(waiting, |s| {
+                        let bar_h = if icons_only { 16. } else { 18. };
                         s.child(
                             div()
                                 .absolute()
                                 .left_0()
-                                .top(px((row_h - 18.) / 2.))
+                                .top(px((row_h - bar_h) / 2.))
                                 .w(px(3.))
-                                .h(px(18.))
+                                .h(px(bar_h))
                                 .rounded_r(px(2.))
                                 .bg(waiting_ink),
                         )
@@ -1948,7 +2064,11 @@ impl Tty7App {
                                 // The header sits directly above a group's
                                 // first row, one gap away.
                                 let lead = match slot == 0 && section.name.is_some() {
-                                    true => px(HEADER_HEIGHT + ROW_GAP),
+                                    true => px(if icons_only {
+                                        ICON_RAIL_GROUP_H + ICON_RAIL_GAP
+                                    } else {
+                                        HEADER_HEIGHT + ROW_GAP
+                                    }),
                                     false => px(0.),
                                 };
                                 move |bounds, window, _cx| {
@@ -2049,14 +2169,50 @@ impl Tty7App {
                         cx.stop_propagation();
                         this.activate(i, window, cx);
                     }))
-                    .child(self.pane_stack(
-                        tab.tree_id.get(),
-                        &pane_faces,
-                        &stack_surface,
-                        motion_on,
-                        window,
-                        cx,
-                    ))
+                    .child({
+                        let stack = self.pane_stack(
+                            tab.tree_id.get(),
+                            &pane_faces,
+                            &stack_surface,
+                            motion_on,
+                            icons_only,
+                            window,
+                            cx,
+                        );
+                        if icons_only {
+                            let corner_status = agent_status.filter(|st| {
+                                matches!(
+                                    st,
+                                    crate::core::cli_agent::AgentStatus::Working
+                                        | crate::core::cli_agent::AgentStatus::Waiting
+                                )
+                            });
+                            div()
+                                .relative()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(stack)
+                                .when_some(corner_status, |wrap, st| {
+                                    let dot_rgb = attention_badge_rgb(st);
+                                    wrap.child(
+                                        div()
+                                            .absolute()
+                                            .right(px(-2.))
+                                            .bottom(px(0.))
+                                            .size(px(8.))
+                                            .rounded_full()
+                                            .bg(gpui::rgb(dot_rgb))
+                                            .border(px(1.5))
+                                            .border_color(gpui::rgb(stack_fill)),
+                                    )
+                                })
+                                .into_any_element()
+                        } else {
+                            stack
+                        }
+                    })
                     .when(!icons_only, |row| {
                         row
                             // Leading, like the chip's: the trailing end of a row is
@@ -2309,19 +2465,30 @@ impl Tty7App {
             let header = section.name.clone().map(|name| {
                 if icons_only {
                     let key = group_key.clone();
+                    let tip = format!("{name} ({row_count})");
                     return h_flex()
                         .id(("sidebar-group", group_ix))
                         .w_full()
-                        .h(px(HEADER_HEIGHT))
+                        .h(px(ICON_RAIL_GROUP_H))
+                        .rounded(px(4.))
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .child(
+                        .hover(move |s| s.bg(gpui::rgb(sf.hover)))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(if folded {
                             div()
-                                .size(px(4.))
+                                .w(px(10.))
+                                .h(px(3.))
                                 .rounded_full()
-                                .bg(cx.theme().muted_foreground),
-                        )
+                                .bg(cx.theme().muted_foreground.opacity(0.65))
+                        } else {
+                            div()
+                                .w(px(16.))
+                                .h(px(1.))
+                                .rounded_full()
+                                .bg(cx.theme().border)
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_sidebar_group(key.as_ref(), cx)
                         }))
@@ -2683,10 +2850,10 @@ impl Tty7App {
                     h_flex()
                         .id(("sidebar-group-empty", group_ix))
                         .w_full()
-                        .h(px(ROW_HEIGHT_SESSION))
+                        .h(px(session_row_h))
                         .items_center()
-                        .gap(px(row_metrics::GAP))
-                        .pl_1p5()
+                        .when(icons_only, |row| row.justify_center().gap_0())
+                        .when(!icons_only, |row| row.gap(px(row_metrics::GAP)).pl_1p5())
                         .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
                         .cursor_pointer()
                         .text_sm()
@@ -2701,7 +2868,7 @@ impl Tty7App {
                                 .flex_shrink_0()
                                 .items_center()
                                 .justify_center()
-                                .size(px(row_metrics::AVATAR))
+                                .size(px(if icons_only { 20. } else { row_metrics::AVATAR }))
                                 .child(Icon::empty().path("icons/plus.svg").xsmall()),
                         )
                         .when(!icons_only, |row| row.child(t(L10nKey::SidebarGroupNewTab)))
@@ -2711,7 +2878,7 @@ impl Tty7App {
                 });
             let block = v_flex()
                 .w_full()
-                .gap(px(ROW_GAP))
+                .gap(px(session_row_gap))
                 // The group a tab in the air would be let go into, lit the
                 // way the divider is: an accent wash and a hairline drawn
                 // inside the block, so nothing about the layout moves.
@@ -2743,7 +2910,7 @@ impl Tty7App {
                     // shuts.
                     let n = visible_tabs.len() as f32;
                     let rows_height =
-                        n * ROW_HEIGHT_SESSION + (n - 1.).max(0.) * ROW_GAP + sub_height;
+                        n * session_row_h + (n - 1.).max(0.) * session_row_gap + sub_height;
                     let area = v_flex()
                         .w_full()
                         .flex_shrink(0.)
@@ -2753,7 +2920,7 @@ impl Tty7App {
                             v_flex()
                                 .w_full()
                                 .flex_shrink(0.)
-                                .gap(px(ROW_GAP))
+                                .gap(px(session_row_gap))
                                 .children(rows),
                         );
                     match (&fold_progress, group_key.clone()) {
@@ -2924,15 +3091,9 @@ impl Tty7App {
                     h_flex().h_full().occlude().flex_shrink_0(),
                     chrome_shown,
                 )
-                // The appearance tile sits in the rail's own corner now,
-                // left of `+`: the theme is a property of this window's
-                // reading surface, and the rail's top row is where the eye
-                // already goes for "what is this window doing".
-                .child(self.theme_mode_tile(cx))
-                .child(self.ask_notification_tile(window, cx))
-                // These are the same controls as the collapsed title bar's
-                // pair. Keep their hit targets and glyphs unchanged when the
-                // sidebar opens, rather than switching to row-sized tiles.
+                // The rail's own top row holds only rail/session controls
+                // (`+` and collapse); global app controls (notifications,
+                // theme, settings) live in the top-right window chrome.
                 .child(self.new_tab_button("sidebar-add", cx)),
             )
             .child(
@@ -2973,13 +3134,14 @@ impl Tty7App {
         let workspace_head = v_flex()
             .w_full()
             .flex_shrink_0()
+            .gap(px(ROW_GAP))
             .px(px(if icons_only {
                 0.
             } else {
                 row_metrics::LIST_PAD
             }))
-            .pt(px(6.))
-            .pb(px(8.))
+            .pt(px(2.))
+            .pb(px(10.))
             .child(
                 // One quiet destination above the session list. It keeps the
                 // list's leading column, row inset and type scale, so the nav
@@ -3009,12 +3171,12 @@ impl Tty7App {
                         row.hover(move |s| s.bg(gpui::rgb(sf.hover)))
                     })
                     .child(
-                        // The session's front card is left-aligned in the 28px
-                        // slot, not centred: its plate starts at the slot's
-                        // left edge. Start the bare glyph there too, with the
-                        // same small optical pull-in the SVG's own margin
-                        // needs. Centring the glyph left it ~6px too far
-                        // right of the cards below.
+                        // The session's front card is centred in the 28px
+                        // slot: its plate starts CARD_INSET in. Start the bare
+                        // glyph on the plate's left edge too, with the same
+                        // small optical pull-in the SVG's own margin needs.
+                        // Centring the glyph left it ~6px too far right of the
+                        // cards below.
                         div()
                             .relative()
                             .left(px(-1.))
@@ -3099,10 +3261,10 @@ impl Tty7App {
                     row.hover(move |s| s.bg(gpui::rgb(sf.hover)))
                 })
                 .child(
-                    // The session's front card starts at the slot's left
-                    // edge, not centred: a bare glyph centred in the 28px
-                    // slot sat ~6px too far right. Left-align the same slot,
-                    // with the SVG's own small optical margin.
+                    // The session's front card is centred in the same slot,
+                    // not left-aligned: a bare glyph centred in the 28px slot
+                    // sat ~6px too far right. Left-align the slot at the
+                    // card's own inset, with the SVG's small optical margin.
                     div()
                         .relative()
                         .left(px(-1.))
@@ -3511,26 +3673,171 @@ impl Tty7App {
                         .child(workspace_head)
                     })
                     .when(icons_only, |col| {
-                        col.child(
-                            v_flex()
-                                .w_full()
-                                .items_center()
-                                .child(self.new_tab_button("sidebar-icon-add", cx))
-                                .child(
-                                    Button::new("sidebar-icon-inbox")
-                                        .icon(Icon::empty().path("icons/sidebar-group-inbox.svg"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_todo(window, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("sidebar-icon-recent")
-                                        .icon(Icon::empty().path("icons/clock.svg"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_recent(window, cx)
-                                        })),
-                                ),
-                        )
+                        let inbox_active = self.todo_open && !self.recent_open;
+                        let icon_brand_row = h_flex()
+                            .when(self.local_window_chrome(cx), |row| {
+                                row.mt(px(crate::ui::pane_header::INSET))
+                            })
+                            .flex_shrink_0()
+                            .title_strip_row(px(TITLE_BAR_BORDER), cx.theme().transparent)
+                            .w_full()
+                            .items_center()
+                            .justify_center()
+                            .when_some(
+                                crate::ui::app::window_mark_sized(ICON_RAIL_BRAND_SIZE),
+                                |row, mark| {
+                                    row.child(
+                                        div()
+                                            .id("sidebar-icon-brand")
+                                            .when(cfg!(test), |tile| {
+                                                tile.debug_selector(|| "sidebar-icon-brand".into())
+                                            })
+                                            .occlude()
+                                            .flex_shrink_0()
+                                            .w(px(ICON_RAIL_TILE_W))
+                                            .h(px(ICON_RAIL_TILE_H))
+                                            .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(gpui::rgb(sf.hover)))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new("tty7").build(window, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.expand_icon_rail(window, cx);
+                                            }))
+                                            .child(mark),
+                                    )
+                                },
+                            );
+
+                        let icon_nav = v_flex()
+                            .w_full()
+                            .flex_shrink_0()
+                            .items_center()
+                            .pt(px(4.))
+                            .gap(px(ICON_RAIL_GAP))
+                            .child(
+                                div()
+                                    .id("sidebar-icon-inbox")
+                                    .when(cfg!(test), |tile| {
+                                        tile.debug_selector(|| "sidebar-icon-inbox".into())
+                                    })
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .w(px(ICON_RAIL_TILE_W))
+                                    .h(px(ICON_RAIL_TILE_H))
+                                    .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .when(inbox_active, |tile| tile.bg(gpui::rgb(sf.selected)))
+                                    .when(!inbox_active, |tile| {
+                                        tile.hover(move |s| s.bg(gpui::rgb(sf.hover)))
+                                    })
+                                    .tooltip(|window, cx| Tooltip::new("Inbox").build(window, cx))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_todo(window, cx)
+                                    }))
+                                    .child(
+                                        Icon::empty()
+                                            .path("icons/sidebar-group-inbox.svg")
+                                            .size(px(17. * sidebar_scale))
+                                            .text_color(if inbox_active {
+                                                cx.theme().foreground
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            }),
+                                    )
+                                    .when(inbox_count > 0, |tile| {
+                                        tile.child(
+                                            div()
+                                                .absolute()
+                                                .top(px(4.))
+                                                .right(px(4.))
+                                                .min_w(px(14.))
+                                                .h(px(14.))
+                                                .px(px(3.))
+                                                .rounded_full()
+                                                .bg(cx.theme().accent)
+                                                .border(px(1.5))
+                                                .border_color(gpui::rgb(sf.base))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .font_family(sidebar_family.clone())
+                                                .font_features(tabular())
+                                                .text_size(px(9.))
+                                                .line_height(px(11.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(gpui::white())
+                                                .child(inbox_count.to_string()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("sidebar-icon-recent")
+                                    .when(cfg!(test), |tile| {
+                                        tile.debug_selector(|| "sidebar-icon-recent".into())
+                                    })
+                                    .flex_shrink_0()
+                                    .w(px(ICON_RAIL_TILE_W))
+                                    .h(px(ICON_RAIL_TILE_H))
+                                    .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .when(recent_active, |tile| tile.bg(gpui::rgb(sf.selected)))
+                                    .when(!recent_active, |tile| {
+                                        tile.hover(move |s| s.bg(gpui::rgb(sf.hover)))
+                                    })
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new(t(L10nKey::SidebarRecentGroup))
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_recent(window, cx)
+                                    }))
+                                    .child(
+                                        Icon::empty()
+                                            .path("icons/clock.svg")
+                                            .size(px(17. * sidebar_scale))
+                                            .text_color(if recent_active {
+                                                cx.theme().foreground
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .pt(px(6.))
+                                    .pb(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .w(px(20.))
+                                            .h(px(1.))
+                                            .rounded_full()
+                                            .bg(cx.theme().border),
+                                    ),
+                            );
+
+                        col.child(crate::ui::app::title_bar_drag(
+                            icon_brand_row.id("sidebar-icon-titlebar-drag"),
+                            "sidebar-icon-titlebar-drag",
+                            window,
+                            cx,
+                        ))
+                        .child(icon_nav)
                     })
                     .child({
                         let col = v_flex().relative().flex_1().min_h_0().w_full().child(
@@ -3542,27 +3849,91 @@ impl Tty7App {
                         );
                         col.into_any_element()
                     })
+                    .when(icons_only, |col| {
+                        let expand_tip = t(L10nKey::TabTooltipShowSidebar);
+                        let new_tab_tip = t(L10nKey::AppMenuNewTab);
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .flex_shrink_0()
+                                .items_center()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .pt(px(8.))
+                                .pb(px(10.))
+                                .gap(px(ICON_RAIL_GAP))
+                                .child(
+                                    div()
+                                        .id("sidebar-icon-add")
+                                        .when(cfg!(test), |tile| {
+                                            tile.debug_selector(|| "sidebar-icon-add".into())
+                                        })
+                                        .flex_shrink_0()
+                                        .w(px(ICON_RAIL_TILE_W))
+                                        .h(px(ICON_RAIL_TILE_H))
+                                        .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(gpui::rgb(sf.hover)))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(new_tab_tip).build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.new_tab(window, cx);
+                                        }))
+                                        .child(
+                                            Icon::empty()
+                                                .path("icons/plus.svg")
+                                                .size(px(16.))
+                                                .text_color(cx.theme().muted_foreground),
+                                        ),
+                                )
+                                .child(self.render_usage_icon_tile(
+                                    ICON_RAIL_TILE_W,
+                                    ICON_RAIL_TILE_H,
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .id("sidebar-icon-expand")
+                                        .when(cfg!(test), |tile| {
+                                            tile.debug_selector(|| "sidebar-icon-expand".into())
+                                        })
+                                        .flex_shrink_0()
+                                        .w(px(ICON_RAIL_TILE_W))
+                                        .h(px(ICON_RAIL_TILE_H))
+                                        .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(gpui::rgb(sf.hover)))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(expand_tip).build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.expand_icon_rail(window, cx);
+                                        }))
+                                        .child(
+                                            Icon::empty()
+                                                .path("icons/panel-left.svg")
+                                                .size(px(16.))
+                                                .text_color(cx.theme().muted_foreground),
+                                        ),
+                                ),
+                        )
+                    })
                     .when(!icons_only, |col| {
                         col.child(self.render_usage_dock(width, sidebar_scale, cx))
                     })
-                    // The rail's last row: the app menu, the model trigger and
-                    // the thinking pill. Outside the scrolling column, so no
-                    // amount of list content can push it off the bottom.
+                    // The rail's last row: the model trigger and the thinking
+                    // pill, spanning the full rail width. Outside the scrolling
+                    // column, so no amount of list content can push it off the
+                    // bottom.
                     .when(!icons_only, |col| {
-                        col.child(self.model_bar(
-                            sidebar_family.clone(),
-                            sidebar_scale,
-                            Some(self.sidebar_menu_tile(window, cx)),
-                            cx,
-                        ))
-                    })
-                    .when(icons_only, |col| {
-                        col.child(
-                            h_flex()
-                                .w_full()
-                                .justify_center()
-                                .child(self.sidebar_menu_tile(window, cx)),
-                        )
+                        col.child(self.model_bar(sidebar_family.clone(), sidebar_scale, cx))
                     }),
             )
             // Temporary editor space is not a resize starting point.
@@ -6819,7 +7190,6 @@ impl Tty7App {
         }))
         .into_any_element()
     }
-
 }
 
 #[cfg(test)]
@@ -6942,8 +7312,16 @@ mod nav_alignment_tests {
             .expect("the row's shell ring is drawn");
         let leading = card.left() + px(1.) - surface.left();
         let trailing = surface.right() - mark.right();
-        assert_eq!(leading, px(12.), "the card starts 12px in: {card:?}");
-        assert_eq!(trailing, px(15.), "the mark ends 15px in: {mark:?}");
+        let expected_leading = px(row_metrics::LIST_PAD + row_metrics::ROW_PAD);
+        assert_eq!(
+            leading, expected_leading,
+            "the card starts at LIST_PAD + ROW_PAD: {card:?}"
+        );
+        assert_eq!(
+            trailing,
+            expected_leading + px(3.),
+            "the mark ends 3px further in than the card: {mark:?}"
+        );
         assert_eq!(
             trailing - leading,
             px(3.),
@@ -7337,6 +7715,86 @@ mod subagent_child_tab_tests {
             );
             assert_eq!(app.tabs[1].subagent_of, Some((owner, "run-1".into())));
         });
+    }
+
+    #[gpui::test]
+    fn icon_rail_centers_brand_nav_and_session_cards(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        let (tab, leaf) = app.update_in(&mut vcx, |app, window, cx| {
+            app.sidebar_width.set(icon_rest(row_metrics::AVATAR));
+            cx.notify();
+            (
+                app.tabs[0].tree_id.get(),
+                app.tab_pane_faces(0, window, cx)
+                    .first()
+                    .map(|face| face.leaf.as_u64())
+                    .unwrap(),
+            )
+        });
+        vcx.run_until_parked();
+
+        let surface = vcx
+            .debug_bounds("tab-sidebar-surface")
+            .expect("sidebar rail is drawn");
+        let expected_tile = gpui::size(px(ICON_RAIL_TILE_W), px(ICON_RAIL_TILE_H));
+        let rail_cx = surface.center().x;
+
+        if !cfg!(target_os = "macos") {
+            let brand = vcx
+                .debug_bounds("sidebar-icon-brand")
+                .expect("tty7 brand tile is drawn in icon rail");
+            assert_eq!(brand.size, expected_tile);
+            assert!((brand.center().x - rail_cx).abs() <= px(0.5));
+        }
+
+        let inbox = vcx
+            .debug_bounds("sidebar-icon-inbox")
+            .expect("inbox icon tile is drawn");
+        let recent = vcx
+            .debug_bounds("sidebar-icon-recent")
+            .expect("recent icon tile is drawn");
+        assert_eq!(inbox.size, expected_tile);
+        assert_eq!(recent.size, expected_tile);
+        assert!((inbox.center().x - rail_cx).abs() <= px(0.5));
+        assert!((recent.center().x - rail_cx).abs() <= px(0.5));
+        assert_eq!(recent.top() - inbox.bottom(), px(ICON_RAIL_GAP));
+
+        let row0 = vcx
+            .debug_bounds("sidebar-row-0")
+            .expect("first session tile is drawn");
+        let row1 = vcx
+            .debug_bounds("sidebar-row-1")
+            .expect("second session tile is drawn");
+        let pill = vcx
+            .debug_bounds("sidebar-selection-pill")
+            .expect("selection pill is drawn");
+        let card = vcx
+            .debug_bounds(format!("stack-card-{tab}-{leaf}").leak())
+            .expect("session front card is drawn");
+
+        assert_eq!(row0.size, expected_tile);
+        assert_eq!(pill.size, expected_tile);
+        assert_eq!(row1.top() - row0.bottom(), px(ICON_RAIL_GAP));
+        assert!((row0.center().x - rail_cx).abs() <= px(0.5));
+        assert!((pill.center().x - rail_cx).abs() <= px(0.5));
+        assert!((card.center().x - row0.center().x).abs() <= px(0.5));
+        assert!((card.center().y - row0.center().y).abs() <= px(0.5));
+
+        let add = vcx
+            .debug_bounds("sidebar-icon-add")
+            .expect("add tile is drawn");
+        let usage = vcx
+            .debug_bounds("sidebar-icon-usage")
+            .expect("usage tile is drawn");
+        let expand = vcx
+            .debug_bounds("sidebar-icon-expand")
+            .expect("expand tile is drawn");
+        for tile in [add, usage, expand] {
+            assert_eq!(tile.size, expected_tile);
+            assert!((tile.center().x - rail_cx).abs() <= px(0.5));
+        }
+        assert_eq!(usage.top() - add.bottom(), px(ICON_RAIL_GAP));
+        assert_eq!(expand.top() - usage.bottom(), px(ICON_RAIL_GAP));
     }
 }
 

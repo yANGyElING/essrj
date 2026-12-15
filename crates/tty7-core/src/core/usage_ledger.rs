@@ -305,10 +305,7 @@ pub fn daily_at(path: &Path, today_days: i64, span_days: i64) -> Vec<DailyUsage>
     by_day.into_values().collect()
 }
 
-fn add_model_usage(
-    map: &mut std::collections::HashMap<String, ModelUsage>,
-    record: &UsageRecord,
-) {
+fn add_model_usage(map: &mut std::collections::HashMap<String, ModelUsage>, record: &UsageRecord) {
     let key = if record.model.trim().is_empty() {
         "unknown".to_string()
     } else {

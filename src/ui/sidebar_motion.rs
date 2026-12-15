@@ -208,8 +208,10 @@ impl StickyValue {
 
     /// Whether the value still has to move before it reaches its target.
     pub(crate) fn travelling(&self, now: Instant) -> bool {
-        self.at
-            .is_some_and(|at| now.saturating_duration_since(at) < crate::ui::motion::scale(self.delay) + crate::ui::motion::scale(self.length))
+        self.at.is_some_and(|at| {
+            now.saturating_duration_since(at)
+                < crate::ui::motion::scale(self.delay) + crate::ui::motion::scale(self.length)
+        })
     }
 }
 
@@ -559,7 +561,8 @@ impl RowMotion {
     /// piece of structure in the rail.
     pub(crate) fn appearing(&self, id: TabId) -> Option<f32> {
         let at = *self.inner.borrow().appeared.get(&id)?;
-        let t = Instant::now().saturating_duration_since(at).as_secs_f32() / crate::ui::motion::scale(MOVE).as_secs_f32();
+        let t = Instant::now().saturating_duration_since(at).as_secs_f32()
+            / crate::ui::motion::scale(MOVE).as_secs_f32();
         (t < 1.).then_some(t)
     }
 

@@ -31,15 +31,11 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsDescWindowTabs => {
             "レイアウト、タブバー、サイドバー、ペイン、モーションです。"
         }
-        L10nKey::SettingsDescSsh => {
-            "ホスト、認証、鍵、ポート転送、リモート接続です。"
-        }
+        L10nKey::SettingsDescSsh => "ホスト、認証、鍵、ポート転送、リモート接続です。",
         L10nKey::SettingsDescAgents => {
             "エージェント連携、フック、ステータス、セッションの復元です。"
         }
-        L10nKey::SettingsDescProviders => {
-            "モデルのプロバイダー、アカウント、実行時の設定です。"
-        }
+        L10nKey::SettingsDescProviders => "モデルのプロバイダー、アカウント、実行時の設定です。",
         L10nKey::SettingsDescKeybindings => {
             "キーボードショートカットの検索、確認、変更ができます。"
         }
@@ -61,10 +57,10 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAnimationNatural => "ナチュラル",
         L10nKey::SettingsAnimationSnappy => "スナッピー",
         L10nKey::SettingsAnimationOff => "オフ",
-        L10nKey::SettingsSearchTypographyKeywords => {
-            "フォント 書体 サイズ 行間 合字 文字組み"
+        L10nKey::SettingsSearchTypographyKeywords => "フォント 書体 サイズ 行間 合字 文字組み",
+        L10nKey::SettingsSearchAnimationKeywords => {
+            "モーション アニメーション 遷移 ばね スナッピー"
         }
-        L10nKey::SettingsSearchAnimationKeywords => "モーション アニメーション 遷移 ばね スナッピー",
         L10nKey::SettingsSaveError => "変更を保存できませんでした：{error}",
         L10nKey::SettingsRetrySave => "保存を再試行",
 
@@ -429,7 +425,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsBackgroundImageDesc => "背景色の上、テキストの下に表示されます",
         L10nKey::SettingsColors => "カラー",
         L10nKey::SettingsAnsiColors => "ANSI カラー",
-        L10nKey::SettingsAnsiColorsDesc => "パレットは現在のテーマから取得します。テーマエディタで16色のANSIカラーを変更できます。",
+        L10nKey::SettingsAnsiColorsDesc => {
+            "パレットは現在のテーマから取得します。テーマエディタで16色のANSIカラーを変更できます。"
+        }
         L10nKey::SettingsCustomThemes => "カスタムテーマ",
         L10nKey::SettingsThemesRejected => "テーマフォルダから読み込めなかったもの",
         L10nKey::ThemeDuplicateFailed => "テーマを複製できませんでした",
@@ -2462,9 +2460,21 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarOrdinarySession => "通常のセッション",
         L10nKey::SidebarStageCompleted => "完了",
         L10nKey::SidebarManageWorkspaces => "ワークスペースを管理",
-        L10nKey::SidebarManageModels => "モデルを管理",
+        L10nKey::SidebarManageModels => "プロバイダーとモデルを管理",
         L10nKey::SidebarAddProvider => "プロバイダーを追加",
         L10nKey::SidebarThinkingStrength => "思考の強さ",
+        L10nKey::SidebarFilterModels => "モデルやプロバイダーを絞り込む…",
+        L10nKey::SidebarNoMatchingModels => "一致するモデルがありません",
+        L10nKey::SidebarThinkingUnsupported => "非対応",
+        L10nKey::ProvidersStatusReady => "準備完了",
+        L10nKey::ProvidersStatusDisabled => "無効",
+        L10nKey::ProvidersStatusBuiltin => "公式",
+        L10nKey::ProvidersOfficial => "公式",
+        L10nKey::ProvidersCurrentRoute => "使用中",
+        L10nKey::ProvidersCapacityGroup => "コンテキストと容量",
+        L10nKey::ProvidersConnectionCredentials => "接続と認証情報",
+        L10nKey::ProvidersEmptyTitle => "モデルプロバイダーが未設定です",
+        L10nKey::ProvidersSelectPrompt => "左のリストからプロバイダーを選択してください",
         L10nKey::SidebarProviderNew => "カスタムプロバイダーを追加",
         L10nKey::SidebarProviderUrl => "ベース URL",
         L10nKey::SidebarProviderKey => "API キー",

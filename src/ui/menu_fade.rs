@@ -19,8 +19,10 @@ pub(crate) struct MenuFade {
 /// The alpha an entrance has drawn after `at`. A menu with no entrance clock
 /// (opened without motion) is fully drawn.
 pub(crate) fn menu_enter_alpha(at: Option<std::time::Instant>) -> f32 {
-    at.map(|at| sticky((at.elapsed().as_secs_f32() / crate::ui::motion::scale(MOVE).as_secs_f32()).min(1.)))
-        .unwrap_or(1.)
+    at.map(|at| {
+        sticky((at.elapsed().as_secs_f32() / crate::ui::motion::scale(MOVE).as_secs_f32()).min(1.))
+    })
+    .unwrap_or(1.)
 }
 
 impl Tty7App {

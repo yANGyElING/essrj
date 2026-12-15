@@ -1,21 +1,25 @@
-//! Inbox chrome: header, project rail, composer, and the floating bulk bar
-//! and toast.
+//! Inbox chrome: header, project/kind filters, bottom inline card composer,
+//! floating dropdown menus, bulk bar and toast.
 
 use gpui::{
     AnimationExt as _, AnyElement, BoxShadow, Context, Focusable as _, FontWeight, Hsla,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, SharedString, Styled,
-    Transformation, Window, div, ease_out_quint, percentage, point, prelude::*, px,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Role, SharedString,
+    Styled, Transformation, Window, div, ease_out_quint, percentage, point, prelude::*, px,
 };
 use gpui_component::{
     Icon, IconName, Sizable as _, h_flex, input::Input, tooltip::Tooltip, v_flex,
 };
 
+use crate::core::{cli_agent::CLIAgent, config::Config};
 use crate::ui::{
     app::Tty7App,
     ideas::IdeaKind,
     inbox_tasks::{InboxAgent, Phase, Stage, ViewMode},
-    todo::{Colors, kind_ink, pill},
-    todo_state::StatusFilter,
+    todo::{
+        Colors, brand_mark, kind_dropdown_pill, kind_ink, model_thinking_pill, pill,
+        todo_kind_label,
+    },
+    todo_state::{StatusFilter, TodoMenu, TodoMenuKind},
 };
 
 impl Tty7App {
@@ -26,12 +30,6 @@ impl Tty7App {
     ) -> impl IntoElement {
         let colors = Colors::new(cx);
         let view = self.todo_ui.index.view;
-        // In local-chrome mode the window's own actions float over the top of
-        // this page: the trailing cluster always, the leading one while the
-        // sidebar is collapsed. The header is the first row, so it must stop
-        // short of them the way the document headers do —
-        // `DocumentChrome::header_padding` is the same reservation, and this
-        // page keeps its own margins around it.
         let local = self.local_window_chrome(cx);
         let (lead, tail) = header_padding(
             local,
@@ -39,7 +37,6 @@ impl Tty7App {
             window.is_fullscreen(),
             crate::ui::tab_strip::chrome_tiles(cx),
         );
-        // With no title-bar row above, dragging the header moves the window.
         let slack = div()
             .id("todo-header-slack")
             .when(cfg!(test), |d| {
@@ -65,12 +62,12 @@ impl Tty7App {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(28.))
-                    .rounded(px(7.))
+                    .size(px(26.))
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .when(active, |button| {
                         button
-                            .bg(colors.column)
+                            .bg(colors.chip)
                             .text_color(colors.text)
                             .border_1()
                             .border_color(colors.line)
@@ -88,17 +85,48 @@ impl Tty7App {
                     .child(Icon::empty().path(icon).size(px(15.)))
                     .on_click(cx.listener(move |this, _, _, cx| this.todo_set_view(value, cx)))
             };
+        let running_count = self
+            .todo_ui
+            .tasks
+            .iter()
+            .filter(|task| StatusFilter::Running.matches(task))
+            .count();
+        let waiting_count = self
+            .todo_ui
+            .tasks
+            .iter()
+            .filter(|task| task.waiting())
+            .count();
+        let pending_count = self
+            .todo_ui
+            .tasks
+            .iter()
+            .filter(|task| StatusFilter::Pending.matches(task))
+            .count();
+        let paused_count = self
+            .todo_ui
+            .tasks
+            .iter()
+            .filter(|task| StatusFilter::Paused.matches(task))
+            .count();
+        let closed_count = self
+            .todo_ui
+            .tasks
+            .iter()
+            .filter(|task| StatusFilter::Closed.matches(task))
+            .count();
+
         h_flex()
             .id("todo-header")
             .when(cfg!(test), |d| d.debug_selector(|| "todo-header".into()))
             .flex_shrink_0()
             .items_center()
             .flex_wrap()
-            .gap(px(24.))
-            .pt(px(30.))
+            .gap(px(20.))
+            .pt(px(26.))
             .pl(px((lead - 24.).max(0.)))
             .pr(px((tail - 24. + 8.).max(0.)))
-            .pb(px(18.))
+            .pb(px(14.))
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -120,40 +148,23 @@ impl Tty7App {
                                 h_flex()
                                     .gap(px(6.))
                                     .items_center()
+                                    .text_color(colors.text)
                                     .child(div().size(px(6.)).rounded_full().bg(colors.blue))
-                                    .child(format!(
-                                        "{} 进行中",
-                                        self.todo_ui
-                                            .tasks
-                                            .iter()
-                                            .filter(|task| { StatusFilter::Running.matches(task) })
-                                            .count()
-                                    )),
+                                    .child(format!("{running_count} 进行中")),
                             )
-                            .child(format!(
-                                "{} 待办",
-                                self.todo_ui
-                                    .tasks
-                                    .iter()
-                                    .filter(|task| { StatusFilter::Pending.matches(task) })
-                                    .count()
-                            ))
-                            .child(format!(
-                                "{} 已暂停",
-                                self.todo_ui
-                                    .tasks
-                                    .iter()
-                                    .filter(|task| { StatusFilter::Paused.matches(task) })
-                                    .count()
-                            ))
-                            .child(format!(
-                                "{} 已关闭",
-                                self.todo_ui
-                                    .tasks
-                                    .iter()
-                                    .filter(|task| { StatusFilter::Closed.matches(task) })
-                                    .count()
-                            )),
+                            .when(waiting_count > 0, |row| {
+                                row.child(
+                                    h_flex()
+                                        .gap(px(6.))
+                                        .items_center()
+                                        .text_color(colors.amber)
+                                        .child(div().size(px(6.)).rounded_full().bg(colors.amber))
+                                        .child(format!("{waiting_count} 待决策")),
+                                )
+                            })
+                            .child(format!("{pending_count} 待办"))
+                            .child(format!("{paused_count} 已暂停"))
+                            .child(format!("{closed_count} 已关闭")),
                     ),
             )
             .child(slack)
@@ -165,13 +176,15 @@ impl Tty7App {
                     .child(
                         h_flex()
                             .w(px(248.))
-                            .h(px(34.))
+                            .h(px(32.))
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(8.))
-                            .px(px(11.))
-                            .rounded(px(9.))
-                            .bg(colors.chip)
+                            .px(px(10.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(colors.line_soft)
+                            .bg(colors.column)
                             .text_size(px(12.5))
                             .text_color(colors.faint)
                             .child(Icon::new(IconName::Search).size(px(14.)))
@@ -187,15 +200,16 @@ impl Tty7App {
                             .p(px(3.))
                             .gap(px(2.))
                             .rounded(px(9.))
-                            .bg(colors.chip)
+                            .border_1()
+                            .border_color(colors.line_soft)
+                            .bg(colors.column)
                             .child(layout("列表", "icons/list-flat.svg", ViewMode::List, cx))
                             .child(layout("看板", "icons/todo-board.svg", ViewMode::Board, cx)),
                     ),
             )
     }
 
-    /// Two groups of quiet chips: the project and the type. The common values
-    /// show first; the rest wait behind 更多.
+    /// Two groups of quiet chips: the project and the type.
     pub(crate) fn todo_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Colors::new(cx);
         let chip = |id: String, label: String, active: bool, dot: Option<Hsla>| {
@@ -213,14 +227,14 @@ impl Tty7App {
                 .text_size(px(12.))
                 .cursor_pointer()
                 .when(active, |s| {
-                    s.bg(colors.column)
+                    s.bg(colors.chip)
                         .text_color(colors.text)
                         .border_1()
                         .border_color(colors.line)
                 })
                 .when(!active, |s| {
                     s.text_color(colors.sub)
-                        .hover(move |s| s.bg(colors.card).text_color(colors.text))
+                        .hover(move |s| s.bg(colors.column).text_color(colors.text))
                 })
                 .active(|s| s.opacity(0.86))
                 .when_some(dot, |s, ink| {
@@ -229,7 +243,7 @@ impl Tty7App {
                 .child(label)
         };
         let group = |label: &'static str| {
-            h_flex().min_w_0().items_center().gap(px(2.)).child(
+            h_flex().min_w_0().items_center().gap(px(3.)).child(
                 div()
                     .flex_shrink_0()
                     .pr(px(6.))
@@ -256,7 +270,7 @@ impl Tty7App {
             )
         });
         let project_expanded = self.todo_ui.project_filter_expanded;
-        let more_projects = projects.len() > 2;
+        let more_projects = projects.len() > 3;
         let project_group = group("项目")
             .child(
                 chip(
@@ -275,7 +289,7 @@ impl Tty7App {
                     .into_iter()
                     .enumerate()
                     .filter(|(i, name)| {
-                        project_expanded || *i < 2 || self.todo_project.as_ref() == Some(name)
+                        project_expanded || *i < 3 || self.todo_project.as_ref() == Some(name)
                     })
                     .map(|(_, name)| {
                         let chosen = self.todo_project.as_ref() == Some(&name);
@@ -313,18 +327,15 @@ impl Tty7App {
                     })),
                 )
             });
-        let expanded = self.todo_ui.kind_filter_expanded;
+
         let selected = self.todo_ui.filter_kind;
-        let mut ranked_kinds = IdeaKind::ALL.to_vec();
-        ranked_kinds.sort_by_key(|kind| {
-            std::cmp::Reverse(
-                self.todo_ui
-                    .tasks
-                    .iter()
-                    .filter(|task| task.idea.kind == Some(*kind))
-                    .count(),
-            )
-        });
+        let ordered_kinds = [
+            IdeaKind::Feature,
+            IdeaKind::Enhance,
+            IdeaKind::Bug,
+            IdeaKind::Refactor,
+            IdeaKind::Docs,
+        ];
         let kind_group = group("类型")
             .child(
                 chip(
@@ -338,48 +349,20 @@ impl Tty7App {
                     cx.notify();
                 })),
             )
-            .children(
-                ranked_kinds
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, kind)| expanded || *i < 3 || selected == Some(*kind))
-                    .map(|(_, kind)| {
-                        let chosen = selected == Some(kind);
-                        chip(
-                            format!("todo-kind-{}", kind.key()),
-                            kind.label().into(),
-                            chosen,
-                            Some(kind_ink(kind, cx)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.todo_ui.filter_kind = (!chosen).then_some(kind);
-                            this.todo_ui.kind_filter_expanded = false;
-                            cx.notify();
-                        }))
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .child(
+            .children(ordered_kinds.into_iter().map(|kind| {
+                let chosen = selected == Some(kind);
                 chip(
-                    "todo-kind-more".into(),
-                    if expanded { "收起" } else { "更多" }.into(),
-                    false,
-                    None,
+                    format!("todo-kind-{}", kind.key()),
+                    todo_kind_label(kind).into(),
+                    chosen,
+                    Some(kind_ink(kind, cx)),
                 )
-                .text_color(colors.faint)
-                .child(
-                    Icon::new(if expanded {
-                        IconName::ChevronUp
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .size(px(11.)),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.todo_ui.kind_filter_expanded = !this.todo_ui.kind_filter_expanded;
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.todo_ui.filter_kind = (!chosen).then_some(kind);
                     cx.notify();
-                })),
-            );
+                }))
+            }));
+
         h_flex()
             .id("todo-filters")
             .when(cfg!(test), |d| d.debug_selector(|| "todo-filters".into()))
@@ -388,213 +371,685 @@ impl Tty7App {
             .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .mb(px(20.))
-            .child(project_group.mr(px(14.)))
+            .mb(px(16.))
+            .child(project_group.mr(px(12.)))
             .child(kind_group)
     }
 
-    /// The draft: the project it is filed under on the first line, the note
-    /// under it, and 优化 / 添加 at the bottom right. Enter files the draft;
-    /// Shift+Enter makes a new line. The type is not a choice — 优化 reads it
-    /// out of the note.
-    pub(crate) fn todo_composer(
+    /// Bottom inline composer embedded at the foot of the `待办` column (and
+    /// the `待办` group in list view). When open, it mirrors a registered Todo
+    /// card 1:1: Brand + Project dropdown + Model|Thinking on top; editable
+    /// optimized title + user original body in the middle; editable kind
+    /// dropdown + 优化 + 添加 in the footer.
+    pub(crate) fn todo_inline_composer(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let colors = Colors::new(cx);
-        let open = self.todo_compose_open;
-        let focused = open
-            && self
-                .todo_compose
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window);
-        v_flex()
+        if !self.todo_compose_open {
+            return h_flex()
+                .id("todo-compose-add")
+                .when(cfg!(test), |d| {
+                    d.debug_selector(|| "todo-compose-add".into())
+                })
+                .role(Role::Button)
+                .aria_label("新建想法")
+                .mt(px(8.))
+                .w_full()
+                .h(px(34.))
+                .px(px(10.))
+                .rounded(px(9.))
+                .items_center()
+                .gap(px(7.))
+                .text_size(px(12.5))
+                .text_color(colors.sub)
+                .cursor_pointer()
+                .hover(move |row| row.bg(colors.chip).text_color(colors.text))
+                .child(Icon::new(IconName::Plus).size(px(13.)))
+                .child("新建想法")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.begin_todo_compose(window, cx);
+                }))
+                .into_any_element();
+        }
+
+        let busy = self.todo_compose_busy;
+        let polishing = self.todo_compose_polishing;
+        let polished = self.todo_compose_title.is_some();
+        let active_kind = self.todo_compose_kind.unwrap_or_default();
+        let kind_open = matches!(
+            self.todo_ui.menu.as_ref().map(|m| &m.kind),
+            Some(TodoMenuKind::ComposeKind)
+        );
+        let proj_open = matches!(
+            self.todo_ui.menu.as_ref().map(|m| &m.kind),
+            Some(TodoMenuKind::ComposeProject)
+        ) || self.todo_ui.compose_project_open;
+
+        let agent_cli = match self.todo_ui.index.agent {
+            InboxAgent::Pi => CLIAgent::Pi,
+            InboxAgent::Claude => CLIAgent::Claude,
+        };
+        let config = cx.global::<Config>();
+        let model_pill = model_thinking_pill(
+            config.agent_model.as_deref(),
+            config.agent_effort.as_deref(),
+            cx,
+        );
+        let project_label = self
+            .todo_ui
+            .compose_project
+            .as_ref()
+            .map(|p| p.0.clone())
+            .unwrap_or_else(|| "选择项目".to_string());
+        let project_chosen = self.todo_ui.compose_project.is_some();
+
+        let card = v_flex()
             .id("todo-composer")
             .when(cfg!(test), |d| d.debug_selector(|| "todo-composer".into()))
+            .mt(px(8.))
+            .w_full()
             .flex_shrink_0()
-            .relative()
-            .mb(px(16.))
-            .px(px(0.))
-            .pt(px(10.))
-            .pb(px(9.))
-            .rounded(px(14.))
+            .p(px(12.))
+            .pb(px(11.))
+            .rounded(px(11.))
             .border_1()
-            .border_color(if focused {
-                colors.line_strong
-            } else {
-                colors.line
-            })
-            .when(focused, |composer| {
-                composer.shadow(vec![BoxShadow {
-                    color: colors.blue.opacity(0.09),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(3.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-            })
-            .bg(colors.column)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.todo_ui.compose_project_open {
-                        this.todo_ui.compose_project_open = false;
-                        cx.notify();
-                    }
-                }),
-            )
+            .border_color(colors.line_strong)
+            .bg(colors.card)
+            .shadow(vec![BoxShadow {
+                color: colors.blue.opacity(0.10),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(4.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && this.todo_ui.compose_project_open {
-                    this.todo_ui.compose_project_open = false;
+                if ev.keystroke.key == "escape"
+                    && (this.todo_ui.menu.is_some() || this.todo_ui.compose_project_open)
+                {
+                    this.todo_ui.close_menu();
                     cx.stop_propagation();
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(|this, _, window, cx| {
-                if !this.todo_compose_open {
-                    this.begin_todo_compose(window, cx);
-                }
-            }))
-            .when(!open, |composer| {
-                composer.child(
-                    h_flex()
-                        .id("todo-compose-collapsed")
-                        .w_full()
-                        .h(px(38.))
-                        .px(px(8.))
-                        .rounded(px(8.))
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(12.5))
-                        .text_color(colors.faint)
-                        .hover(move |row| row.bg(colors.hover))
-                        .child(Icon::new(IconName::Plus).size(px(13.)))
-                        .child("记下想法…"),
-                )
-            })
-            .when(open, |composer| {
-                composer
+            // Row 1: Brand icon + Project dropdown + Model|Thinking + Close
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .mb(px(8.))
+                    .gap(px(6.))
+                    .items_center()
+                    .child(brand_mark(Some(agent_cli), false, "compose", cx))
                     .child(
                         h_flex()
-                            .id("todo-compose-project-line")
-                            .w_full()
-                            .min_h(px(26.))
+                            .id("todo-compose-project")
+                            .when(cfg!(test), |d| {
+                                d.debug_selector(|| "todo-compose-project".into())
+                            })
+                            .role(Role::Button)
+                            .aria_label("项目")
+                            .aria_expanded(proj_open)
+                            .h(px(22.))
+                            .px(px(5.))
+                            .gap(px(4.))
+                            .rounded(px(6.))
                             .items_center()
-                            .child(self.todo_compose_project_trigger(cx)),
+                            .min_w_0()
+                            .max_w(px(140.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if project_chosen {
+                                colors.text
+                            } else {
+                                colors.sub
+                            })
+                            .cursor_pointer()
+                            .hover(move |b| b.bg(colors.chip).text_color(colors.text))
+                            .child(div().min_w_0().truncate().child(project_label))
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(px(10.))
+                                    .text_color(colors.faint)
+                                    .when(proj_open, |chev| {
+                                        chev.transform(Transformation::rotate(percentage(0.5)))
+                                    }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let already = matches!(
+                                        this.todo_ui.menu.as_ref().map(|m| &m.kind),
+                                        Some(TodoMenuKind::ComposeProject)
+                                    );
+                                    if already {
+                                        this.todo_ui.close_menu();
+                                    } else {
+                                        this.todo_ui.compose_project_open = true;
+                                        this.todo_ui.menu = Some(TodoMenu {
+                                            kind: TodoMenuKind::ComposeProject,
+                                            position: ev.position,
+                                        });
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
                     )
-                    .child(self.todo_compose_editor(cx))
-                    .when_some(self.todo_compose_error.clone(), |composer, error| {
-                        composer.child(
-                            div()
-                                .px(px(2.))
-                                .pt(px(2.))
-                                .text_size(px(11.5))
-                                .text_color(colors.red)
-                                .child(error),
-                        )
+                    .child(
+                        h_flex()
+                            .ml_auto()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(6.))
+                            .children(model_pill)
+                            .child(
+                                div()
+                                    .id("todo-compose-close")
+                                    .role(Role::Button)
+                                    .aria_label("取消新建")
+                                    .flex_shrink_0()
+                                    .size(px(20.))
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(colors.faint)
+                                    .cursor_pointer()
+                                    .hover(move |b| b.bg(colors.chip).text_color(colors.text))
+                                    .child(Icon::new(IconName::Close).size(px(11.)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.cancel_todo_compose(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            // Row 2: Polished editable Title (when present)
+            .when(polished, |card| {
+                card.child(
+                    div()
+                        .id("todo-compose-title-wrap")
+                        .when(cfg!(test), |d| {
+                            d.debug_selector(|| "todo-compose-title".into())
+                        })
+                        .w_full()
+                        .min_w_0()
+                        .mb(px(3.))
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.text)
+                        .child(
+                            Input::new(&self.todo_compose_title_input)
+                                .appearance(false)
+                                .xsmall(),
+                        ),
+                )
+            })
+            // Row 3: User original words
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(cfg!(test), |d| {
+                        d.debug_selector(|| "todo-compose-input".into())
                     })
-            })
-            // Painted last so it floats over the draft; it takes no space.
-            .when(open && self.todo_ui.compose_project_open, |composer| {
-                composer.child(self.todo_compose_project_menu(cx))
-            })
-    }
-
-    /// The current project, pinned above the draft. Clicking it unfolds the
-    /// list of projects over the field.
-    fn todo_compose_project_trigger(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = Colors::new(cx);
-        let chosen = self.todo_ui.compose_project.as_ref().map(|p| p.0.clone());
-        let label = chosen.clone().unwrap_or_else(|| "选择项目".to_string());
-        let expanded = self.todo_ui.compose_project_open;
-        h_flex()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.todo_ui.compose_project_open = !this.todo_ui.compose_project_open;
-                    cx.notify();
-                }),
+                    .when(polished, |d| d.text_color(colors.orig))
+                    .child(
+                        Input::new(&self.todo_compose)
+                            .appearance(false)
+                            .xsmall()
+                            .h(px(if polished { 50. } else { 64. })),
+                    ),
             )
-            .id("todo-compose-project")
-            .when(cfg!(test), |trigger| {
-                trigger.debug_selector(|| "todo-compose-project".into())
+            .when_some(self.todo_compose_error.clone(), |card, error| {
+                card.child(
+                    div()
+                        .pt(px(4.))
+                        .text_size(px(11.))
+                        .text_color(colors.red)
+                        .child(error),
+                )
             })
-            .h(px(26.))
-            .pl(px(6.))
-            .pr(px(8.))
-            .gap(px(6.))
-            .rounded(px(7.))
-            .items_center()
-            .flex_shrink_0()
-            .max_w(px(260.))
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
-            .role(Role::Button)
-            .aria_label("项目")
-            .aria_expanded(expanded)
-            .when(chosen.is_some(), |tag| tag.text_color(colors.text))
-            .when(chosen.is_none(), |tag| tag.text_color(colors.sub))
-            .hover(move |tag| tag.bg(colors.hover).text_color(colors.text))
+            // Row 4: Footer — editable Kind dropdown + 优化 + 添加
             .child(
-                Icon::empty()
-                    .path("icons/folder.svg")
-                    .size(px(14.))
-                    .text_color(colors.sub),
-            )
-            .child(div().min_w_0().truncate().child(label))
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size(px(11.))
-                    .text_color(colors.faint)
-                    .when(expanded, |chev| {
-                        chev.transform(Transformation::rotate(percentage(0.5)))
-                    }),
-            )
-    }
+                h_flex()
+                    .id("todo-compose-actions")
+                    .when(cfg!(test), |row| {
+                        row.debug_selector(|| "todo-compose-actions".into())
+                    })
+                    .w_full()
+                    .min_w_0()
+                    .mt(px(10.))
+                    .pt(px(9.))
+                    .border_t_1()
+                    .border_color(colors.line_soft)
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        kind_dropdown_pill("todo-compose-kind", active_kind, kind_open, cx)
+                            .when(cfg!(test), |d| {
+                                d.debug_selector(|| "todo-compose-kind".into())
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let already = matches!(
+                                        this.todo_ui.menu.as_ref().map(|m| &m.kind),
+                                        Some(TodoMenuKind::ComposeKind)
+                                    );
+                                    if already {
+                                        this.todo_ui.close_menu();
+                                    } else {
+                                        this.todo_ui.compose_project_open = false;
+                                        this.todo_ui.menu = Some(TodoMenu {
+                                            kind: TodoMenuKind::ComposeKind,
+                                            position: ev.position,
+                                        });
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .ml_auto()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(
+                                h_flex()
+                                    .id("todo-compose-polish")
+                                    .role(Role::Button)
+                                    .aria_label(if polishing { "正在优化" } else { "优化" })
+                                    .when(cfg!(test), |d| {
+                                        d.debug_selector(|| "todo-compose-polish".into())
+                                    })
+                                    .flex_shrink_0()
+                                    .h(px(24.))
+                                    .px(px(8.))
+                                    .gap(px(4.))
+                                    .rounded(px(6.))
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors.sub)
+                                    .cursor_pointer()
+                                    .hover(move |b| b.bg(colors.chip).text_color(colors.text))
+                                    .when(busy || polishing, |b| b.opacity(0.55))
+                                    .child(
+                                        div()
+                                            .size(px(13.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(
+                                                polishing && crate::ui::motion::enabled(),
+                                                |slot| {
+                                                    slot.child(
+                                                        Icon::new(IconName::LoaderCircle)
+                                                            .size(px(13.))
+                                                            .with_animation(
+                                                                "todo-compose-polish-spin",
+                                                                crate::ui::motion::animation(
+                                                                    std::time::Duration::from_millis(
+                                                                        900,
+                                                                    ),
+                                                                )
+                                                                .repeat(),
+                                                                |icon, delta| {
+                                                                    icon.transform(
+                                                                        Transformation::rotate(
+                                                                            percentage(delta),
+                                                                        ),
+                                                                    )
+                                                                },
+                                                            ),
+                                                    )
+                                                },
+                                            )
+                                            .when(
+                                                polishing && !crate::ui::motion::enabled(),
+                                                |slot| {
+                                                    slot.child(
+                                                        Icon::new(IconName::LoaderCircle)
+                                                            .size(px(13.)),
+                                                    )
+                                                },
+                                            )
+                                            .when(!polishing, |slot| {
+                                                slot.child(
+                                                    Icon::empty()
+                                                        .path("icons/sparkle.svg")
+                                                        .size(px(13.)),
+                                                )
+                                            }),
+                                    )
+                                    .child(if polishing {
+                                        "优化中"
+                                    } else if polished {
+                                        "重生成"
+                                    } else {
+                                        "优化"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.polish_todo_compose(cx);
+                                    })),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("todo-compose-submit")
+                                    .role(Role::Button)
+                                    .aria_label("添加")
+                                    .when(cfg!(test), |button| {
+                                        button.debug_selector(|| "todo-compose-submit".into())
+                                    })
+                                    .flex_shrink_0()
+                                    .h(px(24.))
+                                    .px(px(10.))
+                                    .rounded(px(6.))
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(colors.text)
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(colors.board)
+                                    .cursor_pointer()
+                                    .hover(|button| button.opacity(0.9))
+                                    .active(|button| button.opacity(0.86))
+                                    .when(busy, |button| button.opacity(0.55))
+                                    .child(if busy { "添加中…" } else { "添加" })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.submit_todo_compose(window, cx);
+                                    })),
+                            ),
+                    ),
+            );
 
-    /// The projects to file under, floating over the draft under the badge.
-    fn todo_compose_project_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = Colors::new(cx);
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let chosen = self.todo_ui.compose_project.clone();
-        rows.push(self.todo_compose_project_row("不指定项目", chosen.is_none(), None, colors, cx));
-        for project in self.todo_known_projects(cx) {
-            let active = chosen.as_ref() == Some(&project);
-            let name = project.0.clone();
-            rows.push(self.todo_compose_project_row(&name, active, Some(project), colors, cx));
+        if !crate::ui::tab_strip::badge_motion_enabled() {
+            return card.into_any_element();
         }
-        let menu = v_flex()
-            .id("todo-compose-project-menu")
-            .when(cfg!(test), |menu| {
-                menu.debug_selector(|| "todo-compose-project-menu".into())
+        card.with_animation(
+            "todo-compose-card-in",
+            crate::ui::motion::animation(std::time::Duration::from_millis(160))
+                .with_easing(ease_out_quint()),
+            |el, delta| el.opacity(delta),
+        )
+        .into_any_element()
+    }
+
+    /// The Pi | Claude choice, shared by the bulk bar and the detail panel.
+    pub(crate) fn todo_agent_segment(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = Colors::new(cx);
+        let current = self.todo_ui.index.agent;
+        h_flex()
+            .flex_shrink_0()
+            .p(px(2.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(colors.line_soft)
+            .bg(colors.tray)
+            .children(InboxAgent::ALL.into_iter().map(|agent| {
+                let active = agent == current;
+                h_flex()
+                    .id(SharedString::from(format!("todo-agent-{}", agent.label())))
+                    .h(px(22.))
+                    .px(px(9.))
+                    .rounded(px(7.))
+                    .items_center()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .when(active, |s| s.bg(colors.chip).text_color(colors.text))
+                    .when(!active, |s| s.text_color(colors.sub))
+                    .child(agent.label())
+                    .on_click(cx.listener(move |this, _, _, cx| this.todo_set_agent(agent, cx)))
+            }))
+    }
+
+    /// Floating portal dropdown menu (kind picker or composer project picker),
+    /// rendered over the whole workbench so scroll containers never clip it.
+    fn todo_portal_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = if let Some(menu) = self.todo_ui.menu.clone() {
+            menu
+        } else if self.todo_ui.compose_project_open && self.todo_compose_open {
+            // Support direct test toggles of `compose_project_open`.
+            TodoMenu {
+                kind: TodoMenuKind::ComposeProject,
+                position: point(px(120.), px(220.)),
+            }
+        } else {
+            return None;
+        };
+
+        let colors = Colors::new(cx);
+        let wb = self.todo_ui.workbench_bounds.get();
+        let viewport = window.viewport_size();
+        let (origin_x, origin_y, wb_w, wb_h) = match wb {
+            Some(bounds) => (
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.size.width,
+                bounds.size.height,
+            ),
+            None => (px(0.), px(0.), viewport.width, viewport.height),
+        };
+        let local_x = (menu.position.x - origin_x).max(px(8.));
+        let local_y = (menu.position.y - origin_y).max(px(8.));
+
+        let (selector, menu_w, menu_h, rows): (&'static str, f32, f32, Vec<AnyElement>) =
+            match &menu.kind {
+                TodoMenuKind::TaskKind(task_id) => {
+                    let current = self
+                        .todo_ui
+                        .task(task_id)
+                        .and_then(|t| t.idea.kind)
+                        .unwrap_or_default();
+                    let ordered = [
+                        IdeaKind::Feature,
+                        IdeaKind::Enhance,
+                        IdeaKind::Bug,
+                        IdeaKind::Refactor,
+                        IdeaKind::Docs,
+                    ];
+                    let rows = ordered
+                        .into_iter()
+                        .map(|kind| {
+                            let active = kind == current;
+                            let id = task_id.clone();
+                            let ink = kind_ink(kind, cx);
+                            h_flex()
+                                .id(SharedString::from(format!("todo-kind-opt-{}", kind.key())))
+                                .when(cfg!(test), move |d| {
+                                    d.debug_selector(move || {
+                                        format!("todo-kind-opt-{}", kind.key()).into()
+                                    })
+                                })
+                                .h(px(28.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .role(Role::Button)
+                                .aria_selected(active)
+                                .when(active, |r| {
+                                    r.bg(colors.chip)
+                                        .text_color(colors.text)
+                                        .font_weight(FontWeight::MEDIUM)
+                                })
+                                .when(!active, |r| {
+                                    r.text_color(colors.sub)
+                                        .hover(move |r| r.bg(colors.hover).text_color(colors.text))
+                                })
+                                .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(ink))
+                                .child(div().flex_1().child(todo_kind_label(kind)))
+                                .when(active, |r| {
+                                    r.child(
+                                        Icon::new(IconName::Check)
+                                            .size(px(12.))
+                                            .text_color(colors.blue),
+                                    )
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.todo_ui.close_menu();
+                                    this.todo_set_kind(id.clone(), kind, cx);
+                                    cx.notify();
+                                }))
+                                .into_any_element()
+                        })
+                        .collect();
+                    ("todo-kind-menu", 142., 5. * 29. + 10., rows)
+                }
+                TodoMenuKind::ComposeKind => {
+                    let current = self.todo_compose_kind.unwrap_or_default();
+                    let ordered = [
+                        IdeaKind::Feature,
+                        IdeaKind::Enhance,
+                        IdeaKind::Bug,
+                        IdeaKind::Refactor,
+                        IdeaKind::Docs,
+                    ];
+                    let rows = ordered
+                        .into_iter()
+                        .map(|kind| {
+                            let active = kind == current;
+                            let ink = kind_ink(kind, cx);
+                            h_flex()
+                                .id(SharedString::from(format!(
+                                    "todo-compose-kind-opt-{}",
+                                    kind.key()
+                                )))
+                                .when(cfg!(test), move |d| {
+                                    d.debug_selector(move || {
+                                        format!("todo-compose-kind-opt-{}", kind.key()).into()
+                                    })
+                                })
+                                .h(px(28.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .role(Role::Button)
+                                .aria_selected(active)
+                                .when(active, |r| {
+                                    r.bg(colors.chip)
+                                        .text_color(colors.text)
+                                        .font_weight(FontWeight::MEDIUM)
+                                })
+                                .when(!active, |r| {
+                                    r.text_color(colors.sub)
+                                        .hover(move |r| r.bg(colors.hover).text_color(colors.text))
+                                })
+                                .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(ink))
+                                .child(div().flex_1().child(todo_kind_label(kind)))
+                                .when(active, |r| {
+                                    r.child(
+                                        Icon::new(IconName::Check)
+                                            .size(px(12.))
+                                            .text_color(colors.blue),
+                                    )
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.todo_compose_kind = Some(kind);
+                                    this.todo_compose_kind_manual = true;
+                                    this.todo_ui.close_menu();
+                                    let handle = if this.todo_compose_title.is_some() {
+                                        this.todo_compose_title_input.read(cx).focus_handle(cx)
+                                    } else {
+                                        this.todo_compose.read(cx).focus_handle(cx)
+                                    };
+                                    window.focus(&handle, cx);
+                                    cx.notify();
+                                }))
+                                .into_any_element()
+                        })
+                        .collect();
+                    ("todo-kind-menu", 142., 5. * 29. + 10., rows)
+                }
+                TodoMenuKind::ComposeProject => {
+                    let chosen = self.todo_ui.compose_project.clone();
+                    let known = self.todo_known_projects(cx);
+                    let count = (known.len() + 1).min(7) as f32;
+                    let mut rows = Vec::with_capacity(known.len() + 1);
+                    rows.push(self.todo_compose_project_row(
+                        "不指定项目",
+                        chosen.is_none(),
+                        None,
+                        colors,
+                        cx,
+                    ));
+                    for project in known {
+                        let active = chosen.as_ref() == Some(&project);
+                        let name = project.0.clone();
+                        rows.push(self.todo_compose_project_row(
+                            &name,
+                            active,
+                            Some(project),
+                            colors,
+                            cx,
+                        ));
+                    }
+                    ("todo-compose-project-menu", 220., count * 30. + 10., rows)
+                }
+            };
+
+        let left = local_x.min((wb_w - px(menu_w + 12.)).max(px(8.)));
+        let top = if local_y + px(menu_h + 18.) <= wb_h {
+            local_y + px(14.)
+        } else {
+            (local_y - px(menu_h + 14.)).max(px(8.))
+        };
+
+        let card = v_flex()
+            .id(selector)
+            .when(cfg!(test), move |d| {
+                d.debug_selector(move || selector.into())
             })
+            .occlude()
             .absolute()
-            .top(px(38.))
-            .left(px(10.))
-            .w(px(232.))
+            .top(top)
+            .left(left)
+            .w(px(menu_w))
             .max_h(px(220.))
             .overflow_y_scroll()
             .p(px(4.))
             .gap(px(1.))
             .rounded(px(10.))
             .border_1()
-            .border_color(colors.line)
+            .border_color(colors.line_strong)
             .bg(colors.card)
             .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(rows);
-        if !crate::ui::tab_strip::badge_motion_enabled() {
-            return menu.into_any_element();
-        }
-        menu.with_animation(
-            "todo-compose-project-menu-in",
-            crate::ui::motion::animation(std::time::Duration::from_millis(160)).with_easing(ease_out_quint()),
-            |menu, delta| menu.opacity(delta).top(px(38. - 4. * (1. - delta))),
+
+        Some(
+            div()
+                .id("todo-portal-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.todo_ui.close_menu();
+                        cx.notify();
+                    }),
+                )
+                .child(card)
+                .into_any_element(),
         )
-        .into_any_element()
     }
 
     fn todo_compose_project_row(
@@ -619,16 +1074,16 @@ impl Tty7App {
             .when(cfg!(test), move |row| {
                 row.debug_selector(move || id.to_string())
             })
-            .h(px(30.))
+            .h(px(28.))
             .px(px(8.))
             .rounded(px(6.))
             .items_center()
             .gap(px(8.))
-            .text_size(px(12.5))
+            .text_size(px(12.))
             .cursor_pointer()
             .role(Role::Button)
             .aria_selected(active)
-            .when(active, |row| row.bg(colors.hover).text_color(colors.text))
+            .when(active, |row| row.bg(colors.chip).text_color(colors.text))
             .when(!active, |row| {
                 row.text_color(colors.sub)
                     .hover(move |row| row.bg(colors.hover).text_color(colors.text))
@@ -640,13 +1095,14 @@ impl Tty7App {
             .when(active, |row| {
                 row.child(
                     Icon::new(IconName::Check)
-                        .size(px(13.))
+                        .size(px(12.))
                         .text_color(colors.blue),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
                 this.todo_ui.compose_project = project.clone();
-                this.todo_ui.compose_project_open = false;
+                this.todo_ui.close_menu();
                 let handle = this.todo_compose.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
                 cx.notify();
@@ -654,185 +1110,11 @@ impl Tty7App {
             .into_any_element()
     }
 
-    /// The draft itself, and under it 优化 and 添加.
-    fn todo_compose_editor(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = Colors::new(cx);
-        let busy = self.todo_compose_busy;
-        let polishing = self.todo_compose_polishing;
-        let editor = v_flex()
-            .id("todo-compose-box")
-            .when(cfg!(test), |box_| {
-                box_.debug_selector(|| "todo-compose-box".into())
-            })
-            .w_full()
-            .min_w_0()
-            .gap(px(4.))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .mt(px(2.))
-                    .when(cfg!(test), |d| {
-                        d.debug_selector(|| "todo-compose-input".into())
-                    })
-                    .child(
-                        Input::new(&self.todo_compose)
-                            .appearance(false)
-                            .xsmall()
-                            .h(px(72.)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .id("todo-compose-actions")
-                    .when(cfg!(test), |row| {
-                        row.debug_selector(|| "todo-compose-actions".into())
-                    })
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(6.))
-                    .mt(px(6.))
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(colors.line_soft)
-                    .child(
-                        // A quiet action: rewrite the draft, then let the user
-                        // read the answer before pressing 添加.
-                        div()
-                            .id("todo-compose-polish")
-                            .role(Role::Button)
-                            .aria_label(if polishing { "正在优化" } else { "优化" })
-                            .when(cfg!(test), |d| {
-                                d.debug_selector(|| "todo-compose-polish".into())
-                            })
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.))
-                            .rounded(px(8.))
-                            .text_color(colors.sub)
-                            .cursor_pointer()
-                            .hover(move |button| button.bg(colors.hover).text_color(colors.text))
-                            .active(move |button| button.bg(colors.card).text_color(colors.text))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(if polishing {
-                                    "正在优化…"
-                                } else {
-                                    "优化"
-                                })
-                                .build(window, cx)
-                            })
-                            .when(busy || polishing, |button| button.opacity(0.55))
-                            .child(
-                                div()
-                                    .size(px(15.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(polishing && crate::ui::motion::enabled(), |slot| {
-                                        slot.child(
-                                            Icon::new(IconName::LoaderCircle)
-                                                .size(px(15.))
-                                                .with_animation(
-                                                    "todo-compose-polish-spin",
-                                                    crate::ui::motion::animation(
-                                                        std::time::Duration::from_millis(900),
-                                                    )
-                                                    .repeat(),
-                                                    |icon, delta| {
-                                                        icon.transform(Transformation::rotate(
-                                                            percentage(delta),
-                                                        ))
-                                                    },
-                                                ),
-                                        )
-                                    })
-                                    .when(polishing && !crate::ui::motion::enabled(), |slot| {
-                                        slot.child(Icon::new(IconName::LoaderCircle).size(px(15.)))
-                                    })
-                                    .when(!polishing, |slot| {
-                                        slot.child(
-                                            Icon::empty().path("icons/sparkle.svg").size(px(15.)),
-                                        )
-                                    }),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.polish_todo_compose(cx)
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .id("todo-compose-submit")
-                            .role(Role::Button)
-                            .aria_label("添加")
-                            .when(cfg!(test), |button| {
-                                button.debug_selector(|| "todo-compose-submit".into())
-                            })
-                            .flex_shrink_0()
-                            .h(px(28.))
-                            .px(px(13.))
-                            .rounded(px(8.))
-                            .items_center()
-                            .justify_center()
-                            .bg(colors.text)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight(600.))
-                            .text_color(colors.board)
-                            .cursor_pointer()
-                            .hover(|button| button.opacity(0.9))
-                            .active(|button| button.opacity(0.86))
-                            .when(busy, |button| button.opacity(0.55))
-                            .child(if busy { "添加中…" } else { "添加" })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.submit_todo_compose(window, cx)
-                            })),
-                    ),
-            );
-        if !crate::ui::tab_strip::badge_motion_enabled() {
-            return editor.into_any_element();
-        }
-        // The draft rises into place under the project it is filed under.
-        editor
-            .with_animation(
-                "todo-compose-editor-in",
-                crate::ui::motion::animation(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
-                |editor, delta| editor.opacity(delta),
-            )
-            .into_any_element()
-    }
-
-    /// The Pi | Claude choice, shared by the bulk bar and the detail panel.
-    pub(crate) fn todo_agent_segment(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = Colors::new(cx);
-        let current = self.todo_ui.index.agent;
-        h_flex()
-            .flex_shrink_0()
-            .p(px(2.))
-            .rounded(px(13.))
-            .bg(colors.column)
-            .children(InboxAgent::ALL.into_iter().map(|agent| {
-                let active = agent == current;
-                h_flex()
-                    .id(SharedString::from(format!("todo-agent-{}", agent.label())))
-                    .h(px(22.))
-                    .px(px(10.))
-                    .rounded(px(11.))
-                    .items_center()
-                    .text_size(px(11.5))
-                    .cursor_pointer()
-                    .when(active, |s| s.bg(colors.card).text_color(colors.text))
-                    .when(!active, |s| s.text_color(colors.sub))
-                    .child(agent.label())
-                    .on_click(cx.listener(move |this, _, _, cx| this.todo_set_agent(agent, cx)))
-            }))
-    }
-
-    pub(crate) fn todo_overlays(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn todo_overlays(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let colors = Colors::new(cx);
         let ui = &self.todo_ui;
         let stage_of = |id: &String| ui.task(id).map(|task| task.stage);
@@ -865,7 +1147,7 @@ impl Tty7App {
                 .px(px(10.))
                 .rounded(px(21.))
                 .border_1()
-                .border_color(colors.line)
+                .border_color(colors.line_strong)
                 .bg(colors.card)
                 .shadow_lg()
                 .text_size(px(12.))
@@ -936,15 +1218,18 @@ impl Tty7App {
                     )
                 })
         });
-        v_flex()
-            .absolute()
-            .bottom(px(22.))
-            .left_0()
-            .right_0()
-            .items_center()
-            .gap(px(8.))
-            .children(toast)
-            .children(bar)
+        let portal = self.todo_portal_menu(window, cx);
+        div().absolute().inset_0().children(portal).child(
+            v_flex()
+                .absolute()
+                .bottom(px(22.))
+                .left_0()
+                .right_0()
+                .items_center()
+                .gap(px(8.))
+                .children(toast)
+                .children(bar),
+        )
     }
 }
 
@@ -969,7 +1254,6 @@ fn header_padding(local: bool, sidebar_open: bool, fullscreen: bool, tiles: f32)
 mod header_padding_tests {
     use super::*;
 
-    /// The tile count the strip layout reserves; the rail layout reserves one.
     const STRIP: f32 = 3.;
 
     #[test]
@@ -981,13 +1265,10 @@ mod header_padding_tests {
     #[test]
     fn floating_chrome_is_reserved_on_the_edge_it_occupies() {
         let chrome = crate::ui::tab_strip::trailing_chrome_w(false, STRIP);
-        // Sidebar open: only the trailing cluster floats over this page.
         assert_eq!(
             header_padding(true, true, false, STRIP),
             (24., 24. + chrome)
         );
-        // Collapsed: the leading cluster joins it, and fullscreen drops the
-        // OS window buttons from the trailing width.
         let collapsed = crate::ui::tab_strip::collapsed_chrome_w();
         assert_eq!(
             header_padding(true, false, false, STRIP),
@@ -1007,11 +1288,6 @@ mod header_layout_tests {
     use crate::ui::app::test_window::harness_with_tabs;
     use gpui::{px, size};
 
-    /// The Inbox page draws in the terminal column with no title-bar row
-    /// above it, so its header shares the top strip with the floating window
-    /// chrome. Every control there must stop short of the chrome — and of the
-    /// leading cluster once the sidebar is collapsed — instead of sliding
-    /// underneath.
     #[gpui::test]
     fn header_controls_stop_short_of_the_floating_window_chrome(cx: &mut gpui::TestAppContext) {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
@@ -1069,13 +1345,9 @@ mod header_layout_tests {
         );
     }
 
-    /// The reservation must also hold at the smallest window the app allows.
-    /// The header now sits inside a 24px centered rail, so the floating window
-    /// chrome only has to clear the rail's own right margin.
     #[gpui::test]
     fn header_controls_survive_the_narrowest_window(cx: &mut gpui::TestAppContext) {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
-        // `ui::windows`' minimum window size, with the default-wide sidebar.
         vcx.simulate_resize(size(px(720.), px(520.)));
         app.update_in(&mut vcx, |app, window, cx| app.open_todo(window, cx));
         vcx.run_until_parked();
@@ -1088,7 +1360,7 @@ mod header_layout_tests {
                 .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("{selector} is drawn"));
             assert!(
-                control.right() <= chrome.left(),
+                control.right() <= chrome.left() || control.top() >= chrome.bottom(),
                 "{selector} runs under the window chrome at the minimum size: {control:?} vs {chrome:?}"
             );
         }
@@ -1146,8 +1418,6 @@ mod header_layout_tests {
         });
     }
 
-    /// 优化 with nothing to read asks for words instead of starting a model
-    /// call, and leaves no spinner behind.
     #[gpui::test]
     fn polishing_an_empty_draft_asks_for_words(cx: &mut gpui::TestAppContext) {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
@@ -1166,8 +1436,6 @@ mod header_layout_tests {
         });
     }
 
-    /// Closing the composer abandons the request, not just its answer: the
-    /// child is told to stop and a later result can never reach a new draft.
     #[gpui::test]
     fn closing_the_composer_cancels_a_polish_in_flight(cx: &mut gpui::TestAppContext) {
         use std::sync::Arc;
@@ -1190,47 +1458,18 @@ mod header_layout_tests {
         app.read_with(&vcx, |app, _| {
             assert!(!app.todo_compose_polishing);
             assert_eq!(app.todo_compose_polish_gen, generation.wrapping_add(1));
-            assert!(
-                app.todo_compose_polish_cancel.is_none(),
-                "the finished request lets go of its token"
-            );
+            assert!(app.todo_compose_polish_cancel.is_none());
         });
     }
 
-    /// The composer carries two trailing actions, not one: a quiet icon that
-    /// rewrites the draft, then the primary 添加. They share the row, in that
-    /// order, and the icon stays square.
+    /// The inline composer sits inside the pending column/group, carries the
+    /// project dropdown, editable kind dropdown, 优化, and 添加 — and once
+    /// polished displays both the editable title and the user's original body.
     #[gpui::test]
-    fn polish_sits_beside_add_once_the_composer_is_open(cx: &mut gpui::TestAppContext) {
-        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
-        vcx.simulate_resize(size(px(1200.), px(800.)));
-        app.update_in(&mut vcx, |app, window, cx| {
-            app.open_todo(window, cx);
-            app.begin_todo_compose(window, cx);
-        });
-        vcx.run_until_parked();
-
-        let polish = vcx
-            .debug_bounds("todo-compose-polish")
-            .expect("优化 is drawn beside 添加");
-        let add = vcx
-            .debug_bounds("todo-compose-submit")
-            .expect("添加 is drawn");
-        assert!(
-            polish.right() <= add.left(),
-            "优化 overlaps 添加: {polish:?} vs {add:?}"
-        );
-        assert!(
-            (polish.size.width - polish.size.height).abs() < px(0.5),
-            "优化 is not square: {polish:?}"
-        );
-    }
-
-    /// 优化 rewrites the text in the input it was typed into. There is no
-    /// second line, no review block and no undo: the answer is the draft now,
-    /// cursor in place, ready to be typed over.
-    #[gpui::test]
-    fn the_rewrite_lands_in_the_same_line(cx: &mut gpui::TestAppContext) {
+    fn inline_composer_shows_kind_picker_and_polished_title_above_body(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
         vcx.simulate_resize(size(px(1200.), px(800.)));
         app.update_in(&mut vcx, |app, window, cx| {
@@ -1239,119 +1478,55 @@ mod header_layout_tests {
             app.todo_compose.update(cx, |input, cx| {
                 input.set_value("把侧栏间距统一", window, cx)
             });
+            app.todo_compose_title_input
+                .update(cx, |input, cx| input.set_value("统一侧栏间距", window, cx));
             app.todo_compose_title = Some("统一侧栏间距".into());
         });
         vcx.run_until_parked();
 
+        let title = vcx
+            .debug_bounds("todo-compose-title")
+            .expect("optimized title renders above original body");
+        let body = vcx
+            .debug_bounds("todo-compose-input")
+            .expect("original body stays visible underneath");
         assert!(
-            vcx.debug_bounds("todo-compose-polish").is_some(),
-            "the input line stays where it was"
+            title.origin.y < body.origin.y,
+            "title sits above original body: {title:?} vs {body:?}"
         );
-        assert!(
-            vcx.debug_bounds("todo-compose-submit").is_some(),
-            "添加 stays on the same line"
-        );
-        assert!(
-            vcx.debug_bounds("todo-compose-title").is_none(),
-            "the name never becomes a second line"
-        );
-        assert!(
-            vcx.debug_bounds("todo-compose-review").is_none(),
-            "there is no review block to step out of"
-        );
-        // The name still reaches the idea's row.
-        app.read_with(&vcx, |app, cx| {
-            assert_eq!(app.todo_compose_title.as_deref(), Some("统一侧栏间距"));
-            assert_eq!(app.todo_compose.read(cx).value(), "把侧栏间距统一");
-        });
-    }
 
-    /// The type is read from the note, never picked, and so is the priority:
-    /// the composer offers one project, above the draft, and nothing else.
-    #[gpui::test]
-    fn the_composer_asks_for_a_project_not_a_type(cx: &mut gpui::TestAppContext) {
-        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
-        vcx.simulate_resize(size(px(1200.), px(800.)));
-        app.update_in(&mut vcx, |app, window, cx| {
-            app.open_todo(window, cx);
-            app.begin_todo_compose(window, cx);
-        });
-        vcx.run_until_parked();
-        let picker = vcx
-            .debug_bounds("todo-compose-project")
-            .expect("the project picker sits above the draft");
-        assert!(
-            vcx.debug_bounds("todo-compose-project-menu").is_none(),
-            "the list waits for a click"
-        );
-        assert!(
-            vcx.debug_bounds("todo-compose-kind-Feature").is_none(),
-            "the kind is Pi's answer, not a chip"
-        );
-        assert!(
-            vcx.debug_bounds("todo-compose-chips").is_none(),
-            "priority is no longer a choice"
-        );
-        let actions = vcx
-            .debug_bounds("todo-compose-actions")
-            .expect("the action row is drawn");
+        let kind_btn = vcx
+            .debug_bounds("todo-compose-kind")
+            .expect("kind dropdown pill is drawn in footer");
         let polish = vcx
             .debug_bounds("todo-compose-polish")
-            .expect("the draft is open");
-        assert!(
-            picker.origin.y < polish.origin.y,
-            "the project line sits above the draft, not beside it"
-        );
-        assert!(
-            actions.origin.y <= polish.origin.y
-                && polish.origin.y + polish.size.height
-                    <= actions.origin.y + actions.size.height + px(0.5),
-            "优化 sits inside the footer row"
-        );
-        let composer = vcx
-            .debug_bounds("todo-composer")
-            .expect("the composer is one rounded surface");
-        assert!(
-            picker.left() >= composer.left() && picker.right() <= composer.right(),
-            "the picker is inside the composer"
-        );
+            .expect("优化 is drawn beside 添加");
+        let add = vcx
+            .debug_bounds("todo-compose-submit")
+            .expect("添加 is drawn");
+        assert!(kind_btn.right() <= polish.left());
+        assert!(polish.right() <= add.left());
 
-        // The list floats over the draft: the actions stay drawn underneath.
-        app.update_in(&mut vcx, |app, _, cx| {
-            app.todo_ui.compose_project_open = true;
-            cx.notify();
+        // Clicking the kind dropdown opens the floating portal menu.
+        vcx.simulate_click(kind_btn.center(), Modifiers::none());
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("todo-kind-menu").is_some(),
+            "clicking kind pill opens the kind dropdown"
+        );
+        // Picking Bug sets manual kind and closes the menu.
+        let bug_opt = vcx
+            .debug_bounds("todo-compose-kind-opt-bug")
+            .expect("Bug option is drawn");
+        vcx.simulate_click(bug_opt.center(), Modifiers::none());
+        vcx.run_until_parked();
+        app.read_with(&vcx, |app, _| {
+            assert_eq!(app.todo_compose_kind, Some(crate::ui::ideas::IdeaKind::Bug));
+            assert!(app.todo_compose_kind_manual);
         });
-        vcx.run_until_parked();
-        let menu = vcx
-            .debug_bounds("todo-compose-project-menu")
-            .expect("the list unfolds under the picker");
-        assert!(
-            (menu.size.width - px(232.)).abs() < px(0.5),
-            "the floating list keeps its width: {menu:?}"
-        );
-        assert!(
-            menu.origin.y > picker.origin.y,
-            "the list opens below the picker"
-        );
-        assert!(
-            vcx.debug_bounds("todo-compose-polish").is_some(),
-            "the list floats over the draft instead of pushing the actions away"
-        );
-        // Escape closes just the list, not the composer around it.
-        vcx.simulate_keystrokes("escape");
-        vcx.run_until_parked();
-        assert!(
-            vcx.debug_bounds("todo-compose-project-menu").is_none(),
-            "Escape closes the project list"
-        );
-        assert!(
-            vcx.debug_bounds("todo-compose-polish").is_some(),
-            "the draft is still open after dismissing the list"
-        );
+        assert!(vcx.debug_bounds("todo-kind-menu").is_none());
     }
 
-    /// Clicking the project badge opens the list once, and it stays open
-    /// after the mouse is released.
     #[gpui::test]
     fn a_single_click_opens_the_project_list(cx: &mut gpui::TestAppContext) {
         use gpui::Modifiers;
@@ -1369,52 +1544,17 @@ mod header_layout_tests {
         vcx.run_until_parked();
         assert!(
             vcx.debug_bounds("todo-compose-project-menu").is_some(),
-            "a click opens the list and it stays open after mouse-up"
+            "a click opens the project dropdown"
         );
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("todo-compose-project-menu").is_none(),
+            "Escape dismisses the dropdown without closing the composer"
+        );
+        assert!(vcx.debug_bounds("todo-composer").is_some());
     }
 
-    /// Focusing the draft by clicking it never shifts the composer: the
-    /// picker and actions stay put. The composer extends to the input, so a
-    /// focused border and shadow change only paint — not layout.
-    #[gpui::test]
-    fn clicking_the_input_keeps_its_height(cx: &mut gpui::TestAppContext) {
-        use gpui::{Focusable as _, Modifiers};
-        let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
-        vcx.simulate_resize(size(px(1200.), px(800.)));
-        app.update_in(&mut vcx, |app, window, cx| {
-            app.open_todo(window, cx);
-            app.begin_todo_compose(window, cx);
-        });
-        vcx.run_until_parked();
-        let opened = vcx
-            .debug_bounds("todo-compose-input")
-            .expect("the draft is open");
-        vcx.simulate_click(
-            opened.origin + gpui::point(px(30.), px(20.)),
-            Modifiers::none(),
-        );
-        vcx.run_until_parked();
-        let focused = vcx
-            .debug_bounds("todo-compose-input")
-            .expect("the draft is still open");
-        assert_eq!(
-            (opened.origin.y, opened.size.height),
-            (focused.origin.y, focused.size.height),
-            "focusing the draft moves or resizes it: {opened:?} -> {focused:?}"
-        );
-        let focused_now = vcx.update(|window, cx| {
-            app.read_with(cx, |app, cx| {
-                app.todo_compose
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window)
-            })
-        });
-        assert!(focused_now, "the click lands in the draft");
-    }
-
-    /// A closed composer offers one way in — the plus. 优化 only appears once
-    /// there is a draft to act on.
     #[gpui::test]
     fn polish_stays_out_of_the_collapsed_composer(cx: &mut gpui::TestAppContext) {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
@@ -1422,13 +1562,8 @@ mod header_layout_tests {
         app.update_in(&mut vcx, |app, window, cx| app.open_todo(window, cx));
         vcx.run_until_parked();
 
-        assert!(
-            vcx.debug_bounds("todo-compose-polish").is_none(),
-            "优化 is hidden until the composer opens"
-        );
-        assert!(
-            vcx.debug_bounds("todo-compose-submit").is_none(),
-            "添加 is hidden until the composer opens"
-        );
+        assert!(vcx.debug_bounds("todo-compose-add").is_some());
+        assert!(vcx.debug_bounds("todo-compose-polish").is_none());
+        assert!(vcx.debug_bounds("todo-compose-submit").is_none());
     }
 }

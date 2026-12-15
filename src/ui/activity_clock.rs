@@ -112,10 +112,16 @@ impl ActivityClock {
     fn request(&mut self, cadence: Cadence, cx: &mut Context<Self>) {
         let now = Instant::now();
         let deadline = cadence.deadline(now);
-        if self.pending.as_ref().is_some_and(|(pending, _)| *pending <= deadline) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending <= deadline)
+        {
             return;
         }
-        let timer = cx.background_executor().timer(deadline.saturating_duration_since(now));
+        let timer = cx
+            .background_executor()
+            .timer(deadline.saturating_duration_since(now));
         let task = cx.spawn(async move |clock, cx| {
             timer.await;
             let _ = clock.update(cx, |clock, cx| {
@@ -185,7 +191,9 @@ mod tests {
             let clock = ActivityClock::default();
             for _ in 0..2 {
                 clock.begin_frame();
-                let requests = (0..markers).filter(|_| clock.register_visible(Cadence::Glyph)).count();
+                let requests = (0..markers)
+                    .filter(|_| clock.register_visible(Cadence::Glyph))
+                    .count();
                 assert_eq!(requests, 1);
             }
         }

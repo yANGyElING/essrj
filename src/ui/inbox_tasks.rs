@@ -70,6 +70,12 @@ pub(crate) struct TaskRecord {
     /// Shared by tasks handed to the same automate agent.
     #[serde(default)]
     pub(crate) batch: Option<String>,
+    /// Model snapshot when the task was handed off.
+    #[serde(default)]
+    pub(crate) model: Option<String>,
+    /// Reasoning / thinking effort snapshot when the task was handed off.
+    #[serde(default)]
+    pub(crate) thinking: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -384,6 +390,40 @@ impl Task {
             .or_else(|| self.record.as_ref().map(|r| r.agent.label().to_string()))
     }
 
+    /// The CLI agent brand behind this task, if one has run or been recorded.
+    pub(crate) fn agent_kind(&self) -> Option<crate::core::cli_agent::CLIAgent> {
+        use crate::core::cli_agent::CLIAgent;
+        if let Some(name) = self.report.as_ref().and_then(|r| r.agent.as_deref()) {
+            let lower = name.trim().to_ascii_lowercase();
+            if lower.contains("claude") {
+                return Some(CLIAgent::Claude);
+            }
+            if lower.contains("codex") {
+                return Some(CLIAgent::Codex);
+            }
+            if lower == "pi" || lower.contains("pi-") {
+                return Some(CLIAgent::Pi);
+            }
+        }
+        self.record.as_ref().map(|record| match record.agent {
+            InboxAgent::Pi => CLIAgent::Pi,
+            InboxAgent::Claude => CLIAgent::Claude,
+        })
+    }
+
+    /// The project's leaf directory name (e.g. `essrj`), falling back to the
+    /// stored display name when no path is recorded.
+    pub(crate) fn project_dir(&self) -> Option<String> {
+        self.idea
+            .project_path
+            .as_deref()
+            .and_then(|path| Path::new(path).file_name())
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| self.idea.project_name.clone())
+    }
+
     pub(crate) fn error(&self) -> Option<String> {
         if self.stage != Stage::Failed {
             return None;
@@ -518,6 +558,8 @@ mod tests {
             agent: InboxAgent::Pi,
             started_at: 1,
             batch: None,
+            model: None,
+            thinking: None,
         }
     }
 

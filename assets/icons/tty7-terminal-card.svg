@@ -1,10 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 100 100" fill="none"><!-- The terminal card's mark, laid out in the card's own square: the brand
-     chevron sits 60% of the card tall with its centre 40% across, which is
-     the tty7 logo's left bias (34% of its plate) pulled in just enough to
-     keep off the edge at 20px. Source: assets/logo.svg, front pane only —
-     no green. Tinted by the card's ink.
-
-     The transform scales the stroke too (7 * 2.069 = 14.48 of the 100-unit
-     box), so the path carries the logo's own 7, not a pre-multiplied width:
-     ink spans 37.2% x 60%, left edge at 21.4%, top at 20%. -->
-<path d="M24 42 L35 53 L24 64" stroke="#000" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" transform="translate(-21.03 -59.65) scale(2.069)"/></svg>
+<!-- Refined tty7 terminal card mark: crisp >_ dual-element command prompt,
+     optically centred inside the 6:5 Rex landscape card. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+<path d="M5.6 8.2L10.2 12L5.6 15.8" stroke="#000" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M12.4 15.8H18.4" stroke="#000" stroke-width="2.05" stroke-linecap="round" stroke-opacity="0.72"/>
+</svg>

@@ -1,8 +1,9 @@
-//! Redesigned sidebar bottom usage dock and side-anchored inspector popover.
+//! Sidebar bottom usage tiles and side-anchored inspector popover.
 //!
-//! Resting at the bottom of the left rail (above the model bar), the dock pairs
-//! today's headline metric with a 7-day emphasis sparkbar. Clicking it opens a
-//! floating inspector card beside the rail without shifting the session list.
+//! Resting at the bottom of the left rail (above the model bar), two quiet
+//! borderless tiles show today's token usage and today's spend side by side.
+//! Clicking either tile opens a floating inspector card beside the rail
+//! focused on that metric without shifting the session list.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -39,6 +40,13 @@ pub(crate) enum UsageViewMode {
     Table,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum UsageFocus {
+    #[default]
+    Tokens,
+    Spend,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UsageSegment {
     Cache,
@@ -50,6 +58,7 @@ pub(crate) struct SidebarUsageState {
     /// Cached ledger rollups keyed by (file_len, modified_time, local_epoch_day).
     pub(crate) cache: Option<((u64, SystemTime, i64), UsageSummary)>,
     pub(crate) open: bool,
+    pub(crate) focus: UsageFocus,
     pub(crate) open_gen: u64,
     pub(crate) opened_at: Option<Instant>,
     pub(crate) range: UsageRange,
@@ -65,6 +74,7 @@ impl Default for SidebarUsageState {
         Self {
             cache: None,
             open: false,
+            focus: UsageFocus::Tokens,
             open_gen: 0,
             opened_at: None,
             range: UsageRange::Days7,
@@ -79,11 +89,20 @@ impl Default for SidebarUsageState {
 /// Validated dataviz palette (OKLab CVD ΔE >= 8 in both light and dark modes).
 #[derive(Clone, Copy)]
 struct UsagePalette {
-    s1: gpui::Hsla,         // emphasis / cache read (blue)
-    s2: gpui::Hsla,         // input (orange)
-    s3: gpui::Hsla,         // output (aqua-green)
+    s1: gpui::Hsla, // emphasis / cache read (blue)
+    s2: gpui::Hsla, // input (orange)
+    s3: gpui::Hsla, // output (aqua-green)
     delta_up: gpui::Hsla,
     delta_down: gpui::Hsla,
+    tile: gpui::Hsla,
+    tile_hover: gpui::Hsla,
+    tile_active: gpui::Hsla,
+    ic_usage: gpui::Hsla,
+    ic_usage_bg: gpui::Hsla,
+    ic_usage_bg_hi: gpui::Hsla,
+    ic_spend: gpui::Hsla,
+    ic_spend_bg: gpui::Hsla,
+    ic_spend_bg_hi: gpui::Hsla,
     well: gpui::Hsla,
     well_hover: gpui::Hsla,
     hair: gpui::Hsla,
@@ -93,18 +112,28 @@ struct UsagePalette {
     bar_muted_hover: gpui::Hsla,
     seg_on: gpui::Hsla,
     seg_border: gpui::Hsla,
-    dock_ring_on: gpui::Hsla,
 }
 
 impl UsagePalette {
     fn for_surface(dark: bool) -> Self {
         if dark {
+            let ic_usage: gpui::Hsla = gpui::rgb(0x5a9ef0).into();
+            let ic_spend: gpui::Hsla = gpui::rgb(0xe2ab46).into();
             Self {
                 s1: gpui::rgb(0x3987e5).into(),
                 s2: gpui::rgb(0xd95926).into(),
                 s3: gpui::rgb(0x199e70).into(),
                 delta_up: gpui::rgb(0x52c48a).into(),
                 delta_down: gpui::rgb(0xe66767).into(),
+                tile: gpui::white().opacity(0.026),
+                tile_hover: gpui::white().opacity(0.055),
+                tile_active: gpui::white().opacity(0.09),
+                ic_usage,
+                ic_usage_bg: ic_usage.opacity(0.11),
+                ic_usage_bg_hi: ic_usage.opacity(0.17),
+                ic_spend,
+                ic_spend_bg: ic_spend.opacity(0.11),
+                ic_spend_bg_hi: ic_spend.opacity(0.17),
                 well: gpui::white().opacity(0.045),
                 well_hover: gpui::white().opacity(0.08),
                 hair: gpui::white().opacity(0.085),
@@ -114,15 +143,25 @@ impl UsagePalette {
                 bar_muted_hover: gpui::white().opacity(0.38),
                 seg_on: gpui::white().opacity(0.12),
                 seg_border: gpui::white().opacity(0.10),
-                dock_ring_on: gpui::Hsla::from(gpui::rgb(0x3987e5)).opacity(0.48),
             }
         } else {
+            let ic_usage: gpui::Hsla = gpui::rgb(0x2672cf).into();
+            let ic_spend: gpui::Hsla = gpui::rgb(0xbe7f12).into();
             Self {
                 s1: gpui::rgb(0x2a78d6).into(),
                 s2: gpui::rgb(0xeb6834).into(),
                 s3: gpui::rgb(0x1baf7a).into(),
                 delta_up: gpui::rgb(0x157a46).into(),
                 delta_down: gpui::rgb(0xc93b3b).into(),
+                tile: gpui::black().opacity(0.026),
+                tile_hover: gpui::black().opacity(0.052),
+                tile_active: gpui::black().opacity(0.082),
+                ic_usage,
+                ic_usage_bg: ic_usage.opacity(0.10),
+                ic_usage_bg_hi: ic_usage.opacity(0.16),
+                ic_spend,
+                ic_spend_bg: ic_spend.opacity(0.11),
+                ic_spend_bg_hi: ic_spend.opacity(0.17),
                 well: gpui::black().opacity(0.038),
                 well_hover: gpui::black().opacity(0.068),
                 hair: gpui::black().opacity(0.08),
@@ -132,7 +171,6 @@ impl UsagePalette {
                 bar_muted_hover: gpui::black().opacity(0.34),
                 seg_on: gpui::white(),
                 seg_border: gpui::black().opacity(0.08),
-                dock_ring_on: gpui::Hsla::from(gpui::rgb(0x2a78d6)).opacity(0.45),
             }
         }
     }
@@ -200,7 +238,8 @@ fn local_utc_offset_secs() -> i64 {
         let mut utc: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut local);
         windows_sys::Win32::System::SystemInformation::GetSystemTime(&mut utc);
-        let local_days = days_from_civil(local.wYear as i32, local.wMonth as i32, local.wDay as i32);
+        let local_days =
+            days_from_civil(local.wYear as i32, local.wMonth as i32, local.wDay as i32);
         let utc_days = days_from_civil(utc.wYear as i32, utc.wMonth as i32, utc.wDay as i32);
         let local_secs = local_days * 86_400
             + local.wHour as i64 * 3_600
@@ -287,8 +326,24 @@ fn fmt_cost(micros: Option<u64>) -> Option<String> {
     }
 }
 
-fn nice_y_max(raw_max: u64) -> u64 {
-    let raw = raw_max.max(1_000) as f64;
+fn fmt_axis_cost(micros: u64) -> String {
+    if micros == 0 {
+        return "$0".to_string();
+    }
+    let dollars = micros as f64 / 1_000_000.;
+    if dollars >= 10. {
+        format!("${:.0}", dollars.round())
+    } else if dollars >= 0.1 {
+        let s = format!("{dollars:.1}");
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        format!("${s}")
+    } else {
+        format!("${dollars:.2}")
+    }
+}
+
+fn nice_y_max_with_floor(raw_max: u64, floor: u64) -> u64 {
+    let raw = raw_max.max(floor) as f64;
     let half = raw / 2.;
     let mag = 10_f64.powf(half.log10().floor());
     let norm = half / mag;
@@ -305,7 +360,19 @@ fn nice_y_max(raw_max: u64) -> u64 {
     ((raw / step).ceil() * step).round() as u64
 }
 
-fn build_series(summary: &UsageSummary, today: i64, range: UsageRange) -> (Vec<SeriesPoint>, u64) {
+fn nice_y_max(raw_max: u64) -> u64 {
+    nice_y_max_with_floor(raw_max, 1_000)
+}
+
+fn nice_y_max_cost(raw_max_micros: u64) -> u64 {
+    nice_y_max_with_floor(raw_max_micros, 100_000)
+}
+
+fn build_series(
+    summary: &UsageSummary,
+    today: i64,
+    range: UsageRange,
+) -> (Vec<SeriesPoint>, u64, Option<u64>) {
     match range {
         UsageRange::Today => {
             let last_active = summary
@@ -329,12 +396,10 @@ fn build_series(summary: &UsageSummary, today: i64, range: UsageRange) -> (Vec<S
                     }
                 })
                 .collect();
-            let prev = summary
-                .by_day
-                .get(&(today - 1))
-                .map(|b| b.total_tokens)
-                .unwrap_or(0);
-            (points, prev)
+            let prev_bucket = summary.by_day.get(&(today - 1));
+            let prev_tokens = prev_bucket.map(|b| b.total_tokens).unwrap_or(0);
+            let prev_cost = prev_bucket.and_then(|b| b.known_cost_micros());
+            (points, prev_tokens, prev_cost)
         }
         UsageRange::Days7 | UsageRange::Days30 => {
             let count: i64 = if range == UsageRange::Days7 { 7 } else { 30 };
@@ -350,11 +415,13 @@ fn build_series(summary: &UsageSummary, today: i64, range: UsageRange) -> (Vec<S
                     is_latest: offset == 0,
                 });
             }
-            let prev: u64 = (count..(count * 2))
-                .filter_map(|offset| summary.by_day.get(&(today - offset)))
-                .map(|b| b.total_tokens)
-                .fold(0u64, u64::saturating_add);
-            (points, prev)
+            let mut prev_agg = UsageBucket::default();
+            for offset in count..(count * 2) {
+                if let Some(b) = summary.by_day.get(&(today - offset)) {
+                    prev_agg.merge(b);
+                }
+            }
+            (points, prev_agg.total_tokens, prev_agg.known_cost_micros())
         }
     }
 }
@@ -397,19 +464,28 @@ impl Tty7App {
         }
     }
 
-    fn toggle_usage_popover(&mut self, cx: &mut Context<Self>) {
-        if self.sidebar_usage.open {
+    fn toggle_usage_popover_for(&mut self, focus: UsageFocus, cx: &mut Context<Self>) {
+        if self.sidebar_usage.open && self.sidebar_usage.focus == focus {
             self.close_usage_popover(cx);
+        } else if self.sidebar_usage.open {
+            self.sidebar_usage.focus = focus;
+            self.sidebar_usage.hover_seg = None;
         } else {
             self.close_model_menu(cx);
             self.close_think_menu(cx);
             self.sidebar_preview.cancel();
             self.sidebar_usage.open = true;
+            self.sidebar_usage.focus = focus;
             self.sidebar_usage.hover_seg = None;
             self.sidebar_usage.open_gen = self.menu_enter_gen();
             self.sidebar_usage.opened_at = Some(Instant::now());
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    fn toggle_usage_popover(&mut self, cx: &mut Context<Self>) {
+        self.toggle_usage_popover_for(UsageFocus::Tokens, cx);
     }
 
     fn refresh_usage_summary(&mut self, cx: &mut Context<Self>) -> (i64, UsageSummary) {
@@ -441,8 +517,9 @@ impl Tty7App {
         (today, summary.unwrap_or_default())
     }
 
-    /// Resting footer widget: compact pulse dock (headline readouts + 7-day
-    /// emphasis sparkbar). Sits between the session list and the model bar.
+    /// Resting footer widget: two quiet borderless tiles side by side
+    /// (today's token usage + today's spend), each with a dedicated left icon
+    /// column. Sits between the session list and the model bar.
     pub(crate) fn render_usage_dock(
         &mut self,
         _width: f32,
@@ -455,136 +532,202 @@ impl Tty7App {
         let pal = UsagePalette::for_surface(dark);
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
-        let selected_bg: gpui::Hsla = gpui::rgb(surfaces.sidebar.selected).into();
+        let label_rest = muted.opacity(0.75);
         let open = self.sidebar_usage.open;
+        let focus = self.sidebar_usage.focus;
 
         let today_bucket = summary.by_day.get(&today).copied().unwrap_or_default();
-        let has_any_data = !summary.by_day.is_empty();
+        let has_tokens = today_bucket.total_tokens > 0;
         let cost_str = fmt_cost(today_bucket.known_cost_micros());
 
-        let (primary_str, secondary_str, meta_str) = if today_bucket.total_tokens == 0 {
-            (
-                "0 tokens".to_string(),
-                None,
-                t(L10nKey::SidebarUsageNoDataToday).to_string(),
-            )
+        let tokens_value = if has_tokens {
+            fmt_tokens(today_bucket.total_tokens)
         } else {
-            let cache_pct = today_bucket.cache_hit_pct();
-            let meta = t_fmt(
-                L10nKey::SidebarUsageTodayCache,
-                &[("pct", &cache_pct.to_string())],
-            );
-            if let Some(cost) = cost_str {
-                (cost, Some(fmt_tokens(today_bucket.total_tokens)), meta)
-            } else {
-                (
-                    fmt_tokens(today_bucket.total_tokens),
-                    Some(t_fmt(
-                        L10nKey::SidebarUsageTurns,
-                        &[("count", &today_bucket.turns.to_string())],
-                    )),
-                    meta,
-                )
-            }
+            "0".to_string()
+        };
+        let (spend_value, spend_muted) = if !has_tokens {
+            ("$0.00".to_string(), true)
+        } else if let Some(cost) = cost_str {
+            (cost, false)
+        } else {
+            ("—".to_string(), true)
         };
 
-        // 7-day mini sparkbars (6 quiet neutral bars + today in emphasis blue)
-        let last7: Vec<u64> = (0..7)
-            .rev()
-            .map(|offset| {
-                summary
-                    .by_day
-                    .get(&(today - offset))
-                    .map(|b| b.total_tokens)
-                    .unwrap_or(0)
-            })
-            .collect();
-        let max7 = last7.iter().copied().max().unwrap_or(0).max(1);
+        let render_tile = |id: &'static str,
+                           group: &'static str,
+                           tile_focus: UsageFocus,
+                           icon_path: &'static str,
+                           ic_fg: gpui::Hsla,
+                           ic_bg: gpui::Hsla,
+                           ic_bg_hi: gpui::Hsla,
+                           label: &'static str,
+                           value: String,
+                           value_muted: bool,
+                           cx: &mut Context<Self>| {
+            let active = open && focus == tile_focus;
+            let badge = div()
+                .flex_shrink_0()
+                .size(px(26. * scale))
+                .rounded(px(7. * scale))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(if active { ic_bg_hi } else { ic_bg })
+                .when(!active, |el| el.group_hover(group, |s| s.bg(ic_bg_hi)))
+                .text_color(ic_fg)
+                .child(Icon::empty().path(icon_path).size(px(15. * scale)));
 
-        let spark = h_flex()
-            .flex_shrink_0()
-            .items_end()
-            .gap(px(2.5 * scale))
-            .h(px(22. * scale))
-            .pb(px(2. * scale))
-            .border_b_1()
-            .border_color(pal.hair)
-            .children(last7.into_iter().enumerate().map(|(idx, tokens)| {
-                let is_today = idx == 6;
-                let bar_h = if !has_any_data || tokens == 0 {
-                    2.
-                } else {
-                    ((tokens as f32 / max7 as f32) * 19.).round().max(3.)
-                };
-                div()
-                    .w(px(4. * scale))
-                    .h(px(bar_h * scale))
-                    .rounded_t(px(2. * scale))
-                    .bg(if is_today { pal.s1 } else { pal.bar_muted })
-                    .when(!is_today, |bar| {
-                        bar.group_hover("usage-dock", |b| b.bg(pal.bar_muted_hover))
-                    })
-            }));
-
-        let row1 = h_flex()
-            .items_baseline()
-            .gap(px(6. * scale))
-            .min_w_0()
-            .child(
-                div()
-                    .text_size(px(14. * scale))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(17. * scale))
-                    .text_color(text)
-                    .child(primary_str),
-            )
-            .when_some(secondary_str, |row, sec| {
-                row.child(
+            let body = v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(1. * scale))
+                .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(11. * scale))
+                        .text_size(px(10.5 * scale))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(muted)
-                        .child(sec),
+                        .line_height(px(13.5 * scale))
+                        .text_color(if active { muted } else { label_rest })
+                        .when(!active, |el| el.group_hover(group, |s| s.text_color(muted)))
+                        .child(label),
                 )
-            });
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(14. * scale))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(px(17.5 * scale))
+                        .text_color(if value_muted { muted } else { text })
+                        .child(value),
+                );
 
-        let left = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(px(1. * scale))
-            .child(row1)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(10.5 * scale))
-                    .line_height(px(13. * scale))
-                    .text_color(muted.opacity(0.75))
-                    .child(meta_str),
-            );
+            h_flex()
+                .id(id)
+                .group(group)
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(8. * scale))
+                .px(px(9. * scale))
+                .py(px(8. * scale))
+                .rounded(px(9. * scale))
+                .bg(if active { pal.tile_active } else { pal.tile })
+                .cursor_pointer()
+                .when(!active, |el| el.hover(|s| s.bg(pal.tile_hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_usage_popover_for(tile_focus, cx);
+                }))
+                .child(badge)
+                .child(body)
+        };
+
+        let usage_tile = render_tile(
+            "sidebar-usage-tile-tokens",
+            "usage-tile-tokens",
+            UsageFocus::Tokens,
+            "icons/token-usage.svg",
+            pal.ic_usage,
+            pal.ic_usage_bg,
+            pal.ic_usage_bg_hi,
+            t(L10nKey::SidebarTodayTokens),
+            tokens_value,
+            !has_tokens,
+            cx,
+        );
+        let spend_tile = render_tile(
+            "sidebar-usage-tile-spend",
+            "usage-tile-spend",
+            UsageFocus::Spend,
+            "icons/token-cost.svg",
+            pal.ic_spend,
+            pal.ic_spend_bg,
+            pal.ic_spend_bg_hi,
+            t(L10nKey::SidebarTodaySpend),
+            spend_value,
+            spend_muted,
+            cx,
+        );
 
         let bounds_cell = self.sidebar_usage.dock_bounds.clone();
-        let dock = h_flex()
+        let pair = h_flex()
             .id("sidebar-usage-dock")
-            .group("usage-dock")
             .relative()
             .w_full()
+            .gap(px(6. * scale))
+            .child(
+                canvas(
+                    move |bounds, _window, _cx| bounds_cell.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(usage_tile)
+            .child(spend_tile);
+
+        div()
+            .flex_shrink_0()
+            .w_full()
+            .px(px(8. * scale))
+            .pt(px(6. * scale))
+            .pb(px(2. * scale))
+            .child(pair)
+            .into_any_element()
+    }
+
+    /// Compact `40 × 36` usage trigger for the single-column icon rail. Records
+    /// the same `dock_bounds` anchor as [`Self::render_usage_dock`] so clicking
+    /// it opens the floating usage inspector popover right beside the rail.
+    pub(crate) fn render_usage_icon_tile(
+        &mut self,
+        tile_w: f32,
+        tile_h: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (today, summary) = self.refresh_usage_summary(cx);
+        let sf = cx.global::<Surfaces>().sidebar;
+        let open = self.sidebar_usage.open;
+        let today_bucket = summary.by_day.get(&today).copied().unwrap_or_default();
+        let tip = if today_bucket.total_tokens > 0 {
+            match fmt_cost(today_bucket.known_cost_micros()) {
+                Some(cost) => format!(
+                    "{} · {} · {cost}",
+                    t(L10nKey::SidebarTodayTokens),
+                    fmt_tokens(today_bucket.total_tokens)
+                ),
+                None => format!(
+                    "{} · {}",
+                    t(L10nKey::SidebarTodayTokens),
+                    fmt_tokens(today_bucket.total_tokens)
+                ),
+            }
+        } else {
+            t(L10nKey::SidebarTodayTokens).to_string()
+        };
+        let bounds_cell = self.sidebar_usage.dock_bounds.clone();
+        div()
+            .id("sidebar-icon-usage")
+            .when(cfg!(test), |tile| {
+                tile.debug_selector(|| "sidebar-icon-usage".into())
+            })
+            .relative()
+            .flex_shrink_0()
+            .w(px(tile_w))
+            .h(px(tile_h))
+            .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
+            .flex()
             .items_center()
-            .justify_between()
-            .gap(px(10. * scale))
-            .px(px(10. * scale))
-            .py(px(8. * scale))
-            .rounded(px(10. * scale))
-            .bg(if open { selected_bg } else { pal.well })
-            .border_1()
-            .border_color(if open { pal.dock_ring_on } else { pal.hair })
+            .justify_center()
             .cursor_pointer()
-            .when(!open, |el| el.hover(|s| s.bg(pal.well_hover)))
+            .when(open, |tile| tile.bg(gpui::rgb(sf.selected)))
+            .when(!open, |tile| tile.hover(move |s| s.bg(gpui::rgb(sf.hover))))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                this.toggle_usage_popover(cx);
+                this.toggle_usage_popover_for(UsageFocus::Tokens, cx);
             }))
             .child(
                 canvas(
@@ -594,16 +737,16 @@ impl Tty7App {
                 .absolute()
                 .inset_0(),
             )
-            .child(left)
-            .child(spark);
-
-        div()
-            .flex_shrink_0()
-            .w_full()
-            .px(px(8. * scale))
-            .pt(px(6. * scale))
-            .pb(px(2. * scale))
-            .child(dock)
+            .child(
+                Icon::empty()
+                    .path("icons/token-usage.svg")
+                    .size(px(16.))
+                    .text_color(if open {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    }),
+            )
             .into_any_element()
     }
 
@@ -642,7 +785,11 @@ impl Tty7App {
             .bg(pal.well)
             .children(
                 [
-                    (UsageRange::Today, L10nKey::SidebarUsageToday, "usage-r-today"),
+                    (
+                        UsageRange::Today,
+                        L10nKey::SidebarUsageToday,
+                        "usage-r-today",
+                    ),
                     (UsageRange::Days7, L10nKey::SidebarUsage7d, "usage-r-7d"),
                     (UsageRange::Days30, L10nKey::SidebarUsage30d, "usage-r-30d"),
                 ]
@@ -725,7 +872,7 @@ impl Tty7App {
             .child(seg)
             .child(view_btn);
 
-        let (series, prev_total) = build_series(&summary, today, range);
+        let (series, prev_tokens, prev_cost) = build_series(&summary, today, range);
         let mut agg = UsageBucket::default();
         for pt in &series {
             agg.merge(&pt.bucket);
@@ -757,31 +904,44 @@ impl Tty7App {
                     ),
             );
         } else {
-            // 2. Hero Stat Row (proportional figures)
-            let known_cost = fmt_cost(agg.known_cost_micros());
-            let mut hero_left = h_flex()
-                .items_baseline()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(26.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_height(px(28.))
-                        .text_color(ink)
-                        .child(fmt_tokens(agg.total_tokens)),
-                )
-                .child(
+            // 2. Hero Stat Row (emphasizes whichever tile opened the inspector)
+            let agg_cost_micros = agg.known_cost_micros();
+            let known_cost = fmt_cost(agg_cost_micros);
+            let spend_focus =
+                self.sidebar_usage.focus == UsageFocus::Spend && known_cost.is_some();
+
+            let mut hero_left = h_flex().items_baseline().gap(px(6.)).child(
+                div()
+                    .text_size(px(26.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(28.))
+                    .text_color(ink)
+                    .child(if spend_focus {
+                        known_cost.clone().unwrap_or_default()
+                    } else {
+                        fmt_tokens(agg.total_tokens)
+                    }),
+            );
+            if !spend_focus {
+                hero_left = hero_left.child(
                     div()
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ink2)
                         .child("tokens"),
                 );
+            }
 
-            if prev_total > 0 {
-                let pct =
-                    (((agg.total_tokens as f64 - prev_total as f64) / prev_total as f64) * 100.)
-                        .round() as i64;
+            let delta_pair = if spend_focus {
+                prev_cost
+                    .filter(|&p| p > 0)
+                    .zip(agg_cost_micros)
+                    .map(|(p, c)| (p as f64, c as f64))
+            } else {
+                (prev_tokens > 0).then_some((prev_tokens as f64, agg.total_tokens as f64))
+            };
+            if let Some((prev_val, cur_val)) = delta_pair {
+                let pct = (((cur_val - prev_val) / prev_val) * 100.).round() as i64;
                 let delta_color = if pct > 0 {
                     pal.delta_up
                 } else if pct < 0 {
@@ -803,12 +963,16 @@ impl Tty7App {
                 );
             }
 
-            let hero_right_text = known_cost.clone().unwrap_or_else(|| {
-                t_fmt(
-                    L10nKey::SidebarUsageTurns,
-                    &[("count", &agg.turns.to_string())],
-                )
-            });
+            let hero_right_text = if spend_focus {
+                fmt_tokens(agg.total_tokens)
+            } else {
+                known_cost.clone().unwrap_or_else(|| {
+                    t_fmt(
+                        L10nKey::SidebarUsageTurns,
+                        &[("count", &agg.turns.to_string())],
+                    )
+                })
+            };
 
             let hero_row = h_flex()
                 .w_full()
@@ -832,10 +996,22 @@ impl Tty7App {
             let second_metric = if range == UsageRange::Today {
                 let peak = series
                     .iter()
-                    .max_by_key(|p| p.bucket.total_tokens)
+                    .max_by_key(|p| {
+                        if spend_focus {
+                            p.bucket.known_cost_micros().unwrap_or(0)
+                        } else {
+                            p.bucket.total_tokens
+                        }
+                    })
                     .map(|p| p.short_label.clone())
                     .unwrap_or_default();
                 (t(L10nKey::SidebarUsagePeak), peak)
+            } else if spend_focus {
+                let avg_micros = agg_cost_micros.unwrap_or(0) / (series.len().max(1) as u64);
+                (
+                    t(L10nKey::SidebarUsageDailyAvg),
+                    fmt_cost(Some(avg_micros)).unwrap_or_else(|| "$0.00".to_string()),
+                )
             } else {
                 let avg = agg.total_tokens / (series.len().max(1) as u64);
                 (t(L10nKey::SidebarUsageDailyAvg), fmt_tokens(avg))
@@ -860,23 +1036,18 @@ impl Tty7App {
                         ),
                 )
                 .child(
-                    h_flex()
-                        .gap(px(4.))
-                        .child(second_metric.0)
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ink)
-                                .child(second_metric.1),
-                        ),
+                    h_flex().gap(px(4.)).child(second_metric.0).child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink)
+                            .child(second_metric.1),
+                    ),
                 );
             if known_cost.is_some() {
-                sub_row = sub_row.child(
-                    div().text_color(ink2).child(t_fmt(
-                        L10nKey::SidebarUsageTurnsLong,
-                        &[("count", &agg.turns.to_string())],
-                    )),
-                );
+                sub_row = sub_row.child(div().text_color(ink2).child(t_fmt(
+                    L10nKey::SidebarUsageTurnsLong,
+                    &[("count", &agg.turns.to_string())],
+                )));
             }
 
             card_body = card_body.child(hero_row).child(sub_row);
@@ -886,6 +1057,7 @@ impl Tty7App {
                     &series,
                     range,
                     known_cost.is_some(),
+                    spend_focus,
                     pal,
                     ink,
                     ink2,
@@ -893,7 +1065,15 @@ impl Tty7App {
                 ));
             } else {
                 card_body = card_body
-                    .child(self.render_usage_chart(&series, range, pal, ink, ink2, ink3))
+                    .child(self.render_usage_chart(
+                        &series,
+                        range,
+                        spend_focus,
+                        pal,
+                        ink,
+                        ink2,
+                        ink3,
+                    ))
                     .child(self.render_usage_composition(&agg, pal, ink, ink2, ink3, cx))
                     .child(self.render_usage_models(&summary, range, pal, ink, ink2));
             }
@@ -955,8 +1135,7 @@ impl Tty7App {
                     } else {
                         exit_from * (1. - delta)
                     };
-                    el.opacity(alpha)
-                        .left(rest_left - px(8. * (1. - alpha)))
+                    el.opacity(alpha).left(rest_left - px(8. * (1. - alpha)))
                 },
             );
 
@@ -988,6 +1167,7 @@ impl Tty7App {
         &self,
         series: &[SeriesPoint],
         range: UsageRange,
+        spend_focus: bool,
         pal: UsagePalette,
         ink: gpui::Hsla,
         ink2: gpui::Hsla,
@@ -997,12 +1177,26 @@ impl Tty7App {
         const Y_AXIS_W: f32 = 34.;
         const PLOT_W: f32 = 278.;
         let n = series.len().max(1);
-        let raw_max = series
-            .iter()
-            .map(|p| p.bucket.total_tokens)
-            .max()
-            .unwrap_or(0);
-        let y_max = nice_y_max(raw_max);
+        let metric_of = |pt: &SeriesPoint| {
+            if spend_focus {
+                pt.bucket.known_cost_micros().unwrap_or(0)
+            } else {
+                pt.bucket.total_tokens
+            }
+        };
+        let raw_max = series.iter().map(metric_of).max().unwrap_or(0);
+        let y_max = if spend_focus {
+            nice_y_max_cost(raw_max)
+        } else {
+            nice_y_max(raw_max)
+        };
+        let fmt_y = |v: u64| {
+            if spend_focus {
+                fmt_axis_cost(v)
+            } else {
+                fmt_axis(v)
+            }
+        };
 
         let slot_w = PLOT_W / n as f32;
         let fill_ratio = if n <= 7 {
@@ -1026,15 +1220,23 @@ impl Tty7App {
             .text_size(px(10.))
             .line_height(px(10.))
             .text_color(ink3)
-            .child(div().child(fmt_axis(y_max)))
-            .child(div().child(fmt_axis(y_max / 2)))
-            .child(div().child("0"));
+            .child(div().child(fmt_y(y_max)))
+            .child(div().child(fmt_y(y_max / 2)))
+            .child(div().child(fmt_y(0)));
 
         // Horizontal solid hairline gridlines (top, mid) + baseline
         let grid_layer = div()
             .absolute()
             .inset_0()
-            .child(div().absolute().top_0().left_0().right_0().h(px(1.)).bg(pal.grid))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(pal.grid),
+            )
             .child(
                 div()
                     .absolute()
@@ -1055,127 +1257,111 @@ impl Tty7App {
             );
 
         // Full-height interactive hit slots + rounded-top bars
-        let bars_layer = h_flex()
-            .relative()
-            .size_full()
-            .items_end()
-            .children(series.iter().enumerate().map(|(idx, pt)| {
-                let tokens = pt.bucket.total_tokens;
-                let bar_h = if tokens == 0 {
-                    0.
-                } else {
-                    ((tokens as f32 / y_max as f32) * PLOT_H).max(3.)
-                };
-                let is_emph = pt.is_latest;
-                let group_name: SharedString = format!("usage-bar-slot-{idx}").into();
-                let date_line = pt.full_label.clone();
-                let tok_val = fmt_tokens(tokens);
-                let cost_val = fmt_cost(pt.bucket.known_cost_micros());
-                let cache_val = format!("{}%", pt.bucket.cache_hit_pct());
-                let key_color = if is_emph { pal.s1 } else { ink2 };
-                let spend_label = t(L10nKey::SidebarSpend);
-                let cache_label = t(L10nKey::SidebarUsageCacheHit);
+        let bars_layer =
+            h_flex()
+                .relative()
+                .size_full()
+                .items_end()
+                .children(series.iter().enumerate().map(|(idx, pt)| {
+                    let metric_val = metric_of(pt);
+                    let bar_h = if metric_val == 0 {
+                        0.
+                    } else {
+                        ((metric_val as f32 / y_max as f32) * PLOT_H).max(3.)
+                    };
+                    let is_emph = pt.is_latest;
+                    let group_name: SharedString = format!("usage-bar-slot-{idx}").into();
+                    let date_line = pt.full_label.clone();
+                    let tok_val = fmt_tokens(pt.bucket.total_tokens);
+                    let cost_val = fmt_cost(pt.bucket.known_cost_micros());
+                    let cache_val = format!("{}%", pt.bucket.cache_hit_pct());
+                    let key_color = if is_emph { pal.s1 } else { ink2 };
+                    let spend_label = t(L10nKey::SidebarSpend);
+                    let cache_label = t(L10nKey::SidebarUsageCacheHit);
 
-                let bar = (bar_h > 0.).then(|| {
+                    let bar = (bar_h > 0.).then(|| {
+                        div()
+                            .w(px(bar_w))
+                            .h(px(bar_h))
+                            .rounded_t(px(radius))
+                            .bg(if is_emph { pal.s1 } else { pal.bar_muted })
+                            .when(!is_emph, |el| {
+                                el.group_hover(group_name.clone(), |s| s.bg(pal.bar_muted_hover))
+                            })
+                            .when(is_emph, |el| {
+                                el.group_hover(group_name.clone(), |s| s.opacity(0.88))
+                            })
+                    });
+
                     div()
-                        .w(px(bar_w))
-                        .h(px(bar_h))
-                        .rounded_t(px(radius))
-                        .bg(if is_emph { pal.s1 } else { pal.bar_muted })
-                        .when(!is_emph, |el| {
-                            el.group_hover(group_name.clone(), |s| s.bg(pal.bar_muted_hover))
-                        })
-                        .when(is_emph, |el| {
-                            el.group_hover(group_name.clone(), |s| s.opacity(0.88))
-                        })
-                });
-
-                div()
-                    .id(("usage-bar-hit", idx))
-                    .group(group_name)
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_end()
-                    .justify_center()
-                    .cursor_pointer()
-                    .children(bar)
-                    .tooltip(move |window, cx| {
-                        let date_line = date_line.clone();
-                        let tok_val = tok_val.clone();
-                        let cost_val = cost_val.clone();
-                        let cache_val = cache_val.clone();
-                        Tooltip::element(move |_, _| {
-                            let mut tip = v_flex()
-                                .min_w(px(124.))
-                                .gap(px(3.))
-                                .child(
+                        .id(("usage-bar-hit", idx))
+                        .group(group_name)
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .items_end()
+                        .justify_center()
+                        .cursor_pointer()
+                        .children(bar)
+                        .tooltip(move |window, cx| {
+                            let date_line = date_line.clone();
+                            let tok_val = tok_val.clone();
+                            let cost_val = cost_val.clone();
+                            let cache_val = cache_val.clone();
+                            Tooltip::element(move |_, _| {
+                                let row = |label: &'static str, val: String, with_key: bool| {
+                                    let left = if with_key {
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .text_color(ink2)
+                                            .child(
+                                                div()
+                                                    .w(px(8.))
+                                                    .h(px(2.))
+                                                    .rounded_full()
+                                                    .bg(key_color),
+                                            )
+                                            .child(label)
+                                            .into_any_element()
+                                    } else {
+                                        div().text_color(ink2).child(label).into_any_element()
+                                    };
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .gap(px(12.))
+                                        .text_size(px(11.))
+                                        .child(left)
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(ink)
+                                                .child(val),
+                                        )
+                                };
+                                let mut tip = v_flex().min_w(px(124.)).gap(px(3.)).child(
                                     div()
                                         .text_size(px(10.))
                                         .text_color(ink2)
                                         .child(date_line.clone()),
-                                )
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .justify_between()
-                                        .gap(px(12.))
-                                        .text_size(px(11.))
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(5.))
-                                                .text_color(ink2)
-                                                .child(
-                                                    div()
-                                                        .w(px(8.))
-                                                        .h(px(2.))
-                                                        .rounded_full()
-                                                        .bg(key_color),
-                                                )
-                                                .child("Tokens"),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(ink)
-                                                .child(tok_val.clone()),
-                                        ),
                                 );
-                            if let Some(ref c) = cost_val {
-                                tip = tip.child(
-                                    h_flex()
-                                        .w_full()
-                                        .justify_between()
-                                        .gap(px(12.))
-                                        .text_size(px(11.))
-                                        .child(div().text_color(ink2).child(spend_label))
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(ink)
-                                                .child(c.clone()),
-                                        ),
-                                );
-                            }
-                            tip.child(
-                                h_flex()
-                                    .w_full()
-                                    .justify_between()
-                                    .gap(px(12.))
-                                    .text_size(px(11.))
-                                    .child(div().text_color(ink2).child(cache_label))
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(ink)
-                                            .child(cache_val.clone()),
-                                    ),
-                            )
+                                if spend_focus {
+                                    if let Some(ref c) = cost_val {
+                                        tip = tip.child(row(spend_label, c.clone(), true));
+                                    }
+                                    tip = tip.child(row("Tokens", tok_val.clone(), false));
+                                } else {
+                                    tip = tip.child(row("Tokens", tok_val.clone(), true));
+                                    if let Some(ref c) = cost_val {
+                                        tip = tip.child(row(spend_label, c.clone(), false));
+                                    }
+                                }
+                                tip.child(row(cache_label, cache_val.clone(), false))
+                            })
+                            .build(window, cx)
                         })
-                        .build(window, cx)
-                    })
-            }));
+                }));
 
         let plot = div()
             .relative()
@@ -1216,17 +1402,21 @@ impl Tty7App {
                 .pl(px(Y_AXIS_W))
                 .pt(px(5.))
                 .justify_between()
-                .children(indices.iter().filter_map(|&idx| series.get(idx)).enumerate().map(
-                    |(pos, pt)| {
-                        let is_last = pos == indices.len() - 1;
-                        let label = if is_last && range != UsageRange::Today {
-                            t(L10nKey::SidebarUsageToday).to_string()
-                        } else {
-                            pt.short_label.clone()
-                        };
-                        div().text_size(px(10.)).text_color(ink3).child(label)
-                    },
-                ))
+                .children(
+                    indices
+                        .iter()
+                        .filter_map(|&idx| series.get(idx))
+                        .enumerate()
+                        .map(|(pos, pt)| {
+                            let is_last = pos == indices.len() - 1;
+                            let label = if is_last && range != UsageRange::Today {
+                                t(L10nKey::SidebarUsageToday).to_string()
+                            } else {
+                                pt.short_label.clone()
+                            };
+                            div().text_size(px(10.)).text_color(ink3).child(label)
+                        }),
+                )
                 .into_any_element()
         };
 
@@ -1280,35 +1470,39 @@ impl Tty7App {
                 )
             });
 
-        let active_parts: Vec<_> = parts.iter().copied().filter(|(_, _, v, _)| *v > 0).collect();
+        let active_parts: Vec<_> = parts
+            .iter()
+            .copied()
+            .filter(|(_, _, v, _)| *v > 0)
+            .collect();
         let gaps = active_parts.len().saturating_sub(1) as f32 * 2.;
         let bar_total_w = (316. - gaps).max(16.);
 
-        let seg_bar = h_flex()
-            .w_full()
-            .h(px(7.))
-            .gap(px(2.))
-            .mb(px(8.))
-            .children(active_parts.iter().enumerate().map(|(i, &(seg, _, val, color))| {
-                let w = ((val as f64 / total as f64) as f32 * bar_total_w).max(4.);
-                let dimmed = hover_seg.is_some_and(|h| h != seg);
-                div()
-                    .id(("usage-seg-bar", i))
-                    .h_full()
-                    .w(px(w))
-                    .rounded_full()
-                    .bg(color)
-                    .opacity(if dimmed { 0.28 } else { 1.0 })
-                    .cursor_pointer()
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            this.sidebar_usage.hover_seg = Some(seg);
-                        } else if this.sidebar_usage.hover_seg == Some(seg) {
-                            this.sidebar_usage.hover_seg = None;
-                        }
-                        cx.notify();
-                    }))
-            }));
+        let seg_bar = h_flex().w_full().h(px(7.)).gap(px(2.)).mb(px(8.)).children(
+            active_parts
+                .iter()
+                .enumerate()
+                .map(|(i, &(seg, _, val, color))| {
+                    let w = ((val as f64 / total as f64) as f32 * bar_total_w).max(4.);
+                    let dimmed = hover_seg.is_some_and(|h| h != seg);
+                    div()
+                        .id(("usage-seg-bar", i))
+                        .h_full()
+                        .w(px(w))
+                        .rounded_full()
+                        .bg(color)
+                        .opacity(if dimmed { 0.28 } else { 1.0 })
+                        .cursor_pointer()
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.sidebar_usage.hover_seg = Some(seg);
+                            } else if this.sidebar_usage.hover_seg == Some(seg) {
+                                this.sidebar_usage.hover_seg = None;
+                            }
+                            cx.notify();
+                        }))
+                }),
+        );
 
         // Legend stays in neutral text tokens; color swatch carries series identity
         let legend = h_flex()
@@ -1316,33 +1510,38 @@ impl Tty7App {
             .flex_wrap()
             .items_center()
             .gap(px(12.))
-            .children(active_parts.iter().enumerate().map(|(i, &(seg, label, val, color))| {
-                let pct = ((val as f64 / total as f64) * 100.).round() as u64;
-                let dimmed = hover_seg.is_some_and(|h| h != seg);
-                h_flex()
-                    .id(("usage-seg-leg", i))
-                    .items_center()
-                    .gap(px(5.))
-                    .cursor_pointer()
-                    .opacity(if dimmed { 0.40 } else { 1.0 })
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            this.sidebar_usage.hover_seg = Some(seg);
-                        } else if this.sidebar_usage.hover_seg == Some(seg) {
-                            this.sidebar_usage.hover_seg = None;
-                        }
-                        cx.notify();
-                    }))
-                    .child(div().size(px(7.)).rounded(px(2.)).bg(color))
-                    .child(div().text_size(px(11.)).text_color(ink2).child(label))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ink)
-                            .child(format!("{pct}%")),
-                    )
-            }));
+            .children(
+                active_parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(seg, label, val, color))| {
+                        let pct = ((val as f64 / total as f64) * 100.).round() as u64;
+                        let dimmed = hover_seg.is_some_and(|h| h != seg);
+                        h_flex()
+                            .id(("usage-seg-leg", i))
+                            .items_center()
+                            .gap(px(5.))
+                            .cursor_pointer()
+                            .opacity(if dimmed { 0.40 } else { 1.0 })
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.sidebar_usage.hover_seg = Some(seg);
+                                } else if this.sidebar_usage.hover_seg == Some(seg) {
+                                    this.sidebar_usage.hover_seg = None;
+                                }
+                                cx.notify();
+                            }))
+                            .child(div().size(px(7.)).rounded(px(2.)).bg(color))
+                            .child(div().text_size(px(11.)).text_color(ink2).child(label))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ink)
+                                    .child(format!("{pct}%")),
+                            )
+                    }),
+            );
 
         v_flex()
             .w_full()
@@ -1388,8 +1587,10 @@ impl Tty7App {
         }
         let max_tok = models.iter().map(|m| m.tokens).max().unwrap_or(1).max(1);
 
-        let rows = v_flex().w_full().gap(px(8.)).children(
-            models.into_iter().enumerate().map(|(idx, m)| {
+        let rows = v_flex()
+            .w_full()
+            .gap(px(8.))
+            .children(models.into_iter().enumerate().map(|(idx, m)| {
                 let fill_w = ((m.tokens as f64 / max_tok as f64) as f32 * 72.)
                     .round()
                     .clamp(3., 72.);
@@ -1432,21 +1633,16 @@ impl Tty7App {
                             .rounded_full()
                             .bg(pal.well)
                             .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(px(fill_w))
-                                    .rounded_r(px(3.))
-                                    .bg(if idx == 0 {
-                                        pal.s1
-                                    } else {
-                                        pal.bar_muted_hover
-                                    }),
-                            ),
+                            .child(div().h_full().w(px(fill_w)).rounded_r(px(3.)).bg(
+                                if idx == 0 {
+                                    pal.s1
+                                } else {
+                                    pal.bar_muted_hover
+                                },
+                            )),
                     )
                     .child(val_row)
-            }),
-        );
+            }));
 
         v_flex()
             .w_full()
@@ -1472,6 +1668,7 @@ impl Tty7App {
         series: &[SeriesPoint],
         range: UsageRange,
         has_cost: bool,
+        spend_focus: bool,
         pal: UsagePalette,
         ink: gpui::Hsla,
         ink2: gpui::Hsla,
@@ -1510,10 +1707,7 @@ impl Tty7App {
                 let date_str = if range == UsageRange::Today {
                     pt.short_label.clone()
                 } else {
-                    pt.full_label
-                        .get(5..)
-                        .unwrap_or(&pt.full_label)
-                        .to_string()
+                    pt.full_label.get(5..).unwrap_or(&pt.full_label).to_string()
                 };
                 let last_col = if has_cost {
                     fmt_cost(pt.bucket.known_cost_micros()).unwrap_or_else(|| "—".to_string())
@@ -1524,7 +1718,9 @@ impl Tty7App {
                     .w_full()
                     .py(px(5.))
                     .px(px(2.))
-                    .when(i + 1 < series.len(), |r| r.border_b_1().border_color(pal.grid))
+                    .when(i + 1 < series.len(), |r| {
+                        r.border_b_1().border_color(pal.grid)
+                    })
                     .text_size(px(11.5))
                     .text_color(ink2)
                     .child(div().flex_1().child(date_str))
@@ -1532,8 +1728,9 @@ impl Tty7App {
                         div()
                             .w(px(72.))
                             .text_right()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ink)
+                            .when(!spend_focus, |el| {
+                                el.font_weight(FontWeight::MEDIUM).text_color(ink)
+                            })
                             .child(fmt_tokens(pt.bucket.total_tokens)),
                     )
                     .child(
@@ -1542,10 +1739,22 @@ impl Tty7App {
                             .text_right()
                             .child(format!("{}%", pt.bucket.cache_hit_pct())),
                     )
-                    .child(div().w(px(64.)).text_right().child(last_col))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .text_right()
+                            .when(spend_focus, |el| {
+                                el.font_weight(FontWeight::MEDIUM).text_color(ink)
+                            })
+                            .child(last_col),
+                    )
             }));
 
-        v_flex().w_full().child(header).child(body).into_any_element()
+        v_flex()
+            .w_full()
+            .child(header)
+            .child(body)
+            .into_any_element()
     }
 }
 
@@ -1573,6 +1782,11 @@ mod tests {
         assert_eq!(fmt_cost(None), None);
         assert_eq!(fmt_cost(Some(1_000)), Some("<$0.01".into()));
         assert_eq!(fmt_cost(Some(4_820_000)), Some("$4.82".into()));
+        assert_eq!(fmt_axis_cost(0), "$0");
+        assert_eq!(fmt_axis_cost(500_000), "$0.5");
+        assert_eq!(fmt_axis_cost(2_500_000), "$2.5");
+        assert_eq!(fmt_axis_cost(5_000_000), "$5");
+        assert_eq!(fmt_axis_cost(20_000_000), "$20");
     }
 
     #[test]
@@ -1581,6 +1795,9 @@ mod tests {
         assert_eq!(nice_y_max(684_000), 1_000_000);
         assert_eq!(nice_y_max(410_000), 500_000);
         assert_eq!(nice_y_max(180_000), 200_000);
+        assert_eq!(nice_y_max_cost(0), 100_000);
+        assert_eq!(nice_y_max_cost(680_000), 1_000_000);
+        assert_eq!(nice_y_max_cost(4_820_000), 5_000_000);
     }
 
     #[test]
@@ -1655,13 +1872,24 @@ mod tests {
         vcx.run_until_parked();
         assert!(app.read_with(&vcx, |this, _| this.sidebar_usage.open));
 
-        // Switch through Today, 30d, and Table view and verify every frame renders cleanly.
-        for (range, view) in [
-            (UsageRange::Today, UsageViewMode::Chart),
-            (UsageRange::Days30, UsageViewMode::Chart),
-            (UsageRange::Days7, UsageViewMode::Table),
+        // Switch through Spend focus, Today, 30d, and Table view and verify every frame renders cleanly.
+        app.update(&mut vcx, |this, cx| {
+            this.toggle_usage_popover_for(UsageFocus::Spend, cx);
+        });
+        vcx.run_until_parked();
+        assert!(app.read_with(&vcx, |this, _| {
+            this.sidebar_usage.open && this.sidebar_usage.focus == UsageFocus::Spend
+        }));
+
+        for (focus, range, view) in [
+            (UsageFocus::Spend, UsageRange::Today, UsageViewMode::Chart),
+            (UsageFocus::Spend, UsageRange::Days7, UsageViewMode::Table),
+            (UsageFocus::Tokens, UsageRange::Today, UsageViewMode::Chart),
+            (UsageFocus::Tokens, UsageRange::Days30, UsageViewMode::Chart),
+            (UsageFocus::Tokens, UsageRange::Days7, UsageViewMode::Table),
         ] {
             app.update(&mut vcx, |this, cx| {
+                this.sidebar_usage.focus = focus;
                 this.sidebar_usage.range = range;
                 this.sidebar_usage.view = view;
                 cx.notify();
@@ -1669,9 +1897,9 @@ mod tests {
             vcx.run_until_parked();
         }
 
+        // Clicking the already-active tile closes the popover.
         app.update(&mut vcx, |this, cx| {
-            this.close_usage_popover(cx);
-            cx.notify();
+            this.toggle_usage_popover_for(UsageFocus::Tokens, cx);
         });
         vcx.run_until_parked();
         assert!(!app.read_with(&vcx, |this, _| this.sidebar_usage.open));

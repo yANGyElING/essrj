@@ -30,7 +30,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsDescAbout => "版本、更新、诊断与项目信息。",
         L10nKey::SettingsPageModifiedCount => "{count} 项已修改",
         L10nKey::SettingsPageDefaults => "已是默认值",
-        L10nKey::SettingsRestorePageDefaults => "恢复本页默认值",
+        L10nKey::SettingsRestorePageDefaults => "恢复默认",
         L10nKey::SettingsRestoreSectionTitle => "恢复 {section} 的默认设置？",
         L10nKey::SettingsRestoreSectionBody => {
             "本页 {count} 项设置将恢复默认值，其它页面不受影响。"
@@ -39,13 +39,11 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsCopyDiagnostics => "复制诊断信息",
         L10nKey::SettingsDiagnosticsCopied => "诊断信息已复制",
         L10nKey::SettingsAnimation => "动效",
-        L10nKey::SettingsAnimationDesc => "自然保留弹性过渡，轻快缩短过渡，关闭则立即完成状态变化。",
+        L10nKey::SettingsAnimationDesc => "控制界面切换与展开的动画节奏。",
         L10nKey::SettingsAnimationNatural => "自然",
         L10nKey::SettingsAnimationSnappy => "轻快",
         L10nKey::SettingsAnimationOff => "关闭",
-        L10nKey::SettingsSearchTypographyKeywords => {
-            "字体 字号 行高 连字 字体族 排版"
-        }
+        L10nKey::SettingsSearchTypographyKeywords => "字体 字号 行高 连字 字体族 排版",
         L10nKey::SettingsSearchAnimationKeywords => "动效 动画 过渡 弹性 轻快 减少动态",
         L10nKey::SettingsSaveError => "无法保存更改：{error}",
         L10nKey::SettingsRetrySave => "重新保存",
@@ -250,49 +248,39 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::Download => "下载",
         L10nKey::Link => "关联",
         L10nKey::SettingsThemeIntroTitle => "主题",
-        L10nKey::SettingsThemeIntroDesc => "选择配色主题。每个主题都有各自的浅色或深色外观。",
+        L10nKey::SettingsThemeIntroDesc => "选择终端与工作区的配色主题。",
         L10nKey::SettingsTypography => "字体排版",
         L10nKey::SettingsFontSize => "终端字号",
-        L10nKey::SettingsFontSizeDesc => "终端文字大小（像素）。",
+        L10nKey::SettingsFontSizeDesc => "设置终端文字的像素大小。",
         L10nKey::SettingsUiFontSize => "界面字号",
-        L10nKey::SettingsUiFontSizeDesc => {
-            "侧栏和终端以外的界面文字大小——标签页、面板、设置。非 Retina 显示器上可以调大。"
-        }
+        L10nKey::SettingsUiFontSizeDesc => "调整应用界面的文字大小。",
         L10nKey::SettingsUiFontFamily => "界面字体",
-        L10nKey::SettingsUiFontFamilyDesc => "用于侧栏以外的界面文字；默认使用系统 UI 字体。",
+        L10nKey::SettingsUiFontFamilyDesc => "设置标签页、面板与设置的字体。",
         L10nKey::SettingsSidebarFontFamily => "侧栏字体",
-        L10nKey::SettingsSidebarFontFamilyDesc => {
-            "用于整个左侧栏；默认独立使用系统 UI 字体，不跟随界面字体设置。"
-        }
+        L10nKey::SettingsSidebarFontFamilyDesc => "独立设置左侧栏使用的字体。",
         L10nKey::SettingsSidebarFontSize => "侧栏字号",
-        L10nKey::SettingsSidebarFontSizeDesc => {
-            "缩放整个左侧栏文字（12–24）；标题和辅助文字保留大小层级。"
-        }
+        L10nKey::SettingsSidebarFontSizeDesc => "调整左侧栏列表文字的大小。",
         L10nKey::SettingsLineHeight => "行高",
-        L10nKey::SettingsLineHeightDesc => "行间距为字号的倍数。",
+        L10nKey::SettingsLineHeightDesc => "设置行间距与字号的倍数。",
         L10nKey::SettingsFontFamily => "终端字体",
-        L10nKey::SettingsFontFamilyDesc => "从系统已安装的字体中选择。",
+        L10nKey::SettingsFontFamilyDesc => "选择终端显示的等宽字体。",
         L10nKey::SettingsBoldFont => "粗体字体",
-        L10nKey::SettingsBoldFontDesc => "粗体文字使用的字体；默认由主字体合成。",
+        L10nKey::SettingsBoldFontDesc => "指定粗体样式使用的字体。",
         L10nKey::SettingsItalicFont => "斜体字体",
-        L10nKey::SettingsItalicFontDesc => "斜体文字使用的字体；默认由主字体合成。",
+        L10nKey::SettingsItalicFontDesc => "指定斜体样式使用的字体。",
         L10nKey::SettingsFontLigatures => "字体连字",
-        L10nKey::SettingsFontLigaturesDesc => "为终端文字启用常见的编程连字特性。",
+        L10nKey::SettingsFontLigaturesDesc => "启用常见编程符号的连字渲染。",
         L10nKey::SettingsFontThicken => "笔画加粗",
-        L10nKey::SettingsFontThickenDesc => {
-            "macOS 字体平滑：文字画得稍粗，浅色文字最明显。重启 tty7 后生效。"
-        }
+        L10nKey::SettingsFontThickenDesc => "轻微加粗字形，重启后生效。",
         L10nKey::SettingsCursor => "光标",
         L10nKey::SettingsCursorShape => "光标形状",
-        L10nKey::SettingsCursorShapeDesc => "终端光标的绘制方式。",
+        L10nKey::SettingsCursorShapeDesc => "设置终端光标的显示样式。",
         L10nKey::SettingsCursorBlink => "光标闪烁",
-        L10nKey::SettingsCursorBlinkDesc => "终端获得焦点时让光标闪烁。",
+        L10nKey::SettingsCursorBlinkDesc => "终端聚焦时周期性闪烁光标。",
         L10nKey::SettingsCursorMotion => "光标移动",
-        L10nKey::SettingsCursorMotionDesc => {
-            "让光标用 100 毫秒滑到新位置，而不是在帧之间直接跳过去。只影响绘制，不改变终端本身。"
-        }
+        L10nKey::SettingsCursorMotionDesc => "移动光标时启用平滑过渡动画。",
         L10nKey::SettingsLanguage => "语言",
-        L10nKey::SettingsLanguageDesc => "选择 tty7 界面使用的语言。",
+        L10nKey::SettingsLanguageDesc => "选择应用界面的显示语言。",
         L10nKey::SettingsLanguageEnglish => "English",
         L10nKey::SettingsLanguageChinese => "简体中文",
         L10nKey::SettingsLanguageJapanese => "日本語",
@@ -301,24 +289,12 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsTransparency => "透明度",
         L10nKey::SettingsOpacity => "不透明度",
-        L10nKey::SettingsOpacityDesc => {
-            "窗口背景的不透明度，适用于所有主题。低于 100% 时可以看到桌面。"
-        }
+        L10nKey::SettingsOpacityDesc => "调整窗口背景的透明程度。",
         L10nKey::SettingsBlur => "模糊",
-        L10nKey::SettingsBlurDesc => {
-            if cfg!(target_os = "macos") {
-                "模糊半透明窗口背后的内容。"
-            } else {
-                "模糊半透明窗口背后的内容。需要合成器支持——KDE Plasma 可以；GNOME 和裸 X11 下窗口只会变透明。"
-            }
-        }
-        L10nKey::SettingsBlurAutoDesc => {
-            "模糊半透明窗口背后的内容。仅在「背景材质」为「自动」时生效。"
-        }
+        L10nKey::SettingsBlurDesc => "模糊半透明窗口背后的内容。",
+        L10nKey::SettingsBlurAutoDesc => "在自动材质下模糊窗口背后内容。",
         L10nKey::SettingsBackdrop => "背景材质",
-        L10nKey::SettingsBackdropDesc => {
-            "半透明窗口背后的原生 Windows 背景材质。云母需要 Windows 11 22H2，亚克力需要 1809；更旧的系统会自动回退。"
-        }
+        L10nKey::SettingsBackdropDesc => "选择半透明窗口背后的系统模糊材质。",
         L10nKey::SettingsSearchBackdropKeywords => {
             "材质 背景 云母 亚克力 模糊 毛玻璃 窗口 material backdrop mica acrylic blur frosted window background"
         }
@@ -330,15 +306,11 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsBackdropOff => "关闭",
         L10nKey::FollowTheme => "跟随主题",
         L10nKey::SettingsDimInactivePanes => "调暗非活动窗格",
-        L10nKey::SettingsDimInactivePanesDesc => "在分屏中淡化未聚焦的窗格，让活动窗格更突出。",
+        L10nKey::SettingsDimInactivePanesDesc => "降低分屏中未聚焦窗格的亮度。",
         L10nKey::SettingsPaneShadow => "窗格浮动阴影",
-        L10nKey::SettingsPaneShadowDesc => {
-            "用两层柔和投影把窗格抬离工作区。如果屏幕上出现色带，关掉它：窗格会改用更明显的描边。"
-        }
+        L10nKey::SettingsPaneShadowDesc => "为终端窗格添加柔和投影。",
         L10nKey::SettingsOpenThemesFolder => "打开主题文件夹",
-        L10nKey::SettingsOpenThemesFolderDesc => {
-            "主题是放在这个文件夹里的 .toml 文件；改完回到这里就会重新加载。"
-        }
+        L10nKey::SettingsOpenThemesFolderDesc => "在文件管理器中查看自定义主题目录。",
         L10nKey::SettingsChangeThemeImage => "更改…",
         L10nKey::SettingsChooseThemeImage => "选择…",
         L10nKey::SettingsRemoveThemeImage => "移除",
@@ -352,7 +324,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsBackgroundImageDesc => "叠加在背景色之上、文字之下。",
         L10nKey::SettingsColors => "颜色",
         L10nKey::SettingsAnsiColors => "ANSI 颜色",
-        L10nKey::SettingsAnsiColorsDesc => "调色板来自当前主题。打开主题编辑器可修改 16 个 ANSI 颜色。",
+        L10nKey::SettingsAnsiColorsDesc => "打开主题编辑器以自定义 16 个 ANSI 颜色。",
         L10nKey::SettingsCustomThemes => "自定义主题",
         L10nKey::SettingsThemesRejected => "主题文件夹里这些没能加载",
         L10nKey::ThemeDuplicateFailed => "无法复制主题",
@@ -379,9 +351,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsMoreInSshConfig => "~/.ssh/config 中还有 {count} 个",
         L10nKey::SettingsAliasesLinked => "已关联 {count} 个别名。",
         L10nKey::SettingsImportAliases => "导入别名",
-        L10nKey::SettingsImportAliasesDesc => {
-            "重新读取文件并添加新内容。你在这里做的编辑由 tty7 保存——不会写入该文件本身。"
-        }
+        L10nKey::SettingsImportAliasesDesc => "从配置文件重新读取并导入新增主机。",
         L10nKey::SettingsImportNow => "立即导入",
         L10nKey::SettingsImportUnreadable => "无法读取 {path}——没有导入任何内容。",
         L10nKey::SettingsImportNoHosts => "{path} 中没有可导入的主机——只有通配符或 Match 规则。",
@@ -416,9 +386,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSecurity => "安全",
         L10nKey::SettingsSecurityIntro => "主机可以在自己的高级选项中覆盖这些设置。",
         L10nKey::SettingsVerifyHostKeys => "校验主机密钥",
-        L10nKey::SettingsVerifyHostKeysDesc => {
-            "连接前对照 known_hosts 检查服务器密钥。关闭后不做检查，被仿冒的服务器也不会被察觉。"
-        }
+        L10nKey::SettingsVerifyHostKeysDesc => "连接前对照 known_hosts 检查服务器密钥。",
         L10nKey::WarnBeforeClosing => "关闭前警告",
         L10nKey::SettingsWarnBeforeClosingDesc => {
             "在关闭带有活动 SSH 会话的标签页或窗格前请求确认。"
@@ -556,16 +524,14 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "每个新终端启动的程序。将“Shell 程序”留空可使用平台默认值（{default}）。"
         }
         L10nKey::SettingsProgram => "Shell 程序",
-        L10nKey::SettingsProgramDesc => "PATH 中的可执行文件名或绝对路径，例如 zsh、fish、pwsh。",
+        L10nKey::SettingsProgramDesc => "指定启动的 Shell 可执行文件或路径。",
         L10nKey::SettingsArguments => "Shell 参数",
-        L10nKey::SettingsArgumentsDesc => {
-            "启动参数，按命令行规则切分——含空格的参数请用引号包住（例如 -l，或 -c \"echo hi\"）。"
-        }
+        L10nKey::SettingsArgumentsDesc => "传递给 Shell 的启动参数。",
         L10nKey::SettingsArgumentsInvalid => "引号不配对，该值未保存。",
         L10nKey::SettingsStartIn => "启动目录",
-        L10nKey::SettingsStartInDesc => "新 shell 的启动目录：tty7 的启动目录、主目录或固定路径。",
+        L10nKey::SettingsStartInDesc => "设置新终端的默认工作目录。",
         L10nKey::SettingsCustomPath => "自定义路径",
-        L10nKey::SettingsCustomPathDesc => "新 shell 启动的目录。",
+        L10nKey::SettingsCustomPathDesc => "新终端启动时所在的目录。",
         L10nKey::SettingsWdInherit => "继承",
         L10nKey::SettingsWdHome => "主目录",
         L10nKey::SettingsWdCustom => "自定义",
@@ -575,54 +541,37 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsScrolling => "滚动",
         L10nKey::SettingsScrollback => "终端输出历史行数",
-        L10nKey::SettingsScrollbackDesc => "每个窗格保留的终端输出行数。仅适用于新窗格。",
+        L10nKey::SettingsScrollbackDesc => "设置新窗格保留的历史输出行数。",
         L10nKey::SettingsScrollSpeed => "滚动速度",
-        L10nKey::SettingsScrollSpeedDesc => "应用于鼠标滚轮滚动的倍率。",
+        L10nKey::SettingsScrollSpeedDesc => "调整滚轮与触控板的滚动倍率。",
         L10nKey::SettingsSmoothScroll => "平滑滚动",
-        L10nKey::SettingsSmoothScrollDesc => {
-            "滚轮每一格分几帧滚到位，而不是一次跳完。触控板本来就是连续滚动，不受影响。"
-        }
+        L10nKey::SettingsSmoothScrollDesc => "为终端输出启用柔和滚动效果。",
         L10nKey::SettingsMouse => "鼠标",
         L10nKey::SettingsFocusFollowsMouse => "焦点跟随鼠标",
         L10nKey::SettingsFocusFollowsMouseDesc => "悬停窗格即聚焦，无需点击。",
         L10nKey::SettingsHideMouseWhileTyping => "输入时隐藏鼠标",
-        L10nKey::SettingsHideMouseWhileTypingDesc => "输入时隐藏指针；下次移动鼠标时恢复。",
+        L10nKey::SettingsHideMouseWhileTypingDesc => "键入文字时自动隐藏鼠标指针。",
         L10nKey::SettingsMouseZoom => "滚轮缩放",
-        L10nKey::SettingsMouseZoomDesc => "按住该修饰键滚轮时缩放终端字号，而不是滚动。",
+        L10nKey::SettingsMouseZoomDesc => "按住修饰键滚动以缩放终端字号。",
         L10nKey::SettingsMouseZoomOff => "关闭",
         L10nKey::SettingsRightClick => "右键行为",
-        L10nKey::SettingsRightClickDesc => {
-            "右键点击终端时的行为（仅当 tty7 拥有该点击时生效）。vim / tmux 中右键仍归程序所有；Shift+右键始终打开 tty7 菜单。"
-        }
+        L10nKey::SettingsRightClickDesc => "设置右键点击终端时的默认操作。",
         L10nKey::SettingsRightClickMenu => "菜单",
         L10nKey::SettingsRightClickPaste => "粘贴",
         L10nKey::SettingsReportMouseToApps => "向应用报告鼠标",
-        L10nKey::SettingsReportMouseToAppsDesc => {
-            "让全屏应用（如 vim、tmux）处理点击和滚动；按住 Shift 可让操作保持本地。\
-             关闭后点击不再传给它们，滚轮也会变成方向键。"
-        }
+        L10nKey::SettingsReportMouseToAppsDesc => "允许终端内的全屏程序接收点击与滚动。",
         L10nKey::SettingsBell => "铃声",
         L10nKey::SettingsTerminalBell => "终端铃声",
-        L10nKey::SettingsTerminalBellDesc => {
-            if cfg!(target_os = "windows") {
-                "铃声（^G）的通知方式：静音、任务栏提醒、系统声音，或两者同时；不会闪动终端内容或抢焦点。"
-            } else {
-                "铃声（^G）的通知方式：静音、短暂闪烁、系统声音，或两者同时。"
-            }
-        }
+        L10nKey::SettingsTerminalBellDesc => "设置终端收到响铃信号时的提醒方式。",
         L10nKey::SettingsLinks => "链接",
         L10nKey::DetectUrls => "检测 URL",
-        L10nKey::SettingsDetectUrlsDesc => "悬停时给链接加下划线，通过 {modifier}+点击 打开。",
+        L10nKey::SettingsDetectUrlsDesc => "按住 {modifier}+点击打开终端中的网址。",
         L10nKey::ForwardSshLoopbackLinks => "转发远程端口",
-        L10nKey::SettingsForwardSshLoopbackLinksDesc => {
-            "SSH 会话里，自动转发窗格开始监听的端口，并在本机打开它的 localhost 链接。"
-        }
+        L10nKey::SettingsForwardSshLoopbackLinksDesc => "自动转发 SSH 远端监听端口并在本机打开。",
         L10nKey::SettingsOpenFilesInternal => "内置编辑器",
         L10nKey::SettingsOpenFilesSystem => "默认应用",
         L10nKey::SettingsOpenFilesCommand => "自定义命令",
-        L10nKey::SettingsOpenFilesModeDesc => {
-            "{modifier}+点击 文件链接时用什么打开。只有内置编辑器能跳到指定行、能打开远程主机上的文件。"
-        }
+        L10nKey::SettingsOpenFilesModeDesc => "选择 {modifier}+点击文件路径时的打开方式。",
         L10nKey::LinkFileNotUnder => "{path} —— {dir} 下没有这个文件",
         L10nKey::LinkFileNoDirectory => {
             "{path} —— 这个窗格没有报告自己在哪个目录，相对路径无从算起"
@@ -631,7 +580,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::LinkDirOutsideTree => "{path} —— 它在另一台机器上，也不在文件面板打开的任何目录里",
         L10nKey::OpenFilesWith => "打开文件方式",
         L10nKey::SettingsOpenFilesWithDesc => {
-            "{modifier}+点击 文件链接时运行的命令。可用 {path}、{line}、{column}——取值缺失的标志会被丢弃。留空则用默认应用。"
+            "{modifier}+点击文件链接时运行的命令（支持 {path}、{line}、{column}）。"
         }
         L10nKey::SettingsBellModeOff => "关",
         L10nKey::SettingsBellModeVisual => {
@@ -654,40 +603,22 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "shell 提示符处的 tty7 自带编辑器与菜单。关闭某项即可把这部分交还给 shell。"
         }
         L10nKey::SettingsPromptEditor => "tty7 提示符编辑器",
-        L10nKey::SettingsPromptEditorDesc => {
-            "由 tty7 编辑你在 shell 提示符上敲的这一行：选择、撤销，以及下面这些菜单。关闭后交还给 shell 自己的行编辑器——ZLE、readline、fish。"
-        }
-        L10nKey::SettingsNeedsPromptEditor => {
-            "需要提示符编辑器：它关闭时，这个按键本就归 shell 所有。"
-        }
+        L10nKey::SettingsPromptEditorDesc => "由 tty7 接管提示符行的编辑与菜单。",
+        L10nKey::SettingsNeedsPromptEditor => "需先开启提示符编辑器。",
         L10nKey::SettingsTabCompletion => "Tab 补全",
-        L10nKey::SettingsTabCompletionDesc => {
-            "在提示符按 Tab 打开 tty7 的补全菜单。关闭后 Tab 交由 shell 自身的补全处理。"
-        }
+        L10nKey::SettingsTabCompletionDesc => "按 Tab 键呼出内置命令补全菜单。",
         L10nKey::SettingsHistorySearch => "命令历史搜索",
-        L10nKey::SettingsHistorySearchDesc => {
-            "在提示符按 ⌃R 打开 tty7 的模糊历史菜单。关闭后 ⌃R 交给 shell——它自带的反向搜索，或你绑定的其它功能（fzf、percol）。"
-        }
+        L10nKey::SettingsHistorySearchDesc => "按 ⌃R 打开模糊命令历史菜单。",
         L10nKey::SettingsSelectionClipboard => "选择与剪贴板",
         L10nKey::SettingsSmartSelection => "智能选择",
-        L10nKey::SettingsSmartSelectionDesc => {
-            "双击选择光标下的完整 URL、文件路径、邮箱或成对的括号。"
-        }
+        L10nKey::SettingsSmartSelectionDesc => "双击选中完整网址、路径或成对括号。",
         L10nKey::SettingsCopyOnSelect => "选中即复制",
-        L10nKey::SettingsCopyOnSelectDesc => {
-            if cfg!(target_os = "macos") {
-                "用鼠标选中文本时立即复制到剪贴板，无需按 ⌘C。"
-            } else {
-                "用鼠标选中文本时立即复制到剪贴板，无需按 Ctrl+Shift+C。"
-            }
-        }
+        L10nKey::SettingsCopyOnSelectDesc => "鼠标拖选文本后自动写入剪贴板。",
         L10nKey::SettingsTrimTrailingSpaces => "复制时去除末尾空格",
-        L10nKey::SettingsTrimTrailingSpacesDesc => "去除每行复制文本末尾的空白。",
+        L10nKey::SettingsTrimTrailingSpacesDesc => "复制文本时自动清理每行末尾空白。",
         L10nKey::SettingsKeyboard => "键盘",
         L10nKey::SettingsOptionAsMeta => "Option (⌥) 作为 Meta",
-        L10nKey::SettingsOptionAsMetaDesc => {
-            "⌥+按键 发送 shell 期望的转义组合键（⌥B = 后退一个词），而不是输入特殊字符（∫）。"
-        }
+        L10nKey::SettingsOptionAsMetaDesc => "将 ⌥ 组合键作为转义序列发送给 Shell。",
         L10nKey::SettingsAgentsIntro => "AI agent",
         L10nKey::SettingsAgentsIntroDesc => {
             "安装 hook，让运行 AI agent 的窗格在标签栏显示实时状态（进行中 / 等待中 / 已完成）。仅在 tty7 内生效。"
@@ -722,32 +653,22 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsDarkMode => "深色模式",
         L10nKey::SettingsActive => "使用中",
         L10nKey::SettingsStartupWindow => "启动窗口",
-        L10nKey::SettingsStartupWindowDesc => "tty7 启动时的窗口状态。",
+        L10nKey::SettingsStartupWindowDesc => "设置启动时的默认窗口状态。",
         L10nKey::SettingsRememberWindowSize => "记住窗口大小与位置",
-        L10nKey::SettingsRememberWindowSizeDesc => {
-            "以 tty7 上次退出时窗口的大小和位置重新打开。关闭时以默认大小居中打开。"
-        }
+        L10nKey::SettingsRememberWindowSizeDesc => "下次启动时恢复上次的窗口尺寸与位置。",
         L10nKey::SettingsRestoreLastLayout => "恢复上次布局",
-        L10nKey::SettingsRestoreLastLayoutDesc => {
-            "启动时恢复上次窗口的标签页、分屏和目录。关闭时从单个新终端开始。"
-        }
+        L10nKey::SettingsRestoreLastLayoutDesc => "启动时还原上次的标签页与分屏。",
         L10nKey::SettingsShowTrayIcon => "显示托盘图标",
-        L10nKey::SettingsShowTrayIconDesc => {
-            "在系统托盘/菜单栏保留状态项：agent 需要输入时发出提示，菜单可跳到该 agent 的窗格。"
-        }
+        L10nKey::SettingsShowTrayIconDesc => "在系统托盘保留状态入口并提醒待处理任务。",
         L10nKey::SettingsTabs => "标签页",
         L10nKey::SettingsNewTabPosition => "新标签页位置",
-        L10nKey::SettingsNewTabPositionDesc => "新打开的标签页插入的位置。",
+        L10nKey::SettingsNewTabPositionDesc => "设置新建标签页的默认插入位置。",
         L10nKey::SettingsTabBarPosition => "标签栏位置",
-        L10nKey::SettingsTabBarPositionDesc => "将标签页显示为顶部横向条或左侧垂直侧栏。",
+        L10nKey::SettingsTabBarPositionDesc => "将标签页放在顶部横条或左侧边栏。",
         L10nKey::SettingsSidebarGrouping => "侧栏分组",
-        L10nKey::SettingsSidebarGroupingDesc => {
-            "按 git 仓库给侧栏标签页分组。仓库外的标签页归到“草稿”，选“按仓库或文件夹”时则按工作目录分。仅左侧栏。"
-        }
+        L10nKey::SettingsSidebarGroupingDesc => "设置左侧栏标签页的自动归类方式。",
         L10nKey::SettingsDiffPreviewFromCounts => "从侧栏计数打开 diff 预览",
-        L10nKey::SettingsDiffPreviewFromCountsDesc => {
-            "点击行上的 +N −N 在浮层中打开 worktree diff。关闭后计数仍显示，只是不可点击。"
-        }
+        L10nKey::SettingsDiffPreviewFromCountsDesc => "点击侧栏变更计数时浮层预览差异。",
         L10nKey::DocumentDock => "停靠在终端旁",
         L10nKey::DocumentFill => "铺满窗口",
         L10nKey::SettingsNotifications => "通知",
@@ -826,13 +747,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsUpdateInstallNow => "安装并重启",
         L10nKey::SettingsUpdateDiscard => "丢弃",
         L10nKey::SettingsAutoDownload => "后台下载更新",
-        L10nKey::SettingsAutoDownloadDesc => {
-            "发现新版本就先下载并校验好，安装时只需重启一下。不会未经确认就安装。安装包约 30 MB。"
-        }
+        L10nKey::SettingsAutoDownloadDesc => "发现新版本时自动在后台下载并校验。",
         L10nKey::SettingsUpdateChannel => "更新通道",
-        L10nKey::SettingsUpdateChannelDesc => {
-            "稳定版（Stable）跟随正式发布的版本；每夜构建（Nightly）跟随每晚从最新代码构建的版本，更新更快，但未经发布测试。"
-        }
+        L10nKey::SettingsUpdateChannelDesc => "选择稳定正式版或每日构建版本。",
         L10nKey::SettingsUpdateChannelStable => "稳定版",
         L10nKey::SettingsUpdateChannelNightly => "每夜构建",
         L10nKey::SettingsDaemonStale => "tty7 server 仍运行在 {build}。",
@@ -882,17 +799,13 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsCheckUpdatesDesc => "无法就地更新的安装方式会改为打开发布页面。",
         L10nKey::SettingsCheckUpdatesOnLaunch => "启动时检查更新",
         L10nKey::SettingsCommandLine => "命令行",
-        L10nKey::SettingsCommandLineDesc => {
-            "让脚本和 AI agent 使用随应用提供的 tty7 命令。下次启动生效；关闭后不会移除已安装的命令。"
-        }
+        L10nKey::SettingsCommandLineDesc => "将 tty7 命令安装到 PATH 供终端与脚本调用。",
         L10nKey::SettingsInstallCliOnPath => "将 tty7 命令安装到 PATH",
         L10nKey::SettingsServer => "tty7 server",
-        L10nKey::SettingsServerDesc => "管理这台计算机上的终端会话，让会话在后台持续运行。",
+        L10nKey::SettingsServerDesc => "在后台持久化管理本机终端会话。",
         L10nKey::SettingsRestartServer => "重启 tty7 server…",
         L10nKey::SettingsAppHttpProxy => "更新代理",
-        L10nKey::SettingsAppHttpProxyDesc => {
-            "仅用于 tty7 自身的更新检查和下载，不影响窗格中运行的程序。留空则跟随系统代理。"
-        }
+        L10nKey::SettingsAppHttpProxyDesc => "指定更新下载代理，留空则跟随系统设置。",
         L10nKey::SettingsAppHttpProxyInvalid => "不是有效的代理地址，该值未保存。",
         L10nKey::SettingsAgentClaudeCode => "Claude Code",
         L10nKey::SettingsAgentCodex => "Codex",
@@ -2210,9 +2123,21 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarOrdinarySession => "普通会话",
         L10nKey::SidebarStageCompleted => "已完成",
         L10nKey::SidebarManageWorkspaces => "管理空间",
-        L10nKey::SidebarManageModels => "管理模型",
-        L10nKey::SidebarAddProvider => "添加供应商",
+        L10nKey::SidebarManageModels => "管理提供商与模型",
+        L10nKey::SidebarAddProvider => "添加模型提供商",
         L10nKey::SidebarThinkingStrength => "思考强度",
+        L10nKey::SidebarFilterModels => "筛选模型或提供商…",
+        L10nKey::SidebarNoMatchingModels => "未找到匹配模型",
+        L10nKey::SidebarThinkingUnsupported => "不支持",
+        L10nKey::ProvidersStatusReady => "已就绪",
+        L10nKey::ProvidersStatusDisabled => "已停用",
+        L10nKey::ProvidersStatusBuiltin => "官方内置",
+        L10nKey::ProvidersOfficial => "官方",
+        L10nKey::ProvidersCurrentRoute => "当前路由",
+        L10nKey::ProvidersCapacityGroup => "上下文与容量",
+        L10nKey::ProvidersConnectionCredentials => "连接与凭据",
+        L10nKey::ProvidersEmptyTitle => "尚未配置模型提供商",
+        L10nKey::ProvidersSelectPrompt => "从左侧选择一个提供商进行配置",
         L10nKey::SidebarProviderNew => "添加自定义供应商",
         L10nKey::SidebarProviderUrl => "接口地址",
         L10nKey::SidebarProviderKey => "API 密钥",

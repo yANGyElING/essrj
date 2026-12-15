@@ -153,6 +153,24 @@ fn build_hook_sequence(agent: &str, event: &str, stdin_json: &str) -> Vec<u8> {
             body[key] = serde_json::Value::String(v.to_string());
         }
     }
+    if agent == "claude"
+        && body.get("thinking_level").is_none()
+        && let Some(level) = payload
+            .get("effort")
+            .or_else(|| payload.get("effort_level"))
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+    {
+        body["thinking_level"] = serde_json::Value::String(level.to_owned());
+    }
+    if agent == "claude"
+        && let Some(model) = payload
+            .get("to_model")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+    {
+        body["model"] = serde_json::Value::String(model.to_owned());
+    }
     // Antigravity names the session after the conversation, in camelCase.
     // Scoped to it: the alias table is last-write-wins, and another agent's
     // unrelated `conversationId` must not replace its real session id.
@@ -1044,6 +1062,7 @@ const CLAUDE_HOOK_EVENTS: &[(&str, &str)] = &[
     // ask/1 or leaves the native prompt in place and reports that wait via OSC.
     ("PreToolUse", "ask-block"),
     ("PostToolUse", "tool-complete"),
+    ("PostModelSwitch", "state-changed"),
     ("Stop", "stop"),
     ("SessionEnd", "session-end"),
 ];

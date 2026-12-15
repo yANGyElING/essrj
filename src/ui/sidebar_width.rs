@@ -65,7 +65,7 @@ pub(super) fn icon_only(width: f32, icon: f32) -> bool {
 }
 
 pub(super) fn icon_rest(icon: f32) -> f32 {
-    icon * 1.5
+    icon + 26.
 }
 
 pub(super) fn should_collapse(raw: f32, icon: f32) -> bool {
@@ -603,7 +603,7 @@ mod tests {
         for icon in [24., 28., 36.] {
             assert!(!icon_only(icon * 2.5, icon));
             assert!(icon_only(icon * 2.5 - 0.01, icon));
-            assert_eq!(icon_rest(icon), icon * 1.5);
+            assert_eq!(icon_rest(icon), icon + 26.);
             assert!(!should_collapse(icon * 1.2, icon));
             assert!(should_collapse(icon * 1.2 - 0.01, icon));
             assert!(icon_only(icon_rest(icon), icon));

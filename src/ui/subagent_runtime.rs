@@ -30,7 +30,10 @@ pub(crate) struct RunTarget {
 /// for a run the pane has stopped hearing from while its snapshot still
 /// claims it is running; without it a lost completion would count forever.
 pub(crate) fn elapsed_at(run: &Run, stale_cut: Option<u64>) -> SharedString {
-    elapsed_label(run.started_at, run.completed_at.or(stale_cut).unwrap_or_else(now_ms))
+    elapsed_label(
+        run.started_at,
+        run.completed_at.or(stale_cut).unwrap_or_else(now_ms),
+    )
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -58,7 +61,10 @@ pub(crate) struct LiveTime {
 impl LiveTime {
     pub(crate) fn sample(self, now: u64) -> (SharedString, bool) {
         let stale = self.stale_at.is_some_and(|at| now >= at);
-        (elapsed_label(self.start, self.stale_at.map_or(now, |at| at.min(now))), stale)
+        (
+            elapsed_label(self.start, self.stale_at.map_or(now, |at| at.min(now))),
+            stale,
+        )
     }
 }
 
@@ -68,7 +74,10 @@ mod live_time_tests {
 
     #[test]
     fn elapsed_freezes_at_the_stale_deadline() {
-        let clock = LiveTime { start: 2_000, stale_at: Some(63_000) };
+        let clock = LiveTime {
+            start: 2_000,
+            stale_at: Some(63_000),
+        };
         assert_eq!(clock.sample(1_000), ("0s".into(), false));
         assert_eq!(clock.sample(62_999), ("1m 0s".into(), false));
         assert_eq!(clock.sample(63_000), ("1m 1s".into(), true));
@@ -124,20 +133,35 @@ fn feed(run: &Run, stale_cut: Option<u64>, deadline: Option<u64>) -> SubagentFee
 }
 
 impl Tty7App {
-    pub(crate) fn refresh_subagents(&mut self, source: &gpui::Entity<crate::terminal::view::TerminalView>, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_subagents(
+        &mut self,
+        source: &gpui::Entity<crate::terminal::view::TerminalView>,
+        cx: &mut Context<Self>,
+    ) {
         let terminal = source.read(cx);
         let snapshot = terminal.subagents();
         for tab in &mut self.tabs {
-            let Some(view) = tab.subagent_view.as_mut() else { continue };
-            let Some(target) = view.target.as_ref().filter(|target| target.pane == source.entity_id()) else {
+            let Some(view) = tab.subagent_view.as_mut() else {
                 continue;
             };
-            let data = snapshot.as_ref()
+            let Some(target) = view
+                .target
+                .as_ref()
+                .filter(|target| target.pane == source.entity_id())
+            else {
+                continue;
+            };
+            let data = snapshot
+                .as_ref()
                 .filter(|s| s.session_id == target.session && s.epoch == target.epoch)
                 .and_then(|s| {
-                    s.runs.iter()
-                        .find(|r| r.id == target.run)
-                        .map(|run| feed(run, terminal.subagents_stale_cutoff_for(s), terminal.subagents_stale_deadline()))
+                    s.runs.iter().find(|r| r.id == target.run).map(|run| {
+                        feed(
+                            run,
+                            terminal.subagents_stale_cutoff_for(s),
+                            terminal.subagents_stale_deadline(),
+                        )
+                    })
                 });
             if let Some(data) = data {
                 let expanded_ids: Vec<_> = view

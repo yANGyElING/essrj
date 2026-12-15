@@ -239,6 +239,15 @@ impl Provider {
         Self::of(&self.source) != *self
     }
 
+    pub fn capacity_error(&self) -> Option<crate::core::agent_provider::ProviderCapacityError> {
+        crate::core::agent_provider::validate_provider_capacity(
+            &self.context,
+            self.compression,
+            self.output,
+        )
+        .err()
+    }
+
     pub fn domain(&self) -> Option<String> {
         url::Url::parse(&self.url).ok().and_then(|url| {
             let host = url.host_str()?;
@@ -356,6 +365,10 @@ impl Store {
             .as_ref()
             .is_some_and(|id| self.pending.contains(id))
             || self.draft().is_some_and(Provider::dirty)
+    }
+
+    pub fn is_record_dirty(&self, id: &str) -> bool {
+        self.pending.contains(id) || self.drafts.get(id).is_some_and(Provider::dirty)
     }
 
     pub fn discard(&mut self, id: &str) {

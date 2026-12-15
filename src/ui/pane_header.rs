@@ -246,9 +246,9 @@ impl Tty7App {
             .renaming
             .as_ref()
             .filter(|r| {
-                self.tabs.get(self.active).is_some_and(|tab| {
-                    r.on_pane_header(tab.tree_id.get(), id, current, several)
-                })
+                self.tabs
+                    .get(self.active)
+                    .is_some_and(|tab| r.on_pane_header(tab.tree_id.get(), id, current, several))
             })
             .map(|r| r.input.clone());
         let state =

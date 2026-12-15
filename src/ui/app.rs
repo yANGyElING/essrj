@@ -1,7 +1,7 @@
 use gpui::{
-    AnimationExt as _, App, Axis, Bounds, Context, Edges, Entity, FillRule, Focusable,
-    Hsla, PathBuilder, Pixels, PromptLevel, Size, Subscription, Window, canvas, div,
-    ease_out_quint, img, point, prelude::*, px, size,
+    AnimationExt as _, App, Axis, Bounds, Context, Edges, Entity, FillRule, Focusable, Hsla,
+    PathBuilder, Pixels, PromptLevel, Size, Subscription, Window, canvas, div, ease_out_quint, img,
+    point, prelude::*, px, size,
 };
 use gpui_component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{InputEvent, InputState};
@@ -504,6 +504,10 @@ pub(crate) fn window_move_gesture<K: Into<gpui::ElementId>>(
 }
 
 pub(crate) fn window_mark() -> Option<impl IntoElement> {
+    window_mark_sized(WINDOW_MARK_SIZE)
+}
+
+pub(crate) fn window_mark_sized(size: f32) -> Option<impl IntoElement> {
     if cfg!(target_os = "macos") {
         return None;
     }
@@ -516,7 +520,7 @@ pub(crate) fn window_mark() -> Option<impl IntoElement> {
             ))
         })
         .clone();
-    Some(img(logo).size(px(WINDOW_MARK_SIZE)).flex_shrink_0())
+    Some(img(logo).size(px(size)).flex_shrink_0())
 }
 
 pub struct Tab {
@@ -1235,10 +1239,10 @@ pub struct Tty7App {
     _activation_watch: Subscription,
     _git_status_watch: Subscription,
     _appearance_watch: Subscription,
-    /// The light/dark answer the panes were last told (`997`). A reload that
-    /// repaints without moving it — every config write, a sidebar drag
-    /// included — must not make each agent re-query its palette.
-    reported_dark: bool,
+    /// The terminal-theme generation most recently queued to this app's panes.
+    /// This is deliberately not a dark/light flag: switching between two dark
+    /// palettes must still reach clients that re-query OSC 11/ANSI colors.
+    reported_terminal_generation: u64,
     pub(crate) palette: Option<Entity<PaletteView>>,
     /// A palette that was just closed and is drawing its exit: it sits under
     /// every other overlay and takes no input, and a timer drops it one
@@ -1340,15 +1344,20 @@ pub struct Tty7App {
     _todo_search_sub: Subscription,
     /// Whether the new-item composer is open in the Pending column.
     pub(crate) todo_compose_open: bool,
-    /// The composer's one-line note. Enter submits it.
+    /// The composer's original note body. Enter submits it.
     pub(crate) todo_compose: Entity<InputState>,
     _todo_compose_sub: Subscription,
+    /// Editable optimized title shown above the original body once 优化 lands.
+    pub(crate) todo_compose_title_input: Entity<InputState>,
+    _todo_compose_title_sub: Subscription,
     pub(crate) todo_compose_kind: Option<crate::ui::ideas::IdeaKind>,
+    /// True once the user explicitly picked a kind from the dropdown so auto
+    /// detection / 优化 never overwrites their manual choice.
+    pub(crate) todo_compose_kind_manual: bool,
     pub(crate) todo_compose_priority: Option<crate::ui::ideas::IdeaPriority>,
     pub(crate) todo_compose_error: Option<gpui::SharedString>,
-    /// The name 优化 gave this draft. The rewrite lands in the input itself, so
-    /// nothing draws this; it leads the note on submit, which is where the
-    /// idea's row gets its title.
+    /// The optimized title generated for this draft (present while the composer
+    /// is displaying the two-tier Title + Original layout).
     pub(crate) todo_compose_title: Option<gpui::SharedString>,
     pub(crate) todo_compose_busy: bool,
     /// A Pi 优化 request is in flight for the composer.
@@ -1478,6 +1487,16 @@ pub struct Tty7App {
     /// rectangle was not drawn — scrolled out of a full strip, filtered out of
     /// the sidebar — and takes no part in the reading.
     pub(crate) strip_slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// Horizontal selection pill state for the top tab strip, mirroring the
+    /// left sidebar's [`PillTravel`] spring.
+    pub(crate) strip_selection: Cell<crate::ui::tab_strip::StripPillTravel>,
+    /// Where each visible top-strip tab was drawn last frame `(left, width)` in
+    /// window coordinates, keyed by `TabId` so reorders never misread a slot.
+    pub(crate) strip_tab_rects:
+        Rc<RefCell<std::collections::HashMap<tty7_core::core::machine::TabId, (f32, f32)>>>,
+    /// The top strip's chip container origin.x from last frame, used to convert
+    /// `strip_tab_rects` into container-local coordinates for the gliding pill.
+    pub(crate) strip_chips_origin_x: Rc<Cell<Option<f32>>>,
     /// The chip that just closed, still drawn for one beat while the row
     /// closes up behind it. One at a time; a second close replaces the first.
     pub(crate) chip_exit: Option<crate::ui::tab_strip::ChipExit>,
@@ -1543,8 +1562,11 @@ pub struct Tty7App {
     pub(crate) model_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) think_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) model_menu_scroll: gpui::ScrollHandle,
-    pub(crate) model_open_providers: RefCell<std::collections::HashSet<uuid::Uuid>>,
-    pub(crate) model_open_gens: RefCell<std::collections::HashMap<uuid::Uuid, u64>>,
+    pub(crate) model_menu_search: Option<Entity<gpui_component::input::InputState>>,
+    pub(crate) _model_menu_search_sub: Option<Subscription>,
+    pub(crate) model_menu_active_index: usize,
+    pub(crate) model_collapsed_providers: RefCell<std::collections::HashSet<uuid::Uuid>>,
+    pub(crate) model_collapsed_gens: RefCell<std::collections::HashMap<uuid::Uuid, u64>>,
     pub(crate) sidebar_motion: Option<crate::ui::tab_strip::PanelMotion>,
     pub(crate) sidebar_selection: Cell<crate::ui::tab_sidebar::PillTravel>,
     sidebar_motion_gen: u64,
@@ -1573,7 +1595,7 @@ pub struct Tty7App {
     _sidebar_search_sub: Subscription,
     pub(crate) file_search: Entity<InputState>,
     _file_search_sub: Subscription,
-    settings: Option<SettingsState>,
+    pub(crate) settings: Option<SettingsState>,
     /// The window settings are drawn in, and the workspace window that opened
     /// it (where focus goes back to on close). `None` while settings is shut —
     /// and always in tests, which keep drawing settings over the workspace so
@@ -2031,7 +2053,9 @@ impl Tty7App {
             });
         });
         apply_theme(Some(window), cx);
-        let reported_dark = crate::ui::theme::theme_dark(cx);
+        let reported_terminal_generation = cx
+            .try_global::<crate::terminal::palette::ActivePalette>()
+            .map_or(0, |palette| palette.generation);
         set_menus(cx);
         let mut startup_error: Option<gpui::SharedString> = None;
         let (tabs, active) = match session {
@@ -2091,24 +2115,44 @@ impl Tty7App {
             InputState::new(window, cx)
                 .multi_line(true)
                 .submit_on_enter(true)
-                .placeholder("记下想法…")
+                .placeholder("写下你的想法或问题…")
         });
         let todo_compose_sub =
             cx.subscribe_in(&todo_compose, window, |this, _i, ev, window, cx| match ev {
                 InputEvent::PressEnter { .. } => this.submit_todo_compose(window, cx),
                 InputEvent::Change => {
-                    // A validation message belongs to the text that produced
-                    // it; the next keystroke retires it.
                     this.todo_compose_error = None;
-                    // A name describes a draft. Erasing the draft retires
-                    // it; editing keeps it, so the row still gets a name.
-                    if this.todo_compose.read(cx).value().trim().is_empty() {
+                    let value = this.todo_compose.read(cx).value().trim().to_string();
+                    if value.is_empty() {
                         this.todo_compose_title = None;
+                        if !this.todo_compose_kind_manual {
+                            this.todo_compose_kind = None;
+                        }
+                    } else if !this.todo_compose_kind_manual && value.chars().count() >= 2 {
+                        this.todo_compose_kind = Some(crate::ui::todo::infer_idea_kind(&value));
                     }
                     cx.notify();
                 }
                 _ => {}
             });
+        let todo_compose_title_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("优化后的标题…"));
+        let todo_compose_title_sub = cx.subscribe_in(
+            &todo_compose_title_input,
+            window,
+            |this, _i, ev, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.submit_todo_compose(window, cx),
+                InputEvent::Change => {
+                    this.todo_compose_error = None;
+                    let val = this.todo_compose_title_input.read(cx).value().to_string();
+                    if this.todo_compose_title.is_some() {
+                        this.todo_compose_title = Some(val.into());
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         let file_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t(crate::ui::i18n::L10nKey::SearchFiles))
         });
@@ -2135,7 +2179,7 @@ impl Tty7App {
             _activation_watch: activation_watch,
             _git_status_watch: git_status_watch,
             _appearance_watch: appearance_watch,
-            reported_dark,
+            reported_terminal_generation,
             palette: None,
             palette_exit: None,
             palette_motion_gen: 0,
@@ -2182,7 +2226,10 @@ impl Tty7App {
             todo_compose_open: false,
             todo_compose,
             _todo_compose_sub: todo_compose_sub,
+            todo_compose_title_input,
+            _todo_compose_title_sub: todo_compose_title_sub,
             todo_compose_kind: None,
+            todo_compose_kind_manual: false,
             todo_compose_priority: None,
             todo_compose_error: None,
             todo_compose_title: None,
@@ -2261,6 +2308,9 @@ impl Tty7App {
             tab_merge: Cell::new(None),
             pane_detach: Cell::new(None),
             strip_slots: Rc::new(RefCell::new(Vec::new())),
+            strip_selection: Cell::new(Default::default()),
+            strip_tab_rects: Rc::new(RefCell::new(std::collections::HashMap::new())),
+            strip_chips_origin_x: Rc::new(Cell::new(None)),
             chip_exit: None,
             chip_exit_generation: 0,
             #[cfg(test)]
@@ -2290,8 +2340,11 @@ impl Tty7App {
             model_trigger_bounds: Rc::new(Cell::new(None)),
             think_trigger_bounds: Rc::new(Cell::new(None)),
             model_menu_scroll: gpui::ScrollHandle::new(),
-            model_open_providers: RefCell::new(std::collections::HashSet::new()),
-            model_open_gens: RefCell::new(std::collections::HashMap::new()),
+            model_menu_search: None,
+            _model_menu_search_sub: None,
+            model_menu_active_index: 0,
+            model_collapsed_providers: RefCell::new(std::collections::HashSet::new()),
+            model_collapsed_gens: RefCell::new(std::collections::HashMap::new()),
             sidebar_motion: None,
             sidebar_selection: Cell::new(Default::default()),
             sidebar_motion_gen: 0,
@@ -3505,11 +3558,18 @@ impl Tty7App {
             });
             return;
         }
+        let currently_dark = crate::ui::theme::theme_dark(cx);
         let cfg = cx.global_mut::<Config>();
         if dark_slot {
             cfg.theme_preset_dark = id.to_string();
         } else {
             cfg.theme_preset_light = id.to_string();
+        }
+        // When in manual Light/Dark mode, picking a card in the active mode's
+        // row applies it immediately while also storing it as that mode's
+        // default for future mode switches.
+        if !cfg.theme_follow_system && currently_dark == dark_slot {
+            cfg.theme_preset = id.to_string();
         }
         self.after_theme_change(window, cx);
     }
@@ -4691,6 +4751,9 @@ impl Tty7App {
     pub(crate) fn set_tab_bar_position(&mut self, pos: TabBarPosition, cx: &mut Context<Self>) {
         let was_open = self.left_panel_open(cx);
         self.update_config(cx, |cfg| cfg.tab_bar_position = pos);
+        self.strip_selection.set(Default::default());
+        self.strip_tab_rects.borrow_mut().clear();
+        self.strip_chips_origin_x.set(None);
         // The rail comes back on screen here too, so it has to come back on
         // its magnet rather than on the width it held out of view.
         if !was_open && self.left_panel_open(cx) {
@@ -5335,18 +5398,22 @@ impl Tty7App {
     /// for it. A preview is deliberately not pushed: it repaints the picker,
     /// not the theme the user chose.
     fn report_color_scheme_all(&mut self, cx: &mut Context<Self>) {
-        self.reported_dark = crate::ui::theme::theme_dark(cx);
+        let generation = cx
+            .try_global::<crate::terminal::palette::ActivePalette>()
+            .map_or(0, |palette| palette.generation);
+        self.reported_terminal_generation = generation;
         for leaf in self.tabs.iter().flat_map(|tab| tab.pane.terminals()) {
             leaf.update(cx, |view, cx| view.report_color_scheme(cx));
         }
     }
 
-    /// Reports only when the committed theme actually crossed light/dark —
-    /// for paths that repaint on every config write (hand edits, theme files,
-    /// another window's picker, sync), where an unconditional `997` would make
-    /// every agent re-query its palette for nothing.
+    /// Reports a committed terminal palette revision, including a palette
+    /// change that stays within the same light/dark class.
     pub(crate) fn report_color_scheme_if_changed(&mut self, cx: &mut Context<Self>) {
-        if crate::ui::theme::theme_dark(cx) != self.reported_dark {
+        let generation = cx
+            .try_global::<crate::terminal::palette::ActivePalette>()
+            .map_or(0, |palette| palette.generation);
+        if generation != self.reported_terminal_generation {
             self.report_color_scheme_all(cx);
         }
     }
@@ -5480,6 +5547,26 @@ impl Tty7App {
                 .iter()
                 .any(|leaf| leaf.entity_id() == pane)
         })
+    }
+
+    /// Live model and thinking effort reported by `pane`'s agent session, if any.
+    pub(crate) fn pane_agent_model_thinking(
+        &self,
+        pane: gpui::EntityId,
+        cx: &App,
+    ) -> (Option<String>, Option<String>) {
+        let Some(view) = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.pane.terminals())
+            .find(|view| view.entity_id() == pane)
+        else {
+            return (None, None);
+        };
+        let Some(session) = view.read(cx).agent_session() else {
+            return (None, None);
+        };
+        (session.model.clone(), session.thinking_level.clone())
     }
 
     fn run_when_pane_lands(
@@ -7634,7 +7721,9 @@ impl Tty7App {
                 let progress = if t >= 1. {
                     1.
                 } else {
-                    crate::ui::pane::layout_progress(started.elapsed().as_secs_f32() * authored / total)
+                    crate::ui::pane::layout_progress(
+                        started.elapsed().as_secs_f32() * authored / total,
+                    )
                 };
                 let keep = this
                     .update_in(cx, |this, _window, cx| {
@@ -9698,7 +9787,7 @@ impl Tty7App {
     /// than over it. Asked for again while that window is up, it comes to the
     /// front — a second ⌘, is someone looking for the window, not asking to
     /// close it.
-    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((handle, _)) = self.settings_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -11151,7 +11240,8 @@ impl Tty7App {
                 // Leave this page where the reader left it, and pick up the
                 // target page where it was last seen. A search jump clears the
                 // saved position afterwards and starts from the top.
-                s.section_offsets.insert(s.section, s.content_scroll.offset());
+                s.section_offsets
+                    .insert(s.section, s.content_scroll.offset());
                 let offset = s
                     .section_offsets
                     .get(&target)
@@ -12102,6 +12192,7 @@ impl Render for Tty7App {
         {
             cx.set_active_drag_cursor_style(held, window);
         }
+        let top_bar = cx.global::<Config>().tab_bar_position == TabBarPosition::Top;
         let vertical = matches!(cx.global::<Config>().tab_bar_position, TabBarPosition::Left)
             && !self.tabs.is_empty();
         // Asked through the predicate the right panel sizes itself against —
@@ -12303,10 +12394,22 @@ impl Render for Tty7App {
                 } else {
                     0.
                 };
+                let left_inset = if top_bar || sidebar_w <= 0.5 {
+                    crate::ui::pane_header::INSET
+                } else {
+                    (crate::ui::pane_header::INSET - sidebar_w).max(0.)
+                };
+                let top_inset = if top_bar {
+                    0.
+                } else {
+                    crate::ui::pane_header::INSET
+                };
+                let title_h = if local_chrome { 0. } else { TITLE_BAR_HEIGHT };
                 let available = (viewport.width.as_f32()
                     - sidebar_w
                     - panel_w
                     - document_w
+                    - left_inset
                     - crate::ui::pane_header::INSET)
                     .max(0.);
                 let tree_width = if local_chrome {
@@ -12330,10 +12433,14 @@ impl Render for Tty7App {
                     0.
                 };
                 let area = crate::ui::pane::Rect {
-                    x: sidebar_w + scroll_x,
-                    y: crate::ui::pane_header::INSET,
+                    x: sidebar_w + left_inset + scroll_x,
+                    y: title_h + top_inset,
                     w: tree_width,
-                    h: (viewport.height.as_f32() - 2. * crate::ui::pane_header::INSET).max(0.),
+                    h: (viewport.height.as_f32()
+                        - title_h
+                        - top_inset
+                        - crate::ui::pane_header::INSET)
+                        .max(0.),
                 };
                 let patches = if local_chrome {
                     let width = crate::ui::tab_strip::trailing_chrome_w(
@@ -12545,7 +12652,9 @@ impl Render for Tty7App {
                         d.debug_selector(|| "terminal-workspace".into())
                     })
                     .relative()
-                    .py(px(crate::ui::pane_header::INSET))
+                    .pt(px(top_inset))
+                    .pb(px(crate::ui::pane_header::INSET))
+                    .pl(px(left_inset))
                     .pr(px(crate::ui::pane_header::INSET))
                     .child(
                         // Paint only the frame, not underneath the transparent
@@ -12553,8 +12662,9 @@ impl Render for Tty7App {
                         div()
                             .absolute()
                             .inset_0()
-                            .border_t(px(crate::ui::pane_header::INSET))
+                            .when(top_inset > 0., |d| d.border_t(px(top_inset)))
                             .border_b(px(crate::ui::pane_header::INSET))
+                            .when(left_inset > 0., |d| d.border_l(px(left_inset)))
                             .border_r(px(crate::ui::pane_header::INSET))
                             .border_color(crate::ui::pane_surface::workspace_color(cx)),
                     )
@@ -12613,7 +12723,11 @@ impl Render for Tty7App {
         let title_bar = if cfg!(target_os = "macos") {
             TitleBar::new()
                 .h(px(TITLE_BAR_HEIGHT))
-                .bg(cx.theme().transparent)
+                .bg(if top_bar {
+                    crate::ui::pane_surface::workspace_color(cx)
+                } else {
+                    cx.theme().transparent
+                })
                 .border_color(cx.theme().transparent)
                 .child(strip)
                 .into_any_element()
@@ -12626,6 +12740,9 @@ impl Render for Tty7App {
                     .flex()
                     .items_center()
                     .h(px(TITLE_BAR_HEIGHT))
+                    .when(top_bar, |d| {
+                        d.bg(crate::ui::pane_surface::workspace_color(cx))
+                    })
                     .pl(px(TITLE_BAR_LEAD))
                     .child(
                         div()
@@ -12797,7 +12914,7 @@ impl Render for Tty7App {
                             .flex_none()
                             // Keep the spanning title strip free of divider lines;
                             // pane surfaces own their visual boundaries.
-                            .when(panel_px > 0., |this| {
+                            .when(!top_bar && panel_px > 0., |this| {
                                 this.child(
                                     div()
                                         .absolute()
@@ -12808,7 +12925,7 @@ impl Render for Tty7App {
                                         .bg(crate::ui::theme::workspace_surface_color(cx)),
                                 )
                             })
-                            .when(document_px > 0., |this| {
+                            .when(!top_bar && document_px > 0., |this| {
                                 this.child(
                                     div()
                                         .absolute()

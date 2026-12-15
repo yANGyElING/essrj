@@ -1,8 +1,16 @@
 use alacritty_terminal::vte::ansi::Rgb;
 use gpui::Global;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivePalette {
+    /// Changes whenever any terminal-facing color changes, including a
+    /// light-to-light or dark-to-dark palette swap.
+    pub generation: u64,
+    pub dark: bool,
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+    pub selection: Rgb,
     pub ansi16: [Rgb; 16],
     pub sel_bg: Rgb,
 }

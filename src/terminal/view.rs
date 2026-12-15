@@ -751,6 +751,10 @@ pub struct TerminalView {
     running_since: Option<std::time::Instant>,
     running_title: String,
     running_agent: Option<crate::core::cli_agent::CLIAgent>,
+    /// Latest committed light/dark report that still needs to reach this pane.
+    /// Theme changes can race both foreground-agent detection and writer
+    /// admission, so a one-shot broadcast must not be the only attempt.
+    pending_color_scheme: Option<u64>,
     last_agent_status: Option<crate::core::cli_agent::AgentStatus>,
     last_agent_turns: u64,
     /// The last question this pane asked the user and told the desktop about,
@@ -1472,22 +1476,50 @@ impl TerminalView {
         }
     }
 
-    /// Tells the pane's program which way the theme went, for one that asked.
-    ///
-    /// `2031` is the DEC mode an agent sets when it wants light/dark pushes
-    /// instead of being restarted: Pi and Claude Code both re-pick their theme
-    /// from the `997` report and then re-query the palette. An unsolicited
-    /// report into a cooked shell would be echoed onto the prompt line, so a
-    /// pane that did not ask is left alone.
-    pub(crate) fn report_color_scheme(&self, cx: &App) {
+    pub(crate) fn report_color_scheme(&mut self, cx: &App) {
+        self.pending_color_scheme = cx
+            .try_global::<super::palette::ActivePalette>()
+            .map(|palette| palette.generation);
+        self.flush_color_scheme_report(cx);
+    }
+
+    fn flush_color_scheme_report(&mut self, cx: &App) {
+        let Some(generation) = self.pending_color_scheme else {
+            return;
+        };
+        let Some(palette) = cx.try_global::<super::palette::ActivePalette>() else {
+            return;
+        };
+        if palette.generation != generation {
+            self.pending_color_scheme = Some(palette.generation);
+        }
         let mode = self
             .terminal
             .term
             .try_lock_unfair()
             .map(|term| *term.mode());
-        let dark = crate::ui::presets::surface_is_dark(cx.theme().background);
-        if let Some(bytes) = mode.and_then(|mode| color_scheme_report(mode, dark)) {
-            self.terminal.write(bytes);
+        let foreground_agent = self.terminal.foreground_agent();
+        let requested = mode.is_some_and(|mode| mode.contains(TermMode::COLOR_SCHEME_REPORTS));
+        let agent_wants_updates = cfg!(windows)
+            && foreground_agent.is_some_and(|agent| {
+                matches!(
+                    agent,
+                    crate::core::cli_agent::CLIAgent::Claude
+                        | crate::core::cli_agent::CLIAgent::Codex
+                        | crate::core::cli_agent::CLIAgent::Pi
+                        | crate::core::cli_agent::CLIAgent::OhMyPi
+                        | crate::core::cli_agent::CLIAgent::PrimeAgent
+                )
+            });
+        if !(requested || agent_wants_updates) {
+            return;
+        }
+        if self
+            .terminal
+            .try_write_color_scheme_report(color_scheme_report_bytes(palette.dark))
+            .is_ok()
+        {
+            self.pending_color_scheme = None;
         }
     }
 
@@ -3604,7 +3636,12 @@ impl TerminalView {
             loop {
                 let blocked = this.update(cx, |view, _cx| {
                     let blocked = view.terminal.retry_protocol();
+                    let color_blocked = matches!(
+                        view.terminal.retry_color_scheme_report(),
+                        Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock
+                    );
                     blocked
+                        || color_blocked
                         || view.program_clipboard_active
                         || view.remote_clipboard_write_in_flight.is_some()
                 });
@@ -4058,6 +4095,7 @@ impl TerminalView {
             running_since: None,
             running_title: String::new(),
             running_agent: None,
+            pending_color_scheme: None,
             last_agent_status: None,
             last_agent_turns: 0,
             last_agent_session: (None, None, None),
@@ -4355,7 +4393,8 @@ impl TerminalView {
     /// one. Display layers render those rows interrupted, frozen here — the
     /// store is untouched, so a late real batch still corrects them.
     pub fn subagents_stale_deadline(&self) -> Option<u64> {
-        self.subagents_changed_unix.map(|changed| changed.saturating_add(subagent_stale_window_ms()))
+        self.subagents_changed_unix
+            .map(|changed| changed.saturating_add(subagent_stale_window_ms()))
     }
 
     /// The same cutoff for a snapshot the caller already holds — copies are
@@ -4366,7 +4405,8 @@ impl TerminalView {
         snapshot: &crate::core::subagents::Snapshot,
     ) -> Option<u64> {
         let cutoff = self.subagents_stale_deadline()?;
-        (unix_now_ms() >= cutoff && snapshot.runs.iter().any(|r| r.status.running())).then_some(cutoff)
+        (unix_now_ms() >= cutoff && snapshot.runs.iter().any(|r| r.status.running()))
+            .then_some(cutoff)
     }
 
     pub fn agent_session(&self) -> Option<crate::core::cli_agent::AgentSessionState> {
@@ -4560,6 +4600,10 @@ impl TerminalView {
     pub fn send_agent_prompt(&self, prompt: &str) {
         self.terminal
             .write(crate::core::agent_prompt::submit_bytes(prompt));
+    }
+
+    pub fn external_command_ready(&self, cx: &gpui::App) -> bool {
+        !self.terminal.exited && !self.input_active() && self.accepts_input(cx)
     }
 
     pub fn run_command_line(&self, cmd: &str) {
@@ -5050,10 +5094,20 @@ impl TerminalView {
             }
             AlacEvent::ColorRequest(idx, fmt) => {
                 let theme = cx.theme();
+                let palette = cx.try_global::<super::palette::ActivePalette>();
                 let rgb = match idx {
-                    256 => super::palette::hsla_to_rgb(theme.foreground),
-                    257 => super::palette::hsla_to_rgb(theme.background),
-                    258 => super::palette::hsla_to_rgb(theme.caret),
+                    256 => palette
+                        .map(|palette| palette.foreground)
+                        .unwrap_or_else(|| super::palette::hsla_to_rgb(theme.foreground)),
+                    257 => palette
+                        .map(|palette| palette.background)
+                        .unwrap_or_else(|| super::palette::hsla_to_rgb(theme.background)),
+                    258 => palette
+                        .map(|palette| palette.cursor)
+                        .unwrap_or_else(|| super::palette::hsla_to_rgb(theme.caret)),
+                    i if i < 16 => palette
+                        .map(|palette| palette.ansi16[i])
+                        .unwrap_or(self.terminal.palette[i]),
                     i => self.terminal.palette[i.min(255)],
                 };
                 self.terminal.write_protocol(fmt(rgb).into_bytes());
@@ -7274,6 +7328,8 @@ impl TerminalView {
             self.last_at_prompt = at_prompt;
             cx.notify();
         }
+
+        self.flush_color_scheme_report(cx);
 
         let notify_allowed = match cx.global::<Config>().notify_on_command_finish {
             NotifyMode::Never => false,
@@ -9814,7 +9870,10 @@ impl TerminalView {
     }
 
     fn should_animate_scroll(&self, delta: f32, gesturing: bool, cx: &App) -> bool {
-        if gesturing || !cx.global::<Config>().smooth_scroll || !crate::ui::motion::grid_motion_enabled() {
+        if gesturing
+            || !cx.global::<Config>().smooth_scroll
+            || !crate::ui::motion::grid_motion_enabled()
+        {
             return false;
         }
         // Anything already in flight keeps accumulating, or a slow notch
@@ -12060,14 +12119,16 @@ fn focus_report_bytes(mode: TermMode, focused: bool) -> Option<&'static [u8]> {
 /// What a program that asked for `2031` gets when the theme goes dark or
 /// light. `1` is dark and `2` is light, as the DEC mode defines them.
 fn color_scheme_report(mode: TermMode, dark: bool) -> Option<&'static [u8]> {
-    if !mode.contains(TermMode::COLOR_SCHEME_REPORTS) {
-        return None;
-    }
-    Some(if dark {
+    mode.contains(TermMode::COLOR_SCHEME_REPORTS)
+        .then_some(color_scheme_report_bytes(dark))
+}
+
+fn color_scheme_report_bytes(dark: bool) -> &'static [u8] {
+    if dark {
         b"\x1b[?997;1n"
     } else {
         b"\x1b[?997;2n"
-    })
+    }
 }
 
 /// Where the completion menu stops growing.
@@ -14821,7 +14882,11 @@ mod gpui_tests {
             vcx.run_until_parked();
             pane.update(cx, |view, _| {
                 assert!(Arc::ptr_eq(view.grid_snap.as_ref().unwrap(), &initial));
-                assert_eq!(view.frame_cursor, Some((0, 2)), "render reapplies input facts");
+                assert_eq!(
+                    view.frame_cursor,
+                    Some((0, 2)),
+                    "render reapplies input facts"
+                );
                 assert_eq!(view.frame_paint_input.1, Some((0, 2)), "paint still ran");
             });
         }
@@ -14899,12 +14964,16 @@ mod gpui_tests {
     fn prepared_grid_tracks_search_results_navigation_and_validation(cx: &mut TestAppContext) {
         let (window, pane, _daemon) = rooted_harness(cx);
         print(cx, &pane, vec!["needle here and needle there".into()]);
-        window.update(cx, |_, window, cx| pane.update(cx, |view, cx| {
-            view.open_search(window, cx);
-            let input = view.search.as_ref().unwrap().input.clone();
-            input.update(cx, |input, cx| input.set_value("needle", window, cx));
-            view.recompute_matches(cx);
-        })).unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                pane.update(cx, |view, cx| {
+                    view.open_search(window, cx);
+                    let input = view.search.as_ref().unwrap().input.clone();
+                    input.update(cx, |input, cx| input.set_value("needle", window, cx));
+                    view.recompute_matches(cx);
+                })
+            })
+            .unwrap();
         wait_for_model(cx, &pane);
         pane.update(cx, |view, cx| {
             let prepare = |view: &mut TerminalView| {
@@ -15004,12 +15073,14 @@ mod gpui_tests {
             pane.update(cx, |view, _| assert_eq!(view.grid_buf, reference));
             eprintln!("test_window frames=100 force_rebuild={rebuild} wall={elapsed:?}");
         }
-        vcx.update(|window, cx| pane.update(cx, |view, cx| {
-            view.open_search(window, cx);
-            let input = view.search.as_ref().unwrap().input.clone();
-            input.update(cx, |input, cx| input.set_value("working", window, cx));
-            view.recompute_matches(cx);
-        }));
+        vcx.update(|window, cx| {
+            pane.update(cx, |view, cx| {
+                view.open_search(window, cx);
+                let input = view.search.as_ref().unwrap().input.clone();
+                input.update(cx, |input, cx| input.set_value("working", window, cx));
+                view.recompute_matches(cx);
+            })
+        });
         wait_for_model(cx, &pane);
         pane.update(cx, |view, cx| {
             assert!(view.search.as_ref().unwrap().matches.len() > 100);

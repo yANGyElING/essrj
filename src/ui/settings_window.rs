@@ -91,8 +91,12 @@ impl Render for SettingsWindow {
                 }) {
                     let providers =
                         crate::ui::settings_providers::ProviderSettingsState::new(window, cx);
+                    let first = providers.first_provider_id();
                     if let Some(settings) = this.active_settings_mut() {
                         settings.providers = Some(providers);
+                    }
+                    if let Some(id) = first {
+                        this.open_settings_provider(&id, window, cx);
                     }
                 }
                 // The state can be gone for a frame between closing and the

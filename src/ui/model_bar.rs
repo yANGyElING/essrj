@@ -6,15 +6,16 @@
 //! pane, process instance, selection revision and configuration revision.
 
 use gpui::{
-    AnimationExt as _, AnyElement, Context, MouseButton, SharedString, Window, canvas,
-    div, prelude::*, px, radians,
+    AnimationExt as _, AnyElement, Context, MouseButton, SharedString, Window, canvas, div,
+    prelude::*, px, radians,
 };
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 
 use crate::core::config::Config;
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t};
-use crate::ui::sidebar_motion::{MOVE, STATE, sticky, sticky_animation};
+use crate::ui::sidebar_motion::{MOVE, STATE, sticky_animation};
 #[cfg(test)]
 use tty7_core::core::agent_provider::AgentProvider;
 
@@ -24,6 +25,9 @@ struct ModelSelectionTarget {
     pane_id: u64,
     instance_id: Option<String>,
     native: Option<tty7_core::core::client_control::ClientState>,
+    /// Claude Code remains the owner of its process. Sidebar changes are sent
+    /// as the same `/model` and `/effort` commands a user would type.
+    claude: bool,
 }
 
 /// The model a click just asked this pane to use, drawn immediately even
@@ -42,6 +46,11 @@ pub(crate) struct SelectionIntent {
     /// Client sequence the click was based on. A state published later that
     /// names a different model means Pi went its own way; the intent yields.
     pub(crate) base_sequence: Option<u64>,
+    /// Claude Code is controlled through its public slash-command UI rather
+    /// than a tty7-owned client protocol. Its hook-reported model settles the
+    /// optimistic label.
+    pub(crate) external_agent: bool,
+    pub(crate) requested_effort: Option<String>,
     pub(crate) at: std::time::Instant,
 }
 
@@ -57,6 +66,11 @@ impl SelectionIntent {
         use crate::core::provider_runtime::RouteState;
         if self.at.elapsed() > SELECTION_INTENT_TTL {
             return true;
+        }
+        if self.external_agent {
+            // Claude Code owns its route and reports confirmation through the
+            // normal agent hook state; no tty7 RouteState can settle this intent.
+            return false;
         }
         match state {
             None => false,
@@ -117,7 +131,21 @@ pub(crate) struct ProviderRow {
     /// The icon key in `PROVIDER_ICONS`, used to look up the brand SVG for
     /// the coloured mark in the trigger and the dropdown.
     pub(crate) icon: String,
+    pub(crate) builtin: bool,
+    pub(crate) host: String,
+    pub(crate) context: String,
     pub(crate) models: Vec<String>,
+}
+
+fn extract_host(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    host_port.split(':').next().unwrap_or("").trim().to_string()
 }
 
 /// Which way a menu card is moving, and under what identity: rising out
@@ -137,6 +165,7 @@ pub(crate) struct MenuMotion {
 pub(crate) struct Effort {
     pub(crate) id: &'static str,
     pub(crate) label: &'static str,
+    pub(crate) short: &'static str,
     /// The demo gives each rung its own colour so the ladder reads as ordered
     /// at a glance. These are the demo's own values rather than theme tokens:
     /// the theme has no six-step ordinal scale, and a ramp assembled out of
@@ -149,6 +178,7 @@ pub(crate) struct Effort {
 const MINIMAL_EFFORT: Effort = Effort {
     id: "minimal",
     label: "Minimal",
+    short: "Min",
     rgb: 0x6ea8dc,
 };
 
@@ -166,31 +196,37 @@ pub(crate) const EFFORTS: &[Effort] = &[
     Effort {
         id: "off",
         label: "Off",
-        rgb: 0x3d434d,
+        short: "Off",
+        rgb: 0x5a6270,
     },
     Effort {
         id: "low",
         label: "Low",
+        short: "Low",
         rgb: 0x6ea8dc,
     },
     Effort {
         id: "medium",
         label: "Med",
+        short: "Med",
         rgb: 0x4fbf8a,
     },
     Effort {
         id: "high",
         label: "High",
+        short: "High",
         rgb: 0x3aa6a0,
     },
     Effort {
         id: "xhigh",
         label: "X-High",
+        short: "X-H",
         rgb: 0xe59a3c,
     },
     Effort {
         id: "max",
         label: "Max",
+        short: "Max",
         rgb: 0xe5534b,
     },
 ];
@@ -300,8 +336,23 @@ pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
                     // Hand the optimistic pick back to the pane once it reports
                     // the same model, reports a different one, or times out.
                     let before = this.model_selection_intent.len();
-                    this.model_selection_intent
-                        .retain(|pane, intent| !intent.settled(states.get(pane)));
+                    let settled_external = this
+                        .model_selection_intent
+                        .iter()
+                        .filter_map(|(pane, intent)| {
+                            intent
+                                .external_agent
+                                .then(|| this.external_intent_settled(*pane, intent, cx))
+                                .and_then(|settled| settled.then_some(*pane))
+                        })
+                        .collect::<std::collections::HashSet<_>>();
+                    this.model_selection_intent.retain(|pane, intent| {
+                        if intent.external_agent {
+                            !settled_external.contains(pane)
+                        } else {
+                            !intent.settled(states.get(pane))
+                        }
+                    });
                     let intent_settled = this.model_selection_intent.len() != before;
                     if this.model_route_states != states {
                         this.model_route_states = states;
@@ -322,7 +373,55 @@ pub(crate) fn watch_model_routes(cx: &mut Context<Tty7App>) {
 impl Tty7App {
     /// The active pane's just-made selection, until the pane reports it.
     fn selection_intent(&self, cx: &gpui::App) -> Option<&SelectionIntent> {
-        self.model_selection_intent.get(&self.active_pane_id(cx)?)
+        let intent = self.model_selection_intent.get(&self.active_pane_id(cx)?)?;
+        if intent.external_agent {
+            let Some((_, state)) = self.active_agent_session(cx) else {
+                return (intent.at.elapsed() <= SELECTION_INTENT_TTL).then_some(intent);
+            };
+            if state
+                .model
+                .as_deref()
+                .is_some_and(|model| model != intent.model)
+            {
+                return None;
+            }
+            if intent.at.elapsed() > SELECTION_INTENT_TTL
+                || state.model.as_deref() == Some(intent.model.as_str())
+                    && intent.requested_effort.is_none()
+                || intent
+                    .requested_effort
+                    .as_deref()
+                    .is_some_and(|effort| state.thinking_level.as_deref() == Some(effort))
+            {
+                return None;
+            }
+        }
+        Some(intent)
+    }
+
+    fn external_intent_settled(&self, pane: u64, intent: &SelectionIntent, cx: &gpui::App) -> bool {
+        if intent.at.elapsed() > SELECTION_INTENT_TTL {
+            return true;
+        }
+        let state = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.pane.terminals())
+            .find(|terminal| terminal.read(cx).pane_id == pane)
+            .and_then(|terminal| terminal.read(cx).agent_session());
+        let Some(state) = state else {
+            return false;
+        };
+        state
+            .model
+            .as_deref()
+            .is_some_and(|model| model != intent.model)
+            || state.model.as_deref() == Some(intent.model.as_str())
+                && intent.requested_effort.is_none()
+            || intent
+                .requested_effort
+                .as_deref()
+                .is_some_and(|effort| state.thinking_level.as_deref() == Some(effort))
     }
 
     fn native_client(
@@ -384,17 +483,45 @@ impl Tty7App {
                 pane_id: pane,
                 instance_id: Some(client.instance_id.clone()),
                 native: Some(client),
+                claude: false,
             }));
         }
         let instance = crate::core::provider_runtime::read_instance_target_at(pane, directory)?;
-        if instance.is_none() && self.active_agent_session(cx).is_some() {
+        let claude = self
+            .tabs
+            .get(self.active)
+            .into_iter()
+            .flat_map(|tab| tab.pane.terminals())
+            .find(|terminal| terminal.read(cx).pane_id == pane)
+            .is_some_and(|terminal| {
+                terminal.read(cx).status_agent() == Some(crate::core::cli_agent::CLIAgent::Claude)
+            });
+        if instance.is_none() && self.active_agent_session(cx).is_some() && !claude {
             return Ok(None); // An unmanaged agent is not a shell startup destination.
         }
         Ok(Some(ModelSelectionTarget {
             pane_id: pane,
             instance_id: instance.map(|target| target.instance_id),
             native: None,
+            claude,
         }))
+    }
+
+    fn external_agent_command(
+        &self,
+        target: &ModelSelectionTarget,
+        command: &str,
+        cx: &gpui::App,
+    ) -> bool {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.pane.terminals())
+            .find(|terminal| {
+                let terminal = terminal.read(cx);
+                terminal.pane_id == target.pane_id && terminal.external_command_ready(cx)
+            })
+            .map(|terminal| terminal.read(cx).run_command_line(command))
+            .is_some()
     }
 
     /// One selection transaction, shared by the click handler and window tests.
@@ -407,6 +534,34 @@ impl Tty7App {
         directory: &std::path::Path,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<bool> {
+        if target.is_some_and(|target| target.claude) {
+            if pick.is_empty()
+                || pick.len() > 256
+                || pick.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+            {
+                anyhow::bail!("Claude model name is not a single safe token");
+            }
+            let command = format!("/model {pick}");
+            if !self.external_agent_command(target.expect("checked above"), &command, cx) {
+                anyhow::bail!("Claude Code terminal is unavailable");
+            }
+            let target = target.expect("checked above");
+            self.model_route_epoch = self.model_route_epoch.wrapping_add(1);
+            self.model_selection_intent.insert(
+                target.pane_id,
+                SelectionIntent {
+                    provider_uuid: from,
+                    provider_pi_id: String::new(),
+                    model: pick.to_owned(),
+                    command_id: None,
+                    base_sequence: None,
+                    external_agent: true,
+                    requested_effort: None,
+                    at: std::time::Instant::now(),
+                },
+            );
+            return Ok(true);
+        }
         if let Some(client) = target.and_then(|target| target.native.as_ref()) {
             let provider = cx
                 .global::<Config>()
@@ -437,6 +592,8 @@ impl Tty7App {
                     model: pick.to_owned(),
                     command_id: Some(command_id),
                     base_sequence: Some(client.sequence),
+                    external_agent: false,
+                    requested_effort: None,
                     at: std::time::Instant::now(),
                 },
             );
@@ -568,6 +725,9 @@ impl Tty7App {
                     pi_id: p.pi_provider_id(),
                     mark: p.mark(),
                     icon: p.icon.clone(),
+                    builtin: p.is_builtin(),
+                    host: extract_host(&p.base_url),
+                    context: p.context.clone(),
                     models,
                 })
             })
@@ -831,6 +991,12 @@ impl Tty7App {
 
     /// Managed panes display physical-model confirmation, never virtual-model guesses.
     pub(crate) fn current_effort(&self, cx: &gpui::App) -> &'static Effort {
+        if let Some(intent) = self.selection_intent(cx)
+            && intent.external_agent
+            && let Some(level) = intent.requested_effort.as_deref()
+        {
+            return effort_by_id(level).unwrap_or(&EFFORTS[2]);
+        }
         if let Some(client) = self.native_client(cx) {
             return effort_by_id(&client.actual.thinking).unwrap_or(&EFFORTS[0]);
         }
@@ -861,13 +1027,24 @@ impl Tty7App {
         // Unavailable also covers live instances blocked by provider publication.
         match self.active_pane_id(cx) {
             Some(pane) => {
-                matches!(
-                    self.model_route_states.get(&pane),
-                    Some(
-                        crate::core::provider_runtime::RouteState::Unmanaged
-                            | crate::core::provider_runtime::RouteState::Startup { .. }
-                    )
-                ) && self.active_agent_session(cx).is_none()
+                let claude = self
+                    .tabs
+                    .get(self.active)
+                    .into_iter()
+                    .flat_map(|tab| tab.pane.terminals())
+                    .find(|terminal| terminal.read(cx).pane_id == pane)
+                    .is_some_and(|terminal| {
+                        terminal.read(cx).status_agent()
+                            == Some(crate::core::cli_agent::CLIAgent::Claude)
+                    });
+                claude
+                    || (matches!(
+                        self.model_route_states.get(&pane),
+                        Some(
+                            crate::core::provider_runtime::RouteState::Unmanaged
+                                | crate::core::provider_runtime::RouteState::Startup { .. }
+                        )
+                    ) && self.active_agent_session(cx).is_none())
             }
             None => true,
         }
@@ -880,6 +1057,29 @@ impl Tty7App {
         directory: &std::path::Path,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
+        if target.is_some_and(|target| target.claude) {
+            if effort.id == "off" {
+                anyhow::bail!("Claude Code does not support effort off");
+            }
+            let target = target.expect("checked above");
+            if !self.external_agent_command(target, &format!("/effort {}", effort.id), cx) {
+                anyhow::bail!("Claude Code terminal is unavailable");
+            }
+            self.model_selection_intent.insert(
+                target.pane_id,
+                SelectionIntent {
+                    provider_uuid: uuid::Uuid::nil(),
+                    provider_pi_id: String::new(),
+                    model: self.current_model(cx).unwrap_or_default(),
+                    command_id: None,
+                    base_sequence: None,
+                    external_agent: true,
+                    requested_effort: Some(effort.id.to_owned()),
+                    at: std::time::Instant::now(),
+                },
+            );
+            return Ok(());
+        }
         let previous = cx.global::<Config>().clone();
         let config = cx.global_mut::<Config>();
         config.agent_effort = Some(effort.id.to_owned());
@@ -908,231 +1108,426 @@ fn effort_by_id(id: &str) -> Option<&'static Effort> {
 }
 
 impl Tty7App {
-    /// The sidebar's last row: the model trigger, and the thinking pill beside
-    /// it. Compact padding keeps the footer from stealing list space.
+    fn ensure_model_menu_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<InputState> {
+        if let Some(existing) = self.model_menu_search.clone() {
+            return existing;
+        }
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t(L10nKey::SidebarFilterModels)));
+        let sub = cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
+            InputEvent::Change => {
+                this.model_menu_active_index = 0;
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                if !this.model_menu_open {
+                    return;
+                }
+                let rows = this.provider_rows(cx);
+                let query = this
+                    .model_menu_search
+                    .as_ref()
+                    .map(|s| s.read(cx).value().to_string())
+                    .unwrap_or_default();
+                let (_, flat) = this.filtered_model_entries(&rows, &query);
+                if let Some((provider_id, model)) = flat.get(this.model_menu_active_index).cloned()
+                {
+                    this.pick_model_from_menu(provider_id, model, window, cx);
+                }
+            }
+            _ => {}
+        });
+        self.model_menu_search = Some(search.clone());
+        self._model_menu_search_sub = Some(sub);
+        search
+    }
+
+    fn filtered_model_entries<'a>(
+        &self,
+        rows: &'a [ProviderRow],
+        query: &str,
+    ) -> (
+        Vec<(&'a ProviderRow, Vec<String>, bool)>,
+        Vec<(uuid::Uuid, String)>,
+    ) {
+        let needle = query.trim().to_lowercase();
+        let collapsed_set = self.model_collapsed_providers.borrow();
+        let mut groups = Vec::new();
+        let mut flat = Vec::new();
+        for provider in rows {
+            let provider_matches =
+                !needle.is_empty() && provider.name.to_lowercase().contains(&needle);
+            let models: Vec<String> = provider
+                .models
+                .iter()
+                .filter(|m| {
+                    needle.is_empty() || provider_matches || m.to_lowercase().contains(&needle)
+                })
+                .cloned()
+                .collect();
+            if models.is_empty() {
+                continue;
+            }
+            let collapsed = needle.is_empty() && collapsed_set.contains(&provider.id);
+            if !collapsed {
+                for model in &models {
+                    flat.push((provider.id, model.clone()));
+                }
+            }
+            groups.push((provider, models, collapsed));
+        }
+        (groups, flat)
+    }
+
+    fn pick_model_from_menu(
+        &mut self,
+        from: uuid::Uuid,
+        pick: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Capture the real process before save/publication, not its
+        // possibly unavailable route. Never retarget after this click.
+        let captured = crate::core::provider_runtime::control_dir().and_then(|directory| {
+            let target = self.model_instance_target_at(&directory, cx)?;
+            Ok((directory, target))
+        });
+        self.close_model_menu(cx);
+        use gpui_component::WindowExt as _;
+        let result = captured.and_then(|(directory, target)| {
+            self.save_model_selection_at(from, &pick, target.as_ref(), &directory, cx)
+        });
+        match result {
+            Ok(true) => {}
+            Ok(false) => window.push_notification(
+                t(if self.active_agent_session(cx).is_some() {
+                    L10nKey::ModelRouteUnmanaged
+                } else {
+                    L10nKey::ModelDefaultSaved
+                }),
+                cx,
+            ),
+            Err(error) => {
+                let saved = cx.global::<Config>().agent_provider == Some(from)
+                    && cx.global::<Config>().agent_model.as_deref() == Some(pick.as_str());
+                let stale_session = error.to_string().contains("Pi instance changed")
+                    || error.to_string().contains("Pi selection barrier changed");
+                window.push_notification(
+                    t(if stale_session {
+                        L10nKey::ModelRouteStaleSession
+                    } else if saved {
+                        L10nKey::ProvidersSyncFailed
+                    } else {
+                        L10nKey::ProvidersSaveFailed
+                    }),
+                    cx,
+                )
+            }
+        }
+        cx.notify();
+    }
+
+    fn pick_effort_from_menu(
+        &mut self,
+        effort: &'static Effort,
+        close_think: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.effort_available(effort.id, cx) {
+            return;
+        }
+        let captured = crate::core::provider_runtime::control_dir().and_then(|directory| {
+            let target = self.model_instance_target_at(&directory, cx)?;
+            Ok((directory, target))
+        });
+        if close_think {
+            self.close_think_menu(cx);
+        }
+        let result = captured.and_then(|(directory, target)| {
+            self.save_effort_selection_at(effort, target.as_ref(), &directory, cx)
+        });
+        if result.is_err() {
+            use gpui_component::WindowExt as _;
+            window.push_notification(t(L10nKey::ModelThinkingSaveFailed), cx);
+        }
+        cx.notify();
+    }
+
+    /// The sidebar's last row: a unified model + thinking dock spanning the
+    /// full rail width.
     pub(crate) fn model_bar(
         &self,
         family: gpui::SharedString,
         scale: f32,
-        leading: Option<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
+        let dark = cx.theme().is_dark();
+        let hover: gpui::Hsla =
+            gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover).into();
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
-        let dim = muted.opacity(0.7);
+        let dim = muted.opacity(0.72);
         let accent: gpui::Hsla =
             gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0).into();
         let sidebar_family = family.to_string();
         let rem = crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT * scale;
 
+        let rows = self.provider_rows(cx);
+        let route = self.current_route(&rows, cx);
         let model = self.current_model(cx);
         let mark = self.current_mark(cx);
         let icon = self.current_icon(cx);
-        let surface = cx.theme().background;
-        let edge = cx.theme().border;
         let effort = self.current_effort(cx);
-        // Nothing configured yet. The trigger becomes the way in rather than
-        // showing a model that does not exist: with no provider there is no
-        // list to open, so the click goes straight to where one is made.
-        let unconfigured = self.provider_rows(cx).is_empty();
-        let label = model.unwrap_or_else(|| {
-            t(if unconfigured {
-                L10nKey::SidebarAddProvider
-            } else {
-                L10nKey::SidebarManageModels
-            })
-            .to_string()
-        });
+        let unconfigured = rows.is_empty();
+        let any_open = self.model_menu_open || self.think_menu_open;
 
-        // Use the provider's brand mark, or its monogram for an unknown brand.
-        let trigger_mark = icon
-            .as_deref()
-            .and_then(|key| crate::ui::sidebar_brand::provider_brand_mark(key, 15., surface, edge))
-            .unwrap_or_else(|| {
-                div()
-                    .text_color(accent)
-                    .text_size(px(9. * scale))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .font_family(sidebar_family.clone())
-                    .child(mark)
-                    .into_any_element()
-            });
+        let sel_bg = if dark {
+            gpui::hsla(0., 0., 1., 0.085)
+        } else {
+            gpui::hsla(0., 0., 0., 0.068)
+        };
+        // Blend into the sidebar surface at rest; only show a subtle accent ring
+        // while a switcher popover is open.
+        let dock_shadow = if any_open {
+            vec![gpui::BoxShadow {
+                color: accent.opacity(0.45),
+                offset: gpui::point(gpui::px(0.), gpui::px(0.)),
+                blur_radius: gpui::px(0.),
+                spread_radius: gpui::px(1.),
+                inset: true,
+            }]
+        } else {
+            Vec::new()
+        };
 
-        let trigger = h_flex()
-            .id("model-trigger")
-            .when(cfg!(test), |trigger| {
-                trigger.debug_selector(move || "model-bar-trigger".to_string())
-            })
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(px(7.))
-            .px(px(6.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .cursor_pointer()
-            .hover(|s| s.bg(hover))
-            .child(
-                canvas(
-                    {
-                        let cell = self.model_trigger_bounds.clone();
-                        move |bounds, _window, _cx| cell.set(Some(bounds))
-                    },
-                    |_, _, _, _| {},
+        let dock = if unconfigured {
+            let empty_trigger = h_flex()
+                .id("model-trigger")
+                .when(cfg!(test), |trigger| {
+                    trigger.debug_selector(move || "model-bar-trigger".to_string())
+                })
+                .relative()
+                .w_full()
+                .h(px(36.))
+                .items_center()
+                .justify_center()
+                .gap(px(7.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_color(muted)
+                .hover(|s| s.bg(hover).text_color(text))
+                .child(
+                    canvas(
+                        {
+                            let cell = self.model_trigger_bounds.clone();
+                            move |bounds, _window, _cx| cell.set(Some(bounds))
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
                 )
-                .absolute()
-                .inset_0(),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.))
-                    .child(trigger_mark),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .text_size(px(0.78125 * rem))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(if unconfigured { muted } else { text })
-                    .child(label),
-            )
-            .child(Icon::new(IconName::ChevronUp).size(px(12.)).text_color(dim))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                // No provider yet: open the place one is made, not an empty
-                // dropdown that explains nothing.
-                if unconfigured {
+                .child(
+                    gpui::svg()
+                        .path("icons/plus.svg")
+                        .flex_shrink_0()
+                        .size(px(14.))
+                        .text_color(muted),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(0.75 * rem))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(t(L10nKey::SidebarAddProvider)),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
                     this.open_settings_section(
                         crate::ui::settings::SettingsSection::Providers,
                         window,
                         cx,
                     );
-                    return;
-                }
-                // One at a time: the two cards would otherwise overlap in the
-                // corner they both open into. The displaced menu keeps its
-                // exit fade — being replaced is still a close.
-                this.close_think_menu(cx);
-                this.close_usage_popover(cx);
-                this.model_menu_open = !this.model_menu_open;
-                if this.model_menu_open {
-                    this.model_menu_gen = this.menu_enter_gen();
-                    this.model_menu_at = Some(std::time::Instant::now());
-                    // No query on open: the menu draws the user's curation
-                    // (`picker_models`), not a live /models answer, so opening
-                    // it is offline and instant. The live query lives in the
-                    // settings page's model panel, where checking happens.
-                }
-                // Open on the group the current model lives in, so the menu
-                // lands showing the answer to "what am I on now" rather than
-                // a column of collapsed rows.
-                //
-                // The emptiness check is read into a `bool` first: holding the
-                // shared borrow across the body while taking a mutable one
-                // inside it is a runtime panic the compiler cannot see.
-                let unseeded = this.model_open_providers.borrow().is_empty();
-                if this.model_menu_open && unseeded {
-                    let rows = this.provider_rows(cx);
-                    let seed = this
-                        .current_route(&rows, cx)
-                        .map(|(row, _)| row.id)
-                        .or_else(|| rows.first().map(|row| row.id));
-                    if let Some(id) = seed {
-                        this.model_open_providers.borrow_mut().insert(id);
-                    }
-                }
-                cx.notify();
-            }));
+                }));
 
-        let pill = h_flex()
-            .id("think-trigger")
-            .relative()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(5.))
-            .px(px(6.))
-            .py(px(3.))
-            .rounded(px(6.))
-            .cursor_pointer()
-            .hover(|s| s.bg(hover))
-            .child(
-                canvas(
-                    {
-                        let cell = self.think_trigger_bounds.clone();
-                        move |bounds, _window, _cx| cell.set(Some(bounds))
-                    },
-                    |_, _, _, _| {},
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .p(px(2.))
+                .rounded(px(9.))
+                .when(!dock_shadow.is_empty(), |d| d.shadow(dock_shadow.clone()))
+                .child(empty_trigger)
+        } else {
+            let label = model.unwrap_or_else(|| t(L10nKey::SidebarManageModels).to_string());
+            let provider_name = route
+                .as_ref()
+                .map(|(row, _)| row.name.clone())
+                .or_else(|| self.live_provider_row(&rows, cx).map(|r| r.name.clone()))
+                .unwrap_or_default();
+
+            let trigger_mark = crate::ui::sidebar_brand::provider_rex_card(
+                icon.as_deref().unwrap_or(""),
+                &mark,
+                26.,
+                dark,
+            )
+            .into_any_element();
+
+            let trigger = h_flex()
+                .id("model-trigger")
+                .when(cfg!(test), |trigger| {
+                    trigger.debug_selector(move || "model-bar-trigger".to_string())
+                })
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(8.))
+                .px(px(6.))
+                .py(px(3.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .when(self.model_menu_open, |s| s.bg(hover))
+                .hover(|s| s.bg(hover))
+                .child(
+                    canvas(
+                        {
+                            let cell = self.model_trigger_bounds.clone();
+                            move |bounds, _window, _cx| cell.set(Some(bounds))
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
                 )
-                .absolute()
-                .inset_0(),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(px(8.))
-                    .rounded_full()
-                    .bg(gpui::rgb(effort.rgb)),
-            )
-            .child(
-                div()
-                    .text_size(px(0.625 * rem))
-                    .text_color(muted)
-                    .font_family(sidebar_family.clone())
-                    .child(effort.label),
-            )
-            // The chevron centers in the trailing slot — the same centre
-            // line the sidebar rows' status dots and the workspace head's
-            // expander sit on.
-            .child(
-                crate::ui::tab_strip::trailing_slot()
-                    .child(Icon::new(IconName::ChevronUp).size(px(11.)).text_color(dim)),
-            )
-            .on_click(cx.listener(|this, _, _window, cx| {
-                cx.stop_propagation();
-                this.close_model_menu(cx);
-                this.close_usage_popover(cx);
-                this.think_menu_open = !this.think_menu_open;
-                if this.think_menu_open {
-                    this.think_menu_gen = this.menu_enter_gen();
-                    this.think_menu_at = Some(std::time::Instant::now());
-                }
-                cx.notify();
-            }));
+                .child(trigger_mark)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(0.75 * rem))
+                                .line_height(px(0.95 * rem))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(text)
+                                .child(label),
+                        )
+                        .when(!provider_name.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(0.65625 * rem))
+                                    .line_height(px(0.84 * rem))
+                                    .text_color(dim)
+                                    .child(provider_name),
+                            )
+                        }),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_think_menu(cx);
+                    this.close_usage_popover(cx);
+                    this.model_menu_open = !this.model_menu_open;
+                    if this.model_menu_open {
+                        this.model_menu_gen = this.menu_enter_gen();
+                        this.model_menu_at = Some(std::time::Instant::now());
+                        this.model_menu_active_index = 0;
+                        let search = this.ensure_model_menu_search(window, cx);
+                        search.update(cx, |input, cx| {
+                            input.set_value(String::new(), window, cx);
+                            input.focus(window, cx);
+                        });
+                    }
+                    cx.notify();
+                }));
+
+            let pill = h_flex()
+                .id("think-trigger")
+                .relative()
+                .flex_shrink_0()
+                .h(px(26.))
+                .items_center()
+                .gap(px(5.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .when(self.think_menu_open, |s| s.bg(sel_bg).text_color(text))
+                .hover(|s| s.bg(sel_bg).text_color(text))
+                .child(
+                    canvas(
+                        {
+                            let cell = self.think_trigger_bounds.clone();
+                            move |bounds, _window, _cx| cell.set(Some(bounds))
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(gpui::rgb(effort.rgb)),
+                )
+                .child(
+                    div()
+                        .text_size(px(0.6875 * rem))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(if self.think_menu_open { text } else { muted })
+                        .font_family(sidebar_family.clone())
+                        .child(effort.label),
+                )
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.close_model_menu(cx);
+                    this.close_usage_popover(cx);
+                    this.think_menu_open = !this.think_menu_open;
+                    if this.think_menu_open {
+                        this.think_menu_gen = this.menu_enter_gen();
+                        this.think_menu_at = Some(std::time::Instant::now());
+                    }
+                    cx.notify();
+                }));
+
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(4.))
+                .p(px(2.))
+                .rounded(px(9.))
+                .when(!dock_shadow.is_empty(), |d| d.shadow(dock_shadow))
+                .child(trigger)
+                .child(pill)
+        };
 
         h_flex()
             .flex_shrink_0()
             .w_full()
             .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            // The footer's own breathing room, and part of the look: air above
-            // the controls, and enough below them that they never sit on the
-            // rail's bottom edge.
-            .pt(px(10.))
-            .pb(px(14.))
-            // The app menu rides in this row rather than the title bar: the
-            // footer already owns "what this window is thinking with", and
-            // the three-bar mark reads as the rail's own more/less control.
-            .when_some(leading, |row, leading| row.child(leading))
-            .child(trigger)
-            .child(pill)
+            .px(px(8.))
+            .pt(px(4.))
+            .pb(px(10.))
+            .child(dock)
             .into_any_element()
     }
 
-    /// The model dropdown: a pinned management entry, then one collapsible
-    /// group per provider, its models drawn hanging off a tree trunk that
-    /// starts at the group's own mark.
-    ///
-    /// Opens *upward*. The trigger is the last thing in the rail, so a card
-    /// hung from its bottom edge would be off-screen.
+    /// The unified model switcher popover: instant search, grouped flat model
+    /// rows (no tree trunks), an embedded 6-rung thinking strength bar, and a
+    /// direct link to provider configuration.
     pub(crate) fn render_model_menu(
         &self,
         window: &mut Window,
@@ -1143,55 +1538,412 @@ impl Tty7App {
         }
         let anchor = self.model_trigger_bounds.get()?;
 
+        let dark = cx.theme().is_dark();
         let raised = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().popover.base);
-        let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
+        let hover: gpui::Hsla =
+            gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover).into();
         let border: gpui::Hsla = cx.theme().border;
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
-        let dim = muted.opacity(0.7);
+        let dim = muted.opacity(0.68);
         let accent: gpui::Hsla =
             gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0).into();
+        let accent_soft = accent.opacity(if dark { 0.16 } else { 0.11 });
+        let seg_track = if dark {
+            gpui::hsla(0., 0., 1., 0.055)
+        } else {
+            gpui::hsla(0., 0., 0., 0.052)
+        };
+        let seg_thumb = if dark {
+            gpui::hsla(0., 0., 1., 0.13)
+        } else {
+            gpui::rgb(0xffffff).into()
+        };
         let mono = self.font_family.clone();
         let rem = window.rem_size().as_f32();
-        let surface = cx.theme().background;
-        let edge = cx.theme().border;
-        // The tree is structure, not content: half-strength so it guides the
-        // eye down the list without competing with the names on it.
-        let line = border.opacity(0.5);
 
-        // The marker's anchor: the provider's row AND the model on it.
-        // `current_model` keeps only the name — the trigger's label — and
-        // the same id served by several relays would light them all up.
         let rows = self.provider_rows(cx);
         let current = self.current_route(&rows, cx);
-        // One counter across every group: a per-group index would hand the
-        // first model of each provider the same element id.
-        let mut row = 0usize;
+        let query = self
+            .model_menu_search
+            .as_ref()
+            .map(|s| s.read(cx).value().to_string())
+            .unwrap_or_default();
+        let (groups, flat) = self.filtered_model_entries(&rows, &query);
+        let active_idx = if flat.is_empty() {
+            0
+        } else {
+            self.model_menu_active_index.min(flat.len() - 1)
+        };
 
-        let mut body = v_flex()
+        // Top search bar
+        let mut search_bar = h_flex()
+            .h(px(40.))
+            .px(px(12.))
+            .gap(px(8.))
+            .items_center()
+            .border_b_1()
+            .border_color(border.opacity(0.65))
+            .child(
+                gpui::svg()
+                    .path("icons/search.svg")
+                    .flex_shrink_0()
+                    .size(px(14.))
+                    .text_color(dim),
+            );
+        if let Some(search) = &self.model_menu_search {
+            search_bar = search_bar.child(
+                div().flex_1().min_w_0().child(
+                    Input::new(search)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .px_0()
+                        .py_0()
+                        .text_size(px(0.78125 * rem))
+                        .text_color(text),
+                ),
+            );
+        } else {
+            search_bar = search_bar.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(0.78125 * rem))
+                    .text_color(dim)
+                    .child(t(L10nKey::SidebarFilterModels)),
+            );
+        }
+        if !query.is_empty() {
+            search_bar = search_bar.child(
+                div()
+                    .id("model-menu-clear-search")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .text_color(dim)
+                    .hover(|s| s.bg(hover).text_color(text))
+                    .child(Icon::new(IconName::Close).size(px(12.)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(search) = this.model_menu_search.clone() {
+                            search.update(cx, |input, cx| {
+                                input.set_value(String::new(), window, cx);
+                                input.focus(window, cx);
+                            });
+                        }
+                        this.model_menu_active_index = 0;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        // Scrollable grouped model list
+        let mut list = v_flex()
             .id("model-menu-list")
             .track_scroll(&self.model_menu_scroll)
-            .min_w(px(240.))
-            .max_h(px(window.viewport_size().height.as_f32() * 0.6))
+            .max_h(px((window.viewport_size().height.as_f32() * 0.52).min(316.)))
             .overflow_y_scroll()
-            .py(px(4.))
+            .p(px(6.))
+            .gap(px(4.));
+
+        if groups.is_empty() {
+            list = list.child(
+                div()
+                    .py(px(24.))
+                    .px(px(12.))
+                    .text_center()
+                    .text_size(px(0.75 * rem))
+                    .text_color(dim)
+                    .child(t(L10nKey::SidebarNoMatchingModels)),
+            );
+        } else {
+            let mut row_counter = 0usize;
+            let mut flat_idx = 0usize;
+            for (pi, (provider, models, collapsed)) in groups.into_iter().enumerate() {
+                let reveal_gen = *self
+                    .model_collapsed_gens
+                    .borrow()
+                    .get(&provider.id)
+                    .unwrap_or(&0);
+                let base_meta = if provider.builtin {
+                    t(L10nKey::ProvidersOfficial).to_string()
+                } else {
+                    provider.host.clone()
+                };
+                let meta_label = match (
+                    base_meta.is_empty(),
+                    provider.context.eq_ignore_ascii_case("1m"),
+                ) {
+                    (false, true) => format!("{base_meta} · 1M"),
+                    (false, false) => base_meta,
+                    (true, true) => "1M".to_string(),
+                    (true, false) => String::new(),
+                };
+
+                let header = h_flex()
+                    .id(("model-menu-provider", pi))
+                    .items_center()
+                    .gap(px(7.))
+                    .h(px(26.))
+                    .px(px(7.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_color(muted)
+                    .hover(|s| s.bg(hover).text_color(text))
+                    .child(
+                        crate::ui::sidebar_brand::provider_rex_card(
+                            &provider.icon,
+                            &provider.mark,
+                            20.,
+                            dark,
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(0.6875 * rem))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(provider.name.clone()),
+                    )
+                    .when(!meta_label.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .max_w(px(116.))
+                                .truncate()
+                                .font_family(mono.clone())
+                                .text_size(px(0.625 * rem))
+                                .text_color(dim)
+                                .child(meta_label),
+                        )
+                    })
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(12.))
+                            .text_color(dim)
+                            .with_animation(
+                                (
+                                    SharedString::from(format!(
+                                        "model-provider-chevron-{reveal_gen}"
+                                    )),
+                                    pi,
+                                ),
+                                sticky_animation(MOVE),
+                                move |icon, delta| {
+                                    let turn = if collapsed { delta } else { 1. - delta };
+                                    icon.rotate(radians(-std::f32::consts::FRAC_PI_2 * turn))
+                                },
+                            ),
+                    )
+                    .on_click(cx.listener({
+                        let id = provider.id;
+                        move |this, _, _window, cx| {
+                            cx.stop_propagation();
+                            let mut set = this.model_collapsed_providers.borrow_mut();
+                            if !set.remove(&id) {
+                                set.insert(id);
+                            }
+                            drop(set);
+                            *this
+                                .model_collapsed_gens
+                                .borrow_mut()
+                                .entry(id)
+                                .or_insert(0) += 1;
+                            cx.notify();
+                        }
+                    }));
+
+                let mut group = v_flex().w_full().gap(px(1.)).child(header);
+                if !collapsed && !models.is_empty() {
+                    let tree_ink = border.opacity(if dark { 0.85 } else { 0.9 });
+                    let model_count = models.len();
+                    let mut branch_list = v_flex()
+                        .relative()
+                        .w_full()
+                        .pl(px(28.))
+                        .gap(px(1.))
+                        .child(
+                            // Vertical trunk aligned under the provider icon centre
+                            // (7px header pad + 10px half of 20px icon = 17px).
+                            div()
+                                .absolute()
+                                .left(px(16.5))
+                                .top_0()
+                                .bottom(px(15.5))
+                                .w(px(1.))
+                                .bg(tree_ink),
+                        );
+                    for (mi, model) in models.into_iter().enumerate() {
+                        let is_last = mi + 1 == model_count;
+                        let is_current = current
+                            .as_ref()
+                            .is_some_and(|(r, m)| r.id == provider.id && *m == model);
+                        let is_kbd = !flat.is_empty() && flat_idx == active_idx;
+                        flat_idx += 1;
+                        row_counter += 1;
+                        let pick = model.clone();
+                        let from = provider.id;
+                        let tick = if is_last {
+                            div()
+                                .absolute()
+                                .left(px(-11.5))
+                                .top_0()
+                                .h(px(16.))
+                                .w(px(10.))
+                                .border_l_1()
+                                .border_b_1()
+                                .border_color(tree_ink)
+                                .rounded_bl(px(4.))
+                        } else {
+                            div()
+                                .absolute()
+                                .left(px(-11.5))
+                                .top(px(15.5))
+                                .w(px(10.))
+                                .h(px(1.))
+                                .bg(tree_ink)
+                        };
+                        let model_row = h_flex()
+                            .id(("model-menu-model", row_counter))
+                            .when(cfg!(test), |el| {
+                                el.debug_selector(move || {
+                                    format!("model-menu-row-{row_counter}").into()
+                                })
+                            })
+                            .relative()
+                            .items_center()
+                            .gap(px(8.))
+                            .min_h(px(31.))
+                            .pl(px(8.))
+                            .pr(px(8.))
+                            .py(px(4.))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .when(is_current, |s| s.bg(accent_soft))
+                            .when(!is_current && is_kbd, |s| s.bg(hover))
+                            .text_color(if is_current || is_kbd { text } else { muted })
+                            .hover(move |s| {
+                                s.bg(if is_current { accent_soft } else { hover })
+                                    .text_color(text)
+                            })
+                            .child(tick)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(mono.clone())
+                                    .text_size(px(0.75 * rem))
+                                    .when(is_current, |d| d.font_weight(gpui::FontWeight::MEDIUM))
+                                    .child(model),
+                            )
+                            .when(is_current, |r| {
+                                r.child(Icon::new(IconName::Check).size(px(13.)).text_color(accent))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.pick_model_from_menu(from, pick.clone(), window, cx);
+                            }));
+                        branch_list = branch_list.child(model_row);
+                    }
+                    group = group.child(branch_list);
+                }
+                list = list.child(group);
+            }
+        }
+
+        // Integrated thinking strength segmented bar
+        let current_effort = self.current_effort(cx);
+        let mut effort_bar = h_flex()
+            .w_full()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(seg_track);
+        for (ei, effort) in EFFORTS.iter().enumerate() {
+            let is_on = effort.id == current_effort.id;
+            let available = self.effort_available(effort.id, cx);
+            effort_bar = effort_bar.child(
+                h_flex()
+                    .id(("model-menu-effort", ei))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(25.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
+                    .rounded(px(6.))
+                    .text_size(px(0.65625 * rem))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .when(is_on, |s| s.bg(seg_thumb).text_color(text).shadow_xs())
+                    .when(!is_on, |s| s.text_color(muted))
+                    .when(!available, |s| s.opacity(0.38))
+                    .when(available, |s| {
+                        s.cursor_pointer().hover(|h| h.text_color(text))
+                    })
+                    .when(is_on, |s| {
+                        s.child(
+                            div()
+                                .flex_shrink_0()
+                                .size(px(5.5))
+                                .rounded_full()
+                                .bg(gpui::rgb(effort.rgb)),
+                        )
+                    })
+                    .child(effort.short)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if available {
+                            this.pick_effort_from_menu(effort, false, window, cx);
+                        }
+                    })),
+            );
+        }
+
+        let think_strip = v_flex()
+            .px(px(10.))
+            .pt(px(8.))
+            .pb(px(9.))
+            .gap(px(6.))
+            .border_t_1()
+            .border_color(border.opacity(0.65))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(0.65625 * rem))
+                    .text_color(dim)
+                    .child(t(L10nKey::SidebarThinkingStrength))
+                    .child(current_effort.label),
+            )
+            .child(effort_bar);
+
+        // Manage providers & models footer
+        let footer = div()
+            .p(px(6.))
+            .border_t_1()
+            .border_color(border.opacity(0.65))
             .child(
                 h_flex()
                     .id("model-menu-manage")
                     .cursor_pointer()
                     .items_center()
-                    .gap(px(7.))
-                    .mx(px(4.))
-                    .min_h(px(30.))
+                    .gap(px(8.))
+                    .h(px(30.))
                     .px(px(8.))
-                    .rounded(px(5.))
+                    .rounded(px(7.))
                     .text_color(muted)
                     .hover(|s| s.bg(hover).text_color(text))
                     .child(
                         gpui::svg()
                             .path("icons/settings.svg")
                             .flex_shrink_0()
-                            .size(px(13.))
+                            .size(px(13.5))
                             .text_color(dim),
                     )
                     .child(
@@ -1200,8 +1952,10 @@ impl Tty7App {
                             .min_w_0()
                             .truncate()
                             .text_size(px(0.75 * rem))
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .child(t(L10nKey::SidebarManageModels)),
                     )
+                    .child(div().text_size(px(0.75 * rem)).text_color(dim).child("→"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_model_menu(cx);
                         this.open_settings_section(
@@ -1210,275 +1964,50 @@ impl Tty7App {
                             cx,
                         );
                     })),
-            )
-            .child(
-                div()
-                    .h(px(1.))
-                    .mx(px(8.))
-                    .my(px(4.))
-                    .bg(border.opacity(0.6)),
             );
-
-        for (pi, provider) in rows.iter().enumerate() {
-            let open = self.model_open_providers.borrow().contains(&provider.id);
-            // The group's animation generation: every toggle bumps it, so
-            // the rows below and the header's chevron restart their
-            // entrance when this group reopens — and only this group's.
-            let reveal_gen = *self
-                .model_open_gens
-                .borrow()
-                .get(&provider.id)
-                .unwrap_or(&0);
-            let models = provider.models.clone();
-            let header = h_flex()
-                .id(("model-menu-provider", pi))
-                .items_center()
-                .gap(px(8.))
-                .mx(px(4.))
-                .min_h(px(30.))
-                .px(px(6.))
-                .rounded(px(5.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .border_1()
-                        .border_color(border)
-                        .rounded(px(4.))
-                        .bg(raised)
-                        .child(
-                            crate::ui::sidebar_brand::provider_brand_mark(
-                                &provider.icon,
-                                16.,
-                                surface,
-                                edge,
-                            )
-                            .unwrap_or_else(|| {
-                                div()
-                                    .text_color(accent)
-                                    .text_size(px(8.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .font_family(mono.clone())
-                                    .child(provider.mark.clone())
-                                    .into_any_element()
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(0.75 * rem))
-                        .text_color(muted)
-                        .child(provider.name.clone()),
-                )
-                // The disclosure arrow rotates through the turn rather than
-                // swapping glyphs: the motion itself says which way the group
-                // went, and the rotation is what the demo does for the same
-                // control.
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .size(px(12.))
-                        .text_color(if open { muted } else { dim })
-                        .with_animation(
-                            (
-                                SharedString::from(format!("model-provider-chevron-{reveal_gen}")),
-                                pi,
-                            ),
-                            sticky_animation(MOVE),
-                            move |icon, delta| {
-                                let turn = if open { delta } else { 1. - delta };
-                                icon.rotate(radians(std::f32::consts::FRAC_PI_2 * turn))
-                            },
-                        ),
-                );
-            let header = header
-                .cursor_pointer()
-                .hover(|s| s.bg(hover))
-                .on_click(cx.listener({
-                    let id = provider.id;
-                    move |this, _, _window, cx| {
-                        cx.stop_propagation();
-                        let mut set = this.model_open_providers.borrow_mut();
-                        if !set.remove(&id) {
-                            set.insert(id);
-                        }
-                        drop(set);
-                        // The toggle doubles as the generation bump that
-                        // restarts this group's reveal and chevron turn.
-                        *this.model_open_gens.borrow_mut().entry(id).or_insert(0) += 1;
-                        cx.notify();
-                    }
-                }));
-            body = body.child(header);
-
-            if !open {
-                continue;
-            }
-
-            let mut list = v_flex().relative().w_full().child(
-                // The trunk, dropped from the centre of the 18px provider mark
-                // (6px of card padding + 4px of row margin + 9px to its middle)
-                // and stopped short of the last row's own tick.
-                div()
-                    .absolute()
-                    .left(px(19.))
-                    .top_0()
-                    .bottom(px(6.))
-                    .w(px(1.))
-                    .bg(line)
-                    // The trunk grows in with the rows it carries.
-                    .with_animation(
-                        (SharedString::from(format!("model-trunk-{reveal_gen}")), pi),
-                        sticky_animation(MOVE),
-                        |el, delta| el.opacity(delta),
-                    ),
-            );
-            for (mi, model) in models.into_iter().enumerate() {
-                let is_current = current
-                    .as_ref()
-                    .is_some_and(|(r, m)| r.id == provider.id && *m == model);
-                let pick = model.clone();
-                let from = provider.id;
-                row += 1;
-                let model_row = h_flex()
-                    .id(("model-menu-model", row))
-                    .relative()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_h(px(28.))
-                    .pl(px(40.))
-                    .pr(px(10.))
-                    .text_size(px(0.75 * rem))
-                    .text_color(if is_current { text } else { muted })
-                    // The branch: a tick from the trunk across to this
-                    // row's dot, vertically centred by a flex box rather
-                    // than a 50% offset so it stays put if the row grows.
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(19.))
-                            .top_0()
-                            .bottom_0()
-                            .w(px(21.))
-                            .flex()
-                            .items_center()
-                            .child(div().w_full().h(px(1.)).bg(line)),
-                    )
-                    // Unselected models carry a hollow ring so the list
-                    // reads as a radio group: one filled dot marks the
-                    // route, the rest are stops on the tree.
-                    .child(if is_current {
-                        div().flex_shrink_0().size(px(8.)).rounded_full().bg(accent)
-                    } else {
-                        div()
-                            .flex_shrink_0()
-                            .size(px(8.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(muted.opacity(0.75))
-                    })
-                    .child(div().flex_1().min_w_0().truncate().child(model));
-                let model_row = model_row
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hover).text_color(text))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        // Capture the real process before save/publication, not its
-                        // possibly unavailable route. Never retarget after this click.
-                        let captured =
-                            crate::core::provider_runtime::control_dir().and_then(|directory| {
-                                let target = this.model_instance_target_at(&directory, cx)?;
-                                Ok((directory, target))
-                            });
-                        this.close_model_menu(cx);
-                        use gpui_component::WindowExt as _;
-                        let result = captured.and_then(|(directory, target)| {
-                            this.save_model_selection_at(
-                                from,
-                                &pick,
-                                target.as_ref(),
-                                &directory,
-                                cx,
-                            )
-                        });
-                        match result {
-                            Ok(true) => {}
-                            Ok(false) => window.push_notification(
-                                t(if this.active_agent_session(cx).is_some() {
-                                    L10nKey::ModelRouteUnmanaged
-                                } else {
-                                    L10nKey::ModelDefaultSaved
-                                }),
-                                cx,
-                            ),
-                            Err(error) => {
-                                let saved = cx.global::<Config>().agent_provider == Some(from)
-                                    && cx.global::<Config>().agent_model.as_deref()
-                                        == Some(pick.as_str());
-                                // A replaced Pi instance or a barrier swap means the
-                                // config is fine but this session never adopted it;
-                                // "sync failed" would send the user rescrambling
-                                // through provider settings for a non-problem.
-                                let stale_session = error
-                                    .to_string()
-                                    .contains("Pi instance changed")
-                                    || error.to_string().contains("Pi selection barrier changed");
-                                window.push_notification(
-                                    t(if stale_session {
-                                        L10nKey::ModelRouteStaleSession
-                                    } else if saved {
-                                        L10nKey::ProvidersSyncFailed
-                                    } else {
-                                        L10nKey::ProvidersSaveFailed
-                                    }),
-                                    cx,
-                                )
-                            }
-                        }
-                        cx.notify();
-                    }))
-                    // Rows emerge from the trunk they hang off — a 6px slide
-                    // out of it plus the fade, one MOVE, staggered
-                    // ~12ms a row so a long group cascades rather than
-                    // flashes. Collapsing stays instant: the reveal is the
-                    // gesture's answer, and un-mounting rows have nowhere
-                    // to go.
-                    //
-                    // The identity is the group and the row's place in it —
-                    // deliberately NOT the strip-wide row counter the
-                    // element ids use: collapsing a group above, or a slow
-                    // `/models` answer landing in one, renumbers every row
-                    // below it, and ids that moved would replay this
-                    // group's cascade for something it did not do.
-                    .with_animation(
-                        (
-                            SharedString::from(format!("model-row-{reveal_gen}-{pi}")),
-                            mi,
-                        ),
-                        crate::ui::motion::animation(MOVE).with_easing(move |t| {
-                            let stagger = (mi as f32 * 0.05).min(0.15);
-                            sticky(((t - stagger) / (1. - stagger)).max(0.))
-                        }),
-                        move |el, delta| el.opacity(delta).ml(px(-6. * (1. - delta))),
-                    );
-                list = list.child(model_row);
-            }
-            body = body.child(list);
-        }
 
         let card = v_flex()
             .bg(raised)
             .border_1()
             .border_color(border)
-            .rounded(px(6.))
+            .rounded(px(13.))
             .shadow_lg()
             .overflow_hidden()
-            .child(body);
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                let key = ev.keystroke.key.as_str();
+                if !matches!(key, "up" | "down" | "escape") {
+                    return;
+                }
+                if key == "escape" {
+                    this.close_model_menu(cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                let rows = this.provider_rows(cx);
+                let query = this
+                    .model_menu_search
+                    .as_ref()
+                    .map(|s| s.read(cx).value().to_string())
+                    .unwrap_or_default();
+                let (_, flat) = this.filtered_model_entries(&rows, &query);
+                if flat.is_empty() {
+                    return;
+                }
+                let len = flat.len();
+                this.model_menu_active_index = if key == "down" {
+                    (this.model_menu_active_index + 1) % len
+                } else {
+                    (this.model_menu_active_index + len - 1) % len
+                };
+                cx.stop_propagation();
+                cx.notify();
+                let _ = window;
+            }))
+            .child(search_bar)
+            .child(list)
+            .child(think_strip)
+            .child(footer);
 
         let motion = if self.model_menu_open {
             MenuMotion {
@@ -1505,7 +2034,8 @@ impl Tty7App {
         ))
     }
 
-    /// The thinking-strength dropdown: the ladder, one row per rung.
+    /// The quick thinking-strength popover: fixed ordinal ladder with active
+    /// ring + checkmark and clear unsupported labels.
     pub(crate) fn render_think_menu(
         &self,
         window: &mut Window,
@@ -1516,28 +2046,56 @@ impl Tty7App {
         }
         let anchor = self.think_trigger_bounds.get()?;
 
+        let dark = cx.theme().is_dark();
         let raised = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().popover.base);
-        let hover = gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover);
+        let hover: gpui::Hsla =
+            gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.hover).into();
+        let sel_bg = if dark {
+            gpui::hsla(0., 0., 1., 0.085)
+        } else {
+            gpui::hsla(0., 0., 0., 0.068)
+        };
         let border: gpui::Hsla = cx.theme().border;
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
-        let dim = muted.opacity(0.7);
+        let dim = muted.opacity(0.68);
         let accent: gpui::Hsla =
             gpui::rgb(cx.global::<crate::ui::presets::ActiveAccent>().0).into();
         let mono = self.font_family.clone();
         let rem = window.rem_size().as_f32();
         let current = self.current_effort(cx).id;
+        let active_model = self.current_model(cx).unwrap_or_default();
 
-        let mut body = v_flex().min_w(px(170.)).py(px(4.)).child(
-            div()
-                .px(px(10.))
-                .pt(px(4.))
-                .pb(px(4.))
-                .text_size(px(0.59375 * rem))
-                .text_color(dim)
-                .font_family(mono.clone())
-                .child(t(L10nKey::SidebarThinkingStrength).to_uppercase()),
-        );
+        let head = h_flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .px(px(11.))
+            .pt(px(9.))
+            .pb(px(7.))
+            .border_b_1()
+            .border_color(border.opacity(0.65))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(0.6875 * rem))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(muted)
+                    .child(t(L10nKey::SidebarThinkingStrength)),
+            )
+            .when(!active_model.is_empty(), |h| {
+                h.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono.clone())
+                        .text_size(px(0.625 * rem))
+                        .text_color(dim)
+                        .child(active_model),
+                )
+            });
+
+        let mut list = v_flex().p(px(5.)).gap(px(1.));
 
         let toggle_only = self
             .confirmed_thinking(cx)
@@ -1545,10 +2103,11 @@ impl Tty7App {
         let no_control = self
             .confirmed_thinking(cx)
             .is_some_and(|thinking| thinking.supported.iter().all(|level| level == "off"));
+
         for (ei, effort) in EFFORTS.iter().enumerate() {
             let is_current = effort.id == current;
             let available = self.effort_available(effort.id, cx);
-            body = body.child(
+            list = list.child(
                 h_flex()
                     .id(("think-menu-item", ei))
                     .role(gpui::Role::Button)
@@ -1556,11 +2115,12 @@ impl Tty7App {
                     .when(available, |el| el.cursor_pointer().focusable())
                     .items_center()
                     .gap(px(8.))
-                    .mx(px(4.))
-                    .min_h(px(30.))
-                    .px(px(6.))
-                    .rounded(px(5.))
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(7.))
+                    .when(is_current, |el| el.bg(sel_bg))
                     .text_size(px(0.75 * rem))
+                    .when(is_current, |el| el.font_weight(gpui::FontWeight::MEDIUM))
                     .text_color(if !available {
                         dim
                     } else if is_current {
@@ -1568,7 +2128,10 @@ impl Tty7App {
                     } else {
                         muted
                     })
-                    .when(available, |el| el.hover(|s| s.bg(hover).text_color(text)))
+                    .when(!available, |el| el.opacity(0.5))
+                    .when(available && !is_current, |el| {
+                        el.hover(|s| s.bg(hover).text_color(text))
+                    })
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(t(if !available {
                             L10nKey::ModelThinkingUnsupported
@@ -1581,9 +2144,6 @@ impl Tty7App {
                         }))
                         .build(window, cx)
                     })
-                    // The dot always sits in the same 14px slot whether or not
-                    // it is wearing the selection halo, so picking a rung does
-                    // not shift every label one pixel sideways.
                     .child(
                         div()
                             .flex()
@@ -1593,42 +2153,41 @@ impl Tty7App {
                             .size(px(14.))
                             .rounded_full()
                             .when(is_current, |d| {
-                                d.border_1().border_color(accent.opacity(0.55))
+                                d.border_1().border_color(gpui::rgb(effort.rgb))
                             })
-                            .child(div().size(px(8.)).rounded_full().bg(gpui::rgb(effort.rgb))),
+                            .child(div().size(px(7.)).rounded_full().bg(gpui::rgb(effort.rgb))),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(effort.label))
+                    .when(is_current, |row| {
+                        row.child(Icon::new(IconName::Check).size(px(13.)).text_color(accent))
+                    })
+                    .when(!is_current && !available, |row| {
+                        row.child(
+                            div()
+                                .text_size(px(0.625 * rem))
+                                .text_color(dim)
+                                .child(t(L10nKey::SidebarThinkingUnsupported)),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        if !available || !this.effort_available(effort.id, cx) {
-                            return;
+                        if available {
+                            this.pick_effort_from_menu(effort, true, window, cx);
                         }
-                        let captured =
-                            crate::core::provider_runtime::control_dir().and_then(|directory| {
-                                let target = this.model_instance_target_at(&directory, cx)?;
-                                Ok((directory, target))
-                            });
-                        this.close_think_menu(cx);
-                        let result = captured.and_then(|(directory, target)| {
-                            this.save_effort_selection_at(effort, target.as_ref(), &directory, cx)
-                        });
-                        if result.is_err() {
-                            use gpui_component::WindowExt as _;
-                            window.push_notification(t(L10nKey::ModelThinkingSaveFailed), cx);
-                        }
-                        cx.notify();
                     })),
             );
         }
 
         let card = v_flex()
+            .w(px(194.))
             .bg(raised)
             .border_1()
             .border_color(border)
-            .rounded(px(6.))
+            .rounded(px(13.))
             .shadow_lg()
             .overflow_hidden()
-            .child(body);
+            .child(head)
+            .child(list);
 
         let motion = if self.think_menu_open {
             MenuMotion {
@@ -1656,12 +2215,6 @@ impl Tty7App {
     }
 
     /// The scrim and the card's placement, shared by both footer menus.
-    ///
-    /// Both open upward from a trigger on the rail's bottom edge, so the card
-    /// is positioned by its *bottom* against the trigger's top rather than the
-    /// other way round. `align_right` hangs it off the trigger's right edge —
-    /// the thinking pill is narrow and sits in the corner, so a left-aligned
-    /// card would run off the rail.
     #[allow(clippy::too_many_arguments)]
     fn menu_overlay(
         &self,
@@ -1675,8 +2228,7 @@ impl Tty7App {
         close: impl Fn(&mut Self, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         let viewport = window.viewport_size();
-        // The card's resting bottom inset, hovering just above its trigger.
-        let rest_bottom = viewport.height - anchor.origin.y + px(4.);
+        let rest_bottom = viewport.height - anchor.origin.y + px(8.);
         let mut placed = div()
             .occlude()
             .absolute()
@@ -1684,16 +2236,16 @@ impl Tty7App {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(card);
         placed = if align_right {
-            placed.right(viewport.width - (anchor.origin.x + anchor.size.width))
+            placed.right((viewport.width - (anchor.origin.x + anchor.size.width)).max(px(8.)))
         } else {
-            placed
-                .left(anchor.origin.x)
-                .w(anchor.size.width.max(px(240.)))
+            let max_w = (viewport.width - px(16.)).max(px(240.));
+            let w = anchor.size.width.max(px(304.)).min(max_w);
+            let left = anchor
+                .origin
+                .x
+                .min((viewport.width - w - px(8.)).max(px(8.)));
+            placed.left(left).w(w)
         };
-        // Materialize, don't just fade: the card rises 4px out of its
-        // trigger on the way in and sinks those 4px back on the way out —
-        // the same path both directions, MOVE in and STATE out, restarted per
-        // generation so a reopen replays it.
         let entering = motion.entering;
         let exit_from = motion.from;
         let placed = placed.with_animation(
@@ -1709,15 +2261,13 @@ impl Tty7App {
                     exit_from * (1. - delta)
                 };
                 el.opacity(alpha)
-                    .bottom(rest_bottom - px(4. * (1. - alpha)))
+                    .bottom(rest_bottom - px(6. * (1. - alpha)))
             },
         );
         div()
             .id(id)
             .absolute()
             .inset_0()
-            // Click-away close: the scrim is the overlay itself, and the
-            // occluded card above it keeps its own clicks.
             .on_mouse_down(MouseButton::Left, {
                 let close = close.clone();
                 cx.listener(move |this, _, _, cx| {
@@ -1832,12 +2382,11 @@ mod tests {
         app.update(&mut vcx, |app, _| assert!(app.model_menu_open));
         vcx.update(|window, _| window.refresh());
         vcx.run_until_parked();
-        // The final 28px row ends above the trigger's 4px gap and the
-        // menu's 4px inner padding; it is the second model in this fixture.
-        vcx.simulate_click(
-            point(anchor.origin.x + px(90.), anchor.origin.y - px(24.)),
-            Modifiers::none(),
-        );
+        // Click the second model row directly by its rendered bounds.
+        let second_row = vcx
+            .debug_bounds("model-menu-row-2")
+            .expect("second model row painted");
+        vcx.simulate_click(second_row.center(), Modifiers::none());
 
         app.update(&mut vcx, |app, cx| {
             assert!(!app.model_menu_open);

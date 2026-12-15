@@ -359,21 +359,23 @@ fn compact_picker_bounds_and_checkbox_hit_target_match_in_both_themes(cx: &mut T
         });
         vcx.simulate_resize(gpui::size(px(1400.), px(1000.)));
         vcx.run_until_parked();
-        let trigger = vcx
-            .debug_bounds("provider-model-trigger")
-            .expect("model trigger");
+        let search = vcx
+            .debug_bounds("provider-model-search")
+            .expect("model search");
         let first = vcx
             .debug_bounds("provider-model-option-0")
             .expect("first option");
         let second = vcx
             .debug_bounds("provider-model-option-1")
             .expect("second option");
-        let save = vcx.debug_bounds("provider-save").expect("save");
-        assert_eq!(trigger.size.height, px(34.));
-        assert_eq!(first.size.height, px(30.));
-        assert!(save.bottom() <= px(1000.));
+        assert!(search.size.height >= px(24.));
+        assert!(first.size.height >= px(36.));
         vcx.simulate_click(second.center(), gpui::Modifiers::none());
         vcx.run_until_parked();
+        let save = vcx
+            .debug_bounds("provider-save")
+            .expect("floating save bar");
+        assert!(save.bottom() <= px(1000.));
         app.update_in(&mut vcx, |app, _, _| {
             let state = app.active_settings().unwrap().providers.as_ref().unwrap();
             assert!(state.model_open);

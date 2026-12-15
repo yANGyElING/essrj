@@ -85,6 +85,7 @@ pub(crate) struct ProviderSettingsState {
     thinking_model: Option<String>,
     thinking_provider: Entity<InputState>,
     thinking_template: Entity<InputState>,
+    list_scroll: gpui::ScrollHandle,
     detail_scroll: gpui::ScrollHandle,
     candidate_scroll: gpui::ScrollHandle,
     detail_motion: Surface,
@@ -231,6 +232,7 @@ impl ProviderSettingsState {
             thinking_model: None,
             thinking_provider,
             thinking_template,
+            list_scroll: gpui::ScrollHandle::new(),
             detail_scroll: gpui::ScrollHandle::new(),
             candidate_scroll: gpui::ScrollHandle::new(),
             detail_motion: Surface::hidden(),
@@ -275,6 +277,10 @@ impl ProviderSettingsState {
 
     pub(crate) fn has_unsaved(&self) -> bool {
         self.store.has_unsaved()
+    }
+
+    pub(crate) fn first_provider_id(&self) -> Option<String> {
+        self.store.records.first().map(|p| p.id.clone())
     }
 
     /// Whether a provider is open in the editor, which is what turns the
@@ -501,7 +507,7 @@ impl Tty7App {
         cx.notify();
     }
 
-    fn save_settings_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_settings_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_settings_provider_inputs(cx);
         let mut config = cx.global::<crate::core::config::Config>().clone();
         let Some(state) = self
@@ -706,7 +712,12 @@ impl Tty7App {
         }
     }
 
-    fn open_settings_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings_provider(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_settings_provider_inputs(cx);
         let config = cx.global::<crate::core::config::Config>().clone();
         let Some(state) = self
@@ -964,6 +975,7 @@ impl Tty7App {
         }
     }
 
+    #[cfg(test)]
     fn toggle_settings_provider_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self
             .active_settings_mut()
@@ -985,6 +997,7 @@ impl Tty7App {
         cx.notify();
     }
 
+    #[cfg(test)]
     fn collapse_settings_provider_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self
             .active_settings_mut()

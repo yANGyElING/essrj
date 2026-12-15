@@ -20,24 +20,25 @@ fn chrome_buttons_are_centered_and_window_controls_have_top_inset(cx: &mut TestA
             .debug_bounds("titlebar-appearance-button")
             .unwrap_or_else(|| panic!("no appearance tile in the {position:?} layout"));
         let appearance_wrapper = vcx.debug_bounds("titlebar-appearance-bounds").unwrap();
-        assert_eq!(appearance.size.width, gpui::px(TILE_SIZE));
-        // The menu lives in the rail's footer while the rail is up and in the
-        // collapsed title bar's row when it is not; either way it is the same
-        // tile as the appearance button.
-        let menu = vcx.debug_bounds("titlebar-menu-button").unwrap();
-        let menu_wrapper = ["sidebar-app-menu", "titlebar-menu-bounds"]
-            .into_iter()
-            .find_map(|selector| vcx.debug_bounds(selector))
-            .unwrap();
-        assert_eq!(menu.size.width, appearance.size.width);
-        assert_eq!(menu.size.height, appearance.size.height);
         assert_eq!(appearance.center(), appearance_wrapper.center());
-        assert_eq!(menu.center(), menu_wrapper.center());
-        assert_eq!(appearance.size.height, gpui::px(TILE_SIZE));
         if position == TabBarPosition::Left {
-            // Rail up: the appearance tile rides the rail's own top row, the
-            // app menu sits in the rail's footer at the window's foot.
-            assert!(menu.top() > appearance.top());
+            assert_eq!(appearance.size.width, gpui::px(TILE_SIZE));
+            assert_eq!(appearance.size.height, gpui::px(TILE_SIZE));
+            // The legacy footer app menu is gone; global controls (notifications,
+            // appearance, settings) live in the top-right window chrome beside
+            // the right-panel toggle.
+            assert!(vcx.debug_bounds("titlebar-menu-button").is_none());
+            assert!(vcx.debug_bounds("sidebar-app-menu").is_none());
+            let settings = vcx.debug_bounds("titlebar-settings-button").unwrap();
+            let settings_wrapper = vcx.debug_bounds("titlebar-settings-bounds").unwrap();
+            let bell = vcx.debug_bounds("ask-bell").unwrap();
+            let panel_toggle = vcx.debug_bounds("right-panel-toggle-button").unwrap();
+            assert_eq!(settings.size, appearance.size);
+            assert_eq!(settings.center(), settings_wrapper.center());
+            assert_eq!(settings.top(), appearance.top());
+            assert!(bell.right() <= appearance.left());
+            assert!(appearance.right() <= settings.left());
+            assert!(settings.right() <= panel_toggle.left());
             let restore = app.read_with(&vcx, |app, _| app.right_panel_visible);
             for visible in [false, true] {
                 app.update(&mut vcx, |app, cx| {
@@ -46,12 +47,16 @@ fn chrome_buttons_are_centered_and_window_controls_have_top_inset(cx: &mut TestA
                 });
                 vcx.run_until_parked();
                 let appearance = vcx.debug_bounds("titlebar-appearance-button").unwrap();
+                let settings = vcx.debug_bounds("titlebar-settings-button").unwrap();
+                let bell = vcx.debug_bounds("ask-bell").unwrap();
                 let collapse = vcx.debug_bounds("sidebar-collapse-button").unwrap();
                 let row = vcx.debug_bounds("sidebar-titlebar-row").unwrap();
                 assert_eq!(collapse.top(), appearance.top());
                 assert_eq!(collapse.size.height, appearance.size.height);
+                assert_eq!(settings.top(), appearance.top());
                 assert_eq!(row.size.height, gpui::px(TITLE_BAR_HEIGHT));
                 assert_eq!(appearance.center().y, row.center().y);
+                assert_eq!(settings.center().y, row.center().y);
                 assert_eq!(row.top(), gpui::px(6.));
                 for selector in ["window-minimize", "window-maximize", "window-close"] {
                     let button = vcx.debug_bounds(selector).unwrap();
@@ -61,9 +66,19 @@ fn chrome_buttons_are_centered_and_window_controls_have_top_inset(cx: &mut TestA
                 }
                 let chrome = vcx.debug_bounds("local-window-chrome").unwrap();
                 assert_eq!(chrome.top(), gpui::px(6.));
+                assert!(bell.left() >= chrome.left());
+                assert!(settings.right() <= chrome.right());
                 let close = vcx.debug_bounds("window-close").unwrap();
                 assert_eq!(close.right(), chrome.right());
             }
+            // Clicking the top-right Settings button opens the settings overlay.
+            let settings = vcx.debug_bounds("titlebar-settings-button").unwrap();
+            vcx.simulate_click(settings.center(), Modifiers::none());
+            vcx.run_until_parked();
+            app.read_with(&vcx, |app, _| assert!(app.settings.is_some()));
+            app.update_in(&mut vcx, |app, window, cx| app.toggle_settings(window, cx));
+            vcx.run_until_parked();
+            app.read_with(&vcx, |app, _| assert!(app.settings.is_none()));
             // Leave the panel state as we found it so the Top pass below is not
             // silently pinned to "open".
             app.update(&mut vcx, |app, cx| {
@@ -72,9 +87,44 @@ fn chrome_buttons_are_centered_and_window_controls_have_top_inset(cx: &mut TestA
             });
             vcx.run_until_parked();
         } else {
-            // No rail: both tiles ride the collapsed title bar's own row, so
-            // the top-strip layout keeps them at the same height.
-            assert_eq!(appearance.top(), menu.top());
+            // Top mode: brand mark, settings, theme, notifications, Inbox and
+            // Recent all sit on the leading (left) side ahead of the tabs, with
+            // wider top-bar tiles, and only the right-panel toggle stays on the right.
+            use crate::ui::tab_strip::{TOP_TILE_H, TOP_TILE_W};
+            assert_eq!(appearance.size.width, gpui::px(TOP_TILE_W));
+            assert_eq!(appearance.size.height, gpui::px(TOP_TILE_H));
+            let brand = vcx.debug_bounds("titlebar-brand-mark").unwrap();
+            let settings = vcx.debug_bounds("titlebar-settings-button").unwrap();
+            let settings_wrapper = vcx.debug_bounds("titlebar-settings-bounds").unwrap();
+            let bell = vcx.debug_bounds("ask-bell").unwrap();
+            let inbox = vcx.debug_bounds("titlebar-inbox").unwrap();
+            let recent = vcx.debug_bounds("titlebar-recent").unwrap();
+            let tab = vcx.debug_bounds("tab-chip-0").unwrap();
+            let panel_toggle = vcx.debug_bounds("right-panel-toggle-button").unwrap();
+            assert_eq!(settings.size, appearance.size);
+            assert_eq!(settings.center(), settings_wrapper.center());
+            assert_eq!(appearance.top(), settings.top());
+            assert!(brand.right() <= settings.left());
+            assert!(settings.right() <= appearance.left());
+            assert!(appearance.right() <= bell.left());
+            assert!(bell.right() <= inbox.left());
+            assert!(inbox.right() <= recent.left());
+            assert!(recent.right() <= tab.left());
+            assert!(tab.right() <= panel_toggle.left());
+            // Inbox and Recent are wider labeled pills taller than the old 28×28 tiles.
+            assert!(inbox.size.width > gpui::px(TOP_TILE_W));
+            assert!(recent.size.width > gpui::px(TOP_TILE_W));
+            // Terminal workspace has symmetric 6px left/right/bottom margins in Top mode.
+            let leaf = app.read_with(&vcx, |app, _| {
+                app.tabs[0].pane.first_leaf().unwrap().entity_id()
+            });
+            let workspace = vcx.debug_bounds("terminal-workspace").unwrap();
+            let pane_bounds = vcx
+                .debug_bounds(format!("terminal-pane-{}", leaf.as_u64()).leak())
+                .unwrap();
+            assert_eq!(pane_bounds.left() - workspace.left(), gpui::px(6.));
+            assert_eq!(workspace.right() - pane_bounds.right(), gpui::px(6.));
+            assert_eq!(workspace.bottom() - pane_bounds.bottom(), gpui::px(6.));
         }
     }
 }
@@ -123,6 +173,10 @@ fn local_chrome_follows_the_rightmost_surface_and_panel_toggle_works(cx: &mut Te
 fn collapsed_chrome_stays_aligned_and_fullscreen_hides_window_buttons(cx: &mut TestAppContext) {
     use crate::core::config::Config;
     let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    vcx.run_until_parked();
+    let bell_before = vcx.debug_bounds("ask-bell").unwrap();
+    let appearance_before = vcx.debug_bounds("titlebar-appearance-button").unwrap();
+    let settings_before = vcx.debug_bounds("titlebar-settings-button").unwrap();
     app.update(&mut vcx, |app, cx| {
         app.sidebar_collapsed = true;
         cx.global_mut::<Config>().sidebar_collapsed = true;
@@ -130,7 +184,13 @@ fn collapsed_chrome_stays_aligned_and_fullscreen_hides_window_buttons(cx: &mut T
     });
     vcx.run_until_parked();
     let expand = vcx.debug_bounds("sidebar-expand-button").unwrap();
+    let bell = vcx.debug_bounds("ask-bell").unwrap();
     let appearance = vcx.debug_bounds("titlebar-appearance-button").unwrap();
+    let settings = vcx.debug_bounds("titlebar-settings-button").unwrap();
+    // Global top-right controls stay pixel-locked across sidebar collapse.
+    assert_eq!(bell, bell_before);
+    assert_eq!(appearance, appearance_before);
+    assert_eq!(settings, settings_before);
     assert_eq!(appearance.center().y, gpui::px(28.));
     let close = vcx.debug_bounds("window-close").unwrap();
     assert_eq!(close.center().y, appearance.center().y);
@@ -214,7 +274,7 @@ fn split_headers_keep_geometry_without_hover_actions(cx: &mut TestAppContext) {
     assert_eq!(
         mark.size.height,
         gpui::px(super::super::pane_header::MARK_HEIGHT),
-        "the title mark keeps the sidebar front card's 22×20 aspect"
+        "the title mark keeps the sidebar front card's 24×20 (6:5) Rex aspect"
     );
     assert_eq!(
         mark.size.width / mark.size.height,
@@ -224,7 +284,7 @@ fn split_headers_keep_geometry_without_hover_actions(cx: &mut TestAppContext) {
                     .round()
             )
     );
-    assert_eq!(title.left() - left.left(), gpui::px(62.));
+    assert_eq!(title.left() - left.left(), gpui::px(64.));
     #[cfg(target_os = "windows")]
     {
         let chrome = vcx.debug_bounds("local-window-chrome").unwrap();
@@ -425,9 +485,7 @@ fn constrained_nested_split_matches_visible_bounds_and_chrome(cx: &mut TestAppCo
     let title = vcx
         .debug_bounds(format!("pane-title-{}", ids[1].as_u64()).leak())
         .unwrap();
-    // The rail layout's trailing cluster: the panel toggle alone, since the
-    // appearance and app-menu tiles live in the rail.
-    let rail_tiles = 1.;
+    let rail_tiles = vcx.update(|_, cx| crate::ui::tab_strip::chrome_tiles(cx));
     let chrome_left = vcx.update(|window, _| {
         window.viewport_size().width
             - gpui::px(crate::ui::tab_strip::trailing_chrome_w(
@@ -437,6 +495,78 @@ fn constrained_nested_split_matches_visible_bounds_and_chrome(cx: &mut TestAppCo
     });
     assert!(title.right() <= chrome_left);
     assert!(title.left() >= right_header.left());
+}
+
+#[gpui::test]
+fn top_bar_tabs_switch_with_selection_pill_and_leading_controls_work(cx: &mut TestAppContext) {
+    use crate::core::config::{Config, TabBarPosition};
+
+    let (app, mut vcx, _streams) = super::test_window::harness_with_tabs(cx, 3);
+    app.update(&mut vcx, |app, cx| {
+        cx.global_mut::<Config>().tab_bar_position = TabBarPosition::Top;
+        app.tabs[1].name = Some("longer-second-tab-name".into());
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    vcx.refresh();
+    vcx.run_until_parked();
+
+    let chip0 = vcx.debug_bounds("tab-chip-0").expect("first tab chip");
+    let chip1 = vcx.debug_bounds("tab-chip-1").expect("second tab chip");
+    // Adjacent tabs are separated by the 1px vertical hairline + horizontal gaps.
+    assert!(
+        (chip1.left() - chip0.right() - gpui::px(7.)).abs() <= gpui::px(0.5),
+        "expected 7px separator pitch between chips, got {:?}",
+        chip1.left() - chip0.right()
+    );
+    let pill0 = vcx
+        .debug_bounds("strip-selection-pill")
+        .expect("selection pill on active first tab");
+    assert!(
+        (pill0.left() - chip0.left()).abs() <= gpui::px(0.5),
+        "pill0={pill0:?} chip0={chip0:?}"
+    );
+    assert!(
+        (pill0.size.width - chip0.size.width).abs() <= gpui::px(0.5),
+        "pill0={pill0:?} chip0={chip0:?}"
+    );
+
+    // Clicking tab 1 moves the selection pill cleanly onto tab 1 without shifting tab 0.
+    vcx.simulate_click(chip1.center(), Modifiers::none());
+    vcx.run_until_parked();
+    let chip0_after = vcx.debug_bounds("tab-chip-0").unwrap();
+    let chip1_after = vcx.debug_bounds("tab-chip-1").unwrap();
+    assert_eq!(chip0_after.size.width, chip0.size.width);
+    assert_eq!(chip1_after.left(), chip1.left());
+    let pill1 = vcx
+        .debug_bounds("strip-selection-pill")
+        .expect("selection pill moved to second tab");
+    assert!((pill1.left() - chip1_after.left()).abs() <= gpui::px(0.5));
+    assert!((pill1.size.width - chip1_after.size.width).abs() <= gpui::px(0.5));
+
+    // Clicking Inbox hides the tab selection pill; clicking a tab restores it.
+    let inbox = vcx.debug_bounds("titlebar-inbox").unwrap();
+    vcx.simulate_click(inbox.center(), Modifiers::none());
+    vcx.run_until_parked();
+    app.read_with(&vcx, |app, _| {
+        assert!(app.todo_open && !app.recent_open);
+    });
+    assert!(vcx.debug_bounds("strip-selection-pill").is_none());
+
+    let recent = vcx.debug_bounds("titlebar-recent").unwrap();
+    vcx.simulate_click(recent.center(), Modifiers::none());
+    vcx.run_until_parked();
+    app.read_with(&vcx, |app, _| {
+        assert!(app.todo_open && app.recent_open);
+    });
+
+    // Clicking the leading Settings button toggles the settings overlay.
+    let settings = vcx.debug_bounds("titlebar-settings-button").unwrap();
+    vcx.simulate_click(settings.center(), Modifiers::none());
+    vcx.run_until_parked();
+    app.read_with(&vcx, |app, _| {
+        assert!(app.settings.is_some());
+    });
 }
 
 #[gpui::test]

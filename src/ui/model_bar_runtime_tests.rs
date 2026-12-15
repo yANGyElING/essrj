@@ -793,6 +793,8 @@ fn a_native_intent_yields_to_waiting_adoption_errors_and_native_switches() {
         model: "b".into(),
         command_id: Some("cmd".into()),
         base_sequence: Some(4),
+        external_agent: false,
+        requested_effort: None,
         at: std::time::Instant::now(),
     };
     // The bridge has seen the command but is still applying it.

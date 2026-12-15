@@ -23,14 +23,14 @@ pub(crate) const CONTENT_MAX: f32 = 672.;
 pub(crate) const PAGE_PAD_X: f32 = 26.;
 /// Inset of a row's content from its own card edge.
 pub(crate) const ROW_PAD_X: f32 = 16.;
-pub(crate) const ROW_MIN_H: f32 = 46.;
+pub(crate) const ROW_MIN_H: f32 = 50.;
 /// Vertical air between two rows.
 pub(crate) const CARD_RADIUS: f32 = 12.;
 /// The gap between two cards that meet directly, with no label between them.
 pub(crate) const CARD_SPACING: f32 = 12.;
 /// Air above a group label and between it and the first row under it.
-pub(crate) const GROUP_PAD_TOP: f32 = 22.;
-pub(crate) const GROUP_PAD_BOTTOM: f32 = 7.;
+pub(crate) const GROUP_PAD_TOP: f32 = 24.;
+pub(crate) const GROUP_PAD_BOTTOM: f32 = 8.;
 pub(crate) const NAV_ITEM_H: f32 = 34.;
 pub(crate) const NAV_ITEM_RADIUS: f32 = 9.;
 /// The colour tile in front of a nav item.
@@ -41,15 +41,15 @@ pub(crate) const NAV_TILE_RADIUS: f32 = 6.5;
 /// label is body text, its description a caption, and neither competes with
 /// the page title.
 pub(crate) const TITLE_SIZE: f32 = 20.;
-pub(crate) const PAGE_TITLE_SIZE: f32 = 21.;
+pub(crate) const PAGE_TITLE_SIZE: f32 = 22.;
 pub(crate) const ROW_LABEL_SIZE: f32 = 13.5;
-pub(crate) const ROW_DESC_SIZE: f32 = 11.5;
-pub(crate) const GROUP_LABEL_SIZE: f32 = 12.;
+pub(crate) const ROW_DESC_SIZE: f32 = 12.;
+pub(crate) const GROUP_LABEL_SIZE: f32 = 13.5;
 pub(crate) const NAV_LABEL_SIZE: f32 = 13.5;
 pub(crate) const NAV_COUNT_SIZE: f32 = 11.;
 pub(crate) const CHIP_SIZE: f32 = 12.;
 /// The gap between a row's label column and its control.
-pub(crate) const ROW_GAP: f32 = 16.;
+pub(crate) const ROW_GAP: f32 = 20.;
 /// A description stops at a comfortable measure instead of running the width
 /// of the card.
 pub(crate) const ROW_DESC_MAX_W: f32 = 430.;
@@ -59,20 +59,25 @@ pub(crate) const ROW_DESC_MAX_W: f32 = 430.;
 pub(crate) struct Chrome {
     /// The nav column — a step away from the page behind it.
     pub(crate) nav: Rgba,
-    /// The page a section is drawn on. It is the window's own ground in a dark
-    /// theme; in a light one it steps back from the cards, because a white card
-    /// on a white page has no edge to see.
+    /// The page a section is drawn on.
     pub(crate) page: Rgba,
-    /// A row's card, and the panel a page's content sits on.
+    /// A row's grouped card: soft light gray in light themes (`~#f4f4f6` on
+    /// white) and subtly raised in dark themes.
     pub(crate) card: Rgba,
-    /// A well *inside* a card (steppers, the search field).
+    /// Elevated surface for controls (dropdowns, steppers, quiet buttons)
+    /// sitting inside a card or on the page header.
+    pub(crate) control: Rgba,
+    pub(crate) control_hover: Rgba,
+    pub(crate) control_edge: Rgba,
+    /// Description ink calibrated to stay >= 4.5:1 legible inside `card`.
+    pub(crate) desc: Rgba,
+    /// A well *inside* a card (segmented control groove, the search field).
     pub(crate) well: Rgba,
     pub(crate) nav_hover: Rgba,
     pub(crate) nav_active: Rgba,
-    /// A card's own hover, one rung above `card`.
     /// The hover behind a row inside a card.
     pub(crate) hover: Rgba,
-    /// The one-pixel edge that keeps a card from melting into the page.
+    /// The one-pixel edge that defines a grouped card.
     pub(crate) card_edge: Rgba,
     /// The raised cell of a segmented control.
     pub(crate) seg_on: Rgba,
@@ -81,55 +86,71 @@ pub(crate) struct Chrome {
     pub(crate) hair: Hsla,
 }
 
+fn rgba_to_u32(color: Rgba) -> u32 {
+    ((color.r * 255.).round().clamp(0., 255.) as u32) << 16
+        | ((color.g * 255.).round().clamp(0., 255.) as u32) << 8
+        | ((color.b * 255.).round().clamp(0., 255.) as u32)
+}
+
 pub(crate) fn chrome(cx: &App) -> Chrome {
     let theme = cx.theme();
-    let base = cx.global::<presets::Surfaces>().window.base;
+    let surfaces = cx.global::<presets::Surfaces>();
+    let base = surfaces.window.base;
+    let nav = surfaces.sidebar.base;
     let dark = is_dark(base);
     let card = match dark {
-        true => presets::mix(base, 0xffffff, 0.11),
-        // A light theme's page is already near-white; the card is the white.
-        false => presets::mix(base, 0xffffff, 0.85),
+        true => presets::mix(base, 0xffffff, 0.065),
+        // Light themes use a soft tinted fill inside each rounded group box
+        // derived from the active theme's own canvas.
+        false => presets::mix(base, 0x000000, 0.038),
     };
-    let nav = match dark {
-        true => presets::mix(base, 0x000000, 0.55),
-        false => presets::mix(base, 0x000000, 0.04),
+    let control = match dark {
+        true => presets::mix(card, 0xffffff, 0.08),
+        false => presets::mix(base, 0xffffff, 0.96),
     };
+    let muted_rgb = rgba_to_u32(theme.muted_foreground.into());
+    let desc = presets::legible_ink(card, muted_rgb, 4.5);
     Chrome {
         nav: rgb(nav),
-        // The page is the window's own ground in both appearances. A light
-        // theme used to step it back from the cards with a 4.5% black wash,
-        // which pushed `muted_foreground` descriptions to 4.16:1 — under the
-        // 4.5:1 floor the design system promises. The card's border and its
-        // near-white fill already separate it from the page.
         page: rgb(base),
         card: rgb(card),
+        control: rgb(control),
+        control_hover: match dark {
+            true => rgb(presets::mix(control, 0xffffff, 0.06)),
+            false => rgb(presets::mix(control, 0x000000, 0.02)),
+        },
+        control_edge: match dark {
+            true => rgb(presets::mix(card, 0xffffff, 0.13)),
+            false => rgb(presets::mix(base, 0x000000, 0.14)),
+        },
+        desc: rgb(desc),
         well: match dark {
             true => rgb(presets::mix(nav, 0xffffff, 0.08)),
-            false => rgb(presets::mix(card, 0x000000, 0.05)),
+            false => rgb(presets::mix(card, 0x000000, 0.055)),
         },
         nav_hover: match dark {
             true => rgb(presets::mix(nav, 0xffffff, 0.06)),
             false => rgb(presets::mix(nav, 0x000000, 0.05)),
         },
         nav_active: match dark {
-            true => rgb(presets::mix(nav, 0xffffff, 0.15)),
+            true => rgb(presets::mix(nav, 0xffffff, 0.14)),
             false => rgb(presets::mix(nav, 0x000000, 0.09)),
         },
         hover: match dark {
-            true => rgb(presets::mix(card, 0xffffff, 0.045)),
-            false => rgb(presets::mix(card, 0x000000, 0.025)),
+            true => rgb(presets::mix(card, 0xffffff, 0.04)),
+            false => rgb(presets::mix(card, 0x000000, 0.028)),
         },
         card_edge: match dark {
-            true => rgb(presets::mix(card, 0xffffff, 0.055)),
-            false => rgb(presets::mix(card, 0x000000, 0.05)),
+            true => rgb(presets::mix(card, 0xffffff, 0.075)),
+            false => rgb(presets::mix(base, 0x000000, 0.085)),
         },
         seg_on: match dark {
-            true => rgb(presets::mix(card, 0xffffff, 0.30)),
-            false => rgb(presets::mix(card, 0xffffff, 0.95)),
+            true => rgb(presets::mix(card, 0xffffff, 0.18)),
+            false => rgb(presets::mix(base, 0xffffff, 0.98)),
         },
         track: match dark {
-            true => rgb(presets::mix(card, 0xffffff, 0.13)),
-            false => rgb(presets::mix(card, 0x000000, 0.14)),
+            true => rgb(presets::mix(card, 0xffffff, 0.16)),
+            false => rgb(presets::mix(card, 0x000000, 0.15)),
         },
         hair: theme.border,
     }
@@ -242,7 +263,7 @@ impl Page {
                 children.push(
                     div()
                         .h(px(1.))
-                        .ml(px(ROW_PAD_X))
+                        .mx(px(ROW_PAD_X))
                         .bg(self.chrome.hair)
                         .into_any_element(),
                 );
@@ -333,13 +354,13 @@ pub(crate) const SEG_CELL_PAD: f32 = 10.;
 pub(crate) const SEG_CELL_RADIUS: f32 = 7.;
 pub(crate) const SEG_FONT_SIZE: f32 = 12.;
 
-pub(crate) const SWITCH_W: f32 = 40.;
-pub(crate) const SWITCH_H: f32 = 24.;
-const SWITCH_KNOB: f32 = 20.;
+pub(crate) const SWITCH_W: f32 = 38.;
+pub(crate) const SWITCH_H: f32 = 22.;
+const SWITCH_KNOB: f32 = 18.;
 const SWITCH_INSET: f32 = 2.;
-/// On is green in both appearances: unlike the accent, it does not follow the
-/// theme, which is what keeps "this is on" reading the same across presets.
-const SWITCH_ON: u32 = 0x32d74b;
+/// Enabled switch uses Apple-style system blue matching the settings design.
+const SWITCH_ON_LIGHT: u32 = 0x007aff;
+const SWITCH_ON_DARK: u32 = 0x0a84ff;
 const KNOB: u32 = 0xffffff;
 
 /// What a switch last painted, and when it started moving. The knob slides
@@ -415,7 +436,12 @@ impl gpui::RenderOnce for Switch {
         let disabled = self.disabled;
         let on_click = self.on_click.clone();
         let track: Rgba = if checked {
-            rgb(SWITCH_ON)
+            let base = cx.global::<presets::Surfaces>().window.base;
+            rgb(if is_dark(base) {
+                SWITCH_ON_DARK
+            } else {
+                SWITCH_ON_LIGHT
+            })
         } else {
             chrome(cx).track
         };
@@ -495,31 +521,31 @@ impl gpui::RenderOnce for Switch {
                 let keyboard_paint = paint_state.clone();
                 let accent = cx.theme().accent;
                 bar.focusable()
-                .focus(move |bar| bar.border_color(accent))
-                .on_key_down(move |ev, window, cx| {
-                    if matches!(ev.keystroke.key.as_str(), "space" | "enter") && !ev.is_held {
-                        cx.stop_propagation();
-                        keyboard_paint.update(cx, |state, _| {
-                            state.painted = checked;
-                            state.since = std::time::Instant::now();
-                        });
-                        keyboard_click(&!checked, window, cx);
-                    }
-                })
-                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    _ = paint_state.update(cx, |state, _| {
-                        *state = SwitchPaint {
-                            painted: checked,
-                            since: std::time::Instant::now(),
+                    .focus(move |bar| bar.border_color(accent))
+                    .on_key_down(move |ev, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "space" | "enter") && !ev.is_held {
+                            cx.stop_propagation();
+                            keyboard_paint.update(cx, |state, _| {
+                                state.painted = checked;
+                                state.since = std::time::Instant::now();
+                            });
+                            keyboard_click(&!checked, window, cx);
                         }
-                    });
-                    on_click(&!checked, window, cx);
-                })
-                // A switch inside a row that opens a page must not open it:
-                // the press is already stopped, and the release would still
-                // reach the row's click.
-                .on_click(|_, _, cx| cx.stop_propagation())
+                    })
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        _ = paint_state.update(cx, |state, _| {
+                            *state = SwitchPaint {
+                                painted: checked,
+                                since: std::time::Instant::now(),
+                            }
+                        });
+                        on_click(&!checked, window, cx);
+                    })
+                    // A switch inside a row that opens a page must not open it:
+                    // the press is already stopped, and the release would still
+                    // reach the row's click.
+                    .on_click(|_, _, cx| cx.stop_propagation())
             }
             None => bar,
         };

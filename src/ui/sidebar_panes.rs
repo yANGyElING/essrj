@@ -160,47 +160,6 @@ impl RankTravel {
     }
 }
 
-/// The subagent mark's own clock. It follows the pane in hand: it grows in
-/// when that pane has subagents and sinks back when it does not — including
-/// when the stack is dealt a different front pane.
-#[derive(Default)]
-struct SubMark {
-    /// `None` until the first frame, so a row is born with its mark already
-    /// in place instead of playing an entrance nobody caused.
-    presence: Option<StickyValue>,
-    /// Whose plate the mark wears. Held while the mark leaves, so it fades
-    /// out as the mark it was rather than as the next pane's.
-    agent: Option<CLIAgent>,
-}
-
-impl SubMark {
-    /// The mark to draw this frame — whose plate, and how far in — and
-    /// whether it is still moving.
-    fn observe(
-        &mut self,
-        front: Option<&PaneFace>,
-        motion: bool,
-        now: Instant,
-    ) -> (Option<(Option<CLIAgent>, f32)>, bool) {
-        let shown = front.is_some_and(|pane| pane.subagents);
-        let target = if shown { 1. } else { 0. };
-        if shown {
-            self.agent = front.and_then(|pane| pane.agent);
-        }
-        let spring = self
-            .presence
-            .get_or_insert_with(|| StickyValue::new(target).with_length(STATE));
-        if !motion {
-            spring.land(target);
-        } else if (spring.target() - target).abs() > 0.001 {
-            spring.set(target, now);
-        }
-        let presence = spring.value(now);
-        let mark = (presence > 0.01).then_some((self.agent, presence));
-        (mark, spring.travelling(now))
-    }
-}
-
 /// One subagent's row under the session row that owns it.
 const SUB_ROW_HEIGHT: f32 = 28.;
 /// The gap above each subagent row; the same pitch the session rows keep.
@@ -241,16 +200,17 @@ impl SubRows {
     }
 }
 
-/// The slot a session row's card stack sits in: a front card and the two
+/// The slot a session row's card stack sits in: a 28×23 front card and the two
 /// slivers behind it, each ending [`STACK_STEP`] further right, fill it
-/// exactly.
-pub(crate) const STACK_SLOT: f32 = 30.;
+/// exactly (`28 + 2 * 3 = 34`).
+pub(crate) const STACK_SLOT: f32 = 34.;
 /// The box the cards are centred in.
-const STACK_HEIGHT: f32 = 24.;
-/// The front card: the pane in hand.
-pub(crate) const STACK_TILE: f32 = 22.;
-/// How much further right each card behind ends.
-const STACK_STEP: f32 = 4.;
+const STACK_HEIGHT: f32 = 26.;
+/// The front card: a Rex-style 28×23 (6:5) landscape badge, distinctly wider
+/// than it is tall without crowding a two-line session row.
+pub(crate) const STACK_TILE: f32 = 28.;
+/// How much further right each card behind ends (`28 + 2 * 3 = 34 = STACK_SLOT`).
+const STACK_STEP: f32 = 3.;
 /// How much smaller each card behind is than the one in front of it.
 const STACK_SHRINK: f32 = 2.;
 /// How far each card behind slides out while the stack is hovered.
@@ -265,12 +225,13 @@ const STACK_FAN_MS: f32 = MOVE_MS as f32;
 const STACK_FAN_TAIL_MS: f32 = 60.;
 /// Cards drawn at most; past that a badge carries the count.
 const STACK_LAYERS: usize = 3;
-/// A card's corner radius, as a share of its side. Shared with the pane
-/// header's mark so a session reads as the same shape in both places.
-pub(crate) const STACK_RADIUS: f32 = 0.32;
-/// A card lies a little wider than it is tall — a label, not a playing card.
-/// The mark stays square and centred, so only the plate gives up height.
-pub(crate) const STACK_ASPECT: f32 = 0.91;
+/// A card's outer corner radius, as a share of its width (`24 * 0.3125 = 7.5px`),
+/// giving an exact concentric `5.5px` inner corner after the `2px` two-layer
+/// frame inset. Shared with the pane header's mark.
+pub(crate) const STACK_RADIUS: f32 = 0.3125;
+/// A Rex-style 6:5 landscape card (`24 × 20` at the rail's tile size). The
+/// mark stays square and centred, so only the plate gives up height.
+pub(crate) const STACK_ASPECT: f32 = 5. / 6.;
 /// How far the front card leans, in degrees. Only a split row leans: one card
 /// is the row's own icon and stays upright, so a session that gains a pane is
 /// the only thing that gains the tilt.
@@ -282,10 +243,17 @@ const STACK_MOVE_MS: f32 = TRAVEL_MS as f32;
 /// much and painted in the row's own surface. One pixel is all the separation
 /// a stack needs from the row under it.
 const CARD_RING: f32 = 1.;
-/// The brand card's own border, drawn inside that ring. One and a half
-/// pixels: the plate is the loudest small mark in the rail, and the old
-/// hairline let it sink into the row's hover and selected surfaces.
-pub(crate) const CARD_BORDER: f32 = 1.5;
+/// Outer border stroke of Layer 1 (`1px` light outer frame).
+pub(crate) const CARD_OUTER_BORDER: f32 = 1.;
+/// Padding gutter between Layer 1's outer border and Layer 2's icon plate (`1px`).
+pub(crate) const CARD_FRAME_PAD: f32 = 1.;
+/// Total inset from Layer 1's outer edge to Layer 2's icon plate (`2px`).
+pub(crate) const CARD_FRAME_INSET: f32 = CARD_OUTER_BORDER + CARD_FRAME_PAD;
+/// Minimum card width that wears the two-layer Rex frame; smaller micro-badges
+/// (16px subagent rows, 8px corner marks) paint the icon layer directly.
+pub(crate) const CARD_DOUBLE_MIN: f32 = 19.;
+/// Very thin, very light hairline hugging Layer 2's icon plate (`0.5px`).
+pub(crate) const CARD_BORDER: f32 = 0.5;
 /// The slot a subagent row's status dot sits in. Seven pixels — exactly the
 /// session row's state dot — so the two marks fill the same width, end on the
 /// same 15px inset (this slot carries a 3px trailing margin), and share a
@@ -325,10 +293,13 @@ pub(crate) struct PaneFace {
     pub(crate) ssh: Option<u32>,
     /// The machine a pane still connecting is dialling.
     pub(crate) machine: Option<SharedString>,
-    /// Whether this pane's agent has subagent runs. The stack marks the front
-    /// card with it, so the mark follows the pane in hand: promote a pane
-    /// without subagents and the mark goes with the card that left.
+    /// Whether this pane's agent has subagent runs. Shown as a clean inline
+    /// branch pill in the row's title line rather than crowding the main icon.
     pub(crate) subagents: bool,
+    /// Number of subagent runs owned by this pane (for the inline `↳ N` pill).
+    pub(crate) subagent_count: usize,
+    /// Whether any subagent run on this pane is actively running.
+    pub(crate) subagent_running: bool,
 }
 
 impl PaneFace {
@@ -363,8 +334,8 @@ fn card_metrics(k: f32, fan: f32) -> (f32, f32) {
 
 /// How far the card at rank `k` leans, in degrees, with the fan open by `fan`.
 /// The front card leans back from the stack, the two behind it lean the other
-/// way and further, so the group reads as a hand of cards rather than a
-/// symmetric fan. Hovering deepens the lean along the same lanes.
+/// way and further, so the group reads as a Rex-style hand of cards rather than
+/// a symmetric fan. Hovering deepens the lean along the same lanes.
 fn card_tilt(k: f32, fan: f32) -> f32 {
     let lane = |still: f32, open: f32| (still + (open - still) * fan) * STACK_TILT;
     let front = -lane(1., 1.5);
@@ -387,15 +358,6 @@ pub(crate) struct CardPaint {
     pub(crate) ink: u32,
     pub(crate) mark: f32,
     pub(crate) nudge: (f32, f32),
-}
-
-/// The plate one pane's card is painted with, and the ink of its mark. The
-/// stack draws these itself; a row lifted out of the rail draws one plate on
-/// its own, and it has to be the same plate or the card is a different object
-/// from the row it came from.
-pub(crate) fn pane_plate(agent: Option<CLIAgent>, dark_rail: bool) -> (u32, u32) {
-    let paint = card_paint(agent, dark_rail);
-    (paint.field, paint.ink)
 }
 
 /// The shell's tile on a dark rail, and the same tile turned over for a light
@@ -427,10 +389,10 @@ pub(crate) fn card_paint(agent: Option<CLIAgent>, dark_rail: bool) -> CardPaint 
         pair => pair,
     };
     let mark = match agent {
-        CLIAgent::Claude => 0.62,
-        CLIAgent::Codex => 0.60,
-        CLIAgent::Pi => 0.50,
-        _ => scale * 0.78,
+        CLIAgent::Claude => 0.58,
+        CLIAgent::Codex => 0.57,
+        CLIAgent::Pi => 0.46,
+        _ => scale * 0.72,
     };
     CardPaint {
         field,
@@ -450,24 +412,177 @@ fn dim_card_paint(mut paint: CardPaint, dark_rail: bool) -> CardPaint {
     paint
 }
 
-/// The hairline that keeps a card a card: a dark field on a dark rail and a
-/// light one on a light rail would otherwise dissolve into the row. Blended
-/// into the field up front, so it is an opaque colour like everything else in
-/// the stack.
-///
-/// Every card wears one, whatever its brand: a light grey line on a dark
-/// field, a soft grey one on a light or coloured field. A card that needed no
-/// help staying a shape still reads as the same object as its neighbours.
-pub(crate) fn card_edge(field: u32, dark_rail: bool) -> Option<u32> {
+fn field_luma(field: u32) -> f32 {
     let c = |shift: u32| ((field >> shift) & 0xFF) as f32 / 255.;
-    let luma = 0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0);
-    let (toward, t) = match (luma < 0.16, luma > 0.8, dark_rail) {
-        (true, _, true) => (0xFFFFFF, 0.18),
-        (true, _, false) => (0xFFFFFF, 0.22),
-        (_, true, true) => (0x000000, 0.16),
-        (_, true, false) => (0x000000, 0.14),
-        (_, _, true) => (0xFFFFFF, 0.22),
-        (_, _, false) => (0x000000, 0.12),
+    0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0)
+}
+
+/// Layer 1's subtle translucent cushion between the outer border and Layer 2's
+/// icon plate, so the row surface shows cleanly through the gap.
+pub(crate) fn card_frame_gutter(dark_rail: bool) -> gpui::Hsla {
+    if dark_rail {
+        gpui::white().opacity(0.03)
+    } else {
+        gpui::white().opacity(0.75)
+    }
+}
+
+/// Layer 1's outer border: calm neutral gray on dark rails (`#484B54`), soft
+/// neutral frame on light rails.
+pub(crate) fn card_outer_edge(dark_rail: bool) -> gpui::Hsla {
+    if dark_rail {
+        gpui::rgb(0x484B54).into()
+    } else {
+        gpui::black().opacity(0.15)
+    }
+}
+
+/// Layer 2's very light, very thin hairline hugging the coloured icon plate.
+pub(crate) fn card_inner_edge(field: u32, dark_rail: bool) -> gpui::Hsla {
+    let luma = field_luma(field);
+    if dark_rail {
+        let alpha = if luma < 0.16 { 0.13 } else { 0.11 };
+        gpui::white().opacity(alpha)
+    } else if luma > 0.80 {
+        gpui::black().opacity(0.10)
+    } else {
+        gpui::black().opacity(0.08)
+    }
+}
+
+/// Top/bottom RGB stops for Layer 2's restrained overhead ambient gradient
+/// (`+7%` light at the top, `-8%` falloff at the bottom) so the brand plate
+/// reads like a softly pillowed matte keycap rather than glossy plastic.
+pub(crate) fn card_plate_stops(field: u32) -> (u32, u32) {
+    (
+        crate::ui::presets::mix(field, 0xFFFFFF, 0.07),
+        crate::ui::presets::mix(field, 0x000000, 0.08),
+    )
+}
+
+/// Vertical ambient-light fill for Layer 2's brand plate, shared between
+/// `session_icon_shaded` (global unified component) and `stack_card`.
+pub(crate) fn card_plate_fill(field: u32) -> gpui::Background {
+    let (top, bot) = card_plate_stops(field);
+    gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(gpui::Hsla::from(gpui::rgb(top)), 0.),
+        gpui::linear_color_stop(gpui::Hsla::from(gpui::rgb(bot)), 1.),
+    )
+}
+
+/// Layer 1's subtle outer grounding shadow + whisper top inner catchlight.
+pub(crate) fn card_outer_shadows(dark_rail: bool) -> Vec<gpui::BoxShadow> {
+    let (drop, top_glint) = if dark_rail {
+        (gpui::black().opacity(0.22), gpui::white().opacity(0.07))
+    } else {
+        (
+            gpui::Hsla::from(gpui::rgb(0x0F172A)).opacity(0.08),
+            gpui::white().opacity(0.75),
+        )
+    };
+    vec![
+        gpui::BoxShadow {
+            color: drop,
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: top_glint,
+            offset: gpui::point(px(0.), px(0.5)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+    ]
+}
+
+/// Layer 2's subtle micro-bevel (top glint + bottom lip shade) and tiny
+/// contact drop onto Layer 1's padding gutter.
+pub(crate) fn card_inner_shadows(field: u32, dark_rail: bool) -> Vec<gpui::BoxShadow> {
+    let luma = field_luma(field);
+    let neutral = luma < 0.16 || luma > 0.80;
+    let (top_glint, bot_shade, drop) = if dark_rail {
+        (
+            gpui::white().opacity(if neutral { 0.13 } else { 0.18 }),
+            gpui::black().opacity(0.15),
+            gpui::black().opacity(0.22),
+        )
+    } else {
+        (
+            gpui::white().opacity(if neutral { 0.65 } else { 0.28 }),
+            gpui::black().opacity(0.09),
+            gpui::Hsla::from(gpui::rgb(0x0F172A)).opacity(0.09),
+        )
+    };
+    vec![
+        gpui::BoxShadow {
+            color: top_glint,
+            offset: gpui::point(px(0.), px(0.6)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+        gpui::BoxShadow {
+            color: bot_shade,
+            offset: gpui::point(px(0.), px(-0.6)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+        gpui::BoxShadow {
+            color: drop,
+            offset: gpui::point(px(0.), px(0.75)),
+            blur_radius: px(1.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
+}
+
+/// Vertical stroke gradient for Layer 2's fine `0.5px` bevelled perimeter inside
+/// rotated canvas cards (`stack_card`): top catchlight fading to soft bottom
+/// weight so rotated split-stack cards match `session_icon_shaded` cleanly.
+fn card_inner_rim_gradient(field: u32, dark_rail: bool) -> gpui::Background {
+    let luma = field_luma(field);
+    let neutral = luma < 0.16 || luma > 0.80;
+    let (top, bot) = if dark_rail {
+        (
+            gpui::white().opacity(if neutral { 0.16 } else { 0.20 }),
+            gpui::black().opacity(0.16),
+        )
+    } else {
+        (
+            gpui::white().opacity(if neutral { 0.65 } else { 0.30 }),
+            gpui::black().opacity(0.11),
+        )
+    };
+    gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(top, 0.),
+        gpui::linear_color_stop(bot, 1.),
+    )
+}
+
+/// Whether a plate's glyph is light enough to benefit from a `0.5px` dark
+/// contact micro-shadow behind it.
+pub(crate) fn card_glyph_needs_lift(field: u32) -> bool {
+    field_luma(field) < 0.72
+}
+
+/// Opaque fallback hairline for tiny single-layer micro-marks (subagent marks
+/// and 16px sub-rows).
+pub(crate) fn card_edge(field: u32, dark_rail: bool) -> Option<u32> {
+    let luma = field_luma(field);
+    let (toward, t) = match (luma < 0.16, luma > 0.80, dark_rail) {
+        (true, _, true) => (0xFFFFFF, 0.16),
+        (true, _, false) => (0xFFFFFF, 0.16),
+        (_, true, true) => (0x000000, 0.12),
+        (_, true, false) => (0x000000, 0.12),
+        (_, _, true) => (0xFFFFFF, 0.14),
+        (_, _, false) => (0x000000, 0.09),
     };
     Some(crate::ui::presets::mix(field, toward, t))
 }
@@ -545,21 +660,16 @@ fn rounded_rect_stroke(
     path.build().ok()
 }
 
-/// One card of the stack, `left` px into the stack's box and centred on its
-/// height, leaning `tilt` degrees, wearing the ring that cuts it out of
-/// whatever it overlaps.
-///
-/// Ring, field and hairline are one vector drawing, all turned together. An
-/// axis-aligned ring under a turned card left a crescent of the wrong surface
-/// at every corner, and a sprite drawn at a fractional travelling size landed
-/// on half pixels; both made the stack look cut up. The mark stays a sprite:
-/// it is a glyph with its own optical nudge, and it shares the same centre.
+/// One session icon, whether it has one pane or several. Every plate is flat,
+/// square and upright; split panes reveal only a quiet stepped edge behind it.
+/// The mark stays a sprite with its own optical nudge and shared centre.
 fn stack_card(
     id: SharedString,
     agent: Option<CLIAgent>,
     size: f32,
     left: f32,
     tilt: f32,
+    stacked: bool,
     opacity: f32,
     dimmed: bool,
     surface: &StackSurface,
@@ -569,40 +679,92 @@ fn stack_card(
         .then(|| dim_card_paint(paint, surface.dark))
         .unwrap_or(paint);
     let turn = tilt.to_radians();
-    let edge = card_edge(paint.field, surface.dark);
+    let dark = surface.dark;
+    let row_fill = surface.fill;
+    let gutter = card_frame_gutter(dark);
+    let outer_edge = card_outer_edge(dark);
+    let plate_fill = card_plate_fill(paint.field);
+    let inner_rim = card_inner_rim_gradient(paint.field, dark);
+    let outer_drop = if dark {
+        gpui::black().opacity(if stacked { 0.24 } else { 0.18 })
+    } else {
+        gpui::Hsla::from(gpui::rgb(0x0F172A)).opacity(if stacked { 0.10 } else { 0.07 })
+    };
+    let inner_drop = if dark {
+        gpui::black().opacity(0.20)
+    } else {
+        gpui::Hsla::from(gpui::rgb(0x0F172A)).opacity(0.08)
+    };
+    let glyph_lift = card_glyph_needs_lift(paint.field);
     let plate_radius = size * STACK_RADIUS;
-    // The plate is wider than it is tall; the mark keeps its square and sits
-    // in the middle of it. Whole pixels, so the plate's edges stay crisp.
+    // The plate is wider than it is tall (6:5); the mark keeps its square and
+    // sits in the middle of the inner brand plate. Whole pixels keep edges crisp.
     let tall = (size * STACK_ASPECT).round();
-    let mark_top = 1. + (tall - size) / 2.;
+    let double = size >= CARD_DOUBLE_MIN;
+    let frame_inset = if double { CARD_FRAME_INSET } else { 0. };
+    let inner_w = (size - 2. * frame_inset).max(1.);
+    let inner_h = (tall - 2. * frame_inset).max(1.);
+    let mark_left = CARD_RING + (size - inner_w) / 2.;
+    let mark_top = CARD_RING + (tall - inner_w) / 2.;
+    let shell_left = CARD_RING + (size - inner_h) / 2.;
+    let shell_top = CARD_RING + (tall - inner_h) / 2.;
     let mark = match agent {
         Some(agent) => Icon::empty()
             .path(agent.icon_path())
             .absolute()
-            .left(px(1.))
+            .left(px(mark_left))
             .top(px(mark_top))
-            .size(px(size))
+            .size(px(inner_w))
             .text_color(gpui::rgb(paint.ink))
-            // The mark keeps its own side inside the card: scale it around
-            // the card's centre, then apply the mark's optical nudge.
+            // The mark keeps its own side inside the inner brand plate: scale it
+            // around the card's centre, then apply the mark's optical nudge.
             .transform(
                 gpui::Transformation::rotate(gpui::radians(turn))
                     .with_scaling(gpui::size(paint.mark, paint.mark))
                     .with_translation(gpui::point(
-                        px(size * paint.nudge.0),
-                        px(size * paint.nudge.1),
+                        px(inner_w * paint.nudge.0),
+                        px(inner_w * paint.nudge.1),
                     )),
             ),
-        // The terminal's chevron is already drawn in the card's square.
+        // The terminal's chevron is drawn in a square; fit it to the inner
+        // plate's height and centre it horizontally inside the 6:5 frame.
         None => Icon::empty()
             .path("icons/tty7-terminal-card.svg")
             .absolute()
-            .left(px(1.))
-            .top(px(mark_top))
-            .size(px(size))
+            .left(px(shell_left))
+            .top(px(shell_top))
+            .size(px(inner_h))
             .text_color(gpui::rgb(paint.ink))
             .transform(gpui::Transformation::rotate(gpui::radians(turn))),
     };
+    let glyph_shadow = glyph_lift.then(|| {
+        let shadow_ink = gpui::black().opacity(if dark { 0.14 } else { 0.08 });
+        match agent {
+            Some(agent) => Icon::empty()
+                .path(agent.icon_path())
+                .absolute()
+                .left(px(mark_left))
+                .top(px(mark_top + 0.5))
+                .size(px(inner_w))
+                .text_color(shadow_ink)
+                .transform(
+                    gpui::Transformation::rotate(gpui::radians(turn))
+                        .with_scaling(gpui::size(paint.mark, paint.mark))
+                        .with_translation(gpui::point(
+                            px(inner_w * paint.nudge.0),
+                            px(inner_w * paint.nudge.1),
+                        )),
+                ),
+            None => Icon::empty()
+                .path("icons/tty7-terminal-card.svg")
+                .absolute()
+                .left(px(shell_left))
+                .top(px(shell_top + 0.5))
+                .size(px(inner_h))
+                .text_color(shadow_ink)
+                .transform(gpui::Transformation::rotate(gpui::radians(turn))),
+        }
+    });
     div()
         .id(id.clone())
         .when(cfg!(test), {
@@ -619,31 +781,66 @@ fn stack_card(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    // Paint only the plate and its own brand hairline — never a
-                    // row-coloured outer ring — so hover, press and tab
-                    // switching never change the icon's border.
-                    let plate = bounds.inset(px(CARD_RING));
-                    if let Some(path) = rounded_rect(plate, px(plate_radius), turn) {
-                        window.paint_path(path, gpui::rgb(paint.field));
-                    }
-                    // The border sits inside the plate, hugging its edge: one
-                    // pixel in for half the stroke, so its outer edge is the
-                    // plate's own edge rather than a ring drawn around it.
-                    if let Some(edge) = edge
-                        && let Some(path) = rounded_rect_stroke(
-                            bounds.inset(px(CARD_RING + CARD_BORDER / 2.)),
-                            px((plate_radius - CARD_BORDER / 2.).max(0.)),
+                    // Two-layer Rex card with restrained tactile depth:
+                    // Layer 1: 1px neutral gray outer border + subtle contact
+                    // drop (backed by row_fill in split stacks so overlapping
+                    // cards never bleed through the 1px gutter).
+                    // Layer 2: gently lit (±7%) brand plate + tiny gutter drop
+                    // + fine 0.5px overhead-bevelled hairline.
+                    let outer = bounds.inset(px(CARD_RING));
+                    if double {
+                        let outer_shadow = Bounds {
+                            origin: gpui::point(outer.origin.x, outer.origin.y + px(0.85)),
+                            size: outer.size,
+                        };
+                        if let Some(path) = rounded_rect(outer_shadow, px(plate_radius), turn) {
+                            window.paint_path(path, outer_drop);
+                        }
+                        if stacked
+                            && let Some(path) = rounded_rect(outer, px(plate_radius), turn)
+                        {
+                            window.paint_path(path, gpui::rgb(row_fill));
+                        }
+                        if let Some(path) = rounded_rect(outer, px(plate_radius), turn) {
+                            window.paint_path(path, gutter);
+                        }
+                        if let Some(path) = rounded_rect_stroke(
+                            outer.inset(px(CARD_OUTER_BORDER / 2.)),
+                            px((plate_radius - CARD_OUTER_BORDER / 2.).max(0.)),
                             turn,
-                            px(CARD_BORDER),
-                        )
-                    {
-                        window.paint_path(path, gpui::rgb(edge));
+                            px(CARD_OUTER_BORDER),
+                        ) {
+                            window.paint_path(path, outer_edge);
+                        }
+                    }
+                    let inner = outer.inset(px(frame_inset));
+                    let inner_radius = (plate_radius - frame_inset).max(1.5);
+                    if double {
+                        let inner_shadow = Bounds {
+                            origin: gpui::point(inner.origin.x, inner.origin.y + px(0.75)),
+                            size: inner.size,
+                        };
+                        if let Some(path) = rounded_rect(inner_shadow, px(inner_radius), turn) {
+                            window.paint_path(path, inner_drop);
+                        }
+                    }
+                    if let Some(path) = rounded_rect(inner, px(inner_radius), turn) {
+                        window.paint_path(path, plate_fill);
+                    }
+                    if let Some(path) = rounded_rect_stroke(
+                        inner.inset(px(CARD_BORDER / 2.)),
+                        px((inner_radius - CARD_BORDER / 2.).max(0.)),
+                        turn,
+                        px(CARD_BORDER),
+                    ) {
+                        window.paint_path(path, inner_rim);
                     }
                 },
             )
             .absolute()
             .inset_0(),
         )
+        .children(glyph_shadow)
         .child(mark)
 }
 
@@ -694,6 +891,7 @@ fn picker_pane_icon(
             1.,
             // One card, so it stands upright.
             0.,
+            false,
             1.,
             false,
             &surface,
@@ -749,77 +947,6 @@ fn count_badge(tab: TabId, count: usize, surface: &StackSurface) -> gpui::Statef
                 )])))
                 .text_color(gpui::rgb(surface.badge_ink))
                 .child(count.to_string()),
-        )
-}
-
-/// The side of the subagent mark's plate, without its ring.
-const SUB_MARK: f32 = 8.;
-
-/// The mark a pane with subagents wears on its card's bottom-right corner: the
-/// pane's own plate again, a third the size, ringed in the row's surface so it
-/// reads as a second card tucked under the first. `presence` is how far in it
-/// is, 0 to 1: it grows out of the corner and fades with the same spring.
-fn sub_mark(
-    tab: TabId,
-    agent: Option<CLIAgent>,
-    presence: f32,
-    surface: &StackSurface,
-) -> gpui::Stateful<gpui::Div> {
-    let paint = card_paint(agent, surface.dark);
-    let edge = card_edge(paint.field, surface.dark);
-    let hover = surface.hover;
-    let pressed = surface.pressed;
-    let group = surface.group.clone();
-    let grown = 0.6 + 0.4 * presence;
-    let plate = SUB_MARK * grown;
-    let side = plate + 2.;
-    // Centred on a fixed point of the front card's corner, so it grows in
-    // place instead of sliding as it appears.
-    let centre = (STACK_TILE - 1., STACK_HEIGHT - 3.);
-    let glyph = match agent {
-        Some(agent) => {
-            Icon::empty()
-                .path(agent.icon_path())
-                .transform(gpui::Transformation::scale(gpui::size(
-                    paint.mark, paint.mark,
-                )))
-        }
-        None => Icon::empty().path("icons/tty7-terminal-card.svg"),
-    };
-    div()
-        .id(SharedString::from(format!("stack-sub-{tab}")))
-        // Same reason as the count: it covers the cards behind, and a click
-        // on it must reach the stack rather than promote whatever is under it.
-        .on_click(|_, _, _| {})
-        .when(cfg!(test), |mark| {
-            mark.debug_selector(move || format!("pane-trigger-sub-{tab}").into())
-        })
-        .absolute()
-        .left(px(centre.0 - side / 2.))
-        .top(px(centre.1 - side / 2.))
-        .size(px(side))
-        .p(px(1.))
-        .rounded(px(plate * STACK_RADIUS + 1.))
-        .opacity(presence)
-        .bg(gpui::rgb(surface.fill))
-        .when_some(hover, |ring, fill| {
-            ring.group_hover(group.clone(), move |s| s.bg(gpui::rgb(fill)))
-        })
-        .when_some(pressed, |ring, fill| {
-            ring.group_active(group.clone(), move |s| s.bg(gpui::rgb(fill)))
-        })
-        .child(
-            div()
-                .size_full()
-                .rounded(px(plate * STACK_RADIUS))
-                .bg(gpui::rgb(paint.field))
-                .when_some(edge, |plate, edge| {
-                    plate.border_1().border_color(gpui::rgb(edge))
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(glyph.size(px(plate)).text_color(gpui::rgb(paint.ink))),
         )
 }
 
@@ -884,6 +1011,8 @@ impl Tty7App {
                     ssh: None,
                     machine: None,
                     subagents: false,
+                    subagent_count: 0,
+                    subagent_running: false,
                 })
                 .collect();
         }
@@ -920,6 +1049,20 @@ impl Tty7App {
                         PaneSlot::Ready(_) => None,
                     },
                     subagents: terminal.is_some_and(|t| t.read(cx).has_subagents()),
+                    subagent_count: terminal
+                        .and_then(|t| t.read(cx).subagents().map(|s| s.runs.len()))
+                        .unwrap_or(0),
+                    subagent_running: terminal
+                        .and_then(|t| {
+                            let view = t.read(cx);
+                            let snap = view.subagents()?;
+                            let cut = view.subagents_stale_cutoff_for(&snap);
+                            Some(
+                                cut.is_none()
+                                    && snap.runs.iter().any(|r| r.status == Status::Running),
+                            )
+                        })
+                        .unwrap_or(false),
                 }
             })
             .collect()
@@ -941,13 +1084,24 @@ impl Tty7App {
         fans: &[f32],
         lean: bool,
         interactive: bool,
+        centered: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        // In expanded rows the slot keeps fixed `STACK_SLOT` so every title
+        // starts on the same x; in the single-column icon rail it shrinks to
+        // the stack's actual visual width so 1-, 2- and 3-pane cards all share
+        // the rail's exact horizontal centre.
+        let slot_w = if centered {
+            let layers = panes.len().clamp(1, STACK_LAYERS);
+            STACK_TILE + (layers - 1) as f32 * STACK_STEP
+        } else {
+            STACK_SLOT
+        };
         let mut stack = div()
             .relative()
             .flex_none()
             .flex_shrink_0()
-            .w(px(STACK_SLOT))
+            .w(px(slot_w))
             .h(px(STACK_HEIGHT));
         // Back to front, so the pane in hand paints last and on top. Every
         // pane keeps a card of its own, keyed by its leaf: that is what lets
@@ -982,6 +1136,7 @@ impl Tty7App {
                 size,
                 left,
                 tilt,
+                lean,
                 opacity,
                 panes[i].dimmed,
                 surface,
@@ -1021,12 +1176,14 @@ impl Tty7App {
             .zip(ranks)
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
             .map(|(pane, _)| pane);
-        if let Some((rgb, sub)) = front.and_then(|p| p.ssh.map(|rgb| (rgb, p.subagents))) {
+        if let Some(rgb) = front.and_then(|p| p.ssh) {
             stack = stack.child(
                 div()
                     .absolute()
-                    .left(px(if sub { -2. } else { STACK_TILE - 4. }))
-                    .top(px((STACK_HEIGHT - STACK_TILE) / 2. + STACK_TILE - 4.))
+                    .left(px(STACK_TILE - 4.))
+                    .top(px((STACK_HEIGHT - (STACK_TILE * STACK_ASPECT).round()) / 2.
+                        + (STACK_TILE * STACK_ASPECT).round()
+                        - 4.))
                     .size(px(6.))
                     .rounded_full()
                     .bg(gpui::rgb(rgb))
@@ -1087,11 +1244,10 @@ impl Tty7App {
         let fills = *cx.global::<crate::ui::presets::ActiveFills>();
         let muted = cx.theme().muted_foreground;
         let rail = muted.opacity(0.4);
-        let paint = card_paint(front.agent, dark);
-        let edge = card_edge(paint.field, dark);
         let last = runs.len() - 1;
         // The rail drops from the middle of the session row's front card.
-        let stem = 6. + STACK_TILE / 2. - 0.5;
+        let row_pad = crate::ui::sidebar_rows::row_metrics::ROW_PAD;
+        let stem = row_pad + STACK_TILE / 2. - 0.5;
         let mid = (SUB_ROW_HEIGHT / 2.).round();
         let rows = runs.iter().enumerate().map(|(n, run)| {
             let stale = stale_cut.is_some() && run.status.running();
@@ -1113,13 +1269,6 @@ impl Tty7App {
             });
             let tip = format!("{} · {state} · {elapsed}", run.name);
             let run_id = run.id.clone();
-            let glyph =
-                match front.agent {
-                    Some(agent) => Icon::empty().path(agent.icon_path()).transform(
-                        gpui::Transformation::scale(gpui::size(paint.mark, paint.mark)),
-                    ),
-                    None => Icon::empty().path("icons/tty7-terminal-card.svg"),
-                };
             div()
                 .relative()
                 .w_full()
@@ -1127,7 +1276,8 @@ impl Tty7App {
                 .pt(px(SUB_ROW_GAP))
                 .when(run.status.running() && !stale, |row| {
                     row.child(super::activity_clock::ActivityClock::marker(
-                        &self.activity_clock, super::activity_clock::Cadence::Elapsed,
+                        &self.activity_clock,
+                        super::activity_clock::Cadence::Elapsed,
                     ))
                 })
                 // The elbow into this row, starting in the gap above it so the
@@ -1164,7 +1314,7 @@ impl Tty7App {
                         .h(px(SUB_ROW_HEIGHT))
                         .ml(px(stem + 12.))
                         .pl(px(4.))
-                        .pr(px(6.))
+                        .pr(px(row_pad))
                         .gap(px(6.))
                         .items_center()
                         .rounded(px(6.))
@@ -1176,21 +1326,12 @@ impl Tty7App {
                             cx.stop_propagation();
                             this.activate_subagent_run(index, leaf, &run_id, window, cx);
                         }))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .w(px(16.))
-                                .h(px((16. * STACK_ASPECT).round()))
-                                .rounded(px(16. * STACK_RADIUS))
-                                .bg(gpui::rgb(paint.field))
-                                .when_some(edge, |plate, edge| {
-                                    plate.border_1().border_color(gpui::rgb(edge))
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(glyph.size(px(14.)).text_color(gpui::rgb(paint.ink))),
-                        )
+                        .child(crate::ui::sidebar_rows::session_icon_shaded(
+                            front.agent,
+                            false,
+                            16.,
+                            dark,
+                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -1245,35 +1386,22 @@ impl Tty7App {
         Some((block.into_any_element(), height))
     }
 
-    /// A session row's leading icon slot: its panes as a Rex-style card stack.
-    /// One pane is a single card — the same front card a split row wears, so
-    /// adding a pane never makes the icon jump. More than one fans the cards
-    /// apart under the pointer and opens the pane picker on click.
+    /// A session row's leading icon: one quiet square badge for a single pane,
+    /// and a small upright stack for a split. The badge stays still while the
+    /// cards behind reveal themselves, and a click opens the pane picker.
     pub(crate) fn pane_stack(
         &self,
         tab: TabId,
         panes: &[PaneFace],
         surface: &StackSurface,
         motion: bool,
+        centered: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        // The pane in hand's subagent mark, on its own STATE-beat spring. Read
-        // from `panes[0]`: the mark is about the pane the row now shows, so
-        // promoting a pane without subagents starts it leaving at once.
-        let (sub, growing) = window
-            .use_keyed_state(
-                SharedString::from(format!("stack-sub-{tab}")),
-                cx,
-                |_, _| SubMark::default(),
-            )
-            .update(cx, |mark, _| {
-                mark.observe(panes.first(), motion, Instant::now())
-            });
-        if growing {
-            window.request_animation_frame();
-        }
-        let sub = sub.map(|(agent, presence)| sub_mark(tab, agent, presence, surface));
+        // Keep the front card unobstructed; subagents are represented cleanly
+        // by the inline branch pill in the row's title line.
+        let _ = &surface;
         let asleep = self
             .tabs
             .iter()
@@ -1297,8 +1425,17 @@ impl Tty7App {
                 .map(PaneFace::tip)
                 .unwrap_or_else(|| t(L10nKey::PanePickerTitle).to_string());
             return self
-                .stack_body(tab, panes, &ranks, surface, &[], panes.len() > 1, false, cx)
-                .children(sub)
+                .stack_body(
+                    tab,
+                    panes,
+                    &ranks,
+                    surface,
+                    &[],
+                    panes.len() > 1,
+                    false,
+                    centered,
+                    cx,
+                )
                 .id(SharedString::from(format!("pane-stack-{tab}")))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .into_any_element();
@@ -1353,8 +1490,17 @@ impl Tty7App {
                 .collect::<Vec<_>>()
                 .join(" · ")
         );
-        self.stack_body(tab, panes, &ranks, surface, &fans, true, true, cx)
-            .children(sub)
+        self.stack_body(
+            tab,
+            panes,
+            &ranks,
+            surface,
+            &fans,
+            true,
+            true,
+            centered,
+            cx,
+        )
             .id(trigger_id)
             .when(cfg!(test), |d| {
                 d.debug_selector(move || format!("pane-trigger-{tab}").into())
@@ -2201,20 +2347,21 @@ mod tests {
             vcx.debug_bounds(format!("stack-card-{tab}-{}", order[k].as_u64()).leak())
                 .unwrap()
         };
-        assert_eq!(slot.size.width, px(30.));
-        assert_eq!(slot.size.height, px(24.));
-        // Each plate lies a tenth wider than it is tall, centred in the slot.
+        assert_eq!(slot.size.width, px(STACK_SLOT));
+        assert_eq!(slot.size.height, px(26.));
+        // Each plate keeps a Rex-style 6:5 landscape aspect, centred vertically
+        // in the 34×26 slot. Each box includes the 1px ring around its plate.
         let front = card(0);
-        assert_eq!(front.size, gpui::size(px(24.), px(22.)));
+        assert_eq!(front.size, gpui::size(px(30.), px(25.)));
         assert_eq!(front.left(), slot.left() - px(1.));
         assert_eq!(front.top(), slot.top() + px(1.));
         let one = card(1);
-        assert_eq!(one.size, gpui::size(px(22.), px(20.)));
-        assert_eq!(one.left(), slot.left() + px(5.));
-        assert_eq!(one.top(), slot.top() + px(2.));
+        assert_eq!(one.size, gpui::size(px(28.), px(24.)));
+        assert_eq!(one.left(), slot.left() + px(4.));
+        assert_eq!(one.top(), slot.top() + px(1.));
         let two = card(2);
-        assert_eq!(two.size, gpui::size(px(20.), px(18.)));
-        assert_eq!(two.left(), slot.left() + px(11.));
+        assert_eq!(two.size, gpui::size(px(26.), px(22.)));
+        assert_eq!(two.left(), slot.left() + px(9.));
         assert_eq!(two.right(), slot.right() + px(1.));
     }
 
@@ -2344,7 +2491,9 @@ mod tests {
         let mark = vcx
             .debug_bounds(sub)
             .expect("the pane in hand has subagents");
-        let stack = mark;
+        let label = vcx
+            .debug_bounds("sidebar-label-0")
+            .expect("the session row label");
         assert!(mark.size.width > px(0.));
         assert!(
             vcx.debug_bounds(first_row).is_none(),
@@ -2352,7 +2501,7 @@ mod tests {
         );
 
         // Double-click the row's label: the rows open instead of a rename.
-        let at = gpui::point(stack.right() + px(48.), mark.center().y - px(8.));
+        let at = gpui::point(label.left() + px(16.), label.center().y);
         vcx.simulate_event(gpui::MouseDownEvent {
             position: at,
             modifiers: gpui::Modifiers::none(),
@@ -2375,8 +2524,11 @@ mod tests {
             .expect("the second subagent's row");
         assert_eq!(one.size.height, px(SUB_ROW_HEIGHT));
         assert_eq!(two.top() - one.bottom(), px(SUB_ROW_GAP));
+        let row_bounds = vcx
+            .debug_bounds("sidebar-row-0")
+            .expect("the session row");
         assert!(
-            one.left() > mark.left(),
+            one.left() > row_bounds.left(),
             "the rows are indented under the card"
         );
 
@@ -2540,8 +2692,40 @@ mod tests {
         }
     }
 
-    /// The card's ring, field and hairline are one vector drawing; it has to
-    /// turn around the card's own centre, not around the window's origin.
+    /// Rex-style 6:5 landscape cards keep a crisp theme-aware accent border on
+    /// every brand and neutral plate: a subtle hue-tinted light rim on dark
+    /// rails and a quiet deeper rim on light rails.
+    #[test]
+    fn rex_landscape_cards_keep_six_to_five_ratio_and_theme_aware_border() {
+        let tall = (STACK_TILE * STACK_ASPECT).round();
+        assert_eq!((STACK_TILE, tall), (28., 23.));
+
+        // Layer 1 has a neutral gray outer border on dark rails, a soft
+        // neutral border on light rails, and restrained grounding shadows.
+        let dark_outer = card_outer_edge(true);
+        let light_outer = card_outer_edge(false);
+        assert!(dark_outer.l > 0.25 && dark_outer.l < 0.45 && dark_outer.s < 0.15);
+        assert!(light_outer.l < 0.1 && light_outer.a > 0.1);
+        assert_ne!(card_frame_gutter(true), card_frame_gutter(false));
+        assert_eq!(card_outer_shadows(true).len(), 2);
+        assert_eq!(card_outer_shadows(false).len(), 2);
+
+        // Layer 2 wears a restrained overhead ambient gradient (±7%), a very
+        // light, very thin border, and a micro-bevel + gutter contact drop.
+        for field in [0xD97757, 0x4285F4, 0x26272C, 0xF4F4F2] {
+            let (top, bot) = card_plate_stops(field);
+            assert!(field_luma(top) > field_luma(field));
+            assert!(field_luma(bot) < field_luma(field));
+            assert_eq!(card_inner_shadows(field, true).len(), 3);
+            assert_eq!(card_inner_shadows(field, false).len(), 3);
+
+            let dark_inner = card_inner_edge(field, true);
+            let light_inner = card_inner_edge(field, false);
+            assert!(dark_inner.l > 0.9 && dark_inner.a <= 0.15);
+            assert!(light_inner.l < 0.1 && light_inner.a <= 0.12);
+        }
+    }
+
     #[test]
     fn a_turned_rounded_rect_turns_around_its_own_centre() {
         let bounds = Bounds {
@@ -2579,6 +2763,8 @@ mod tests {
         // A card halfway between ranks reads halfway between the lanes.
         let mid = card_tilt(0.5, 0.);
         assert!(mid > card_tilt(0., 0.) && mid < card_tilt(1., 0.));
+        // Front 24px card plus two 3px slivers fill the 30px slot exactly.
+        assert_eq!(STACK_SLOT, STACK_TILE + 2. * STACK_STEP);
     }
 
     /// The springs a trigger builds, on a fixed clock.

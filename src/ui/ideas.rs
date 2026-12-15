@@ -470,6 +470,55 @@ fn set_idea_status_in(dir: &Path, id: &str, status: IdeaStatus) -> Result<(), St
     write_atomic(&file, &out)
 }
 
+/// Rewrite or insert one idea's `kind:` line, leaving every other byte alone.
+/// Placed immediately after `status:` when the idea had no kind yet, matching
+/// Emma's frontmatter order.
+pub(crate) fn set_idea_kind(id: &str, kind: IdeaKind) -> Result<(), String> {
+    let dir = ideas_dir().ok_or_else(|| "Cannot find the user's home directory".to_string())?;
+    set_idea_kind_in(&dir, id, kind)
+}
+
+fn set_idea_kind_in(dir: &Path, id: &str, kind: IdeaKind) -> Result<(), String> {
+    let name = format!("{id}.md");
+    if !is_idea_file_name(&name) {
+        return Err("无效的条目 id".to_string());
+    }
+    let root = dir
+        .parent()
+        .ok_or_else(|| "Idea directory has no parent".to_string())?;
+    let _lock = IdeaLock::acquire(root)?;
+    let file = dir.join(&name);
+    let contents = fs::read_to_string(&file).map_err(|error| format!("无法读取条目: {error}"))?;
+    let (front, _) =
+        split_frontmatter(&contents).ok_or_else(|| "条目缺少 frontmatter".to_string())?;
+    let front_end = front.as_ptr() as usize - contents.as_ptr() as usize + front.len();
+    let has_kind = front.lines().any(|line| line.starts_with("kind:"));
+    let key = kind.key();
+    let mut out = String::with_capacity(contents.len() + 16);
+    let mut written = false;
+    let mut offset = 0;
+    for raw in contents.split_inclusive('\n') {
+        let inside = offset < front_end && offset > 0;
+        offset += raw.len();
+        if inside && !written && has_kind && raw.starts_with("kind:") {
+            let ending = if raw.ends_with("\r\n") { "\r\n" } else { "\n" };
+            out.push_str(&format!("kind: {key}{ending}"));
+            written = true;
+        } else if inside && !written && !has_kind && raw.starts_with("status:") {
+            let ending = if raw.ends_with("\r\n") { "\r\n" } else { "\n" };
+            out.push_str(raw);
+            out.push_str(&format!("kind: {key}{ending}"));
+            written = true;
+        } else {
+            out.push_str(raw);
+        }
+    }
+    if !written {
+        return Err("条目缺少 status 字段".to_string());
+    }
+    write_atomic(&file, &out)
+}
+
 /// Bind an idea to a project by rewriting the `project` key of its
 /// frontmatter, leaving every other byte alone. The Inbox uses it for a task
 /// filed without a project: an agent needs one to run in.
@@ -1024,6 +1073,31 @@ mod tests {
         assert!(set_idea_project_in(&dir, &idea.id, " ", path).is_err());
         assert!(set_idea_project_in(&dir, "../escape", "essrj", path).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), again);
+        assert!(!home.path().join(".emma/.ideas.lock").exists());
+    }
+
+    #[test]
+    fn kind_rewrite_updates_or_inserts_after_status() {
+        let (home, dir) = fixture();
+        let idea =
+            create_idea_in(&dir, "记个想法", "kind: 正文里的这行不动", None, None, None).unwrap();
+        let file = dir.join(format!("{}.md", idea.id));
+
+        // Absent → inserted right after status:.
+        set_idea_kind_in(&dir, &idea.id, IdeaKind::Enhance).unwrap();
+        let after = fs::read_to_string(&file).unwrap();
+        assert!(after.contains("status: pending\nkind: enhance\n"));
+        assert!(after.contains("kind: 正文里的这行不动"));
+        assert_eq!(scan_ideas_in(&dir, None)[0].kind, Some(IdeaKind::Enhance));
+
+        // Existing → replaced in place.
+        set_idea_kind_in(&dir, &idea.id, IdeaKind::Bug).unwrap();
+        let again = fs::read_to_string(&file).unwrap();
+        assert!(again.contains("status: pending\nkind: bug\n"));
+        assert!(!again.contains("kind: enhance"));
+        assert_eq!(scan_ideas_in(&dir, None)[0].kind, Some(IdeaKind::Bug));
+
+        assert!(set_idea_kind_in(&dir, "../escape", IdeaKind::Docs).is_err());
         assert!(!home.path().join(".emma/.ideas.lock").exists());
     }
 

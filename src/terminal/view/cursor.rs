@@ -271,9 +271,10 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> CursorPaint {
         let now = self.cursor_animation.clock.elapsed();
-        let enabled = crate::ui::motion::grid_motion_enabled() && cx
-            .try_global::<Config>()
-            .is_some_and(|config| config.cursor_motion == MotionSetting::Smooth)
+        let enabled = crate::ui::motion::grid_motion_enabled()
+            && cx
+                .try_global::<Config>()
+                .is_some_and(|config| config.cursor_motion == MotionSetting::Smooth)
             && focused
             && self.displayed.load(std::sync::atomic::Ordering::Relaxed)
             && at_bottom

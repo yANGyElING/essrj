@@ -101,7 +101,9 @@ fn scale_for(style: u8, length: Duration) -> Duration {
         OFF => INSTANT,
         // Integer arithmetic, so 300ms comes back as exactly 180ms and a
         // duration is never a nanosecond off the number the row shows.
-        SNAPPY => Duration::from_nanos((length.as_nanos() * SNAPPY_TENTHS / 10) as u64).max(INSTANT),
+        SNAPPY => {
+            Duration::from_nanos((length.as_nanos() * SNAPPY_TENTHS / 10) as u64).max(INSTANT)
+        }
         _ => length,
     }
 }
@@ -141,6 +143,9 @@ mod tests {
         // Nothing in a test process writes the cell, so it stays at the
         // shipped preference.
         assert_eq!(style(), NATURAL);
-        assert_eq!(scale_for(SNAPPY, Duration::from_millis(150)), Duration::from_millis(90));
+        assert_eq!(
+            scale_for(SNAPPY, Duration::from_millis(150)),
+            Duration::from_millis(90)
+        );
     }
 }

@@ -994,7 +994,11 @@ fn segment_row(row: &[RenderCell]) -> Vec<RowSeg> {
             cells += 1;
             col += 1;
         }
-        segs.push(RowSeg::Run { start, cells, text: text.into() });
+        segs.push(RowSeg::Run {
+            start,
+            cells,
+            text: text.into(),
+        });
     }
     segs
 }
@@ -1667,13 +1671,9 @@ fn paint_glyphs_in_rows(
             let run = matches!(seg, RowSeg::Run { .. });
             let wide = matches!(seg, RowSeg::Wide { .. });
             let (start, cells, text, force_width, solo) = match seg {
-                RowSeg::Run { start, cells, text } => (
-                    start,
-                    cells,
-                    text,
-                    Some(geom.cell_width),
-                    false,
-                ),
+                RowSeg::Run { start, cells, text } => {
+                    (start, cells, text, Some(geom.cell_width), false)
+                }
                 RowSeg::Wide { start, cells, text } => {
                     (start, cells, text, Some(geom.cell_width * 2.), false)
                 }
@@ -2085,7 +2085,11 @@ fn paint_moving_cursor(
     let col = (position.col.max(0.).floor() as usize).min(geom.cols - 1);
     // A wide character's block covers both of its cells once it lands; match
     // that width in flight, so the caret does not shrink as it arrives.
-    let rect = caret_block(geom, position, caret_covers_wide(grid.cells, geom.cols, row, col));
+    let rect = caret_block(
+        geom,
+        position,
+        caret_covers_wide(grid.cells, geom.cols, row, col),
+    );
     window.paint_quad(fill(rect, colors.caret));
     let ink = crate::ui::presets::caret_ink(colors.caret, colors.default_bg, colors.default_fg);
     window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
@@ -2205,7 +2209,10 @@ impl RowCache {
         if let Some(row) = self.rows.get(&key) {
             return row.clone();
         }
-        let row = CachedRow { cells: build().into(), segments: RowSegments::default() };
+        let row = CachedRow {
+            cells: build().into(),
+            segments: RowSegments::default(),
+        };
         while self.cells + row.cells.len() > 65_536 || self.rows.len() >= 256 {
             let Some(old) = self.order.pop_front() else {
                 break;
@@ -2246,7 +2253,11 @@ impl From<&super::search::SearchState> for SearchProjection {
         Self {
             matches: Arc::downgrade(&search.matches),
             revisions: Arc::downgrade(&search.row_revisions),
-            scanned: (search.scanned_screen, search.scanned_topology, search.scanned_scrolled),
+            scanned: (
+                search.scanned_screen,
+                search.scanned_topology,
+                search.scanned_scrolled,
+            ),
             first: search.first_match,
             current: search.current_index,
         }
@@ -2296,12 +2307,20 @@ impl GridSnapshot {
     pub(super) fn assert_glyph_plans_match(&self, cells: &[RenderCell]) {
         let (rows, cols) = self.viewport_size;
         let (plans, sliver_plans) = self.glyph_plans.split_at(rows);
-        let grid = GlyphGrid { cells, plans, inverted_row: None };
+        let grid = GlyphGrid {
+            cells,
+            plans,
+            inverted_row: None,
+        };
         for (row, cells) in cells.chunks_exact(cols).enumerate() {
             assert_eq!(grid.segments(row, cols).as_ref(), segment_row(cells));
         }
         if let Some(sliver) = &self.sliver {
-            let grid = GlyphGrid { cells: sliver, plans: sliver_plans, inverted_row: None };
+            let grid = GlyphGrid {
+                cells: sliver,
+                plans: sliver_plans,
+                inverted_row: None,
+            };
             assert_eq!(grid.segments(0, cols).as_ref(), segment_row(sliver));
         }
     }
@@ -2416,7 +2435,9 @@ impl TerminalElement {
         let has_selection;
         let mut glyph_plans;
         let projection_colors = ProjectionColors {
-            ansi16: cx.try_global::<super::palette::ActivePalette>().map(|active| active.ansi16),
+            ansi16: cx
+                .try_global::<super::palette::ActivePalette>()
+                .map(|active| active.ansi16),
             fg: colors.fg_rgb,
             bg: colors.bg_rgb,
             legible_dim: colors.legible_dim,
@@ -3310,7 +3331,11 @@ impl Element for TerminalElement {
                     window,
                     cx,
                     &sg,
-                    GlyphGrid { cells: row, plans: sliver_plans, inverted_row: None },
+                    GlyphGrid {
+                        cells: row,
+                        plans: sliver_plans,
+                        inverted_row: None,
+                    },
                     font_size,
                     &base_font,
                     bold_font.as_ref(),
@@ -3580,10 +3605,18 @@ mod tests {
         let colors = caret_colors();
         for _ in 0..2 {
             let restore = invert_cursor_cell(&mut cells, 4, 0, 1, &colors).unwrap();
-            let grid = GlyphGrid { cells: &cells, plans: &plans, inverted_row: Some(0) };
+            let grid = GlyphGrid {
+                cells: &cells,
+                plans: &plans,
+                inverted_row: Some(0),
+            };
             assert_eq!(grid.segments(0, 4).as_ref(), segment_row(&cells));
             restore.restore(&mut cells);
-            let grid = GlyphGrid { cells: &cells, plans: &plans, inverted_row: None };
+            let grid = GlyphGrid {
+                cells: &cells,
+                plans: &plans,
+                inverted_row: None,
+            };
             assert_eq!(grid.segments(0, 4).as_ref(), [run(0, 4, "abcd")]);
             assert_eq!(plan.get().unwrap(), &[run(0, 4, "abcd")]);
         }
@@ -3601,7 +3634,10 @@ mod tests {
             let (hit, current) = crate::ui::presets::match_wash_targets(bg, fg);
             let wash = |target| to_hsla(unpack_rgb(crate::ui::presets::wash(bg, tint, target)));
             for _ in 0..2 {
-                assert_eq!(PaintColors::match_washes(bg, fg, tint), (wash(hit), wash(current)));
+                assert_eq!(
+                    PaintColors::match_washes(bg, fg, tint),
+                    (wash(hit), wash(current))
+                );
             }
         }
     }

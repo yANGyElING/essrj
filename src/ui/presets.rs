@@ -646,6 +646,12 @@ impl Theme {
             });
         }
         ActivePalette {
+            generation: 0,
+            dark: self.dark,
+            foreground: rgb_bytes(fg),
+            background: rgb_bytes(bg),
+            cursor: rgb_bytes(self.neutrals().caret),
+            selection: rgb_bytes(self.neutrals().selection),
             ansi16,
             sel_bg: rgb_bytes(mix(bg, fg, 0.24)),
         }
@@ -989,7 +995,7 @@ fn at_least(ink: u32, toward: u32, surface: u32, target: f32) -> u32 {
     legible_ink(surface, lifted, target)
 }
 
-fn legible_ink(bg: u32, seed: u32, floor: f32) -> u32 {
+pub(crate) fn legible_ink(bg: u32, seed: u32, floor: f32) -> u32 {
     if contrast(seed, bg) >= floor {
         return seed;
     }

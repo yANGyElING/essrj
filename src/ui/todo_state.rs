@@ -1,13 +1,16 @@
 //! The Inbox workbench's state and the actions that change it: refresh,
 //! hand-off to an agent, jump to the running pane, discard and reopen.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, Window};
+use gpui::{AppContext as _, Bounds, Context, Pixels, Point, Window};
 
+use crate::core::config::Config;
 use crate::ui::app::Tty7App;
-use crate::ui::ideas::IdeaStatus;
+use crate::ui::ideas::{IdeaKind, IdeaStatus};
 use crate::ui::inbox_tasks::{self as inbox, InboxAgent, InboxIndex, Phase, Task, ViewMode};
 
 const POLL: Duration = Duration::from_secs(2);
@@ -20,7 +23,7 @@ pub(crate) struct TodoToast {
     serial: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum StatusFilter {
     Pending,
     Running,
@@ -58,6 +61,20 @@ impl StatusFilter {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TodoMenuKind {
+    TaskKind(String),
+    ComposeKind,
+    ComposeProject,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TodoMenu {
+    pub(crate) kind: TodoMenuKind,
+    /// Window-space position where the trigger was clicked.
+    pub(crate) position: Point<Pixels>,
+}
+
 #[derive(Default)]
 pub(crate) struct TodoUi {
     pub(crate) index: InboxIndex,
@@ -70,10 +87,19 @@ pub(crate) struct TodoUi {
     pub(crate) panel: Option<String>,
     /// The project a new task is filed under: `(name, path)`.
     pub(crate) compose_project: Option<(String, String)>,
-    /// Whether the composer is showing the project list instead of its input.
+    /// Legacy alias kept in sync when the project picker menu opens.
     pub(crate) compose_project_open: bool,
+    /// Single active floating dropdown (kind picker on a card/panel/composer or
+    /// project picker inside the inline composer).
+    pub(crate) menu: Option<TodoMenu>,
+    /// Last painted window bounds of `todo-workbench`, used to place floating
+    /// dropdown menus in workbench-local coordinates without scroll clipping.
+    pub(crate) workbench_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Board columns the user explicitly collapsed into 44px vertical rails.
+    pub(crate) collapsed_lanes: BTreeSet<StatusFilter>,
+    /// Empty auto-collapsed lanes (`Paused`) the user explicitly expanded.
+    pub(crate) expanded_empty_lanes: BTreeSet<StatusFilter>,
     pub(crate) filter_kind: Option<crate::ui::ideas::IdeaKind>,
-    pub(crate) kind_filter_expanded: bool,
     pub(crate) project_filter_expanded: bool,
     /// Bumped on every 列表/看板 switch so each swap gets its own fade
     /// instead of reusing the previous one's finished clock.
@@ -93,6 +119,30 @@ pub(crate) struct TodoUi {
 impl TodoUi {
     pub(crate) fn task(&self, id: &str) -> Option<&Task> {
         self.tasks.iter().find(|task| task.id() == id)
+    }
+
+    /// Empty `已暂停` auto-folds into a narrow vertical rail unless expanded;
+    /// any column folded by the user stays folded until clicked open.
+    pub(crate) fn lane_collapsed(&self, lane: StatusFilter, count: usize) -> bool {
+        if self.collapsed_lanes.contains(&lane) {
+            return true;
+        }
+        lane == StatusFilter::Paused && count == 0 && !self.expanded_empty_lanes.contains(&lane)
+    }
+
+    pub(crate) fn collapse_lane(&mut self, lane: StatusFilter) {
+        self.collapsed_lanes.insert(lane);
+        self.expanded_empty_lanes.remove(&lane);
+    }
+
+    pub(crate) fn expand_lane(&mut self, lane: StatusFilter) {
+        self.collapsed_lanes.remove(&lane);
+        self.expanded_empty_lanes.insert(lane);
+    }
+
+    pub(crate) fn close_menu(&mut self) {
+        self.menu = None;
+        self.compose_project_open = false;
     }
 }
 
@@ -396,12 +446,17 @@ impl Tty7App {
                 break;
             };
             let started_at = crate::ui::todo::unix_now();
+            let config = cx.global::<Config>();
+            let model = config.agent_model.clone();
+            let thinking = config.agent_effort.clone();
             for id in ids {
                 let record = inbox::TaskRecord {
                     phase,
                     agent,
                     started_at,
                     batch: (phase == Phase::Build).then(|| name.clone()),
+                    model: model.clone(),
+                    thinking: thinking.clone(),
                 };
                 self.todo_ui.index.since.insert(id.clone(), started_at);
                 self.todo_ui.index.records.insert(id.clone(), record);
@@ -452,15 +507,40 @@ impl Tty7App {
 
     /// The status word and its ink, as every view shows them.
     pub(crate) fn todo_status(&self, task: &Task, cx: &gpui::App) -> (&'static str, gpui::Hsla) {
-        if self.todo_interrupted(task, cx) {
-            ("已中断", crate::ui::todo::Colors::new(cx).red)
+        let colors = crate::ui::todo::Colors::new(cx);
+        if task.idea.status == IdeaStatus::Paused {
+            ("已暂停", colors.amber)
+        } else if self.todo_interrupted(task, cx) {
+            ("已中断", colors.red)
         } else if task.waiting() {
-            ("等你回答", crate::ui::todo::Colors::new(cx).red)
+            ("待决策", colors.amber)
         } else {
             (
                 task.stage.label(),
                 crate::ui::todo::stage_ink(task.stage, cx),
             )
+        }
+    }
+
+    /// Model and reasoning effort shown in a task's header: live session first,
+    /// then the hand-off snapshot in `inbox.json`.
+    pub(crate) fn todo_model_thinking(
+        &self,
+        task: &Task,
+        cx: &gpui::App,
+    ) -> (Option<String>, Option<String>) {
+        if let Some(pane) = self.todo_pane(task.id(), cx) {
+            let (live_model, live_thinking) = self.pane_agent_model_thinking(pane, cx);
+            if live_model.is_some() || live_thinking.is_some() {
+                return (
+                    live_model.or_else(|| task.record.as_ref().and_then(|r| r.model.clone())),
+                    live_thinking.or_else(|| task.record.as_ref().and_then(|r| r.thinking.clone())),
+                );
+            }
+        }
+        match &task.record {
+            Some(record) => (record.model.clone(), record.thinking.clone()),
+            None => (None, None),
         }
     }
 
@@ -628,7 +708,12 @@ impl Tty7App {
         self.todo_write_status(ids, IdeaStatus::Pending, cx);
     }
 
-    fn todo_write_status(&mut self, ids: Vec<String>, status: IdeaStatus, cx: &mut Context<Self>) {
+    pub(crate) fn todo_write_status(
+        &mut self,
+        ids: Vec<String>,
+        status: IdeaStatus,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let error = cx
                 .background_spawn(async move {
@@ -644,6 +729,86 @@ impl Tty7App {
             });
         })
         .detach();
+    }
+
+    /// Update an existing idea's `kind` frontmatter from the dropdown pill.
+    pub(crate) fn todo_set_kind(&mut self, id: String, kind: IdeaKind, cx: &mut Context<Self>) {
+        let prev = self.todo_ui.task(&id).and_then(|t| t.idea.kind);
+        if prev == Some(kind) {
+            return;
+        }
+        if let Some(task) = self.todo_ui.tasks.iter_mut().find(|t| t.id() == id) {
+            task.idea.kind = Some(kind);
+        }
+        let label = crate::ui::todo::todo_kind_label(kind);
+        self.todo_toast(format!("类型已改为「{label}」"), Vec::new(), cx);
+        let id_bg = id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { crate::ui::ideas::set_idea_kind(&id_bg, kind) })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(()) => app.todo_refresh(cx),
+                Err(error) => {
+                    if let Some(task) = app.todo_ui.tasks.iter_mut().find(|t| t.id() == id) {
+                        task.idea.kind = prev;
+                    }
+                    app.todo_toast(error, Vec::new(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Pause a task (moves it to `已暂停` and opens the lane if it was folded).
+    pub(crate) fn todo_pause(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(task) = self.todo_ui.tasks.iter_mut().find(|t| t.id() == id) {
+            task.idea.status = IdeaStatus::Paused;
+        }
+        self.todo_ui.expand_lane(StatusFilter::Paused);
+        self.todo_write_status(vec![id], IdeaStatus::Paused, cx);
+        self.todo_toast("已移至「已暂停」", Vec::new(), cx);
+    }
+
+    /// Drag-and-drop a board card onto another status column.
+    pub(crate) fn todo_move_to_lane(
+        &mut self,
+        id: String,
+        target: StatusFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self.todo_ui.task(&id).cloned() else {
+            return;
+        };
+        if target.matches(&task) {
+            return;
+        }
+        self.todo_ui.expand_lane(target);
+        match target {
+            StatusFilter::Pending => {
+                self.todo_reopen(vec![id], cx);
+                self.todo_toast("已移至「待办」", Vec::new(), cx);
+            }
+            StatusFilter::Running => {
+                let agent = self.todo_ui.index.agent;
+                if task.idea.status == IdeaStatus::Paused {
+                    self.todo_write_status(vec![id.clone()], IdeaStatus::Pending, cx);
+                    self.todo_retry(&id, window, cx);
+                } else if task.stage == inbox::Stage::Designed {
+                    self.todo_handoff(vec![id], Phase::Build, agent, window, cx);
+                } else {
+                    self.todo_handoff(vec![id], Phase::Design, agent, window, cx);
+                }
+            }
+            StatusFilter::Paused => {
+                self.todo_pause(id, cx);
+            }
+            StatusFilter::Closed => {
+                self.todo_write_status(vec![id], IdeaStatus::Implemented, cx);
+                self.todo_toast("已移至「已关闭」", Vec::new(), cx);
+            }
+        }
     }
 
     pub(crate) fn todo_copy(&mut self, text: String, cx: &mut Context<Self>) {

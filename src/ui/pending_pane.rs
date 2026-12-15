@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui::{
-    AnimationExt as _, Context, EventEmitter, FocusHandle, Focusable, SharedString,
-    Window, div, prelude::*, px,
+    AnimationExt as _, Context, EventEmitter, FocusHandle, Focusable, SharedString, Window, div,
+    prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -84,8 +84,7 @@ impl Render for PendingPane {
             PendingState::Connecting => v_flex()
                 .items_center()
                 .gap(px(10.))
-                .child(
-                    if crate::ui::motion::enabled() {
+                .child(if crate::ui::motion::enabled() {
                     Icon::new(IconName::LoaderCircle)
                         .size(px(18.))
                         .text_color(dim)
@@ -97,11 +96,14 @@ impl Render for PendingPane {
                                     delta,
                                 )))
                             },
-                        ).into_any_element()
-                    } else {
-                        Icon::new(IconName::LoaderCircle).size(px(18.)).text_color(dim).into_any_element()
-                    },
-                )
+                        )
+                        .into_any_element()
+                } else {
+                    Icon::new(IconName::LoaderCircle)
+                        .size(px(18.))
+                        .text_color(dim)
+                        .into_any_element()
+                })
                 .child(div().text_sm().text_color(muted).child(t_fmt(
                     L10nKey::PendingConnecting,
                     &[("machine", &self.machine)],

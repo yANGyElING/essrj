@@ -260,6 +260,7 @@ impl Tty7App {
         let text = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
         let dim = muted.opacity(0.7);
+        let dark = crate::ui::presets::surface_is_dark(cx.theme().background);
         let sidebar_family = family.to_string();
         let rem = crate::core::config::SIDEBAR_FONT_SIZE_DEFAULT * scale;
         let now = std::time::SystemTime::now()
@@ -346,11 +347,6 @@ impl Tty7App {
                     let kind = conversation.kind;
                     let kind_ink = kind.map(|kind| kind_ink(kind, cx));
                     let project = conversation.project_name();
-                    let mark_ink = recent_mark_ink(
-                        conversation.agent,
-                        cx.theme().sidebar,
-                        cx.theme().sidebar_foreground,
-                    );
                     let row = h_flex()
                         .id(SharedString::from(format!("sidebar-recent-{key}")))
                         .group(hover_group.clone())
@@ -394,13 +390,22 @@ impl Tty7App {
                         })
                         // The agent's mark stands on its own at the leading
                         // edge, held on the row's centre line against both
-                        // lines, the way a session row carries its pane's mark.
+                        // lines — reusing the global Rex-style brand card so
+                        // Recent and the sidebar session rows always match.
                         .child(
-                            gpui::svg()
-                                .path(conversation.agent.icon_path())
-                                .flex_shrink_0()
-                                .size(px(14. * scale.max(1.)))
-                                .text_color(mark_ink),
+                            crate::ui::sidebar_rows::agent_icon(
+                                conversation.agent,
+                                crate::ui::sidebar_panes::STACK_TILE,
+                                dark,
+                            )
+                            .when(cfg!(test), {
+                                let key = key.clone();
+                                move |icon| {
+                                    icon.debug_selector(move || {
+                                        format!("sidebar-recent-agent-{key}")
+                                    })
+                                }
+                            }),
                         )
                         // Two lines, the way a conversation reads: the title it
                         // was given, then the last thing the user asked it. The
@@ -707,22 +712,6 @@ fn dim_ink(cx: &gpui::App) -> gpui::Hsla {
     cx.theme().muted_foreground.opacity(0.7)
 }
 
-/// The agent SVG is a single-colour alpha mask: it needs an ink or it paints
-/// nothing. The brand plate matches the approved demo; when it would vanish
-/// into the sidebar, the row's own foreground keeps the mark legible.
-fn recent_mark_ink(
-    agent: crate::core::cli_agent::CLIAgent,
-    surface: gpui::Hsla,
-    foreground: gpui::Hsla,
-) -> gpui::Hsla {
-    let (plate, _) = crate::ui::presets::agent_plate(agent);
-    if crate::ui::presets::needs_edge(plate, surface) {
-        foreground
-    } else {
-        gpui::Hsla::from(gpui::rgb(plate))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -732,7 +721,6 @@ mod tests {
     use crate::core::cli_agent::CLIAgent;
     use crate::ui::app::test_window::harness_with_tabs;
     use crate::ui::recent_sessions::RecentConversation;
-    use crate::ui::sidebar_recent::recent_mark_ink;
 
     fn conversation(index: usize, agent: CLIAgent) -> RecentConversation {
         RecentConversation {
@@ -783,20 +771,33 @@ mod tests {
         assert!(badges.center().y > time.center().y);
     }
 
-    #[test]
-    fn recent_mark_uses_the_brand_plate_unless_it_would_vanish() {
-        let dark = gpui::Hsla::from(gpui::rgb(0x191b20));
-        let light = gpui::Hsla::from(gpui::rgb(0xffffff));
-        let foreground = gpui::Hsla::from(gpui::rgb(0x222222));
-        assert_eq!(
-            recent_mark_ink(CLIAgent::Claude, dark, foreground),
-            gpui::Hsla::from(gpui::rgb(0xd97757))
+    #[gpui::test]
+    fn recent_rows_use_the_shared_rex_agent_icon_card(cx: &mut TestAppContext) {
+        let (app, mut vcx, _streams) = harness_with_tabs(cx, 2);
+        vcx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(600.)));
+        app.update_in(&mut vcx, |app, window, cx| {
+            app.open_recent(window, cx);
+            app.recent_sessions = vec![
+                conversation(0, CLIAgent::Pi),
+                conversation(1, CLIAgent::Claude),
+            ];
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let expected_w = gpui::px(crate::ui::sidebar_panes::STACK_TILE);
+        let expected_h = gpui::px(
+            (crate::ui::sidebar_panes::STACK_TILE * crate::ui::sidebar_panes::STACK_ASPECT).round(),
         );
-        assert_eq!(
-            recent_mark_ink(CLIAgent::Pi, dark, foreground),
-            gpui::Hsla::from(gpui::rgb(0xf4f4f2))
-        );
-        assert_eq!(recent_mark_ink(CLIAgent::Pi, light, foreground), foreground);
+        for selector in [
+            "sidebar-recent-agent-pi:session-0",
+            "sidebar-recent-agent-claude:session-1",
+        ] {
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("agent icon {selector} should be on screen"));
+            assert_eq!(bounds.size.width, expected_w, "{selector}: {bounds:?}");
+            assert_eq!(bounds.size.height, expected_h, "{selector}: {bounds:?}");
+        }
     }
 
     #[gpui::test]

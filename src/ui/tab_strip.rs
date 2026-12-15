@@ -1,7 +1,8 @@
+use crate::ui::activity_clock::{ActivityClock, Cadence};
 use gpui::{
-    AnimationExt as _, AnyElement, App, Axis, Bounds, Context, Div, FontWeight,
-    MouseButton, Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint,
-    linear_color_stop, linear_gradient, prelude::*, px, relative,
+    AnimationExt as _, AnyElement, App, Axis, Bounds, Context, Div, FontWeight, MouseButton,
+    Pixels, SharedString, Window, canvas, deferred, div, ease_out_quint, linear_color_stop,
+    linear_gradient, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::Input;
@@ -10,12 +11,11 @@ use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, Po
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex};
 use unicode_segmentation::UnicodeSegmentation as _;
-use crate::ui::activity_clock::{ActivityClock, Cadence};
 
 use crate::core::actions::{
     CloseActiveTab, CloseOtherTabs, CloseTabsToTheRight, CopyAgentSessionId, CopyWorkingDirectory,
-    ForkAgentSession, HibernateTab, MarkTabUnread, NewWorktreeTab, OpenSettings, RenameTab,
-    SplitDown, SplitRight, TogglePalette,
+    ForkAgentSession, HibernateTab, MarkTabUnread, NewWorktreeTab, RenameTab, SplitDown,
+    SplitRight,
 };
 use crate::core::config::{Config, RightPanelTab, TabBarPosition};
 use crate::core::shells::DetectedShell;
@@ -36,12 +36,25 @@ pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
 /// One-shot confirmation duration, and the port badge's arrival — both live
 /// on the rail's timing scale. Session rows arrive on the move beat instead.
 pub(crate) use crate::ui::sidebar_motion::POP_MS;
-use crate::ui::sidebar_motion::{StickyValue, sticky_animation};
-const CHIP_GAP: f32 = 6.;
+use crate::ui::sidebar_motion::{SELECTION_TRAVEL, StickyValue, sticky_animation};
+/// Horizontal gap on each side of the 1px vertical separator between top tabs.
+const CHIP_GAP: f32 = 3.;
+/// Total horizontal spacing between two adjacent top tabs (`CHIP_GAP + 1px sep + CHIP_GAP`).
+const CHIP_SEP_GAP: f32 = CHIP_GAP * 2. + 1.;
 /// The chip's own shape, shared with the copy of it that is still drawn for a
 /// beat after it closes, so the two cannot drift apart.
-const CHIP_H: f32 = 34.;
-const CHIP_RADIUS: f32 = CHIP_H / 2.;
+/// 32px inside the 44px title bar leaves 6px above and 6px below — matching the
+/// 6px workspace frame around the terminal card below.
+const CHIP_H: f32 = 32.;
+const CHIP_RADIUS: f32 = 9.;
+/// Unified rounded-square session card width in top tabs, matching the sidebar.
+const CHIP_ICON_SIZE: f32 = 20.;
+/// Top-bar leading utility button dimensions: wider and taller than the rail's
+/// 28×28 tiles so top-bar controls match the 32px tab strip height.
+pub(crate) const TOP_TILE_W: f32 = 34.;
+pub(crate) const TOP_TILE_H: f32 = 32.;
+const TOP_NAV_H: f32 = 32.;
+const TOP_NAV_TEXT: f32 = 12.5;
 /// A chip arrives and leaves on the rail's sticky spring instead of in one
 /// frame. The tab is usable the moment it exists, so the motion only has to
 /// say *where it went*: in a little slower than it goes out.
@@ -50,6 +63,87 @@ pub(crate) const CHIP_OUT_MS: u64 = 170;
 /// How far a new chip travels while it fades in — enough to read as arriving
 /// from the strip, not so far that it looks like it came from its neighbour.
 const CHIP_IN_SLIDE: f32 = 10.;
+
+/// The active top tab's surface gliding horizontally across the strip on the
+/// sidebar's iOS sticky spring ([`SELECTION_TRAVEL`]). Both position and width
+/// travel together so switching between tabs of different title lengths never
+/// snaps or jitters.
+#[derive(Clone, Copy)]
+pub(crate) struct StripPillTravel {
+    tab: Option<tty7_core::core::machine::TabId>,
+    x: StickyValue,
+    w: StickyValue,
+}
+
+impl Default for StripPillTravel {
+    fn default() -> Self {
+        Self {
+            tab: None,
+            x: StickyValue::new(0.).with_length(SELECTION_TRAVEL),
+            w: StickyValue::new(0.).with_length(SELECTION_TRAVEL),
+        }
+    }
+}
+
+impl StripPillTravel {
+    /// Follow a selection on `tab`, whose chip sits at `(left, width)` in the
+    /// chip container's local coordinates.
+    pub(crate) fn advance(
+        mut self,
+        tab: Option<tty7_core::core::machine::TabId>,
+        rect: Option<(f32, f32)>,
+        motion: bool,
+    ) -> Self {
+        let Some((left, width)) = rect else {
+            self.tab = tab;
+            self.x.land(self.x.target());
+            self.w.land(self.w.target());
+            return self;
+        };
+        let now = std::time::Instant::now();
+        if !motion {
+            self.tab = tab;
+            self.x = StickyValue::new(left).with_length(SELECTION_TRAVEL);
+            self.w = StickyValue::new(width).with_length(SELECTION_TRAVEL);
+            return self;
+        }
+        if self.tab != tab {
+            let appeared = self.tab.is_none() || self.w.target() <= 0.5;
+            let drawn_x = self.x.value(now);
+            let drawn_w = self.w.value(now);
+            self.tab = tab;
+            if appeared || ((drawn_x - left).abs() <= 0.5 && (drawn_w - width).abs() <= 0.5) {
+                self.x.land(left);
+                self.w.land(width);
+            } else {
+                self.x.set(left, now);
+                self.w.set(width, now);
+            }
+        } else if (self.x.target() - left).abs() > 0.01 || (self.w.target() - width).abs() > 0.01 {
+            if self.x.travelling(now) || self.w.travelling(now) {
+                self.x.retarget(left);
+                self.w.retarget(width);
+            } else {
+                self.x.land(left);
+                self.w.land(width);
+            }
+        }
+        self
+    }
+
+    pub(crate) fn moving(&self) -> bool {
+        let now = std::time::Instant::now();
+        self.x.travelling(now) || self.w.travelling(now)
+    }
+
+    pub(crate) fn x(&self) -> f32 {
+        self.x.value(std::time::Instant::now())
+    }
+
+    pub(crate) fn w(&self) -> f32 {
+        self.w.value(std::time::Instant::now())
+    }
+}
 
 /// A chip that has just left, still drawn for one beat: its own width
 /// collapsing to nothing while the row closes up behind it. The tab is gone
@@ -69,6 +163,7 @@ pub(crate) struct ChipExit {
     /// drawn, and the marks have to leave with it instead of vanishing a frame
     /// early while the pill is still there to be read.
     pub(crate) ssh_dot: Option<u32>,
+    pub(crate) remote: bool,
     pub(crate) agent: Option<crate::core::cli_agent::CLIAgent>,
     pub(crate) agent_status: Option<crate::core::cli_agent::AgentStatus>,
     pub(crate) agent_unread: usize,
@@ -726,23 +821,7 @@ impl Render for DragTab {
             true => sf.text_selected,
             false => sf.text_resting,
         };
-        // The plate the row leads with, standing on its own instead of in the
-        // row's cut-out ring: the same field and ink the stack paints.
         let dark_rail = crate::ui::presets::surface_is_dark(gpui::rgb(sf.base).into());
-        let (field, mark_ink) = crate::ui::sidebar_panes::pane_plate(card.agent, dark_rail);
-        let mark = match card.agent {
-            Some(agent) => Icon::empty()
-                .path(agent.icon_path())
-                .size(px(13.))
-                .text_color(gpui::rgb(mark_ink))
-                .into_any_element(),
-            // The terminal's chevron is drawn in the card's own square.
-            None => Icon::empty()
-                .path("icons/tty7-terminal-card.svg")
-                .size(px(22.))
-                .text_color(gpui::rgb(mark_ink))
-                .into_any_element(),
-        };
         let dot = match card.status {
             Some(status) => {
                 let fills = *cx.global::<crate::ui::presets::ActiveFills>();
@@ -786,8 +865,7 @@ impl Render for DragTab {
             .h(px(card.height + DRAG_CARD_BLEED.1))
             .items_center()
             .gap(px(8.))
-            .pl(px(6.))
-            .pr(px(8.))
+            .px(px(crate::ui::sidebar_rows::row_metrics::ROW_PAD))
             .rounded(crate::ui::rounding::SIDEBAR_ROW_RADIUS)
             // The rail's own surface: the row lifted, not a generic chip. It
             // stays fully opaque — a drag that faded its subject out was the
@@ -802,24 +880,12 @@ impl Render for DragTab {
                 spread_radius: px(-2.),
                 inset: false,
             }])
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    // The stack's front card, lifted with the row: the same
-                    // wide plate, the same corner and the same hairline.
-                    .w(px(24.))
-                    .h(px(22.))
-                    .rounded(px(24. * crate::ui::sidebar_panes::STACK_RADIUS))
-                    .bg(gpui::rgb(field))
-                    .when_some(
-                        crate::ui::sidebar_panes::card_edge(field, dark_rail),
-                        |plate, edge| plate.border_1().border_color(gpui::rgb(edge)),
-                    )
-                    .child(mark),
-            )
+            .child(crate::ui::sidebar_rows::session_icon_shaded(
+                card.agent,
+                false,
+                crate::ui::sidebar_panes::STACK_TILE,
+                dark_rail,
+            ))
             .child(
                 gpui::div()
                     .flex_1()
@@ -935,7 +1001,7 @@ const CHIP_MIN_W: f32 = 100.;
 /// first tab until the active one would fall off the right edge, then move it
 /// by as little as it takes to hold the active chip.
 fn visible_chips(order: &[usize], active: usize, avail: f32) -> Vec<usize> {
-    let fits = ((avail / (CHIP_MIN_W + CHIP_GAP)).floor() as usize).max(1);
+    let fits = ((avail / (CHIP_MIN_W + CHIP_SEP_GAP)).floor() as usize).max(1);
     if order.len() <= fits {
         return order.to_vec();
     }
@@ -998,16 +1064,23 @@ pub(crate) fn titlebar_tile(button: Button, glyph: f32, cx: &App) -> Button {
     chrome_tile_sized(button, TILE_SIZE, glyph, false, cx)
 }
 
-/// How many tiles ride the title bar's trailing cluster in this layout: the
-/// panel toggle alone while the rail hosts the appearance and app-menu tiles,
-/// three in the strip layout, which has no rail to host them.
+/// How many tiles ride the title bar's trailing cluster in this layout: in the
+/// left-sidebar layout, global app controls (notifications on Windows, theme
+/// mode, settings) always sit beside the right-panel toggle regardless of
+/// whether the sidebar is expanded or collapsed; in the top-strip layout those
+/// controls sit in the leading cluster on the left, leaving only the panel
+/// toggle here.
 pub(crate) fn chrome_tiles(cx: &App) -> f32 {
     let cfg = cx.global::<Config>();
     match cfg.tab_bar_position {
-        // Collapsed, the appearance tile moves here beside the panel toggle.
-        TabBarPosition::Left if cfg.sidebar_collapsed => 2.,
-        TabBarPosition::Left => 1.,
-        TabBarPosition::Top => 3.,
+        TabBarPosition::Left => {
+            if cfg!(target_os = "windows") {
+                4.
+            } else {
+                3.
+            }
+        }
+        TabBarPosition::Top => 1.,
     }
 }
 
@@ -1031,10 +1104,9 @@ pub(crate) fn trailing_chrome_w(fullscreen: bool, tiles: f32) -> f32 {
 }
 
 pub(crate) fn collapsed_chrome_w() -> f32 {
-    // Window mark + its padding, then the tiles that ride this row when the
-    // rail is down: the ask bell (Windows only) and expand, with the 2px gap
-    // between each pair. Must match `collapsed_window_chrome` exactly.
-    let tiles: f32 = if cfg!(target_os = "windows") { 2. } else { 1. };
+    // Window mark + its padding, then the single expand tile that brings the
+    // rail back. Must match `collapsed_window_chrome` exactly.
+    let tiles: f32 = 1.;
     crate::ui::app::CONTENT_INSET - tile_trailing_inset()
         + crate::ui::app::WINDOW_MARK_SIZE
         + 4.
@@ -1051,12 +1123,24 @@ pub(crate) fn chrome_tile_sized(
     selected: bool,
     cx: &gpui::App,
 ) -> Button {
+    chrome_tile_rect(button, tile, tile, glyph, selected, cx)
+}
+
+pub(crate) fn chrome_tile_rect(
+    button: Button,
+    width: f32,
+    height: f32,
+    glyph: f32,
+    selected: bool,
+    cx: &gpui::App,
+) -> Button {
     button
         .custom(chrome_tile_variant_for(selected, cx))
         .selected(selected)
         .with_size(px(glyph / BUTTON_ICON_SCALE))
-        .w(px(tile))
-        .h(px(tile))
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(8.))
 }
 
 /// How many saved hosts the New Tab menu names.
@@ -1483,6 +1567,15 @@ impl Tty7App {
     /// corner is the app-global cluster — and because the rail disappears
     /// behind the tab-strip layout while this chrome never does.
     pub(crate) fn theme_mode_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.theme_mode_tile_sized(TILE_SIZE, TILE_SIZE, cx)
+    }
+
+    pub(crate) fn theme_mode_tile_sized(
+        &self,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let mode = AppearanceMode::current(cx);
         let (icon, next) = match mode {
             AppearanceMode::Light => ("icons/sun.svg", AppearanceMode::Dark),
@@ -1504,13 +1597,16 @@ impl Tty7App {
             .flex_shrink_0()
             .aria_label(t(L10nKey::SettingsNavAppearance))
             .child(
-                titlebar_tile(
+                chrome_tile_rect(
                     Button::new("titlebar-appearance")
                         .when(cfg!(test), |button| {
                             button.debug_selector(|| "titlebar-appearance-button".into())
                         })
                         .icon(Icon::empty().path(icon)),
+                    width,
+                    height,
                     TILE_GLYPH,
+                    false,
                     cx,
                 )
                 .tooltip(t(L10nKey::SettingsNavAppearance))
@@ -1526,9 +1622,69 @@ impl Tty7App {
             )
     }
 
+    pub(crate) fn settings_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.settings_tile_sized(TILE_SIZE, TILE_SIZE, cx)
+    }
+
+    pub(crate) fn top_settings_tile(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.settings_tile_sized(TOP_TILE_W, TOP_TILE_H, cx)
+    }
+
+    pub(crate) fn settings_tile_sized(
+        &self,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .items_center()
+            .id("titlebar-settings-wrapper")
+            .when(cfg!(test), |d| {
+                d.debug_selector(|| "titlebar-settings-bounds".into())
+            })
+            .h_full()
+            .occlude()
+            .flex_shrink_0()
+            .aria_label(t(L10nKey::AppMenuSettings))
+            .child(
+                chrome_tile_rect(
+                    Button::new("titlebar-settings")
+                        .when(cfg!(test), |button| {
+                            button.debug_selector(|| "titlebar-settings-button".into())
+                        })
+                        .icon(Icon::empty().path("icons/settings.svg")),
+                    width,
+                    height,
+                    TILE_GLYPH,
+                    self.settings.is_some(),
+                    cx,
+                )
+                .tooltip_element(chord_tooltip(
+                    t(L10nKey::AppMenuSettings),
+                    "OpenSettings",
+                    cx,
+                ))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_settings(window, cx);
+                })),
+            )
+    }
+
     #[cfg(target_os = "windows")]
     pub(crate) fn ask_notification_tile(
         &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        self.ask_notification_tile_sized(TILE_SIZE, TILE_SIZE, window, cx)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn ask_notification_tile_sized(
+        &self,
+        width: f32,
+        height: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1564,14 +1720,17 @@ impl Tty7App {
                 .absolute()
                 .size_full(),
             )
-            .child(titlebar_tile(
+            .child(chrome_tile_rect(
                 Button::new("titlebar-agent-ask")
                     .icon(Icon::empty().path("icons/bell.svg"))
                     .tooltip(t(L10nKey::AskCenterTitle))
                     .on_click(cx.listener(|_, _, window, cx| {
                         crate::ui::agent_ask_center::toggle_bell(window, cx);
                     })),
+                width,
+                height,
                 TILE_GLYPH,
+                false,
                 cx,
             ))
             .when(count > 0, |d| {
@@ -1616,64 +1775,15 @@ impl Tty7App {
         div()
     }
 
-    /// The app menu's trigger and card, dressed as a title-bar tile so both
-    /// hosts (the rail's footer, the collapsed title bar) draw the same
-    /// button. Three bars, not an ellipsis: at the footer's leading edge the
-    /// mark reads as the window's own "more", not as a row's overflow.
-    ///
-    /// `anchor` is which corner of the trigger the card hangs from, and the
-    /// two hosts need different ones: the title bar sits at the window's top
-    /// and the card must drop below it (`TopLeft`), the rail's footer sits at
-    /// the window's foot and the card must rise above it (`BottomLeft`). The
-    /// popover snaps a card that would overflow back inside the window rather
-    /// than flipping it to the other side, so the wrong corner here is a card
-    /// drawn over its own trigger, not one drawn off-screen.
-    pub(crate) fn app_menu_trigger(
+    #[cfg(not(target_os = "windows"))]
+    pub(crate) fn ask_notification_tile_sized(
         &self,
-        anchor: gpui::Anchor,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let action_ctx = self
-            .tabs
-            .get(self.active)
-            .and_then(|t| t.pane.focused_or_first(window, cx))
-            .map(|leaf| leaf.read(cx).focus_handle.clone())
-            .unwrap_or_else(|| self.home_focus.clone());
-        titlebar_tile(
-            Button::new("app-menu")
-                .when(cfg!(test), |button| {
-                    button.debug_selector(|| "titlebar-menu-button".into())
-                })
-                .icon(Icon::empty().path("icons/menu.svg")),
-            TILE_GLYPH,
-            cx,
-        )
-        .tooltip(t(L10nKey::TabTooltipMore))
-        .dropdown_menu_with_anchor(anchor, move |menu, _window, _cx| {
-            menu.min_w(px(200.))
-                .action_context(action_ctx.clone())
-                .menu(t(L10nKey::AppMenuCommandPalette), Box::new(TogglePalette))
-                .menu(t(L10nKey::AppMenuSettings), Box::new(OpenSettings))
-        })
-    }
-
-    pub(crate) fn app_menu_tile(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
+        _width: f32,
+        _height: f32,
+        _window: &Window,
+        _cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         div()
-            .flex()
-            .items_center()
-            .h_full()
-            .occlude()
-            .flex_shrink_0()
-            .when(cfg!(test), |d| {
-                d.debug_selector(|| "titlebar-menu-bounds".into())
-            })
-            // A title-bar tile: the card drops below it, into the window.
-            .child(self.app_menu_trigger(gpui::Anchor::TopLeft, window, cx))
     }
 
     pub(crate) fn window_controls(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1769,16 +1879,21 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let panel_open = self.right_panel_open(cx);
-        // The theme and the app menu live in the rail's own corners while the
-        // rail is up (and in the collapsed band when it is down). The strip
-        // layout has no rail at all, so there they keep riding this corner —
-        // otherwise a top-tab window would have no way into the palette or
-        // settings short of a chord.
-        let rail_hosts_tiles = cx.global::<Config>().tab_bar_position == TabBarPosition::Left;
-        // Same flag `chrome_tiles` reads, so the reservation and the row agree.
-        let rail_collapsed = rail_hosts_tiles && cx.global::<Config>().sidebar_collapsed;
-        let mut chrome = h_flex()
-            .when(rail_collapsed, |row| row.child(self.theme_mode_tile(cx)))
+        // In the left-sidebar layout, global app controls (notifications on
+        // Windows, theme mode, settings) live permanently in the trailing
+        // top-right cluster so collapsing the sidebar never moves or hides
+        // them. In the top-strip layout those same controls sit in the leading
+        // cluster on the left. Same flag `chrome_tiles` reads, so the
+        // reservation and the row always agree.
+        let rail_mode = cx.global::<Config>().tab_bar_position == TabBarPosition::Left;
+        let chrome = h_flex()
+            .when(rail_mode && cfg!(target_os = "windows"), |row| {
+                row.child(self.ask_notification_tile(window, cx))
+            })
+            .when(rail_mode, |row| {
+                row.child(self.theme_mode_tile(cx))
+                    .child(self.settings_tile(cx))
+            })
             .h_full()
             .flex_shrink_0()
             .items_center()
@@ -1818,12 +1933,7 @@ impl Tty7App {
                     })),
                 ),
             );
-        if !rail_hosts_tiles {
-            chrome = chrome
-                .child(self.theme_mode_tile(cx))
-                .child(self.ask_notification_tile(window, cx))
-                .child(self.app_menu_tile(window, cx));
-        }
+        let _ = window;
         chrome
     }
 
@@ -1887,202 +1997,53 @@ impl Tty7App {
             .collect()
     }
 
-    /// The one badge the strip and the switcher hang off an icon.
-    ///
-    /// A plain filled disc. It straddles the icon's own edge, so a ring around
-    /// it is painted on top of whatever the icon has there — a white halo
-    /// across a brand mark, which is the one thing the reference does not show.
-    /// The fill is opaque in every state: a badge that fades is a badge that is
-    /// half there, and half there is not a status.
-    ///
-    /// A working tab is a disc like every other, painted from the same palette
-    /// the sidebar row uses — the two surfaces are read together, and a blue
-    /// that means "working" in one and something else in the other is worse
-    /// than no badge at all. `badge_geometry` places it, so a badge on an 18px
-    /// chip and one on the sidebar's 22px tile are the same shape at the same
-    /// angle, not two sizes someone tuned by eye twice.
-    fn status_dot(fill: gpui::Hsla, unread: usize, tile: f32) -> gpui::AnyElement {
-        let g = crate::ui::presets::badge_geometry(tile);
-        if unread > 0 {
-            // The counted disc is wider than the dot and shares its centre, so
-            // it hangs deeper — and it always wears the finished green, because
-            // what it counts is unseen attention, not the work still going on.
-            let label = unread.min(9).to_string();
-            div()
-                .absolute()
-                .right(px(-g.count_overhang))
-                .bottom(px(-g.count_overhang))
-                .min_w(px(g.count))
-                .h(px(g.count))
-                .rounded_full()
-                .bg(crate::ui::presets::badge_done())
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px((g.count * 0.62).round()))
-                .font_weight(FontWeight::BOLD)
-                .text_color(gpui::white())
-                .child(label)
-                .into_any_element()
-        } else {
-            div()
-                .absolute()
-                .right(px(-g.dot_overhang))
-                .bottom(px(-g.dot_overhang))
-                .size(px(g.dot))
-                .rounded_full()
-                .bg(fill)
-                .into_any_element()
-        }
-    }
-
-    pub(crate) fn tab_avatar(
+    /// Unified rounded-square session card for a top-strip tab, drawn with the
+    /// exact same brand plate, aspect ratio, corner radius and hairline as the
+    /// left sidebar's session rows and pane headers.
+    pub(crate) fn tab_chip_icon(
         &self,
         id: impl Into<gpui::ElementId>,
         agent: Option<crate::core::cli_agent::CLIAgent>,
         status: Option<crate::core::cli_agent::AgentStatus>,
-        unread: usize,
-        _generation: u64,
+        remote: bool,
         ssh: Option<u32>,
         size: f32,
+        ring_color: gpui::Hsla,
         cx: &App,
     ) -> gpui::AnyElement {
-        self.avatar_inner(id, agent, status, unread, ssh, size, true, cx)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn avatar_inner(
-        &self,
-        id: impl Into<gpui::ElementId>,
-        agent: Option<crate::core::cli_agent::CLIAgent>,
-        status: Option<crate::core::cli_agent::AgentStatus>,
-        unread: usize,
-        ssh: Option<u32>,
-        size: f32,
-        badge: bool,
-        cx: &App,
-    ) -> gpui::AnyElement {
-        // The wrapper positions; the disc below carries the radius.
-        // `status_dot` hangs itself off the edge with negative offsets — that
-        // overhang is what makes it a badge on the avatar rather than a notch
-        // in it — and as a child of the rounded element the overhang was
-        // clipped along the arc, leaving a crescent.
-        let base = div().id(id).flex_shrink_0().relative().size(px(size));
-        // Fill, hairline and mark all live here, so the radius only ever clips
-        // the disc's own paint.
-        let disc = || {
-            div()
-                .size(px(size))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-        };
-        match agent {
-            Some(agent) => {
-                // Every live state gets a badge, from the shared palette: a tab
-                // and a sidebar row read the same status, so they must not
-                // disagree about what colour it is.
-                let animated = badge && unread == 0
-                    && status == Some(crate::core::cli_agent::AgentStatus::Working)
-                    && badge_motion_enabled();
-                let dot = badge
-                    .then(|| {
-                        status.map(|status| {
-                            Self::status_dot(
-                                crate::ui::presets::badge_fill(
-                                    status,
-                                    self.activity_clock.read(cx).motion_phase(super::tab_sidebar::BREATH_MS, animated),
-                                    cx.theme().muted_foreground,
-                                    *cx.global::<crate::ui::presets::ActiveFills>(),
-                                ),
-                                unread,
-                                size,
-                            )
-                        })
-                    })
-                    .flatten();
-                // Which agent this is, and what it wants, were carried entirely
-                // by a brand hue and a nine-pixel dot. Say it in words too.
-                let tip = match agent_status_label(status) {
-                    Some(state) => format!("{} — {state}", agent.display_name()),
-                    None => agent.display_name().to_string(),
-                };
-                // The disc is a solid fill of the agent's brand on every
-                // row, lit or not: a tint reads as a disabled tab, and the
-                // colour is how the eye tells one agent from another down a
-                // column of twenty.
-                // Pi's mark is a dense block: on its brand blue it reads
-                // heavier than every line mark beside it, so it takes the same
-                // light plate — and the same lighter ink — as its sidebar
-                // card. The disc's own geometry stays whatever every other
-                // agent's is.
-                let (accent, ink) = crate::ui::presets::agent_plate_on(
-                    agent,
-                    crate::ui::presets::surface_is_dark(cx.theme().background),
-                );
-                let glyph = match agent {
-                    crate::core::cli_agent::CLIAgent::Pi => 0.55,
-                    _ => 0.69,
-                };
-                let surface = cx.theme().background;
-                base.child(
-                    disc()
-                        .bg(gpui::rgb(accent))
-                        // Codex and Grok are both pure black, which is the
-                        // window fill on a dark theme — the disc dissolves and
-                        // leaves the glyph floating. A hairline keeps it a disc
-                        // in any theme.
-                        .when(crate::ui::presets::needs_edge(accent, surface), |d| {
-                            d.border_1().border_color(cx.theme().border)
-                        })
-                        .child(
-                            gpui::svg()
-                                .path(agent.icon_path())
-                                .size(px(size * glyph))
-                                // SVG assets render as a single-colour mask, so
-                                // the mark's colour comes from the agent rather
-                                // than from the file. The tray icon reads the
-                                // same answer.
-                                .text_color(gpui::rgb(ink)),
-                        ),
+        let dark = crate::ui::presets::surface_is_dark(cx.theme().background);
+        let plate_h = (size * crate::ui::sidebar_panes::STACK_ASPECT).round();
+        let plate = crate::ui::sidebar_rows::session_icon_shaded(agent, remote, size, dark);
+        let mut base = div()
+            .id(id)
+            .flex_shrink_0()
+            .relative()
+            .w(px(size))
+            .h(px(plate_h))
+            .child(plate)
+            .when_some(ssh, |b, rgb| {
+                b.child(
+                    div()
+                        .absolute()
+                        .right(px(-2.))
+                        .bottom(px(-2.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(gpui::rgb(rgb))
+                        .border_1()
+                        .border_color(ring_color),
                 )
-                .when_some(dot, |b, dot| b.child(dot))
-                .when(animated, |base| {
-                    base.child(ActivityClock::marker(&self.activity_clock, Cadence::Glyph))
-                })
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                })
-                .into_any_element()
-            }
-            None => base
-                .child(
-                    disc().bg(cx.theme().muted).child(
-                        gpui::svg()
-                            .path("icons/terminal.svg")
-                            .size(px(size * 0.69))
-                            .text_color(cx.theme().foreground.opacity(0.65)),
-                    ),
-                )
-                .when_some(ssh, |b, rgb| {
-                    // SSH is a corner indicator, not a second status slot.
-                    // Keep the SSH mark subordinate to the smaller session
-                    // icon while preserving its corner-indicator role.
-                    b.child(
-                        div()
-                            .absolute()
-                            .right(px(-2.))
-                            .bottom(px(-2.))
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(gpui::rgb(rgb))
-                            .border_1()
-                            .border_color(cx.theme().background),
-                    )
-                })
-                .into_any_element(),
+            });
+        if let Some(agent) = agent {
+            let tip = match agent_status_label(status) {
+                Some(state) => format!("{} — {state}", agent.display_name()),
+                None => agent.display_name().to_string(),
+            };
+            base = base.tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            });
         }
+        base.into_any_element()
     }
 
     /// A row's trailing status mark: an 8px dot in the state's colour, hollow
@@ -2155,7 +2116,9 @@ impl Tty7App {
         let breathing = working_dot && status == crate::core::cli_agent::AgentStatus::Working;
         let ink = crate::ui::presets::badge_fill(
             status,
-            self.activity_clock.read(cx).motion_phase(super::tab_sidebar::BREATH_MS, motion && breathing),
+            self.activity_clock
+                .read(cx)
+                .motion_phase(super::tab_sidebar::BREATH_MS, motion && breathing),
             cx.theme().muted_foreground,
             fills,
         );
@@ -2202,19 +2165,34 @@ impl Tty7App {
                     let working =
                         status == crate::core::cli_agent::AgentStatus::Working && !breathing;
                     let content = if working {
-                        let loader = Icon::empty()
-                            .path("icons/status-running-spinner.svg")
-                            .size(px(15.))
-                            .text_color(gpui::rgb(fills.sidebar_warning));
-                        if motion && !cfg!(test) {
-                            loader
-                                .rotate(gpui::Radians(
-                                    std::f32::consts::TAU * self.activity_clock.read(cx).phase(super::tab_sidebar::RUNNING_SPIN_MS),
-                                ))
-                                .into_any_element()
+                        // Low-power 3-bar equalizer pulse: 4 discrete steps driven
+                        // by ActivityClock's 160ms Glyph cadence (~6fps, zero
+                        // matrix rotation or 60fps continuous redraw).
+                        let step = if motion && !cfg!(test) {
+                            self.activity_clock.read(cx).glyph_step()
                         } else {
-                            loader.into_any_element()
-                        }
+                            0
+                        };
+                        let bars: [(f32, f32); 3] = match step % 4 {
+                            0 => [(11., 1.0), (5., 0.45), (7.5, 0.68)],
+                            1 => [(6., 0.55), (11., 1.0), (5., 0.45)],
+                            2 => [(5., 0.45), (7.5, 0.68), (11., 1.0)],
+                            _ => [(8., 0.78), (9.5, 0.88), (6., 0.55)],
+                        };
+                        let bar_ink = cx.theme().accent;
+                        h_flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(2.))
+                            .h(px(12.))
+                            .children(bars.into_iter().map(|(h, alpha)| {
+                                div()
+                                    .w(px(2.))
+                                    .h(px(h))
+                                    .rounded(px(1.))
+                                    .bg(bar_ink.opacity(alpha))
+                            }))
+                            .into_any_element()
                     } else {
                         let dot = div()
                             .size(px((ROW_STATUS_DOT * scale).round().max(1.)))
@@ -2226,7 +2204,10 @@ impl Tty7App {
                         if hollow && motion && !cfg!(test) && scale >= 1. {
                             // Waiting on the user: a ring swells off the hollow
                             // dot and fades, once per badge breath.
-                            let p = self.activity_clock.read(cx).phase(crate::ui::presets::SIDEBAR_BADGE_BREATH_MS);
+                            let p = self
+                                .activity_clock
+                                .read(cx)
+                                .phase(crate::ui::presets::SIDEBAR_BADGE_BREATH_MS);
                             let ring = ROW_STATUS_DOT + 10. * p;
                             let inset = (ROW_STATUS_DOT - ring) / 2.;
                             div()
@@ -2252,7 +2233,11 @@ impl Tty7App {
                             // Finished: a soft halo swells out of the dot and
                             // sinks back, once per badge breath. A sine over
                             // the ramp, so it never snaps at either end.
-                            let breath = (self.activity_clock.read(cx).phase(crate::ui::presets::SIDEBAR_BADGE_BREATH_MS) * std::f32::consts::PI)
+                            let breath = (self
+                                .activity_clock
+                                .read(cx)
+                                .phase(crate::ui::presets::SIDEBAR_BADGE_BREATH_MS)
+                                * std::f32::consts::PI)
                                 .sin()
                                 .max(0.);
                             let halo = ROW_STATUS_DOT + 6. * breath;
@@ -2461,6 +2446,10 @@ impl Tty7App {
         let label = self.tab_label(tab, index, Some(window), cx);
         let active = index == self.active;
         let ssh_dot = self.tab_ssh_dot(tab, cx);
+        let remote = tab
+            .pane
+            .focused_or_first(window, cx)
+            .is_some_and(|leaf| leaf.read(cx).remote_context().is_some());
         let agent = tab.agent(cx);
         let agent_status = session_badge_status(
             tab.agent_session_started(cx),
@@ -2479,6 +2468,7 @@ impl Tty7App {
             active,
             generation,
             ssh_dot,
+            remote,
             agent,
             agent_status,
             agent_unread,
@@ -2490,7 +2480,9 @@ impl Tty7App {
         // second close inside the window just replaces the first.
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(crate::ui::motion::duration(CHIP_OUT_MS) + std::time::Duration::from_millis(16))
+                .timer(
+                    crate::ui::motion::duration(CHIP_OUT_MS) + std::time::Duration::from_millis(16),
+                )
                 .await;
             this.update(cx, |this, cx| {
                 if this
@@ -2519,20 +2511,40 @@ impl Tty7App {
     /// have is anything to click: it is a picture of a chip, not a chip.
     fn chip_exit_chip(&self, exit: &ChipExit, cx: &App) -> AnyElement {
         let width = exit.width;
+        let sf_hover = cx.global::<crate::ui::presets::Surfaces>().sidebar.hover;
         let ink = if exit.active {
             cx.theme().foreground
         } else {
             cx.theme().muted_foreground
         };
+        let ring = if exit.active {
+            cx.theme().background
+        } else if exit.hovered {
+            gpui::rgb(sf_hover).into()
+        } else {
+            cx.theme().background
+        };
+        let active_border = cx.theme().foreground.opacity(0.10);
+        let status_mark = (!exit.badge).then(|| {
+            self.row_status_dot(
+                exit.agent_status,
+                exit.agent_unread,
+                ring,
+                1.,
+                false,
+                false,
+                true,
+                cx,
+            )
+        });
         h_flex()
             .flex_shrink_0()
             .items_center()
             .justify_between()
             .overflow_hidden()
-            .gap_1p5()
+            .gap(px(7.))
             .h(px(CHIP_H))
-            .pl_3()
-            .pr_1p5()
+            .px(px(8.))
             .rounded(px(CHIP_RADIUS))
             .text_color(ink)
             // It holds the mouse where it stands rather than letting it fall
@@ -2540,36 +2552,28 @@ impl Tty7App {
             // the pointer on it, and a press that reached the bar would drag
             // the window it is a picture of.
             .occlude()
-            // The surface the chip had: its own while it was the active one,
-            // and the hover grey while the pointer that closed it still stands
-            // on it. A pill that went clear under the cursor would read as two
-            // motions where the eye is owed one.
-            .when(exit.active, |chip| chip.bg(cx.theme().secondary))
+            // The surface the chip had: its own terminal-unified fill while it
+            // was active, and the hover fill while the pointer that closed it
+            // still stands on it.
+            .when(exit.active, |chip| {
+                chip.bg(crate::ui::theme::workspace_background(cx))
+                    .border_1()
+                    .border_color(active_border)
+            })
             .when(!exit.active && exit.hovered, |chip| {
-                chip.bg(cx.theme().muted)
+                chip.bg(gpui::rgb(sf_hover))
             })
             .when(cfg!(test), |d| d.debug_selector(|| "chip-exit".into()))
-            .when_some(exit.ssh_dot, |chip, rgb| {
-                chip.child(
-                    div()
-                        .flex_shrink_0()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(gpui::rgb(rgb)),
-                )
-            })
-            .when_some(exit.agent, |chip, agent| {
-                chip.child(self.tab_avatar(
-                    ("chip-exit-avatar", exit.generation),
-                    Some(agent),
-                    exit.agent_status,
-                    exit.agent_unread,
-                    0,
-                    None,
-                    18.,
-                    cx,
-                ))
-            })
+            .child(self.tab_chip_icon(
+                ("chip-exit-avatar", exit.generation),
+                exit.agent,
+                exit.agent_status,
+                exit.remote,
+                exit.ssh_dot,
+                CHIP_ICON_SIZE,
+                ring,
+                cx,
+            ))
             .when(exit.zoomed, |chip| {
                 chip.child(self.zoom_mark(("chip-exit-zoom", exit.generation), cx))
             })
@@ -2579,9 +2583,10 @@ impl Tty7App {
                     .min_w_0()
                     .truncate()
                     .text_sm()
-                    .when(exit.active, |d| d.font_weight(FontWeight::MEDIUM))
+                    .font_weight(FontWeight::MEDIUM)
                     .child(exit.label.clone()),
             )
+            .when_some(status_mark.flatten(), |chip, mark| chip.child(mark))
             .when(exit.badge, |chip| {
                 chip.child(self.chip_badge(exit.index, exit.active, cx))
             })
@@ -2590,7 +2595,7 @@ impl Tty7App {
                 sticky_animation(std::time::Duration::from_millis(CHIP_OUT_MS)),
                 // The gap the row keeps after it goes is given up on the same
                 // beat as the width: a ghost removed still holding its gap
-                // would shut the last six pixels on the frame it is dropped.
+                // would shut the last pixels on the frame it is dropped.
                 move |el, delta| {
                     el.w(px(width * (1. - delta)))
                         .mr(px(-CHIP_GAP * delta))
@@ -2639,10 +2644,23 @@ impl Tty7App {
         id: &'static str,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        self.new_tab_button_sized(id, TILE_SIZE, TILE_SIZE, cx)
+    }
+
+    pub(crate) fn new_tab_button_sized(
+        &self,
+        id: &'static str,
+        width: f32,
+        height: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let app = cx.entity().downgrade();
-        titlebar_tile(
+        chrome_tile_rect(
             Button::new(id).icon(Icon::new(IconName::Plus)),
+            width,
+            height,
             TILE_GLYPH,
+            false,
             cx,
         )
         // Every other tile in this row names itself on hover — Switch
@@ -2991,7 +3009,7 @@ impl Tty7App {
     pub(crate) fn tab_strip(
         &self,
         show_chips: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         // A subagent child terminal has no chip, so when it is on screen the
@@ -3002,6 +3020,9 @@ impl Tty7App {
             .active_session_row()
             .map(|(index, _)| index)
             .unwrap_or(self.active);
+        let active_tab_id = (!self.todo_open && show_chips)
+            .then(|| self.tabs.get(active).map(|tab| tab.tree_id.get()))
+            .flatten();
         let show_badges = self.mod_hint_badges;
         // ⌘N activates the Nth *visible* tab, so the badge printed on a chip
         // must be its position among visible tabs, not its index in `self.tabs`
@@ -3022,15 +3043,6 @@ impl Tty7App {
             true => self.right_panel_px(window, cx),
             false => 0.,
         };
-        // A docked document column has the same claim on this strip the detail
-        // panel does, and it is answered in the same two ways. On macOS the
-        // strip lives *inside* the terminal column, so the column's width comes
-        // off `strip_w` the way the panel's does — sizing the strip to more
-        // than it gets is what pushed the New Tab button out before.
-        // Everywhere else the strip spans the workspace and the column's header
-        // is drawn over its trailing end, so the width is reserved as a corner
-        // instead: that header carries no fill of its own, and a chip left
-        // under it showed through the file name while staying clickable.
         let document_w = self.document_dock_px(window, cx).unwrap_or(0.);
         let controls_w = crate::ui::app::window_controls_w(window.is_fullscreen());
         let strip_w = if cfg!(target_os = "macos") {
@@ -3041,54 +3053,62 @@ impl Tty7App {
         };
         let chrome_band_w = (!cfg!(target_os = "macos") && self.right_panel_open(cx))
             .then(|| (self.right_panel_px(window, cx) - controls_w - 1.).max(0.));
-        // `corner_w` reserves the trailing window chrome. With the panel open on
-        // macOS that chrome belongs to the panel's own header, which the strip
-        // now stops short of, so reserving for it here would charge the chips
-        // for it twice.
-        // On macOS the trailing tiles sit at the end of the terminal column's
-        // strip only while nothing stands to the right of it. A docked document
-        // takes the window's right edge the way the panel does, so the tiles
-        // give way to it instead of hanging in the middle of the window beside
-        // the document's own header. ⌘J and the palette still reach both.
         let strip_chrome = !cfg!(target_os = "macos") || (panel_w <= 0. && document_w <= 0.);
         let corner_w = if !strip_chrome || panel_w > 0. {
             0.
         } else {
             chrome_band_w.unwrap_or_else(|| trailing_chrome_tiles_w(chrome_tiles(cx)))
         } + if cfg!(target_os = "macos") {
-            // Already taken out of `strip_w` above; charging it here too would
-            // narrow the chips by a column's width twice over.
             0.
         } else {
             document_w
         };
-        // Inbox and Recent ride the strip's leading edge when there is no rail
-        // to hold them; charge them here so the New Tab button is not pushed out.
-        let top_nav = show_chips
-            && cx.global::<Config>().tab_bar_position == TabBarPosition::Top;
+        // In Top mode the brand mark, settings, theme, notifications, Inbox and
+        // Recent all ride the strip's leading edge; reserve their exact width so
+        // the New Tab button is never pushed off-screen.
+        let top_nav = show_chips && cx.global::<Config>().tab_bar_position == TabBarPosition::Top;
         let nav_w = if top_nav {
-            2. * titlebar_tile_width() + 2. + CHIP_GAP
+            self.top_leading_cluster_w(window, cx) + 6.
         } else {
             0.
         };
-        let fixed_w = 3. * CHIP_GAP + titlebar_tile_width() + corner_w + nav_w;
+        let add_w = if top_nav {
+            TOP_TILE_W
+        } else {
+            titlebar_tile_width()
+        };
+        let fixed_w = 3. * 6. + add_w + corner_w + nav_w;
         let chips_avail = (strip_w - px(fixed_w + GRAB_HANDLE_W)).max(px(80.));
-        let mut chips = h_flex()
-            .items_center()
-            .rounded_full()
-            .bg(cx.theme().foreground.opacity(0.012))
-            .gap(px(CHIP_GAP))
-            .min_w_0()
-            .max_w(chips_avail)
-            .overflow_hidden();
+
+        // Read last frame's chip rectangles before blanking them so the
+        // horizontal selection pill can glide smoothly from the outgoing tab to
+        // the incoming tab on the sidebar's sticky spring.
+        let active_rect = active_tab_id.and_then(|id| {
+            let ox = self.strip_chips_origin_x.get()?;
+            let (left, width) = self.strip_tab_rects.borrow().get(&id).copied()?;
+            (width > 0.5).then_some((left - ox, width))
+        });
+        let pill_wanted = active_tab_id.is_some() && active_rect.is_none();
+        let motion_on = self.chip_motion_enabled();
+        let selection_pill =
+            self.strip_selection
+                .get()
+                .advance(active_tab_id, active_rect, motion_on);
+        if selection_pill.moving() {
+            window.request_animation_frame();
+        }
+        self.strip_selection.set(selection_pill);
 
         // Held by the app rather than by the frame: a pane dropped up here has
         // to read the gaps between the chips, and it is asking a frame later
         // than the one that drew them. Blanked here and written again from
-        // paint, so a chip that is not drawn this time — the strip is hidden,
-        // or the chip scrolled out of it — leaves nothing behind to aim at.
+        // paint, so a chip that is not drawn this time leaves nothing stale.
         let slots = self.strip_slots.clone();
         *slots.borrow_mut() = vec![Bounds::default(); self.tabs.len()];
+        let tab_rects = self.strip_tab_rects.clone();
+        tab_rects.borrow_mut().clear();
+        let chips_origin_x = self.strip_chips_origin_x.clone();
+
         let preview = reorder::preview(
             &self.reorder,
             &Surface::Strip,
@@ -3110,24 +3130,88 @@ impl Tty7App {
             .filter(|&i| self.tabs[i].subagent_of.is_none())
             .collect();
         let display = visible_chips(&display, active, f32::from(chips_avail));
-        // Whether the row is drawn as it is. A strip too full to show every
-        // chip slides its run to hold the active chip, and a drag preview hands
-        // the row over as a permutation of the same length, so the closed
-        // chip's index names a different place either way: the ghost would
-        // stand in a slot the chip never held, and push the chips beside it
-        // past the clipped edge. There the chip just goes.
         let whole_row = preview.is_none() && display.len() == visible_total;
+        let pill_drawn =
+            show_chips && active_rect.is_some() && preview.is_none() && !self.todo_open;
+        let sf_hover = cx.global::<crate::ui::presets::Surfaces>().sidebar.hover;
+        let active_border = cx.theme().foreground.opacity(0.10);
+        let sep_color = cx.theme().foreground.opacity(0.14);
 
+        let mut chips = h_flex()
+            .relative()
+            .items_center()
+            .gap(px(CHIP_GAP))
+            .min_w_0()
+            .max_w(chips_avail)
+            .overflow_hidden()
+            .child(
+                canvas(
+                    {
+                        let origin = chips_origin_x.clone();
+                        move |bounds, _window, _cx| {
+                            origin.set(Some(bounds.left().as_f32()));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+
+        // One active-tab surface for the whole strip, painted behind the chips
+        // in the terminal's own background colour so switching tabs glides
+        // smoothly across the strip like the left sidebar's selection pill.
+        if pill_drawn {
+            chips = chips.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(selection_pill.x()))
+                    .w(px(selection_pill.w()))
+                    .h(px(CHIP_H))
+                    .rounded(px(CHIP_RADIUS))
+                    .bg(crate::ui::theme::workspace_background(cx))
+                    .border_1()
+                    .border_color(active_border)
+                    .when(cfg!(test), |d| {
+                        d.debug_selector(|| "strip-selection-pill".into())
+                    }),
+            );
+        }
+
+        let mut prev_drawn: Option<usize> = None;
         for i in display {
             if !show_chips {
                 break;
             }
+            if let Some(prev_i) = prev_drawn {
+                // Small vertical hairline between adjacent tabs; hide the two
+                // flanking the active tab (while keeping its 1px width so
+                // switching tabs never shifts sibling chips horizontally).
+                let sep_hidden = !self.todo_open && (prev_i == active || i == active);
+                chips = chips.child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(1.))
+                        .h(px(14.))
+                        .rounded_full()
+                        .bg(sep_color)
+                        .when(sep_hidden, |d| d.opacity(0.)),
+                );
+            }
+            prev_drawn = Some(i);
+
             let dragged = preview.as_ref().is_some_and(|p| p.from == i);
             let tab = &self.tabs[i];
-            let is_active = i == active;
+            let tab_id = tab.tree_id.get();
+            let is_active = i == active && !self.todo_open;
             let label = self.tab_label(tab, i, Some(window), cx);
             let full_title = self.tab_title_tooltip(tab, i, Some(window), cx);
             let ssh_dot = self.tab_ssh_dot(tab, cx);
+            let remote = tab
+                .pane
+                .focused_or_first(window, cx)
+                .is_some_and(|leaf| leaf.read(cx).remote_context().is_some());
             let asleep = tab.is_asleep();
             let agent = tab.agent(cx).or_else(|| tab.asleep_agent());
             let agent_status = session_badge_status(
@@ -3141,7 +3225,7 @@ impl Tty7App {
             let rename_input = self
                 .renaming
                 .as_ref()
-                .filter(|r| r.on_tab_strip() && r.tab == tab.tree_id.get())
+                .filter(|r| r.on_tab_strip() && r.tab == tab_id)
                 .map(|r| r.input.clone());
             let label_region = match rename_input {
                 Some(input) => div()
@@ -3149,10 +3233,6 @@ impl Tty7App {
                     .flex_1()
                     .min_w_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    // The chip switches tabs on the *release* now, so holding
-                    // the press back is no longer enough: a click landing in
-                    // the field would reach the chip behind it and switch away
-                    // from the name being typed, taking the focus with it.
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(Input::new(&input).appearance(false))
                     .into_any_element(),
@@ -3162,7 +3242,9 @@ impl Tty7App {
                     .min_w_0()
                     .truncate()
                     .text_sm()
-                    .when(is_active, |d| d.font_weight(FontWeight::MEDIUM))
+                    // Constant weight across active/inactive prevents 1–2px
+                    // horizontal text-width jitter when switching tabs.
+                    .font_weight(FontWeight::MEDIUM)
                     .when_some(full_title, |d, title| {
                         d.tooltip(move |window, cx| {
                             gpui_component::tooltip::Tooltip::new(title.clone()).build(window, cx)
@@ -3172,14 +3254,41 @@ impl Tty7App {
                     .into_any_element(),
             };
 
-            let confirming_close = self.top_tab_close_confirm == Some(tab.tree_id.get());
-            let close_id = tab.tree_id.get();
+            let confirming_close = self.top_tab_close_confirm == Some(tab_id);
+            let close_id = tab_id;
+            let show_ordinal_badge = show_badges
+                && visible_ordinals
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|n| n < 9);
+            let icon_ring = if is_active {
+                cx.theme().background
+            } else {
+                gpui::rgb(cx.global::<crate::ui::presets::Surfaces>().sidebar.base).into()
+            };
+            let status_mark = (!show_ordinal_badge).then(|| {
+                self.row_status_dot(
+                    agent_status,
+                    agent_unread,
+                    icon_ring,
+                    1.,
+                    false,
+                    false,
+                    true,
+                    cx,
+                )
+            });
+
             let chip = h_flex()
                 .id(("tab-chip", i))
+                .when(cfg!(test), |d| {
+                    d.debug_selector(move || format!("tab-chip-{i}").into())
+                })
                 .on_drag(DragTab::bare(), {
                     let state = self.reorder.clone();
                     let slots = slots.clone();
-                    let id = tab.tree_id.get();
+                    let id = tab_id;
                     move |_drag, grab, _window, cx| {
                         cx.stop_propagation();
                         *state.borrow_mut() = Some(
@@ -3188,7 +3297,7 @@ impl Tty7App {
                                 i,
                                 slots.borrow().clone(),
                                 Axis::Horizontal,
-                                px(CHIP_GAP),
+                                px(CHIP_SEP_GAP),
                                 grab,
                             )
                             .of_tab(id),
@@ -3201,31 +3310,46 @@ impl Tty7App {
                 .cursor_pointer()
                 .items_center()
                 .justify_between()
-                .gap_1p5()
+                .gap(px(7.))
                 .h(px(CHIP_H))
                 .min_w(px(CHIP_MIN_W))
                 .flex_shrink(1.)
-                .pl_3()
-                .pr_1p5()
+                .px(px(8.))
                 .rounded(px(CHIP_RADIUS))
                 .when(is_active, |s| {
-                    s.bg(cx.theme().secondary).text_color(cx.theme().foreground)
+                    s.text_color(cx.theme().foreground).when(!pill_drawn, |s| {
+                        s.bg(crate::ui::theme::workspace_background(cx)).child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(CHIP_RADIUS))
+                                .border_1()
+                                .border_color(active_border),
+                        )
+                    })
                 })
                 .when(!is_active, |s| {
                     s.text_color(cx.theme().muted_foreground)
-                        .hover(|s| s.bg(cx.theme().muted))
+                        .hover(move |s| s.bg(gpui::rgb(sf_hover)))
                 })
-                // Faded as well as marked: a row of chips is read at a glance,
-                // and the tabs holding nothing should be the quiet ones.
                 .when(asleep, |s| s.opacity(0.6))
                 .when(dragged, |s| s.opacity(0.75))
                 .child(
                     canvas(
                         {
                             let slots = slots.clone();
-                            move |bounds, _window, _cx| {
+                            let tab_rects = tab_rects.clone();
+                            let need_frame = pill_wanted && is_active;
+                            move |bounds, window, _cx| {
                                 if let Some(slot) = slots.borrow_mut().get_mut(i) {
                                     *slot = bounds;
+                                }
+                                tab_rects.borrow_mut().insert(
+                                    tab_id,
+                                    (bounds.left().as_f32(), bounds.size.width.as_f32()),
+                                );
+                                if need_frame {
+                                    window.request_animation_frame();
                                 }
                             }
                         },
@@ -3234,10 +3358,6 @@ impl Tty7App {
                     .absolute()
                     .inset_0(),
                 )
-                // The press is kept from the title bar under it, but it is the
-                // release that switches tabs: a press that turns into a drag is
-                // the tab being picked up, and picking a tab up to drop it into
-                // another one must not first put it on screen.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -3249,31 +3369,16 @@ impl Tty7App {
                         this.activate(i, window, cx);
                     }
                 }))
-                .when_some(ssh_dot, |c, rgb| {
-                    c.child(
-                        div()
-                            .flex_shrink_0()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(gpui::rgb(rgb)),
-                    )
-                })
-                .when_some(agent, |chip, agent| {
-                    chip.child(self.tab_avatar(
-                        ("tab-avatar", i),
-                        Some(agent),
-                        agent_status,
-                        agent_unread,
-                        tab.agent_attention_generation(cx),
-                        None,
-                        18.,
-                        cx,
-                    ))
-                })
-                // Leading, beside the other state marks: the trailing end of a
-                // chip belongs to the badge and to the close button that fades
-                // in over it, and a mark parked there would vanish under the
-                // pointer that came to read it.
+                .child(self.tab_chip_icon(
+                    ("tab-avatar", i),
+                    agent,
+                    agent_status,
+                    remote,
+                    ssh_dot,
+                    CHIP_ICON_SIZE,
+                    icon_ring,
+                    cx,
+                ))
                 .when(zoomed, |chip| {
                     chip.child(self.zoom_mark(("tab-zoom", i), cx))
                 })
@@ -3281,6 +3386,7 @@ impl Tty7App {
                     chip.child(self.sleep_mark(("tab-asleep", i), cx))
                 })
                 .child(label_region)
+                .when_some(status_mark.flatten(), |chip, mark| chip.child(mark))
                 .when_some(
                     show_badges
                         .then(|| visible_ordinals.get(i).copied().flatten())
@@ -3288,105 +3394,97 @@ impl Tty7App {
                         .filter(|n| *n < 9),
                     |chip, ordinal| chip.child(self.chip_badge(ordinal, is_active, cx)),
                 )
-                .when(
-                    !(show_badges
-                        && visible_ordinals
-                            .get(i)
-                            .copied()
-                            .flatten()
-                            .is_some_and(|n| n < 9))
-                        || confirming_close,
-                    |chip| {
-                        let backing = if is_active {
-                            cx.theme().secondary
-                        } else {
-                            cx.theme().muted
-                        };
-                        if confirming_close {
-                            let danger = cx.theme().danger;
-                            let variant = ButtonCustomVariant::new(cx)
-                                .color(cx.theme().transparent)
-                                .foreground(danger)
-                                .hover(danger.opacity(0.14))
-                                .active(danger.opacity(0.2));
-                            return chip.child(
-                                h_flex()
-                                    .absolute()
-                                    .top(px(5.))
-                                    .right(px(6.))
-                                    .bg(backing)
-                                    .gap(px(2.))
-                                    .child(
-                                        hit_target(
-                                            Button::new(("tab-close-confirm", i))
-                                                .icon(Icon::new(IconName::Check).size(px(12.)))
-                                                .custom(variant)
-                                                .xsmall(),
-                                        )
-                                        .tooltip(t(L10nKey::TabContextCloseTab))
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.confirm_top_tab_close(close_id, window, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        hit_target(
-                                            Button::new(("tab-close-cancel", i))
-                                                .icon(Icon::new(IconName::Close).size(px(12.)))
-                                                .ghost()
-                                                .xsmall(),
-                                        )
-                                        .tooltip(t(L10nKey::Keep))
-                                        .on_click(
-                                            cx.listener(|this, _, _window, cx| {
-                                                cx.stop_propagation();
-                                                this.cancel_top_tab_close(cx);
-                                            }),
-                                        ),
-                                    ),
-                            );
-                        }
-                        let mut fade_from = backing;
-                        fade_from.a = 0.;
-                        chip.child(
+                .when(!show_ordinal_badge || confirming_close, |chip| {
+                    let backing: gpui::Hsla = if is_active {
+                        cx.theme().background
+                    } else {
+                        gpui::rgb(sf_hover).into()
+                    };
+                    let close_top = (CHIP_H - MIN_TARGET) / 2.;
+                    if confirming_close {
+                        let danger = cx.theme().danger;
+                        let variant = ButtonCustomVariant::new(cx)
+                            .color(cx.theme().transparent)
+                            .foreground(danger)
+                            .hover(danger.opacity(0.14))
+                            .active(danger.opacity(0.2));
+                        return chip.child(
                             h_flex()
                                 .absolute()
-                                .top(px(5.))
-                                .right(px(6.))
-                                .opacity(0.)
-                                .group_hover(SharedString::from(format!("tab-chip-{i}")), |s| {
-                                    s.opacity(1.)
-                                })
-                                .child(div().w(px(10.)).h(px(MIN_TARGET)).bg(linear_gradient(
-                                    90.,
-                                    linear_color_stop(fade_from, 0.),
-                                    linear_color_stop(backing, 1.),
-                                )))
+                                .top(px(close_top))
+                                .right(px(4.))
+                                .bg(backing)
+                                .gap(px(2.))
                                 .child(
-                                    div().bg(backing).child(
-                                        hit_target(
-                                            Button::new(("tab-close", i))
-                                                .icon(Icon::new(IconName::Close).size(px(12.)))
-                                                .ghost()
-                                                .xsmall(),
-                                        )
-                                        .tooltip(t(L10nKey::TabContextCloseTab))
-                                        .on_click(
-                                            cx.listener(move |this, _, _window, cx| {
-                                                cx.stop_propagation();
-                                                this.ask_before_closing_top_tab(i, cx);
-                                            }),
-                                        ),
-                                    ),
+                                    hit_target(
+                                        Button::new(("tab-close-confirm", i))
+                                            .icon(Icon::new(IconName::Check).size(px(12.)))
+                                            .custom(variant)
+                                            .xsmall(),
+                                    )
+                                    .tooltip(t(L10nKey::TabContextCloseTab))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.confirm_top_tab_close(close_id, window, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    hit_target(
+                                        Button::new(("tab-close-cancel", i))
+                                            .icon(Icon::new(IconName::Close).size(px(12.)))
+                                            .ghost()
+                                            .xsmall(),
+                                    )
+                                    .tooltip(t(L10nKey::Keep))
+                                    .on_click(cx.listener(
+                                        |this, _, _window, cx| {
+                                            cx.stop_propagation();
+                                            this.cancel_top_tab_close(cx);
+                                        },
+                                    )),
                                 ),
-                        )
-                    },
-                );
+                        );
+                    }
+                    let mut fade_from = backing;
+                    fade_from.a = 0.;
+                    chip.child(
+                        h_flex()
+                            .absolute()
+                            .top(px(close_top))
+                            .right(px(4.))
+                            .opacity(0.)
+                            .group_hover(SharedString::from(format!("tab-chip-{i}")), |s| {
+                                s.opacity(1.)
+                            })
+                            .child(div().w(px(10.)).h(px(MIN_TARGET)).bg(linear_gradient(
+                                90.,
+                                linear_color_stop(fade_from, 0.),
+                                linear_color_stop(backing, 1.),
+                            )))
+                            .child(
+                                div().bg(backing).child(
+                                    hit_target(
+                                        Button::new(("tab-close", i))
+                                            .icon(Icon::new(IconName::Close).size(px(12.)))
+                                            .ghost()
+                                            .xsmall(),
+                                    )
+                                    .tooltip(t(L10nKey::TabContextCloseTab))
+                                    .on_click(cx.listener(
+                                        move |this, _, _window, cx| {
+                                            cx.stop_propagation();
+                                            this.ask_before_closing_top_tab(i, cx);
+                                        },
+                                    )),
+                                ),
+                            ),
+                    )
+                });
 
             let menu_app = cx.entity().downgrade();
-            let menu_tab = tab.tree_id.get();
+            let menu_tab = tab_id;
             let chip = chip.context_menu(move |menu, window, cx| {
                 Self::tab_context_menu(menu, menu_tab, false, &menu_app, window, cx)
             });
@@ -3408,8 +3506,10 @@ impl Tty7App {
                             SharedString::from(format!("chip-slide-{}", p.generation)),
                             i,
                         ),
-                        crate::ui::motion::animation(std::time::Duration::from_millis(REORDER_SLIDE_MS))
-                            .with_easing(ease_out_quint()),
+                        crate::ui::motion::animation(std::time::Duration::from_millis(
+                            REORDER_SLIDE_MS,
+                        ))
+                        .with_easing(ease_out_quint()),
                         move |el, delta| el.left(px(offset * (1. - delta))),
                     )
                     .into_any_element()
@@ -3417,10 +3517,6 @@ impl Tty7App {
                 None if self.chip_motion_enabled() => chip
                     .relative()
                     .with_animation(
-                        // Keyed by the tab's birth, not its index and not its
-                        // tree id: a close or a reorder must not replay every
-                        // chip that moved, and a tree id adopted under a tab
-                        // already on screen must not replay this one.
                         ("chip-in", tab.born),
                         sticky_animation(std::time::Duration::from_millis(CHIP_IN_MS)),
                         |el, delta| el.left(px(CHIP_IN_SLIDE * (1. - delta))).opacity(delta),
@@ -3444,7 +3540,13 @@ impl Tty7App {
             .h_full()
             .occlude()
             .flex_shrink_0()
-            .child(self.new_tab_button("tab-add", cx));
+            .items_center()
+            .child(self.new_tab_button_sized(
+                "tab-add",
+                if top_nav { TOP_TILE_W } else { TILE_SIZE },
+                if top_nav { TOP_TILE_H } else { TILE_SIZE },
+                cx,
+            ));
 
         let rail_collapsed = !show_chips && !self.left_panel_open(cx);
         let left_group = rail_collapsed.then(|| self.collapsed_window_chrome(window, cx));
@@ -3467,9 +3569,10 @@ impl Tty7App {
             .pl_0()
             .min_w_0()
             .when_some(left_group, |this, g| this.child(g))
-            .when_some(top_nav.then(|| self.top_nav_tiles(cx)), |this, nav| {
-                this.child(nav)
-            })
+            .when_some(
+                top_nav.then(|| self.top_leading_cluster(window, cx)),
+                |this, nav| this.child(nav),
+            )
             .child(chips)
             .when(show_chips, move |this| this.child(add_button))
             .child(div().flex_1().min_w(px(GRAB_HANDLE_W)))
@@ -3487,105 +3590,246 @@ impl Tty7App {
             })
     }
 
-    /// Inbox and Recent for the top-tab layout: the rail that normally lists
-    /// them is gone, so they stay pinned ahead of the chips. Same handlers and
-    /// the same selected rule as the rail rows.
-    pub(crate) fn top_nav_tiles(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn top_nav_font(cx: &App) -> gpui::Font {
+        gpui::Font {
+            family: cx.theme().font_family.clone(),
+            features: Default::default(),
+            fallbacks: None,
+            weight: FontWeight::MEDIUM,
+            style: Default::default(),
+        }
+    }
+
+    /// Measured width of [`Self::top_leading_cluster`], so `chips_avail` never
+    /// under-reserves and pushes the `+` button past the right edge.
+    fn top_leading_cluster_w(&self, window: &Window, cx: &App) -> f32 {
+        let brand_w = if cfg!(target_os = "macos") {
+            0.
+        } else {
+            crate::ui::app::WINDOW_MARK_SIZE + 6.
+        };
+        let util_count: f32 = if cfg!(target_os = "windows") { 3. } else { 2. };
+        let util_w = util_count * TOP_TILE_W + (util_count - 1.) * 2.;
+        let font = Self::top_nav_font(cx);
+        let ts = window.text_system();
+        let inbox_count = self.todo_attention(cx);
+        let inbox_text_w = measure_text(ts, &font, TOP_NAV_TEXT, "Inbox");
+        let count_w = if inbox_count > 0 {
+            6. + 10. + measure_text(ts, &font, 11., &inbox_count.to_string())
+        } else {
+            0.
+        };
+        let inbox_w = 10. + 15. + 6. + inbox_text_w + count_w + 10.;
+        let recent_w = 10.
+            + 15.
+            + 6.
+            + measure_text(ts, &font, TOP_NAV_TEXT, t(L10nKey::SidebarRecentGroup))
+            + 10.;
+        // Two 1px vertical dividers with 4px horizontal margins each + 4px gap between nav pills.
+        let dividers_w = 9. + 9.;
+        brand_w + util_w + dividers_w + inbox_w + 4. + recent_w
+    }
+
+    /// Leading cluster for the top-tab layout: tty7 brand mark, Settings,
+    /// appearance toggle, notification bell (Windows), and larger Inbox / Recent
+    /// navigation buttons ahead of the session tabs.
+    pub(crate) fn top_leading_cluster(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let inbox_active = self.todo_open && !self.recent_open;
         let recent_active = self.todo_open && self.recent_open;
         let inbox_count = self.todo_attention(cx);
-        let badge_ink = cx.theme().muted_foreground;
-        let inbox = chrome_tile_sized(
-            Button::new("titlebar-inbox")
-                .when(cfg!(test), |b| b.debug_selector(|| "titlebar-inbox".into()))
-                .icon(Icon::empty().path("icons/sidebar-group-inbox.svg")),
-            titlebar_tile_width(),
-            TILE_GLYPH,
-            inbox_active,
-            cx,
-        )
-        .tooltip(t(L10nKey::OverviewOpenInbox));
-        let recent = chrome_tile_sized(
-            Button::new("titlebar-recent")
-                .when(cfg!(test), |b| b.debug_selector(|| "titlebar-recent".into()))
-                .icon(Icon::empty().path("icons/clock.svg")),
-            titlebar_tile_width(),
-            TILE_GLYPH,
-            recent_active,
-            cx,
-        )
-        .tooltip(t(L10nKey::SidebarRecentGroup));
-        // Icon-only tiles: the tooltip is not a name a screen reader reads,
-        // so each carries one, and the Inbox's says how much is waiting.
+        let sf_hover = cx.global::<crate::ui::presets::Surfaces>().sidebar.hover;
+        let active_border = cx.theme().foreground.opacity(0.10);
+        let divider_color = cx.theme().foreground.opacity(0.12);
+        let active_bg = crate::ui::theme::workspace_background(cx);
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+
         let inbox_count_text = (inbox_count > 0).then(|| inbox_count.to_string());
         let inbox_name: SharedString = match inbox_count_text.as_deref() {
-            Some(count) => t_fmt(
-                L10nKey::OverviewInboxAttentionCount,
-                &[("count", count)],
-            )
-            .into(),
+            Some(count) => t_fmt(L10nKey::OverviewInboxAttentionCount, &[("count", count)]).into(),
             None => t(L10nKey::OverviewOpenInbox).into(),
         };
-        let badge_plate = cx.theme().background.alpha(1.0);
-        h_flex()
+
+        let inbox_btn = h_flex()
+            .id("titlebar-inbox-slot")
+            .when(cfg!(test), |d| d.debug_selector(|| "titlebar-inbox".into()))
+            .role(gpui::Role::Button)
+            .aria_label(inbox_name)
+            .aria_selected(inbox_active)
+            .flex_shrink_0()
+            .h(px(TOP_NAV_H))
+            .px(px(10.))
+            .gap(px(6.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(inbox_active, |btn| {
+                btn.bg(active_bg.clone())
+                    .border_1()
+                    .border_color(active_border)
+                    .text_color(fg)
+            })
+            .when(!inbox_active, |btn| {
+                btn.text_color(muted)
+                    .hover(move |s| s.bg(gpui::rgb(sf_hover)).text_color(fg))
+            })
+            .tooltip(move |window, cx| {
+                Tooltip::new(t(L10nKey::OverviewOpenInbox)).build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_todo(window, cx);
+            }))
+            .child(
+                Icon::empty()
+                    .path("icons/sidebar-group-inbox.svg")
+                    .size(px(15.))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .text_size(px(TOP_NAV_TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Inbox"),
+            )
+            .when_some(inbox_count_text, |btn, count| {
+                btn.child(
+                    div()
+                        .when(cfg!(test), |d| {
+                            d.debug_selector(|| "titlebar-inbox-count".into())
+                        })
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(cx.theme().foreground.opacity(0.08))
+                        .text_size(px(11.))
+                        .line_height(px(13.))
+                        .font_features(crate::ui::tab_sidebar::tabular())
+                        .text_color(muted)
+                        .child(count),
+                )
+            });
+
+        let recent_btn = h_flex()
+            .id("titlebar-recent-slot")
+            .when(cfg!(test), |d| {
+                d.debug_selector(|| "titlebar-recent".into())
+            })
+            .role(gpui::Role::Button)
+            .aria_label(t(L10nKey::SidebarRecentGroup))
+            .aria_selected(recent_active)
+            .flex_shrink_0()
+            .h(px(TOP_NAV_H))
+            .px(px(10.))
+            .gap(px(6.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(recent_active, |btn| {
+                btn.bg(active_bg)
+                    .border_1()
+                    .border_color(active_border)
+                    .text_color(fg)
+            })
+            .when(!recent_active, |btn| {
+                btn.text_color(muted)
+                    .hover(move |s| s.bg(gpui::rgb(sf_hover)).text_color(fg))
+            })
+            .tooltip(move |window, cx| {
+                Tooltip::new(t(L10nKey::SidebarRecentGroup)).build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_recent(window, cx);
+            }))
+            .child(
+                Icon::empty()
+                    .path("icons/clock.svg")
+                    .size(px(15.))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .text_size(px(TOP_NAV_TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(t(L10nKey::SidebarRecentGroup)),
+            );
+
+        let mut cluster = h_flex()
+            .id("top-leading-cluster")
             .h_full()
             .occlude()
             .flex_shrink_0()
             .items_center()
-            .gap(px(2.))
+            .when_some(crate::ui::app::window_mark(), |row, mark| {
+                row.child(
+                    div()
+                        .when(cfg!(test), |d| {
+                            d.debug_selector(|| "titlebar-brand-mark".into())
+                        })
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .pr(px(6.))
+                        .child(mark),
+                )
+            })
             .child(
-                div()
-                    .id("titlebar-inbox-slot")
-                    .role(gpui::Role::Button)
-                    .aria_label(inbox_name)
-                    .aria_selected(inbox_active)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_todo(window, cx)))
-                    .relative()
-                    .flex()
-                    .items_center()
+                h_flex()
+                    .h_full()
                     .flex_shrink_0()
-                    .child(inbox)
-                    .when_some(inbox_count_text, |slot, count| {
-                        // Kept inside the tile's own box: the neighbour is
-                        // only 2px away, and a figure hanging past the edge
-                        // landed on the Recent tile. A plate behind it keeps
-                        // it legible over the glyph and the hover fill.
-                        slot.child(
-                            div()
-                                .absolute()
-                                .top(px(1.))
-                                .right(px(1.))
-                                .when(cfg!(test), |d| {
-                                    d.debug_selector(|| "titlebar-inbox-count".into())
-                                })
-                                .px(px(2.))
-                                .rounded(px(3.))
-                                .bg(badge_plate)
-                                .text_size(px(9.))
-                                .line_height(px(10.))
-                                .font_features(crate::ui::tab_sidebar::tabular())
-                                .text_color(badge_ink)
-                                .child(count),
+                    .items_center()
+                    .gap(px(2.))
+                    .child(self.top_settings_tile(cx))
+                    .child(self.theme_mode_tile_sized(TOP_TILE_W, TOP_TILE_H, cx))
+                    .when(cfg!(target_os = "windows"), |row| {
+                        row.child(
+                            self.ask_notification_tile_sized(TOP_TILE_W, TOP_TILE_H, window, cx),
                         )
                     }),
             )
             .child(
                 div()
-                    .id("titlebar-recent-slot")
-                    .role(gpui::Role::Button)
-                    .aria_label(t(L10nKey::SidebarRecentGroup))
-                    .aria_selected(recent_active)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_recent(window, cx)))
-                    .flex()
-                    .items_center()
                     .flex_shrink_0()
-                    .child(recent),
+                    .w(px(1.))
+                    .h(px(16.))
+                    .mx(px(4.))
+                    .rounded_full()
+                    .bg(divider_color),
             )
+            .child(
+                h_flex()
+                    .h_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(inbox_btn)
+                    .child(recent_btn),
+            );
+
+        if !self.tabs.is_empty() {
+            cluster = cluster.child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(1.))
+                    .h(px(16.))
+                    .ml(px(4.))
+                    .rounded_full()
+                    .bg(divider_color),
+            );
+        }
+        cluster
     }
 
     pub(crate) fn collapsed_window_chrome(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         h_flex()
@@ -3605,15 +3849,9 @@ impl Tty7App {
                         .child(mark),
                 )
             })
-            // The theme and the app menu live in the rail's own corners while
-            // the rail is up. With the rail gone they come back here rather
-            // than disappearing with it: a window that loses its way into
-            // settings the moment it is narrowed is a window with no way back.
-            // Collapsed, this row holds only the bell and the way back to the
-            // rail. The theme moves to the trailing cluster, `+` is answered by
-            // ⌘T, and the app menu waits for the rail: anything more here
-            // overran `collapsed_chrome_w` and landed on the first tab.
-            .child(self.ask_notification_tile(window, cx))
+            // Global app utilities (notifications, theme, settings) stay
+            // anchored in `window_chrome` on the top-right, so the collapsed
+            // leading band holds only the brand mark and the expand control.
             .child(
                 h_flex().h_full().occlude().flex_shrink_0().child(
                     titlebar_tile(
@@ -3809,6 +4047,34 @@ mod ssh_host_row_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strip_pill_appears_in_place_and_glides_across_tabs_on_sticky_spring() {
+        let a = tty7_core::core::machine::TabId::new();
+        let b = tty7_core::core::machine::TabId::new();
+
+        // First selection lands immediately without flying in from 0.
+        let pill = StripPillTravel::default().advance(Some(a), Some((0., 120.)), true);
+        assert!(!pill.moving());
+        assert_eq!(pill.x(), 0.);
+        assert_eq!(pill.w(), 120.);
+
+        // Switching to a wider tab glides both x and width on SELECTION_TRAVEL.
+        let moving = pill.advance(Some(b), Some((127., 180.)), true);
+        assert!(moving.moving());
+        assert!(moving.x() >= 0. && moving.x() <= 127.);
+        assert!(moving.w() >= 120. && moving.w() <= 180.);
+
+        // With motion disabled, the pill snaps cleanly to the target rect.
+        let snapped = moving.advance(Some(a), Some((0., 120.)), false);
+        assert!(!snapped.moving());
+        assert_eq!(snapped.x(), 0.);
+        assert_eq!(snapped.w(), 120.);
+
+        // Leaving tabs (Inbox/Recent open) stops requesting frames.
+        let hidden = moving.advance(None, None, true);
+        assert!(!hidden.moving());
+    }
+
     #[test]
     fn badge_requires_a_session_or_unread_attention() {
         use crate::core::cli_agent::AgentStatus::{Idle, Waiting, Working};
@@ -4396,8 +4662,8 @@ mod tests {
         }
     }
 
-    /// One chip is 100 wide plus a 6 gap, so this is "room for exactly four".
-    const FOUR_CHIPS: f32 = 4. * (CHIP_MIN_W + CHIP_GAP);
+    /// One chip is 100 wide plus the inter-chip separator pitch, so this is "room for exactly four".
+    const FOUR_CHIPS: f32 = 4. * (CHIP_MIN_W + CHIP_SEP_GAP);
 
     #[test]
     fn every_chip_is_drawn_while_they_all_fit() {

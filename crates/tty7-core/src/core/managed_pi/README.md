@@ -43,6 +43,12 @@ Publish each file atomically (private directory/file permissions, same-filesyste
 
 `name` and `models` are optional (older snapshots omit them): together they are the in-Pi `/model` catalog, published from the same curation the GUI sidebar menu draws. Each enabled provider with a `models` list is registered as a native Pi provider so `/model` can list and pick it.
 
+### Terminal theme synchronization
+
+Managed Pi is deliberately integrated through the installed SDK's public surface. The launcher initializes Pi's terminal/system theme at startup, while tty7 answers live OSC 10/11/12 palette queries from the active terminal palette. The current public SDK surface does not expose a live TUI theme setter or a terminal-focus callback, so tty7 does not reach into private Pi modules or claim a forced focus-refresh. Pi versions that implement their own terminal palette refresh can follow the live answers; other versions remain startup-synchronized until Pi exposes a supported refresh API.
+
+The terminal side also implements the standard DEC 2031/997 protocol for clients that opt in. That protocol is independent from managed Pi's SDK lifecycle and must not be emulated by private SDK imports.
+
 `maxTokens` is also accepted (and takes precedence over `maxOutput`). Numeric fields must be positive safe integer token counts; strings such as `200k` are the parent's parsing responsibility. `compressionThreshold` is exactly `"auto"` or an absolute integer. Extra fields from `pi_model_payload` are tolerated; enabled records must include a nonempty provider revision. Disabled/invalid records may be the minimal `{provider,providerUuid,enabled:false,revision}`. Deleted providers are absent. Missing/malformed selection or shared files, duplicate UUIDs, disabled/deleted providers, illegal capacity and unsupported API refuse requests rather than choosing a system default.
 
 An optional `instanceId` on selection must equal this process's UUID (available in ACK). Omit it for initial process-independent selection. A selection the process writes itself for an in-session `/model` pick carries `source: "model-command"` and a fresh `selectionRevision`, published under the same lifecycle guard and barriers as a GUI click; a concurrent GUI transaction wins and the pick reverts. **The presence of `DIR/providers.block` refuses every boundary read and final HTTP send** until the parent finishes its Config/publish transaction and removes the barrier. A failed transaction can retain it to fail closed.

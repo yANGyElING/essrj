@@ -1,30 +1,27 @@
-//! Inbox list view: tasks grouped by what they need next, one row each, and
-//! the single next-step action every view shares.
+//! Inbox list view: grouped rows matching the board's unified card vocabulary
+//! (brand mark, project directory, optimized title + original words,
+//! model/thinking pill, editable kind dropdown, execution status) with the
+//! inline composer embedded at the bottom of `待办`.
 
 use gpui::{
-    AnimationExt as _, AnyElement, Context, Div, FontWeight, IntoElement, ParentElement,
-    SharedString, Stateful, Styled, div, ease_out_quint, prelude::*, px,
+    AnimationExt as _, AnyElement, Context, Div, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, Stateful, Styled, Window, div, ease_out_quint,
+    prelude::*, px,
 };
 use gpui_component::{Icon, IconName, InteractiveElementExt as _, h_flex, v_flex};
 
 use crate::ui::{
     app::Tty7App,
+    ideas::IdeaStatus,
     inbox_tasks::{Phase, Stage, Task},
-    todo::{Colors, GROUPS, kind_ink, pill, relative_time, unix_now},
+    todo::{
+        Colors, GROUPS, INBOX_BOTTOM_INSET, brand_mark, card_original, card_title,
+        kind_dropdown_pill, model_thinking_pill, pill, relative_time, unix_now,
+    },
+    todo_state::{StatusFilter, TodoMenu, TodoMenuKind},
 };
 
-/// The full subject for the detail panel and board.
-pub(crate) fn task_title(task: &Task) -> String {
-    task.idea
-        .original
-        .trim()
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_string()
-}
-
+#[cfg(test)]
 fn list_title(original: &str, understanding: &str) -> String {
     let text = original.trim();
     if let Some((title, note)) = text.split_once("\n\n") {
@@ -71,16 +68,12 @@ mod tests {
             "😀😀😀😀😀😀😀😀😀😀"
         );
         assert_eq!(list_title("", ""), "");
-        // Paragraphs in a plain draft are not a generated subject.
         assert_eq!(
             list_title("一二三四五六七八九十十一\n\n正文", "另一段理解"),
             "一二三四五六七八九十"
         );
     }
 
-    /// The list treats the pointer the same way the board does: one click moves
-    /// the selection, a double click opens the panel, Enter opens it for the
-    /// cursor and Escape closes it.
     #[gpui::test]
     fn a_single_click_selects_and_a_double_click_opens_the_panel(cx: &mut gpui::TestAppContext) {
         use crate::ui::app::test_window::{inbox_task, inbox_workbench};
@@ -93,10 +86,7 @@ mod tests {
         vcx.run_until_parked();
         app.update(&mut vcx, |app, _| {
             assert_eq!(app.todo_ui.cursor.as_deref(), Some("a"));
-            assert!(
-                app.todo_ui.panel.is_none(),
-                "a single click must not reflow the page with the panel"
-            );
+            assert!(app.todo_ui.panel.is_none());
         });
 
         let at = vcx
@@ -121,11 +111,10 @@ mod tests {
             assert_eq!(app.todo_ui.panel.as_deref(), Some("a"));
         });
 
-        // Escape closes the panel; Enter opens it again for the cursor.
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         app.update(&mut vcx, |app, _| {
-            assert!(app.todo_ui.panel.is_none(), "escape closes the panel");
+            assert!(app.todo_ui.panel.is_none());
         });
         vcx.simulate_keystrokes("enter");
         vcx.run_until_parked();
@@ -136,8 +125,7 @@ mod tests {
 }
 
 impl Tty7App {
-    /// The task's next step as one labelled button. `scope` keeps ids apart
-    /// where the same task shows twice (row and panel).
+    /// The task's next step as one labelled button.
     pub(crate) fn todo_action(
         &self,
         task: &Task,
@@ -146,8 +134,18 @@ impl Tty7App {
     ) -> AnyElement {
         let id = task.id().to_string();
         let key = |name: &str| SharedString::from(format!("todo-{scope}-{name}-{id}"));
+        if task.idea.status == IdeaStatus::Paused {
+            return pill("继续执行", true, cx)
+                .id(key("resume"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.todo_write_status(vec![id.clone()], IdeaStatus::Pending, cx);
+                    this.todo_retry(&id, window, cx);
+                }))
+                .into_any_element();
+        }
         match task.stage {
-            Stage::Todo => pill("澄清", true, cx)
+            Stage::Todo => pill("开始澄清", true, cx)
                 .id(key("design"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -155,7 +153,7 @@ impl Tty7App {
                     this.todo_handoff(vec![id.clone()], Phase::Design, agent, window, cx);
                 }))
                 .into_any_element(),
-            Stage::Designed => pill("执行", true, cx)
+            Stage::Designed => pill("开始执行", true, cx)
                 .id(key("build"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -166,7 +164,7 @@ impl Tty7App {
             Stage::Designing | Stage::Building | Stage::Verifying | Stage::Failed => {
                 let failed = task.stage == Stage::Failed;
                 if self.todo_pane(&id, cx).is_some() {
-                    pill("跳转", failed, cx)
+                    pill("跳转会话", failed, cx)
                         .id(key("jump"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -215,25 +213,26 @@ impl Tty7App {
         h_flex()
             .id(SharedString::from(format!("todo-{scope}-check-{id}")))
             .flex_shrink_0()
-            .size(px(16.))
-            .rounded(px(5.))
+            .size(px(15.))
+            .rounded(px(4.5))
             .items_center()
             .justify_center()
             .border_1()
             .cursor_pointer()
             .when(checked, |b| b.bg(colors.blue).border_color(colors.blue))
             .when(!checked, |b| {
-                b.border_color(colors.sub.opacity(0.55))
+                b.border_color(colors.line_strong)
                     .hover(move |b| b.border_color(colors.sub))
             })
             .active(|b| b.opacity(0.85))
             .when(checked, |b| {
                 b.child(
                     Icon::new(IconName::Check)
-                        .size(px(11.))
+                        .size(px(10.))
                         .text_color(colors.board),
                 )
             })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.todo_toggle_selected(&id, cx);
@@ -245,17 +244,33 @@ impl Tty7App {
         let colors = Colors::new(cx);
         let id = task.id().to_string();
         let current = self.todo_ui.cursor.as_deref() == Some(id.as_str());
+        let waiting = task.waiting();
         let muted = !task.stage.open();
-        let (status, _) = self.todo_status(task, cx);
-        let status_ink = if status == "已中断" || status == "等你回答" {
-            colors.red
-        } else if !task.stage.open() {
-            colors.faint
-        } else if matches!(task.stage, Stage::Todo | Stage::Designed) {
-            colors.faint
+        let project = task.project_dir().unwrap_or_else(|| "未指定".to_string());
+        let (model, thinking) = self.todo_model_thinking(task, cx);
+        let model_pill = model_thinking_pill(model.as_deref(), thinking.as_deref(), cx);
+        let kind = task.idea.kind.unwrap_or_default();
+        let kind_open = matches!(
+            self.todo_ui.menu.as_ref().map(|m| &m.kind),
+            Some(TodoMenuKind::TaskKind(open_id)) if open_id == &id
+        );
+        let original = card_original(task);
+
+        let border = if current {
+            colors.blue.opacity(0.55)
+        } else if waiting {
+            colors.amber_border
         } else {
-            colors.blue
+            gpui::transparent_black()
         };
+        let bg = if current {
+            colors.card_active
+        } else if waiting {
+            colors.amber_soft
+        } else {
+            colors.column
+        };
+
         h_flex()
             .id(SharedString::from(format!("todo-row-{id}")))
             .when(cfg!(test), {
@@ -263,66 +278,101 @@ impl Tty7App {
                 move |row| row.debug_selector(move || format!("todo-row-{id}").into())
             })
             .items_center()
-            .min_h(px(58.))
-            .gap(px(12.))
-            .px(px(10.))
-            .py(px(10.))
-            .rounded(px(9.))
+            .min_h(px(56.))
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
             .cursor_pointer()
-            .when(current, |row| row.bg(colors.chip))
-            .when(!current, |row| row.hover(move |row| row.bg(colors.hover)))
+            .when(!current, |row| {
+                row.hover(move |row| row.bg(colors.hover).border_color(colors.line))
+            })
             .active(|row| row.opacity(0.92))
             .child(self.todo_checkbox(task, "row", cx))
+            .child(brand_mark(
+                task.agent_kind(),
+                waiting,
+                &format!("row-{id}"),
+                cx,
+            ))
+            .child(
+                div()
+                    .w(px(68.))
+                    .flex_shrink_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.text)
+                    .child(project),
+            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(5.))
+                    .gap(px(2.))
                     .child(
                         div()
                             .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .when(muted, |title| title.text_color(colors.sub))
-                            .child(list_title(&task.idea.original, &task.idea.understanding)),
+                            .child(card_title(task)),
                     )
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_size(px(11.5))
-                            .text_color(colors.faint)
-                            .when_some(task.idea.kind, |meta, kind| {
-                                let ink = kind_ink(kind, cx);
-                                meta.child(
-                                    h_flex()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ink)
-                                        .child(div().size(px(5.)).rounded_full().bg(ink))
-                                        .child(kind.label()),
-                                )
-                            })
-                            .when_some(task.idea.project_name.clone(), |meta, project| {
-                                meta.child(div().min_w_0().truncate().child(project))
-                            })
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .child(relative_time(task.updated_at, now)),
-                            ),
-                    ),
+                    .when_some(original, |col, text| {
+                        col.child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(colors.orig)
+                                .child(text),
+                        )
+                    }),
             )
             .child(
-                div()
+                h_flex()
                     .flex_shrink_0()
-                    .text_size(px(11.5))
-                    .text_color(status_ink)
-                    .child(status),
+                    .items_center()
+                    .gap(px(8.))
+                    .children(model_pill)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(colors.faint)
+                            .child(relative_time(task.updated_at, now)),
+                    )
+                    .child(
+                        kind_dropdown_pill(
+                            SharedString::from(format!("todo-row-kind-{id}")),
+                            kind,
+                            kind_open,
+                            cx,
+                        )
+                        .on_mouse_down(MouseButton::Left, {
+                            let id = id.clone();
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let already = matches!(
+                                    this.todo_ui.menu.as_ref().map(|m| &m.kind),
+                                    Some(TodoMenuKind::TaskKind(open_id)) if open_id == &id
+                                );
+                                if already {
+                                    this.todo_ui.close_menu();
+                                } else {
+                                    this.todo_ui.compose_project_open = false;
+                                    this.todo_ui.menu = Some(TodoMenu {
+                                        kind: TodoMenuKind::TaskKind(id.clone()),
+                                        position: ev.position,
+                                    });
+                                }
+                                cx.notify();
+                            })
+                        }),
+                    )
+                    .child(self.todo_status_pill(task, "row", cx)),
             )
             .on_click(cx.listener({
                 let id = id.clone();
@@ -334,18 +384,24 @@ impl Tty7App {
             .into_any_element()
     }
 
-    pub(crate) fn todo_list(&self, visible: &[&Task], cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn todo_list(
+        &self,
+        visible: &[&Task],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = Colors::new(cx);
         let now = unix_now();
         let mut list = v_flex()
             .id("todo-list")
             .flex_1()
             .min_h_0()
-            .gap(px(2.))
+            .gap(px(4.))
             .px(px(0.))
-            .pb(px(crate::ui::todo::INBOX_BOTTOM_INSET))
+            .pb(px(INBOX_BOTTOM_INSET))
             .overflow_y_scroll();
-        if visible.is_empty() {
+
+        if visible.is_empty() && !self.todo_compose_open {
             let filtered = !self.todo_ui.tasks.is_empty();
             let copy = if filtered {
                 "没有符合筛选的想法。"
@@ -377,27 +433,98 @@ impl Tty7App {
                         })),
                 );
             }
-            return self.todo_view_fade(list.child(empty));
+            return self.todo_view_fade(
+                list.child(empty)
+                    .child(self.todo_inline_composer(window, cx)),
+            );
         }
-        // Flat, in the same order J / K walk it: the work that needs the user
-        // first, then what is moving, then what is finished.
-        for (_, stages) in GROUPS {
-            for task in self.todo_list_group(visible, stages, cx) {
+
+        let mut composer_placed = false;
+        let mut first_group = true;
+        for (group_label, stages) in GROUPS {
+            let items: Vec<&Task> = self
+                .todo_list_group(visible, stages, cx)
+                .into_iter()
+                .filter(|task| !StatusFilter::Paused.matches(task))
+                .collect();
+            let is_todo_group = group_label == "待办";
+            if items.is_empty() && !(is_todo_group && self.todo_compose_open) {
+                continue;
+            }
+            let count = items.len();
+            list = list.child(
+                h_flex()
+                    .pt(px(if first_group { 2. } else { 12. }))
+                    .pb(px(4.))
+                    .px(px(6.))
+                    .gap(px(7.))
+                    .items_center()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.sub)
+                    .child(group_label)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(colors.faint)
+                            .child(count.to_string()),
+                    ),
+            );
+            first_group = false;
+            for task in items {
+                list = list.child(self.todo_row(task, now, cx));
+            }
+            if is_todo_group {
+                composer_placed = true;
+                list = list.child(self.todo_inline_composer(window, cx));
+            }
+        }
+
+        let paused: Vec<&Task> = visible
+            .iter()
+            .copied()
+            .filter(|task| StatusFilter::Paused.matches(task))
+            .collect();
+        if !paused.is_empty() {
+            list = list.child(
+                h_flex()
+                    .pt(px(if first_group { 2. } else { 12. }))
+                    .pb(px(4.))
+                    .px(px(6.))
+                    .gap(px(7.))
+                    .items_center()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.sub)
+                    .child("已暂停")
+                    .child(
+                        div()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(colors.faint)
+                            .child(paused.len().to_string()),
+                    ),
+            );
+            for task in paused {
                 list = list.child(self.todo_row(task, now, cx));
             }
         }
+
+        if !composer_placed {
+            list = list.child(self.todo_inline_composer(window, cx));
+        }
+
         self.todo_view_fade(list)
     }
 
-    /// 列表 and 看板 swap places with a 140ms fade, keyed by the switch count
-    /// so each switch reads as one surface rather than a flash of layout.
+    /// 列表 and 看板 swap places with a 140ms fade.
     pub(crate) fn todo_view_fade(&self, view: Stateful<Div>) -> AnyElement {
         if !crate::ui::tab_strip::badge_motion_enabled() {
             return view.into_any_element();
         }
         view.with_animation(
             SharedString::from(format!("todo-content-{}", self.todo_ui.view_gen)),
-            crate::ui::motion::animation(std::time::Duration::from_millis(140)).with_easing(ease_out_quint()),
+            crate::ui::motion::animation(std::time::Duration::from_millis(140))
+                .with_easing(ease_out_quint()),
             |view, delta| view.opacity(delta),
         )
         .into_any_element()

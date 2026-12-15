@@ -113,27 +113,24 @@ pub(crate) fn paint_focus_ring(
         ring.size.height.as_f32(),
     );
 
-    // One crisp border and one soft outside halo. No spread: a spread reads as
-    // a thicker border in the six-pixel workspace frame; blur alone fades out.
-    window.paint_drop_shadows(
-        ring,
-        gpui::Corners::all(px(r)),
-        &[gpui::BoxShadow {
-            color: accent.opacity(0.20 * ink.opacity),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(14.),
-            spread_radius: px(0.),
-            inset: false,
-        }],
-    );
-
-    // The sharp border on top.
+    // Pixel-snap the focus ring to device pixels so the hairline stays crisp
+    // without fuzzy subpixel anti-aliasing or a wide diffuse halo.
+    let scale = window.scale_factor().max(1.);
+    let snap = |v: f32| (v * scale).round() / scale;
+    let ring = gpui::Bounds {
+        origin: point(px(snap(ring.origin.x.as_f32())), px(snap(ring.origin.y.as_f32()))),
+        size: gpui::size(
+            px(snap(ring.size.width.as_f32())),
+            px(snap(ring.size.height.as_f32())),
+        ),
+    };
+    let stroke = px((1. / scale).max(0.75));
     window.paint_quad(quad(
         ring,
         px(r),
         gpui::transparent_black(),
-        px(1.),
-        accent.opacity(ink.opacity),
+        stroke,
+        accent.opacity(0.85 * ink.opacity),
         BorderStyle::Solid,
     ));
 }
@@ -152,30 +149,40 @@ pub(crate) fn frame_without_bottom(cx: &App) -> impl IntoElement {
 
 fn frame_with_bottom(cx: &App, bottom: bool) -> impl IntoElement {
     let radius = radius(cx);
-    // A crisp boundary defines the surface. The terminal frame is only six
-    // pixels wide, so any blurred drop shadow reads as a grey bar in it.
-    let edge =
-        cx.theme()
-            .foreground
-            .opacity(if cx.global::<crate::core::config::Config>().pane_shadow {
-                0.12
-            } else {
-                0.22
-            });
+    // Crisp hairline boundary aligned to physical pixels so the terminal frame
+    // stays thin and sharp on every DPI instead of blurring across pixel rows.
+    let edge = cx.theme().foreground.opacity(if cx.theme().is_dark() {
+        0.18
+    } else {
+        0.16
+    });
     if bottom {
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
+                let scale = window.scale_factor().max(1.);
+                let snap = |v: f32| (v * scale).round() / scale;
+                let snapped = gpui::Bounds {
+                    origin: point(
+                        px(snap(bounds.origin.x.as_f32())),
+                        px(snap(bounds.origin.y.as_f32())),
+                    ),
+                    size: gpui::size(
+                        px(snap(bounds.size.width.as_f32())),
+                        px(snap(bounds.size.height.as_f32())),
+                    ),
+                };
                 let r = fitted_radius(
                     radius,
-                    bounds.size.width.as_f32(),
-                    bounds.size.height.as_f32(),
+                    snapped.size.width.as_f32(),
+                    snapped.size.height.as_f32(),
                 );
+                let hairline = px((1. / scale).max(0.5));
                 window.paint_quad(quad(
-                    bounds,
+                    snapped,
                     px(r),
                     gpui::transparent_black(),
-                    px(1.),
+                    hairline,
                     edge,
                     BorderStyle::Solid,
                 ));

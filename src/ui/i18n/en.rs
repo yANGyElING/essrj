@@ -34,24 +34,14 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsDescKeyboardMouse => {
             "Typing, mouse and trackpad, selection, and clipboard."
         }
-        L10nKey::SettingsDescWindowTabs => {
-            "Window layout, tab bar, sidebar, panes, and motion."
-        }
+        L10nKey::SettingsDescWindowTabs => "Window layout, tab bar, sidebar, panes, and motion.",
         L10nKey::SettingsDescSsh => {
             "Hosts, authentication, keys, port forwarding, and remote connections."
         }
-        L10nKey::SettingsDescAgents => {
-            "Agent integrations, hooks, status, and session recovery."
-        }
-        L10nKey::SettingsDescProviders => {
-            "Model providers, accounts, and runtime configuration."
-        }
-        L10nKey::SettingsDescKeybindings => {
-            "Search, review, and change keyboard shortcuts."
-        }
-        L10nKey::SettingsDescAbout => {
-            "Version, updates, diagnostics, and project information."
-        }
+        L10nKey::SettingsDescAgents => "Agent integrations, hooks, status, and session recovery.",
+        L10nKey::SettingsDescProviders => "Model providers, accounts, and runtime configuration.",
+        L10nKey::SettingsDescKeybindings => "Search, review, and change keyboard shortcuts.",
+        L10nKey::SettingsDescAbout => "Version, updates, diagnostics, and project information.",
         L10nKey::SettingsPageModifiedCount => "{count} modified",
         L10nKey::SettingsPageDefaults => "Already at defaults",
         L10nKey::SettingsRestorePageDefaults => "Restore page defaults",
@@ -325,77 +315,46 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsFontSize => "Terminal font size",
         L10nKey::SettingsFontSizeDesc => "Terminal text size in pixels.",
         L10nKey::SettingsUiFontSize => "Interface font size",
-        L10nKey::SettingsUiFontSizeDesc => {
-            "Interface text size outside the sidebar and terminal — tabs, panels and settings. \
-             Raise it on a display that is not Retina."
-        }
+        L10nKey::SettingsUiFontSizeDesc => "Adjust text size for tabs, panels, and settings.",
         L10nKey::SettingsUiFontFamily => "Interface font",
-        L10nKey::SettingsUiFontFamilyDesc => {
-            "Face used for interface text outside the sidebar; Default uses the system UI font."
-        }
+        L10nKey::SettingsUiFontFamilyDesc => "Font used for interface text outside the sidebar.",
         L10nKey::SettingsSidebarFontFamily => "Sidebar font",
-        L10nKey::SettingsSidebarFontFamilyDesc => {
-            "Face used by the entire left sidebar; Default uses the system UI font independently of the interface font."
-        }
+        L10nKey::SettingsSidebarFontFamilyDesc => "Font used across the left sidebar.",
         L10nKey::SettingsSidebarFontSize => "Sidebar font size",
-        L10nKey::SettingsSidebarFontSizeDesc => {
-            "Scale text in the entire left sidebar (12–24); headings and secondary text keep their hierarchy."
-        }
+        L10nKey::SettingsSidebarFontSizeDesc => "Adjust text size in the left sidebar.",
         L10nKey::SettingsLineHeight => "Line height",
         L10nKey::SettingsLineHeightDesc => "Row spacing as a multiple of the font size.",
         L10nKey::SettingsFontFamily => "Terminal font",
-        L10nKey::SettingsFontFamilyDesc => "Pick from fonts installed on your system.",
+        L10nKey::SettingsFontFamilyDesc => "Choose the monospace font for the terminal.",
         L10nKey::SettingsBoldFont => "Bold font",
-        L10nKey::SettingsBoldFontDesc => {
-            "Face for bold text; Default synthesizes it from the primary."
-        }
+        L10nKey::SettingsBoldFontDesc => "Font used for bold terminal text.",
         L10nKey::SettingsItalicFont => "Italic font",
-        L10nKey::SettingsItalicFontDesc => {
-            "Face for italic text; Default synthesizes it from the primary."
-        }
+        L10nKey::SettingsItalicFontDesc => "Font used for italic terminal text.",
         L10nKey::SettingsFontLigatures => "Font ligatures",
-        L10nKey::SettingsFontLigaturesDesc => {
-            "Enable common programming ligature features for terminal text."
-        }
+        L10nKey::SettingsFontLigaturesDesc => "Enable programming ligatures in terminal text.",
         L10nKey::SettingsFontThicken => "Thicken strokes",
-        L10nKey::SettingsFontThickenDesc => {
-            "macOS font smoothing: draws text a little bolder, light text most. Takes effect after restarting tty7."
-        }
+        L10nKey::SettingsFontThickenDesc => "Draw text slightly bolder; applies after restart.",
         L10nKey::SettingsCursor => "Cursor",
         L10nKey::SettingsCursorShape => "Cursor shape",
-        L10nKey::SettingsCursorShapeDesc => "How the terminal cursor is drawn.",
+        L10nKey::SettingsCursorShapeDesc => "Choose how the terminal cursor is drawn.",
         L10nKey::SettingsCursorBlink => "Cursor blink",
-        L10nKey::SettingsCursorBlinkDesc => "Pulse the cursor while the terminal is focused.",
+        L10nKey::SettingsCursorBlinkDesc => "Blink the cursor while the terminal is focused.",
         L10nKey::SettingsCursorMotion => "Cursor movement",
-        L10nKey::SettingsCursorMotionDesc => {
-            "Slide the cursor to its new position over 100 ms instead of moving it between frames. Nothing but the drawing changes."
-        }
+        L10nKey::SettingsCursorMotionDesc => "Smoothly animate the cursor to its new position.",
         L10nKey::SettingsLanguage => "Language",
-        L10nKey::SettingsLanguageDesc => "Choose the language used for the tty7 interface.",
+        L10nKey::SettingsLanguageDesc => "Choose the display language for the interface.",
         L10nKey::SettingsLanguageEnglish => "English",
         L10nKey::SettingsLanguageChinese => "简体中文",
         L10nKey::SettingsLanguageJapanese => "日本語",
         L10nKey::SettingsSearchLanguageKeywords => "language, locale, english, chinese",
         L10nKey::SettingsTransparency => "Transparency",
         L10nKey::SettingsOpacity => "Opacity",
-        L10nKey::SettingsOpacityDesc => {
-            "How opaque the window background is, for every theme. Below 100% the desktop shows through."
-        }
+        L10nKey::SettingsOpacityDesc => "Adjust window background opacity.",
         L10nKey::SettingsBlur => "Blur",
-        L10nKey::SettingsBlurDesc => {
-            if cfg!(target_os = "macos") {
-                "Blur whatever is behind a translucent window."
-            } else {
-                "Blur whatever is behind a translucent window. Needs a compositor that offers it — KDE Plasma does; GNOME and plain X11 leave the window merely transparent."
-            }
-        }
-        L10nKey::SettingsBlurAutoDesc => {
-            "Blur whatever is behind a translucent window. Only applies while Background material is Auto."
-        }
+        L10nKey::SettingsBlurDesc => "Blur content behind a translucent window.",
+        L10nKey::SettingsBlurAutoDesc => "Blur content behind the window when material is Auto.",
         L10nKey::SettingsBackdrop => "Background material",
-        L10nKey::SettingsBackdropDesc => {
-            "Native Windows backdrop behind a translucent window. Mica needs Windows 11 22H2, Acrylic needs 1809; older builds fall back automatically."
-        }
+        L10nKey::SettingsBackdropDesc => "Native blur material behind a translucent window.",
         L10nKey::SettingsSearchBackdropKeywords => {
             "material backdrop mica acrylic blur frosted window background"
         }
@@ -407,18 +366,11 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsBackdropOff => "Off",
         L10nKey::FollowTheme => "Follow theme",
         L10nKey::SettingsDimInactivePanes => "Dim inactive panes",
-        L10nKey::SettingsDimInactivePanesDesc => {
-            "Fade unfocused panes in a split so the active one stands out."
-        }
+        L10nKey::SettingsDimInactivePanesDesc => "Fade unfocused panes in a split layout.",
         L10nKey::SettingsPaneShadow => "Floating pane shadow",
-        L10nKey::SettingsPaneShadowDesc => {
-            "Lift the pane off the workspace with a soft two-layer shadow. Turn it off if the \
-             blur bands on your display: the pane keeps a stronger outline instead."
-        }
+        L10nKey::SettingsPaneShadowDesc => "Add a soft shadow beneath terminal panes.",
         L10nKey::SettingsOpenThemesFolder => "Open themes folder",
-        L10nKey::SettingsOpenThemesFolderDesc => {
-            "Themes are .toml files in this folder; edits reload when you come back here."
-        }
+        L10nKey::SettingsOpenThemesFolderDesc => "Reveal the custom themes folder.",
         L10nKey::SettingsChangeThemeImage => "Change…",
         L10nKey::SettingsChooseThemeImage => "Choose…",
         L10nKey::SettingsRemoveThemeImage => "Remove",
@@ -670,22 +622,16 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "The program each new terminal launches. Leave Shell program empty to use the platform default ({default})."
         }
         L10nKey::SettingsProgram => "Shell program",
-        L10nKey::SettingsProgramDesc => {
-            "Executable name on PATH or an absolute path (e.g. zsh, fish, pwsh)."
-        }
+        L10nKey::SettingsProgramDesc => "Executable name or path for new shells.",
         L10nKey::SettingsArguments => "Shell arguments",
-        L10nKey::SettingsArgumentsDesc => {
-            "Launch flags, split like a command line — quote anything containing spaces (e.g. -l, or -c \"echo hi\")."
-        }
+        L10nKey::SettingsArgumentsDesc => "Arguments passed when launching the shell.",
         L10nKey::SettingsArgumentsInvalid => {
             "The quotes do not balance — this value was not saved."
         }
         L10nKey::SettingsStartIn => "Starting directory",
-        L10nKey::SettingsStartInDesc => {
-            "What a fresh shell starts in: tty7's launch directory, your home folder, or a fixed path."
-        }
+        L10nKey::SettingsStartInDesc => "Default working directory for new terminals.",
         L10nKey::SettingsCustomPath => "Custom path",
-        L10nKey::SettingsCustomPathDesc => "The directory new shells start in.",
+        L10nKey::SettingsCustomPathDesc => "Directory where new shells start.",
         L10nKey::SettingsWdInherit => "Inherit",
         L10nKey::SettingsWdHome => "Home",
         L10nKey::SettingsWdCustom => "Custom",
@@ -697,61 +643,39 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::SettingsScrolling => "Scrolling",
         L10nKey::SettingsScrollback => "Scrollback buffer",
-        L10nKey::SettingsScrollbackDesc => "Lines of history kept per pane. Applies to new panes.",
+        L10nKey::SettingsScrollbackDesc => "Lines of output history kept per new pane.",
         L10nKey::SettingsScrollSpeed => "Scroll speed",
-        L10nKey::SettingsScrollSpeedDesc => "Multiplier applied to mouse-wheel scrolling.",
+        L10nKey::SettingsScrollSpeedDesc => "Multiplier applied to wheel scrolling.",
         L10nKey::SettingsSmoothScroll => "Smooth scrolling",
-        L10nKey::SettingsSmoothScrollDesc => {
-            "Ease each wheel notch into place instead of jumping the whole way at once. \
-             Trackpads scroll continuously already and are unaffected."
-        }
+        L10nKey::SettingsSmoothScrollDesc => "Ease wheel scrolling smoothly between lines.",
         L10nKey::SettingsMouse => "Mouse",
         L10nKey::SettingsFocusFollowsMouse => "Focus follows mouse",
         L10nKey::SettingsFocusFollowsMouseDesc => "Hovering a pane focuses it without a click.",
         L10nKey::SettingsHideMouseWhileTyping => "Hide mouse while typing",
-        L10nKey::SettingsHideMouseWhileTypingDesc => {
-            "Hide the pointer as you type; it returns on the next move."
-        }
+        L10nKey::SettingsHideMouseWhileTypingDesc => "Hide the pointer automatically while typing.",
         L10nKey::SettingsMouseZoom => "Zoom with the wheel",
-        L10nKey::SettingsMouseZoomDesc => {
-            "Modifier that makes the mouse wheel resize the terminal font instead of scrolling."
-        }
+        L10nKey::SettingsMouseZoomDesc => "Hold this modifier while scrolling to resize text.",
         L10nKey::SettingsMouseZoomOff => "Off",
         L10nKey::SettingsRightClick => "Right click",
-        L10nKey::SettingsRightClickDesc => {
-            "What a right click over a terminal does when tty7 owns it. Inside vim or tmux the click stays the application's; Shift+right click still opens tty7's menu."
-        }
+        L10nKey::SettingsRightClickDesc => "Default action when right-clicking a terminal.",
         L10nKey::SettingsRightClickMenu => "Menu",
         L10nKey::SettingsRightClickPaste => "Paste",
         L10nKey::SettingsReportMouseToApps => "Report mouse to apps",
-        L10nKey::SettingsReportMouseToAppsDesc => {
-            "Let full-screen apps (vim, tmux) handle clicks and scrolling; hold Shift to keep a gesture local. \
-             Off keeps clicks from reaching them and turns the wheel into arrow keys."
-        }
+        L10nKey::SettingsReportMouseToAppsDesc => "Allow full-screen terminal apps to handle mouse input.",
         L10nKey::SettingsBell => "Bell",
         L10nKey::SettingsTerminalBell => "Terminal bell",
-        L10nKey::SettingsTerminalBellDesc => {
-            if cfg!(target_os = "windows") {
-                "How a bell (^G) is signalled: silenced, taskbar attention, the system sound, or both. Never flashes terminal contents or takes focus."
-            } else {
-                "How a bell (^G) is signalled: silenced, a brief flash, the system sound, or both."
-            }
-        }
+        L10nKey::SettingsTerminalBellDesc => "Choose how terminal bell alerts are signalled.",
         L10nKey::SettingsLinks => "Links",
         L10nKey::DetectUrls => "Detect URLs",
-        L10nKey::SettingsDetectUrlsDesc => {
-            "Underline links on hover and open them on {modifier}-click."
-        }
+        L10nKey::SettingsDetectUrlsDesc => "Open detected URLs on {modifier}-click.",
         L10nKey::ForwardSshLoopbackLinks => "Forward remote ports",
         L10nKey::SettingsForwardSshLoopbackLinksDesc => {
-            "Over SSH, forward the ports a pane starts serving and open its localhost links here."
+            "Forward remote SSH listening ports and open localhost links locally."
         }
         L10nKey::SettingsOpenFilesInternal => "Built-in editor",
         L10nKey::SettingsOpenFilesSystem => "Default app",
         L10nKey::SettingsOpenFilesCommand => "Command",
-        L10nKey::SettingsOpenFilesModeDesc => {
-            "What a {modifier}-clicked file link opens. Only the built-in editor can jump to a line or open a file on a remote host."
-        }
+        L10nKey::SettingsOpenFilesModeDesc => "Choose how {modifier}-clicked file paths open.",
         L10nKey::LinkFileNotUnder => "{path} — nothing by that name under {dir}",
         L10nKey::LinkFileNoDirectory => {
             "{path} — this pane has not said which directory it is in, so a relative path has no base"
@@ -762,7 +686,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::OpenFilesWith => "Open files with",
         L10nKey::SettingsOpenFilesWithDesc => {
-            "Command run when {modifier}-clicking a file link. Use {path}, {line}, {column} — a flag whose value is missing is dropped. Empty uses the default app."
+            "Command for {modifier}-clicked files (supports {path}, {line}, {column})."
         }
         L10nKey::SettingsBellModeOff => "Off",
         L10nKey::SettingsBellModeVisual => {
@@ -779,42 +703,22 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "tty7's own editor and menus at the shell prompt. Turn one off to hand that much back to the shell."
         }
         L10nKey::SettingsPromptEditor => "tty7 prompt editor",
-        L10nKey::SettingsPromptEditorDesc => {
-            "tty7 edits the line you type at the shell prompt: selection, undo, and the menus below. Off hands the prompt back to the shell's own editor — ZLE, readline, fish."
-        }
-        L10nKey::SettingsNeedsPromptEditor => {
-            "Needs the prompt editor: with it off, this key already belongs to the shell."
-        }
+        L10nKey::SettingsPromptEditorDesc => "Let tty7 handle line editing and prompt menus.",
+        L10nKey::SettingsNeedsPromptEditor => "Requires the prompt editor to be enabled.",
         L10nKey::SettingsTabCompletion => "Tab completion",
-        L10nKey::SettingsTabCompletionDesc => {
-            "Tab at the prompt opens tty7's completion menu. When off, Tab goes to the shell's own completion instead."
-        }
+        L10nKey::SettingsTabCompletionDesc => "Press Tab at the prompt to open the completion menu.",
         L10nKey::SettingsHistorySearch => "Command history search",
-        L10nKey::SettingsHistorySearchDesc => {
-            "⌃R at the prompt opens tty7's fuzzy history menu. Off sends ⌃R to the shell — its own reverse-i-search, or whatever you bound there (fzf, percol)."
-        }
+        L10nKey::SettingsHistorySearchDesc => "Press ⌃R at the prompt for fuzzy history search.",
         L10nKey::SettingsSelectionClipboard => "Selection & clipboard",
         L10nKey::SettingsSmartSelection => "Smart selection",
-        L10nKey::SettingsSmartSelectionDesc => {
-            "Double-click selects the whole URL, file path, email, or bracket pair under the cursor."
-        }
+        L10nKey::SettingsSmartSelectionDesc => "Double-click selects full URLs, paths, or brackets.",
         L10nKey::SettingsCopyOnSelect => "Copy on select",
-        L10nKey::SettingsCopyOnSelectDesc => {
-            if cfg!(target_os = "macos") {
-                "Selecting text with the mouse copies it to the clipboard right away, no ⌘C needed."
-            } else {
-                "Selecting text with the mouse copies it to the clipboard right away, no Ctrl+Shift+C needed."
-            }
-        }
+        L10nKey::SettingsCopyOnSelectDesc => "Automatically copy text when selected with the mouse.",
         L10nKey::SettingsTrimTrailingSpaces => "Trim trailing spaces on copy",
-        L10nKey::SettingsTrimTrailingSpacesDesc => {
-            "Strip trailing whitespace from each copied line."
-        }
+        L10nKey::SettingsTrimTrailingSpacesDesc => "Strip trailing whitespace from copied lines.",
         L10nKey::SettingsKeyboard => "Keyboard",
         L10nKey::SettingsOptionAsMeta => "Option (⌥) acts as Meta",
-        L10nKey::SettingsOptionAsMetaDesc => {
-            "⌥+key sends the escape chord shells expect (⌥B = back one word) instead of typing a special character (∫)."
-        }
+        L10nKey::SettingsOptionAsMetaDesc => "Send ⌥ key chords as escape sequences to the shell.",
         L10nKey::SettingsAgentsIntro => "AI agents",
         L10nKey::SettingsAgentsIntroDesc => {
             "Hooks give panes running these agents live status (working / waiting / done) in the tab bar. Only inside tty7."
@@ -855,32 +759,20 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsStartupWindow => "Startup window",
         L10nKey::SettingsStartupWindowDesc => "Window state when tty7 launches.",
         L10nKey::SettingsRememberWindowSize => "Remember window size & position",
-        L10nKey::SettingsRememberWindowSizeDesc => {
-            "Reopen at the size and position the window had when tty7 last quit. Off opens centered at the default size."
-        }
+        L10nKey::SettingsRememberWindowSizeDesc => "Restore the previous window size and position on launch.",
         L10nKey::SettingsRestoreLastLayout => "Restore last layout",
-        L10nKey::SettingsRestoreLastLayoutDesc => {
-            "Reopen the last window's tabs, splits, and directories on launch. Off starts with a single fresh terminal."
-        }
+        L10nKey::SettingsRestoreLastLayoutDesc => "Reopen the last tabs and splits on launch.",
         L10nKey::SettingsShowTrayIcon => "Show tray icon",
-        L10nKey::SettingsShowTrayIconDesc => {
-            "A status item in the tray / menu bar: it signals when an agent needs input, and its menu jumps to agent panes."
-        }
+        L10nKey::SettingsShowTrayIconDesc => "Keep a status icon in the system tray for quick access.",
         L10nKey::SettingsTabs => "Tabs",
         L10nKey::SettingsNewTabPosition => "New tab position",
-        L10nKey::SettingsNewTabPositionDesc => "Where a freshly opened tab is inserted.",
+        L10nKey::SettingsNewTabPositionDesc => "Where newly opened tabs are inserted.",
         L10nKey::SettingsTabBarPosition => "Tab bar position",
-        L10nKey::SettingsTabBarPositionDesc => {
-            "Show tabs as a horizontal strip on top or a vertical sidebar on the left."
-        }
+        L10nKey::SettingsTabBarPositionDesc => "Place tabs along the top bar or left sidebar.",
         L10nKey::SettingsSidebarGrouping => "Sidebar grouping",
-        L10nKey::SettingsSidebarGroupingDesc => {
-            "Group sidebar tabs by git repository. Tabs outside a repo collect under Scratch, or under their working directory with \"By repo or folder\". Left sidebar only."
-        }
+        L10nKey::SettingsSidebarGroupingDesc => "Choose how tabs are grouped in the left sidebar.",
         L10nKey::SettingsDiffPreviewFromCounts => "Open diff preview from sidebar counts",
-        L10nKey::SettingsDiffPreviewFromCountsDesc => {
-            "Click a row's +N −N to open the working-tree diff in an overlay. Off leaves the counts visible, just not clickable."
-        }
+        L10nKey::SettingsDiffPreviewFromCountsDesc => "Click sidebar change counts to preview the diff.",
         L10nKey::DocumentDock => "Dock beside terminal",
         L10nKey::DocumentFill => "Fill window",
         L10nKey::SettingsNotifications => "Notifications",
@@ -2383,9 +2275,21 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SidebarOrdinarySession => "Regular session",
         L10nKey::SidebarStageCompleted => "Completed",
         L10nKey::SidebarManageWorkspaces => "Manage workspaces",
-        L10nKey::SidebarManageModels => "Manage models",
+        L10nKey::SidebarManageModels => "Manage providers & models",
         L10nKey::SidebarAddProvider => "Add a provider",
         L10nKey::SidebarThinkingStrength => "Thinking strength",
+        L10nKey::SidebarFilterModels => "Filter models or providers…",
+        L10nKey::SidebarNoMatchingModels => "No matching models",
+        L10nKey::SidebarThinkingUnsupported => "Unsupported",
+        L10nKey::ProvidersStatusReady => "Ready",
+        L10nKey::ProvidersStatusDisabled => "Disabled",
+        L10nKey::ProvidersStatusBuiltin => "Built-in",
+        L10nKey::ProvidersOfficial => "Official",
+        L10nKey::ProvidersCurrentRoute => "Active",
+        L10nKey::ProvidersCapacityGroup => "Context & Capacity",
+        L10nKey::ProvidersConnectionCredentials => "Connection & Credentials",
+        L10nKey::ProvidersEmptyTitle => "No model providers yet",
+        L10nKey::ProvidersSelectPrompt => "Select a provider on the left to configure",
         L10nKey::SidebarProviderNew => "Add custom provider",
         L10nKey::SidebarProviderUrl => "Base URL",
         L10nKey::SidebarProviderKey => "API key",
