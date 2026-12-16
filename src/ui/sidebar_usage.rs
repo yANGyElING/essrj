@@ -7,7 +7,8 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Instant, SystemTime};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt as _, AnyElement, Bounds, Context, FontWeight, MouseButton, Pixels, ScrollHandle,
@@ -15,7 +16,7 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, h_flex, v_flex};
-use tty7_core::core::usage_ledger::{self, ModelUsage, UsageBucket, UsageSummary};
+use tty7_core::core::usage_ledger::{ModelUsage, UsageBucket, UsageCollector, UsageSummary};
 
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
@@ -54,9 +55,16 @@ pub(crate) enum UsageSegment {
     Output,
 }
 
+const USAGE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
 pub(crate) struct SidebarUsageState {
-    /// Cached ledger rollups keyed by (file_len, modified_time, local_epoch_day).
-    pub(crate) cache: Option<((u64, SystemTime, i64), UsageSummary)>,
+    /// Latest aggregated multi-agent usage summary, rendered without blocking I/O.
+    pub(crate) summary: UsageSummary,
+    /// Incremental session-log & ledger collector shared with background scans.
+    collector: Arc<Mutex<UsageCollector>>,
+    refresh_inflight: bool,
+    refresh_dirty: bool,
+    poller_started: bool,
     pub(crate) open: bool,
     pub(crate) focus: UsageFocus,
     pub(crate) open_gen: u64,
@@ -72,7 +80,11 @@ pub(crate) struct SidebarUsageState {
 impl Default for SidebarUsageState {
     fn default() -> Self {
         Self {
-            cache: None,
+            summary: UsageSummary::default(),
+            collector: Arc::new(Mutex::new(UsageCollector::default())),
+            refresh_inflight: false,
+            refresh_dirty: false,
+            poller_started: false,
             open: false,
             focus: UsageFocus::Tokens,
             open_gen: 0,
@@ -213,7 +225,7 @@ fn local_ymd() -> (i32, i32, i32) {
 
 #[cfg(not(any(unix, windows)))]
 fn local_ymd() -> (i32, i32, i32) {
-    let days = SystemTime::now()
+    let days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| (elapsed.as_secs() / 86_400) as i64)
         .unwrap_or(0);
@@ -326,6 +338,16 @@ fn fmt_cost(micros: Option<u64>) -> Option<String> {
     }
 }
 
+fn fmt_display_cost(cost: Option<(u64, bool)>) -> Option<String> {
+    let (micros, complete) = cost?;
+    let base = fmt_cost(Some(micros))?;
+    if complete {
+        Some(base)
+    } else {
+        Some(format!("{base}+"))
+    }
+}
+
 fn fmt_axis_cost(micros: u64) -> String {
     if micros == 0 {
         return "$0".to_string();
@@ -398,7 +420,7 @@ fn build_series(
                 .collect();
             let prev_bucket = summary.by_day.get(&(today - 1));
             let prev_tokens = prev_bucket.map(|b| b.total_tokens).unwrap_or(0);
-            let prev_cost = prev_bucket.and_then(|b| b.known_cost_micros());
+            let prev_cost = prev_bucket.and_then(|b| b.display_cost_micros().map(|(c, _)| c));
             (points, prev_tokens, prev_cost)
         }
         UsageRange::Days7 | UsageRange::Days30 => {
@@ -421,7 +443,11 @@ fn build_series(
                     prev_agg.merge(b);
                 }
             }
-            (points, prev_agg.total_tokens, prev_agg.known_cost_micros())
+            (
+                points,
+                prev_agg.total_tokens,
+                prev_agg.display_cost_micros().map(|(c, _)| c),
+            )
         }
     }
 }
@@ -479,6 +505,7 @@ impl Tty7App {
             self.sidebar_usage.hover_seg = None;
             self.sidebar_usage.open_gen = self.menu_enter_gen();
             self.sidebar_usage.opened_at = Some(Instant::now());
+            self.refresh_usage_summary(cx);
         }
         cx.notify();
     }
@@ -488,33 +515,65 @@ impl Tty7App {
         self.toggle_usage_popover_for(UsageFocus::Tokens, cx);
     }
 
-    fn refresh_usage_summary(&mut self, cx: &mut Context<Self>) -> (i64, UsageSummary) {
-        let today = local_today_days();
-        let mut summary = self
-            .sidebar_usage
-            .cache
-            .as_ref()
-            .map(|(_, cached)| cached.clone());
-        if let Some(path) = usage_ledger::ledger_path() {
-            if let Ok(metadata) = std::fs::metadata(&path) {
-                if let Ok(modified) = metadata.modified() {
-                    let fingerprint = (metadata.len(), modified, today);
-                    let fresh = self
-                        .sidebar_usage
-                        .cache
-                        .as_ref()
-                        .is_some_and(|(cached, _)| *cached == fingerprint);
-                    if !fresh {
-                        let loaded =
-                            usage_ledger::summary_at(&path, today, local_utc_offset_secs());
-                        summary = Some(loaded.clone());
-                        self.sidebar_usage.cache = Some((fingerprint, loaded));
-                        cx.notify();
-                    }
+    /// Start periodic background polling of local agent session logs and the
+    /// fallback usage ledger. Skipped in tests so UI snapshots stay deterministic.
+    pub(crate) fn start_usage_poller(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) || self.sidebar_usage.poller_started {
+            return;
+        }
+        self.sidebar_usage.poller_started = true;
+        self.refresh_usage_summary(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(USAGE_POLL_INTERVAL).await;
+                let alive = this
+                    .update(cx, |app, cx| {
+                        app.refresh_usage_summary(cx);
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
                 }
             }
+        })
+        .detach();
+    }
+
+    /// Incrementally refresh multi-agent usage on a background thread and notify
+    /// the view only when the summary actually changes.
+    pub(crate) fn refresh_usage_summary(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
         }
-        (today, summary.unwrap_or_default())
+        if self.sidebar_usage.refresh_inflight {
+            self.sidebar_usage.refresh_dirty = true;
+            return;
+        }
+        self.sidebar_usage.refresh_inflight = true;
+        let collector = Arc::clone(&self.sidebar_usage.collector);
+        let today = local_today_days();
+        let offset_secs = local_utc_offset_secs();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    let mut guard = collector
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.refresh(today, offset_secs)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.sidebar_usage.refresh_inflight = false;
+                if app.sidebar_usage.summary != loaded {
+                    app.sidebar_usage.summary = loaded;
+                    cx.notify();
+                }
+                if std::mem::take(&mut app.sidebar_usage.refresh_dirty) {
+                    app.refresh_usage_summary(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Resting footer widget: two quiet borderless tiles side by side
@@ -526,7 +585,7 @@ impl Tty7App {
         scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (today, summary) = self.refresh_usage_summary(cx);
+        let today = local_today_days();
         let surfaces = cx.global::<Surfaces>();
         let dark = surface_is_dark(gpui::rgb(surfaces.sidebar.base).into());
         let pal = UsagePalette::for_surface(dark);
@@ -536,9 +595,15 @@ impl Tty7App {
         let open = self.sidebar_usage.open;
         let focus = self.sidebar_usage.focus;
 
-        let today_bucket = summary.by_day.get(&today).copied().unwrap_or_default();
+        let today_bucket = self
+            .sidebar_usage
+            .summary
+            .by_day
+            .get(&today)
+            .copied()
+            .unwrap_or_default();
         let has_tokens = today_bucket.total_tokens > 0;
-        let cost_str = fmt_cost(today_bucket.known_cost_micros());
+        let cost_str = fmt_display_cost(today_bucket.display_cost_micros());
 
         let tokens_value = if has_tokens {
             fmt_tokens(today_bucket.total_tokens)
@@ -687,12 +752,18 @@ impl Tty7App {
         tile_h: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (today, summary) = self.refresh_usage_summary(cx);
+        let today = local_today_days();
         let sf = cx.global::<Surfaces>().sidebar;
         let open = self.sidebar_usage.open;
-        let today_bucket = summary.by_day.get(&today).copied().unwrap_or_default();
+        let today_bucket = self
+            .sidebar_usage
+            .summary
+            .by_day
+            .get(&today)
+            .copied()
+            .unwrap_or_default();
         let tip = if today_bucket.total_tokens > 0 {
-            match fmt_cost(today_bucket.known_cost_micros()) {
+            match fmt_display_cost(today_bucket.display_cost_micros()) {
                 Some(cost) => format!(
                     "{} · {} · {cost}",
                     t(L10nKey::SidebarTodayTokens),
@@ -764,7 +835,8 @@ impl Tty7App {
             return None;
         }
         let anchor = self.sidebar_usage.dock_bounds.get()?;
-        let (today, summary) = self.refresh_usage_summary(cx);
+        let today = local_today_days();
+        let summary = self.sidebar_usage.summary.clone();
 
         let surfaces = cx.global::<Surfaces>();
         let popover_base: gpui::Hsla = gpui::rgb(surfaces.popover.base).into();
@@ -905,8 +977,9 @@ impl Tty7App {
             );
         } else {
             // 2. Hero Stat Row (emphasizes whichever tile opened the inspector)
-            let agg_cost_micros = agg.known_cost_micros();
-            let known_cost = fmt_cost(agg_cost_micros);
+            let agg_display_cost = agg.display_cost_micros();
+            let agg_cost_micros = agg_display_cost.map(|(c, _)| c);
+            let known_cost = fmt_display_cost(agg_display_cost);
             let spend_focus =
                 self.sidebar_usage.focus == UsageFocus::Spend && known_cost.is_some();
 
@@ -998,7 +1071,7 @@ impl Tty7App {
                     .iter()
                     .max_by_key(|p| {
                         if spend_focus {
-                            p.bucket.known_cost_micros().unwrap_or(0)
+                            p.bucket.display_cost_micros().map(|(c, _)| c).unwrap_or(0)
                         } else {
                             p.bucket.total_tokens
                         }
@@ -1179,7 +1252,10 @@ impl Tty7App {
         let n = series.len().max(1);
         let metric_of = |pt: &SeriesPoint| {
             if spend_focus {
-                pt.bucket.known_cost_micros().unwrap_or(0)
+                pt.bucket
+                    .display_cost_micros()
+                    .map(|(c, _)| c)
+                    .unwrap_or(0)
             } else {
                 pt.bucket.total_tokens
             }
@@ -1273,7 +1349,7 @@ impl Tty7App {
                     let group_name: SharedString = format!("usage-bar-slot-{idx}").into();
                     let date_line = pt.full_label.clone();
                     let tok_val = fmt_tokens(pt.bucket.total_tokens);
-                    let cost_val = fmt_cost(pt.bucket.known_cost_micros());
+                    let cost_val = fmt_display_cost(pt.bucket.display_cost_micros());
                     let cache_val = format!("{}%", pt.bucket.cache_hit_pct());
                     let key_color = if is_emph { pal.s1 } else { ink2 };
                     let spend_label = t(L10nKey::SidebarSpend);
@@ -1594,7 +1670,7 @@ impl Tty7App {
                 let fill_w = ((m.tokens as f64 / max_tok as f64) as f32 * 72.)
                     .round()
                     .clamp(3., 72.);
-                let cost = fmt_cost(m.known_cost_micros());
+                let cost = fmt_display_cost(m.display_cost_micros());
                 let mut val_row = h_flex().flex_shrink_0().items_baseline().gap(px(3.)).child(
                     div()
                         .text_size(px(11.))
@@ -1710,7 +1786,8 @@ impl Tty7App {
                     pt.full_label.get(5..).unwrap_or(&pt.full_label).to_string()
                 };
                 let last_col = if has_cost {
-                    fmt_cost(pt.bucket.known_cost_micros()).unwrap_or_else(|| "—".to_string())
+                    fmt_display_cost(pt.bucket.display_cost_micros())
+                        .unwrap_or_else(|| "—".to_string())
                 } else {
                     pt.bucket.turns.to_string()
                 };
@@ -1782,6 +1859,12 @@ mod tests {
         assert_eq!(fmt_cost(None), None);
         assert_eq!(fmt_cost(Some(1_000)), Some("<$0.01".into()));
         assert_eq!(fmt_cost(Some(4_820_000)), Some("$4.82".into()));
+        assert_eq!(fmt_display_cost(None), None);
+        assert_eq!(fmt_display_cost(Some((4_820_000, true))), Some("$4.82".into()));
+        assert_eq!(
+            fmt_display_cost(Some((4_820_000, false))),
+            Some("$4.82+".into())
+        );
         assert_eq!(fmt_axis_cost(0), "$0");
         assert_eq!(fmt_axis_cost(500_000), "$0.5");
         assert_eq!(fmt_axis_cost(2_500_000), "$2.5");
@@ -1866,7 +1949,7 @@ mod tests {
         summary.models_30d = summary.models_7d.clone();
 
         app.update(&mut vcx, |this, cx| {
-            this.sidebar_usage.cache = Some(((0, SystemTime::UNIX_EPOCH, today), summary));
+            this.sidebar_usage.summary = summary;
             this.toggle_usage_popover(cx);
         });
         vcx.run_until_parked();

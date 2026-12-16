@@ -152,6 +152,22 @@ pub struct ActiveWorking(pub u32);
 
 impl Global for ActiveWorking {}
 
+/// Sidebar tab working/loading indicator blue: airy pastel ice-blue on dark
+/// rails (preserving the soft blue tone from the light-choice wash without
+/// bleaching to white) and composed deep azure on light rails from the same
+/// hue family so thin animated bars stay crisp on both resting and selected
+/// surfaces.
+pub const SIDEBAR_WORKING_DARK: u32 = 0xB8D4F8;
+pub const SIDEBAR_WORKING_LIGHT: u32 = 0x1E5EC8;
+
+pub const fn sidebar_working_rgb(dark: bool) -> u32 {
+    if dark {
+        SIDEBAR_WORKING_DARK
+    } else {
+        SIDEBAR_WORKING_LIGHT
+    }
+}
+
 /// The semantic *fill* tier — the saturated surface a state colour paints a
 /// shape with, as opposed to the *ink* tier the same state tints text with.
 /// The theme already hands gpui the same values as tokens, but they are read
@@ -164,6 +180,7 @@ pub struct ActiveFills {
     pub success: u32,
     pub danger: u32,
     /// Brighter sidebar-only status colours from the approved dot demo.
+    pub sidebar_working: u32,
     pub sidebar_warning: u32,
     pub sidebar_danger: u32,
     pub sidebar_success: u32,
@@ -2798,6 +2815,7 @@ ansi:
             warning: 0x222222,
             success: 0x333333,
             danger: 0x444444,
+            sidebar_working: 0x4A4A4A,
             sidebar_warning: 0x555555,
             sidebar_danger: 0x666666,
             sidebar_success: 0x777777,
@@ -2941,6 +2959,27 @@ ansi:
             0x808080,
             "idle",
         );
+    }
+
+    #[test]
+    fn sidebar_working_ink_stays_legible_on_every_light_and_dark_sidebar() {
+        assert!(
+            relative_luminance(SIDEBAR_WORKING_LIGHT) < relative_luminance(SIDEBAR_WORKING_DARK),
+            "light-mode working blue must be deeper than dark-mode working blue"
+        );
+        for t in builtins() {
+            let m = t.neutrals();
+            let rail = t.surface(m.sidebar);
+            let ink = sidebar_working_rgb(t.dark);
+            for (name, surface) in [("base", rail.base), ("selected", rail.selected)] {
+                let ratio = contrast(ink, surface);
+                assert!(
+                    ratio >= ACCENT_FLOOR,
+                    "{}: sidebar_working {ink:#08x} is only {ratio:.2}:1 on sidebar {name} {surface:#08x}",
+                    t.id
+                );
+            }
+        }
     }
 
     /// The badge's place on the tile, against the numbers measured off the

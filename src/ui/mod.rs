@@ -82,6 +82,7 @@ pub mod todo_panel;
 pub mod todo_state;
 pub mod tray;
 pub mod tree_sync;
+pub(crate) mod window_drag;
 pub mod windows;
 pub mod worktree_prompt;
 

@@ -20,7 +20,7 @@ const DEFAULT_SIZE: (f32, f32) = (1440.0, 900.0);
 /// the palette at 560 wide, the switcher wider still — have nowhere to land.
 /// Every one of those could be made to shrink further, but a terminal this
 /// small is not a window anyone is working in, and a floor is the honest fix.
-const MIN_SIZE: (f32, f32) = (720.0, 520.0);
+pub(crate) const MIN_SIZE: (f32, f32) = (720.0, 520.0);
 
 struct WindowEntry {
     workspace: WorkspaceId,
@@ -51,6 +51,17 @@ impl WindowRegistry {
             .windows
             .iter()
             .map(|w| (w.workspace, w.app.clone()))
+            .collect()
+    }
+
+    pub(crate) fn open_window_handles(
+        cx: &mut App,
+    ) -> Vec<(WorkspaceId, AnyWindowHandle, WeakEntity<Tty7App>)> {
+        Self::sweep(cx);
+        cx.global::<Self>()
+            .windows
+            .iter()
+            .map(|w| (w.workspace, w.handle, w.app.clone()))
             .collect()
     }
 
@@ -255,6 +266,57 @@ pub fn open_at(
     let id = app.read(cx).workspace;
     WindowRegistry::register(cx, id, handle.into(), app.downgrade());
     refresh_menu(cx);
+}
+
+/// Opens a brand new window holding a live tab (and any subagent child tabs
+/// belonging to it) detached from `source_workspace`. Nothing is respawned;
+/// every terminal carries on uninterrupted.
+pub(crate) fn open_with_tab(
+    cx: &mut App,
+    tab: crate::ui::app::Tab,
+    children: Vec<crate::ui::app::Tab>,
+    bounds: Bounds<gpui::Pixels>,
+    source_workspace: WorkspaceId,
+) -> Option<WorkspaceId> {
+    let workspace = match WorkspaceStore::remote_ref(cx, source_workspace) {
+        Some(remote) => WorkspaceStore::claim_remote(
+            cx,
+            crate::core::session::RemoteRef::new(remote.target, WorkspaceId::new()),
+        ),
+        None => WorkspaceStore::claim(cx, None),
+    };
+    let mut options = window_options(cx, Some(workspace));
+    options.window_bounds = Some(WindowBounds::Windowed(at_least_min_size(bounds)));
+
+    let mut held = Some((tab, children));
+    let mut created: Option<gpui::Entity<Tty7App>> = None;
+    let opened = cx.open_window(options, |window, cx| {
+        let (tab, children) = held.take().expect("open_window closure runs once");
+        let app = cx.new(|cx| Tty7App::for_detached_tab(workspace, tab, children, window, cx));
+        created = Some(app.clone());
+        cx.new(|cx| Root::new(app, window, cx).bg(gpui::transparent_black()))
+    });
+
+    let handle = match opened {
+        Ok(handle) => handle,
+        Err(e) => {
+            log::error!("failed to open detached tab window: {e}");
+            WorkspaceStore::remove(cx, workspace);
+            return None;
+        }
+    };
+    let Some(app) = created else {
+        log::error!("opened a detached window but its Tty7App was never built; not registering");
+        WorkspaceStore::remove(cx, workspace);
+        return None;
+    };
+
+    let id = app.read(cx).workspace;
+    WindowRegistry::register(cx, id, handle.into(), app.downgrade());
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    crate::ui::tree_sync::sync_after(cx, source_workspace, id);
+    refresh_menu(cx);
+    Some(id)
 }
 
 /// A named workspace is the one that gets the window: the CLI made it, knows

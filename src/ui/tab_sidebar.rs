@@ -1753,7 +1753,11 @@ impl Tty7App {
                                                 } else {
                                                     0.10
                                                 });
-                                            let accent = cx.theme().accent;
+                                            let accent: gpui::Hsla = gpui::rgb(
+                                                cx.global::<crate::ui::presets::ActiveFills>()
+                                                    .sidebar_working,
+                                            )
+                                            .into();
                                             let sub_pill_toggle = sub_pill_state.clone();
                                             let count_txt = if sub_count > 0 {
                                                 format!("↳ {sub_count}")
@@ -2195,7 +2199,13 @@ impl Tty7App {
                                 .justify_center()
                                 .child(stack)
                                 .when_some(corner_status, |wrap, st| {
-                                    let dot_rgb = attention_badge_rgb(st);
+                                    let dot_rgb = match st {
+                                        crate::core::cli_agent::AgentStatus::Working => {
+                                            cx.global::<crate::ui::presets::ActiveFills>()
+                                                .sidebar_working
+                                        }
+                                        other => attention_badge_rgb(other),
+                                    };
                                     wrap.child(
                                         div()
                                             .absolute()

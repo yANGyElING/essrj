@@ -1261,6 +1261,10 @@ impl Default for WsState {
 #[derive(Default)]
 pub(crate) struct TreeSync {
     windows: HashMap<WorkspaceId, WsState>,
+    /// Target workspaces waiting for a source workspace's in-flight `TabClose` /
+    /// `PaneClose` batch to finish before pushing their own `TabCreate`, so the
+    /// daemon never refuses a live pane as still belonging to the source.
+    waiters: HashMap<WorkspaceId, Vec<WorkspaceId>>,
 }
 
 impl Global for TreeSync {}
@@ -1431,7 +1435,7 @@ pub(crate) fn mark_window_informed(cx: &mut App, client_ws: WorkspaceId) {
 }
 
 fn adopt_tab_ids(app: &Tty7App, cx: &App) {
-    let Some(TreeSync { windows }) = cx.try_global::<TreeSync>() else {
+    let Some(TreeSync { windows, .. }) = cx.try_global::<TreeSync>() else {
         return;
     };
     let Some(WsState {
@@ -1483,9 +1487,65 @@ pub(crate) fn on_preempted(cx: &mut App, client_ws: WorkspaceId) {
 }
 
 pub(crate) fn forget(cx: &mut App, client_ws: WorkspaceId) {
-    if let Some(state) = cx.try_global::<TreeSync>() {
-        let _ = state;
-        cx.default_global::<TreeSync>().windows.remove(&client_ws);
+    let wake = if cx.try_global::<TreeSync>().is_some() {
+        let sync = cx.default_global::<TreeSync>();
+        let was_inflight = sync
+            .windows
+            .remove(&client_ws)
+            .is_some_and(|state| state.inflight);
+        if was_inflight {
+            Vec::new()
+        } else {
+            sync.waiters.remove(&client_ws).unwrap_or_default()
+        }
+    } else {
+        Vec::new()
+    };
+    flush_waiters(cx, wake);
+}
+
+/// Returns `true` if `source_ws` still has in-flight or queued tree ops and
+/// registers `target_ws` to be synced as soon as `source_ws` drains.
+/// Returns `false` if `source_ws` is already idle (caller should sync now).
+pub(crate) fn defer_until_source_idle(
+    cx: &mut App,
+    source_ws: WorkspaceId,
+    target_ws: WorkspaceId,
+) -> bool {
+    let busy = cx
+        .try_global::<TreeSync>()
+        .and_then(|sync| sync.windows.get(&source_ws))
+        .is_some_and(|state| state.inflight || !state.queue.is_empty());
+    if busy {
+        let waiters = cx
+            .default_global::<TreeSync>()
+            .waiters
+            .entry(source_ws)
+            .or_default();
+        if !waiters.contains(&target_ws) {
+            waiters.push(target_ws);
+        }
+        return true;
+    }
+    false
+}
+
+/// Syncs `target_ws` once `source_ws` has drained its pending tree operations
+/// (e.g. `TabClose` / `PaneClose`), or immediately if `source_ws` is idle.
+pub(crate) fn sync_after(cx: &mut App, source_ws: WorkspaceId, target_ws: WorkspaceId) {
+    if !defer_until_source_idle(cx, source_ws, target_ws) {
+        flush_waiters(cx, vec![target_ws]);
+    }
+}
+
+fn flush_waiters(cx: &mut App, targets: Vec<WorkspaceId>) {
+    for target in targets {
+        let Some(app) = crate::ui::windows::WindowRegistry::app_for(cx, target)
+            .and_then(|weak| weak.upgrade())
+        else {
+            continue;
+        };
+        app.update(cx, |app, cx| app.save_session(cx));
     }
 }
 
@@ -1982,8 +2042,27 @@ fn pump_with_tabs(cx: &mut App, client_ws: WorkspaceId, showing: Option<Vec<TabI
                 state.closing.retain(|intent| !closed.contains(intent));
             }
             match result {
-                Ok(()) => pump(cx, client_ws),
+                Ok(()) => {
+                    pump(cx, client_ws);
+                    let still_busy = cx
+                        .try_global::<TreeSync>()
+                        .and_then(|sync| sync.windows.get(&client_ws))
+                        .is_some_and(|state| state.inflight || !state.queue.is_empty());
+                    if !still_busy {
+                        let wake = cx
+                            .default_global::<TreeSync>()
+                            .waiters
+                            .remove(&client_ws)
+                            .unwrap_or_default();
+                        flush_waiters(cx, wake);
+                    }
+                }
                 Err((op, e, wake)) => {
+                    let wake_targets = cx
+                        .default_global::<TreeSync>()
+                        .waiters
+                        .remove(&client_ws)
+                        .unwrap_or_default();
                     log::warn!("tree operation {op:?} failed: {e}; re-pulling the tree");
                     if wake {
                         hydrate(cx, client_ws, Adopt::RecoverWake);
@@ -1992,6 +2071,7 @@ fn pump_with_tabs(cx: &mut App, client_ws: WorkspaceId, showing: Option<Vec<TabI
                     } else {
                         desync(cx, client_ws, "an operation was refused");
                     }
+                    flush_waiters(cx, wake_targets);
                 }
             }
         });

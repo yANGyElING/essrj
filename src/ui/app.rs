@@ -1477,6 +1477,19 @@ pub struct Tty7App {
     /// tabs it would go. Read back a frame later by the drop, like the two
     /// landings above.
     pub(crate) pane_detach: Cell<Option<(gpui::EntityId, usize)>>,
+    /// Resolved cross-window drop target (tear-off into a new window, or dock
+    /// into another compatible tty7 window) for the drag currently in flight.
+    pub(crate) cross_window_drop: Cell<Option<crate::ui::window_drag::CrossWindowDrop>>,
+    /// Most recently observed outer logical window bounds and display scale
+    /// factor, read by sibling windows for re-entrancy-free hit testing.
+    pub(crate) live_bounds: Bounds<Pixels>,
+    pub(crate) live_scale_factor: f32,
+    /// True when this window was created by tearing a tab or pane out of
+    /// another window; dragging it back over any compatible window re-docks it.
+    pub(crate) detached_from_tab: bool,
+    /// Guard ensuring at most one native window-move dock watcher runs per
+    /// window at a time.
+    pub(crate) window_drag_watching: Rc<Cell<bool>>,
     /// Where the strip drew each tab's chip and where the sidebar drew each
     /// tab's row, by tab — the geometry a pane dropped on either of them reads
     /// its new place out of.
@@ -1874,6 +1887,33 @@ impl Tty7App {
         crate::ui::remote_connect::sweep_wsl(cx);
         Self::prompt_remote_daemon_mismatch(window, cx);
         app.reopen_remote_at_startup(cx);
+        app
+    }
+
+    /// Builds a new window holding an already-live tab (and any subagent child
+    /// tabs belonging to it) detached from another window. No shell is spawned.
+    pub(crate) fn for_detached_tab(
+        workspace: WorkspaceId,
+        tab: Tab,
+        children: Vec<Tab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let is_remote = WorkspaceStore::all(cx)
+            .get(workspace)
+            .is_some_and(|w| w.is_remote());
+        let mut app = Self::with_session_at(
+            Some(workspace),
+            Some(Session::default()),
+            None,
+            window,
+            cx,
+        );
+        app.detached_from_tab = true;
+        if !is_remote {
+            crate::ui::tree_sync::mark_window_informed(cx, workspace);
+        }
+        app.seat_transferred_tabs(vec![(tab, children)], 0, 0, window, cx);
         app
     }
 
@@ -2307,6 +2347,11 @@ impl Tty7App {
             pane_drag: Rc::new(RefCell::new(None)),
             tab_merge: Cell::new(None),
             pane_detach: Cell::new(None),
+            cross_window_drop: Cell::new(None),
+            live_bounds: window.bounds(),
+            live_scale_factor: window.scale_factor(),
+            detached_from_tab: false,
+            window_drag_watching: Rc::new(Cell::new(false)),
             strip_slots: Rc::new(RefCell::new(Vec::new())),
             strip_selection: Cell::new(Default::default()),
             strip_tab_rects: Rc::new(RefCell::new(std::collections::HashMap::new())),
@@ -2397,8 +2442,10 @@ impl Tty7App {
         })
         .detach();
 
-        cx.observe_window_bounds(window, |this, window, _cx| {
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let previous = this.live_bounds;
             this.window_bounds = window_bounds_to_remember(window);
+            this.on_window_bounds_moved(previous, window, cx);
         })
         .detach();
 
@@ -2439,6 +2486,7 @@ impl Tty7App {
         app.focus_active(window, cx);
         app.refresh_recent_sessions(cx);
         app.refresh_recent_ideas(cx);
+        app.start_usage_poller(cx);
         app
     }
 
@@ -2496,6 +2544,7 @@ impl Tty7App {
     pub(crate) fn invalidate_recent_sessions(&mut self, cx: &mut Context<Self>) {
         self.recent_cache = None;
         self.refresh_recent_sessions(cx);
+        self.refresh_usage_summary(cx);
     }
 
     /// Scans both agent stores and shows the result.
@@ -6622,6 +6671,9 @@ impl Tty7App {
     fn pane_landing(&self, window: &Window, cx: &App) -> Option<gpui::AnyElement> {
         use crate::ui::pane_drag;
 
+        if self.cross_window_drop.get().is_some() {
+            return None;
+        }
         let from = pane_drag::lifted(&self.pane_drag)?;
         let area = self.pane_area.get()?;
         let tab = self.tabs.get(self.active)?;
@@ -6842,11 +6894,19 @@ impl Tty7App {
     ///
     /// `viewport` and the pointer are both in the window's outer coordinates.
     fn detach_slot(&self, window: &Window, cx: &App) -> Option<(usize, Bounds<Pixels>)> {
+        self.detach_slot_at(window.mouse_position(), window, cx)
+    }
+
+    pub(crate) fn detach_slot_at(
+        &self,
+        pointer: gpui::Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(usize, Bounds<Pixels>)> {
         /// How far above its first row the sidebar's band starts, so the gap
         /// over that row is inside it.
         const BAND_REACH: f32 = 6.;
 
-        let pointer = window.mouse_position();
         // The two surfaces never share a window: the sidebar *is* the tab bar
         // when it is up, and the strip is what stands in for it when it is not.
         let vertical = matches!(cx.global::<Config>().tab_bar_position, TabBarPosition::Left)
@@ -6913,6 +6973,280 @@ impl Tty7App {
         // show every chip has tabs on either side of the ones it drew.
         let at = drawn.get(gap).map(|(i, _)| *i).unwrap_or(self.tabs.len());
         Some((at, caret))
+    }
+
+    /// Insertion index in `self.tabs` for an incoming cross-window tab dropped
+    /// at target-local `pointer`. Uses the exact sidebar/strip gap when over
+    /// the tab bar, and appends to the end otherwise.
+    pub(crate) fn dock_insert_index(
+        &self,
+        pointer: gpui::Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> usize {
+        self.detach_slot_at(pointer, window, cx)
+            .map(|(at, _)| at)
+            .unwrap_or(self.tabs.len())
+    }
+
+    /// Removes a user tab (and any subagent child tabs attached to it) from
+    /// this window for cross-window transfer without killing any live terminal.
+    pub(crate) fn take_tab_for_transfer(
+        &mut self,
+        tab_id: tty7_core::core::machine::TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Tab, Vec<Tab>)> {
+        let index = self
+            .tabs
+            .iter()
+            .position(|t| t.subagent_of.is_none() && t.tree_id.get() == tab_id)?;
+        let was_active = index == self.active;
+        if was_active {
+            self.remember_active_pane(window, cx);
+        }
+        crate::ui::tree_sync::intend_close(cx, self.workspace, tab_id);
+        let mut moved = self.tabs.remove(index);
+        if was_active
+            && let Some(zoomed) = self.maximized.take()
+        {
+            let belongs = moved
+                .pane
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.entity_id() == zoomed.entity_id());
+            if belongs {
+                moved.zoomed = Some(zoomed);
+            } else {
+                self.maximized = Some(zoomed);
+            }
+        }
+        if index < self.active {
+            self.active -= 1;
+        }
+        // Carry any hidden subagent child tabs that belong to `moved.born`.
+        let parent_born = moved.born;
+        let mut children = Vec::new();
+        let mut i = 0;
+        while i < self.tabs.len() {
+            if self.tabs[i]
+                .subagent_of
+                .as_ref()
+                .is_some_and(|(parent, _)| parent.tab == parent_born)
+            {
+                children.push(self.tabs.remove(i));
+                if i < self.active {
+                    self.active -= 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+
+        self.sidebar_close_confirm = None;
+        self.top_tab_close_confirm = None;
+        self.sidebar_preview.cancel();
+        self.drop_dead_rename();
+
+        if self.tabs.is_empty() {
+            self.active = 0;
+            self.maximized = None;
+        } else {
+            if self.active >= self.tabs.len() {
+                self.active = self.tabs.len() - 1;
+            }
+            // Prefer landing on a user tab rather than a hidden subagent child.
+            if self.tabs[self.active].subagent_of.is_some()
+                && let Some(next_user) = self.tabs.iter().position(|t| t.subagent_of.is_none())
+            {
+                self.active = next_user;
+            }
+            if was_active {
+                self.maximized = self.tabs[self.active].zoomed.take();
+                self.focus_active(window, cx);
+            }
+        }
+        self.save_session(cx);
+        cx.notify();
+        Some((moved, children))
+    }
+
+    /// Removes `pane_id` from the active tab for cross-window transfer.
+    ///
+    /// When the active tab is a split, only that pane leaves (wrapped in a
+    /// fresh tab). When it is a single-pane tab, the whole tab transfers — if
+    /// `require_remaining` is true (tear-off into empty space), refused when
+    /// this window only has one user tab.
+    pub(crate) fn take_pane_for_transfer(
+        &mut self,
+        pane_id: gpui::EntityId,
+        require_remaining: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Tab, Vec<Tab>)> {
+        let active = self.tabs.get(self.active)?;
+        let leaves = active.pane.leaves();
+        if !leaves.iter().any(|l| l.entity_id() == pane_id) {
+            return None;
+        }
+        if leaves.len() <= 1 {
+            if require_remaining && self.user_tab_count() <= 1 {
+                return None;
+            }
+            let tab_id = active.tree_id.get();
+            return self.take_tab_for_transfer(tab_id, window, cx);
+        }
+
+        self.remember_active_pane(window, cx);
+        let tab = self.tabs.get_mut(self.active)?;
+        let slot = tab
+            .pane
+            .leaves()
+            .into_iter()
+            .find(|l| l.entity_id() == pane_id)?;
+        let slot = tab.pane.take_leaf(&slot)?;
+        if self
+            .maximized
+            .as_ref()
+            .is_some_and(|m| m.entity_id() == pane_id)
+        {
+            self.maximized = None;
+        }
+        self.drop_dead_rename();
+        self.focus_active(window, cx);
+        self.save_session(cx);
+        cx.notify();
+        Some((Tab::new(crate::ui::pane::Pane::leaf(slot)), Vec::new()))
+    }
+
+    /// Drains every user tab (plus attached subagent children) from this window
+    /// for whole-window re-docking, returning `(bundles, active_bundle_index)`.
+    pub(crate) fn take_all_tabs_for_transfer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<(Tab, Vec<Tab>)>, usize) {
+        self.remember_active_pane(window, cx);
+        let active_born = self.tabs.get(self.active).map(|t| t.born);
+        let zoomed = self.maximized.take();
+        let all = std::mem::take(&mut self.tabs);
+        self.active = 0;
+
+        let mut users = Vec::new();
+        let mut children = Vec::new();
+        for mut tab in all {
+            if tab.subagent_of.is_some() {
+                children.push(tab);
+            } else {
+                crate::ui::tree_sync::intend_close(cx, self.workspace, tab.tree_id.get());
+                if let Some(ref z) = zoomed
+                    && tab.pane.leaves().iter().any(|l| l.entity_id() == z.entity_id())
+                {
+                    tab.zoomed = Some(z.clone());
+                }
+                users.push(tab);
+            }
+        }
+
+        let active_offset = active_born
+            .and_then(|born| users.iter().position(|t| t.born == born))
+            .unwrap_or(0);
+        let bundles = users
+            .into_iter()
+            .map(|tab| {
+                let born = tab.born;
+                let mut attached = Vec::new();
+                let mut i = 0;
+                while i < children.len() {
+                    if children[i]
+                        .subagent_of
+                        .as_ref()
+                        .is_some_and(|(parent, _)| parent.tab == born)
+                    {
+                        attached.push(children.remove(i));
+                    } else {
+                        i += 1;
+                    }
+                }
+                (tab, attached)
+            })
+            .collect();
+
+        self.sidebar_close_confirm = None;
+        self.top_tab_close_confirm = None;
+        self.sidebar_preview.cancel();
+        self.drop_dead_rename();
+        self.save_session(cx);
+        cx.notify();
+        (bundles, active_offset)
+    }
+
+    fn seat_transferred_tabs(
+        &mut self,
+        bundles: Vec<(Tab, Vec<Tab>)>,
+        active_offset: usize,
+        insert_at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if bundles.is_empty() {
+            return;
+        }
+        if let Some(prev) = self.tabs.get_mut(self.active) {
+            prev.zoomed = self.maximized.take();
+        }
+        let mut cursor = insert_at.min(self.tabs.len());
+        let target_ws = self.workspace;
+        let mut new_active = cursor;
+
+        for (offset, (tab, children)) in bundles.into_iter().enumerate() {
+            let retarget = |t: &Tab, window: &Window, cx: &mut Context<Self>| {
+                t.group.set(None);
+                t.tree_id.set(tty7_core::core::machine::TabId::new());
+                for view in t.pane.terminals() {
+                    view.update(cx, |v, cx| {
+                        v.set_owner_workspace(Some(target_ws), window, cx);
+                    });
+                }
+            };
+            retarget(&tab, window, cx);
+            let at = cursor;
+            self.tabs.insert(at, tab);
+            if offset == active_offset {
+                new_active = at;
+            }
+            cursor += 1;
+            for child in children {
+                retarget(&child, window, cx);
+                self.tabs.insert(cursor, child);
+                cursor += 1;
+            }
+        }
+
+        self.active = new_active.min(self.tabs.len().saturating_sub(1));
+        self.maximized = self.tabs[self.active].zoomed.take();
+        self.todo_open = false;
+        self.recent_open = false;
+        self.subagent_page = None;
+        self.focus_active(window, cx);
+    }
+
+    /// Inserts transferred tab(s) from `source_ws`, activates them, and syncs
+    /// the machine tree once `source_ws` has drained its close ops.
+    pub(crate) fn receive_transferred_tabs(
+        &mut self,
+        bundles: Vec<(Tab, Vec<Tab>)>,
+        active_offset: usize,
+        insert_at: usize,
+        source_ws: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.seat_transferred_tabs(bundles, active_offset, insert_at, window, cx);
+        if !crate::ui::tree_sync::defer_until_source_idle(cx, source_ws, self.workspace) {
+            self.save_session(cx);
+        }
+        cx.notify();
     }
 
     /// Takes a dragged pane out of its tab and gives it one of its own, where
@@ -12150,33 +12484,49 @@ impl Render for Tty7App {
         // open or not — a port that appears while the panel is shut is exactly
         // the one worth forwarding unasked.
         self.sync_port_watch(window, cx);
+        self.live_bounds = window.bounds();
+        self.live_scale_factor = window.scale_factor();
         if cx.has_active_drag() {
             crate::ui::reorder::clear_pending(&self.reorder);
             crate::ui::pane_drag::clear_landing(&self.pane_drag);
         } else {
+            crate::ui::window_drag::clear_preview_for_source(cx, self.workspace);
             // Taken first either way: this is what ends the drag, and the merge
             // below must not find the tab it just moved still in the air.
             let landed = crate::ui::reorder::take_landed(&self.reorder);
             let release = self.sidebar_release.take();
-            if let Some((tab, zone)) = self.tab_merge.take() {
-                self.merge_tab(tab, zone, window, cx);
-            } else if let Some(order) = landed.order {
-                self.apply_tab_order(&order, cx);
-                // The card is drawn under the pointer; the row it becomes is
-                // already in its slot. Start the row from where the card was
-                // and let the rail's spring carry it home.
-                if let Some((tab, held)) = release {
-                    let drawn = self.sidebar_row_motion.shifted(tab).unwrap_or(0.);
-                    self.sidebar_row_motion.shift(tab, held - drawn);
-                }
-            }
-            // Also what ends the pane drag, so it is taken whichever of the two
-            // readings the last frame left behind.
             let landing = crate::ui::pane_drag::take_landing(&self.pane_drag);
-            if let Some((pane, at)) = self.pane_detach.take() {
-                self.detach_pane(pane, at, window, cx);
-            } else if let Some((from, zone)) = landing {
-                self.drop_pane(from, zone, window, cx);
+            let pending_merge = self.tab_merge.take();
+            let pending_detach = self.pane_detach.take();
+            if let Some(cross_drop) = self.cross_window_drop.take() {
+                let source_app = cx.entity();
+                let source_handle = window.window_handle();
+                cx.defer(move |cx| {
+                    crate::ui::window_drag::execute_cross_window_drop(
+                        source_app,
+                        source_handle,
+                        cross_drop,
+                        cx,
+                    );
+                });
+            } else {
+                if let Some((tab, zone)) = pending_merge {
+                    self.merge_tab(tab, zone, window, cx);
+                } else if let Some(order) = landed.order {
+                    self.apply_tab_order(&order, cx);
+                    // The card is drawn under the pointer; the row it becomes is
+                    // already in its slot. Start the row from where the card was
+                    // and let the rail's spring carry it home.
+                    if let Some((tab, held)) = release {
+                        let drawn = self.sidebar_row_motion.shifted(tab).unwrap_or(0.);
+                        self.sidebar_row_motion.shift(tab, held - drawn);
+                    }
+                }
+                if let Some((pane, at)) = pending_detach {
+                    self.detach_pane(pane, at, window, cx);
+                } else if let Some((from, zone)) = landing {
+                    self.drop_pane(from, zone, window, cx);
+                }
             }
         }
         // Windows has no closed-hand cursor and gpui answers `ClosedHand` with
@@ -12199,13 +12549,25 @@ impl Render for Tty7App {
         // two spellings of "is the rail up" is one more than the layout can
         // afford to have disagree.
         let rail = self.sidebar_open(cx);
+        let cross_window_drag = if cx.has_active_drag() {
+            self.update_cross_window_drag(window, cx)
+        } else {
+            false
+        };
         // Both read before the strip and the sidebar are built: a tab held out
-        // over the layout suspends the reorder, which is what those two ask
-        // what to draw, and a pane held over *them* is measured against where
-        // they put their tabs last frame — which is what they are about to
-        // blank and write again.
-        let tab_landing = self.tab_landing(window, cx);
-        let detach_caret = self.detach_caret(window, cx);
+        // over the layout — or out of the window — suspends the reorder, which
+        // is what those two ask what to draw, and a pane held over *them* is
+        // measured against where they put their tabs last frame — which is what
+        // they are about to blank and write again.
+        let (tab_landing, detach_caret) = if cross_window_drag {
+            crate::ui::reorder::suspend(&self.reorder, true);
+            self.tab_merge.set(None);
+            self.pane_detach.set(None);
+            (None, None)
+        } else {
+            (self.tab_landing(window, cx), self.detach_caret(window, cx))
+        };
+        let cross_window_dock_overlay = self.render_cross_window_dock_overlay(window, cx);
         let local_chrome = self.local_window_chrome(cx);
         let strip = self.tab_strip(!vertical, window, cx);
         // `present`, not `open`: the panel keeps drawing its own chrome band
@@ -12503,7 +12865,7 @@ impl Render for Tty7App {
                                 slot,
                                 index,
                                 maximized.is_some_and(|leaf| leaf.entity_id() == slot.entity_id()),
-                                several && maximized.is_none() && lifted.is_none(),
+                                maximized.is_none() && lifted.is_none(),
                                 current == Some(slot.entity_id()),
                                 several,
                                 reservations
@@ -13336,6 +13698,9 @@ impl Render for Tty7App {
                 // neither of the boxes the rest of the drag feedback is drawn
                 // in.
                 .when_some(detach_caret, |this, caret| this.child(caret))
+                .when_some(cross_window_dock_overlay, |this, overlay| {
+                    this.child(overlay)
+                })
                 .when_some(settings_overlay, |this, overlay| this.child(overlay))
                 // Window-level, like the switcher and the palette: the prompt
                 // blocks the whole app, so its scrim has to reach the title bar

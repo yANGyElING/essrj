@@ -827,7 +827,7 @@ impl Render for DragTab {
                 let fills = *cx.global::<crate::ui::presets::ActiveFills>();
                 let fill: gpui::Hsla = match status {
                     crate::core::cli_agent::AgentStatus::Working => {
-                        gpui::rgb(fills.sidebar_warning).into()
+                        gpui::rgb(fills.sidebar_working).into()
                     }
                     crate::core::cli_agent::AgentStatus::Done => {
                         gpui::rgb(fills.sidebar_success).into()
@@ -2124,7 +2124,7 @@ impl Tty7App {
         );
         let fill = match status {
             crate::core::cli_agent::AgentStatus::Working if breathing => ink,
-            crate::core::cli_agent::AgentStatus::Working => gpui::rgb(fills.sidebar_warning).into(),
+            crate::core::cli_agent::AgentStatus::Working => gpui::rgb(fills.sidebar_working).into(),
             crate::core::cli_agent::AgentStatus::Done => gpui::rgb(fills.sidebar_success).into(),
             crate::core::cli_agent::AgentStatus::Error => gpui::rgb(fills.sidebar_danger).into(),
             crate::core::cli_agent::AgentStatus::Waiting => gpui::rgb(fills.sidebar_waiting).into(),
@@ -2138,6 +2138,11 @@ impl Tty7App {
                     // ride the same scale, so it grows out of the slot instead
                     // of swallowing its own label on the way in.
                     let h = (14. * scale).round().max(1.);
+                    let pill_ink: gpui::Hsla = if fill.l > 0.62 {
+                        gpui::rgb(0x121418).into()
+                    } else {
+                        gpui::white()
+                    };
                     slot()
                         .child(
                             div()
@@ -2154,7 +2159,7 @@ impl Tty7App {
                                 .justify_center()
                                 .text_size(px((9. * scale).round().max(1.)))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(gpui::white())
+                                .text_color(pill_ink)
                                 .child(unread.min(9).to_string()),
                         )
                         .into_any_element()
@@ -2179,7 +2184,7 @@ impl Tty7App {
                             2 => [(5., 0.45), (7.5, 0.68), (11., 1.0)],
                             _ => [(8., 0.78), (9.5, 0.88), (6., 0.55)],
                         };
-                        let bar_ink = cx.theme().accent;
+                        let bar_ink: gpui::Hsla = gpui::rgb(fills.sidebar_working).into();
                         h_flex()
                             .items_center()
                             .justify_center()

@@ -775,3 +775,57 @@ fn check_header_rename(cx: &mut TestAppContext, split: bool) {
         }
     });
 }
+
+#[gpui::test]
+fn single_pane_header_shows_drag_grip_and_starts_pane_drag(cx: &mut TestAppContext) {
+    cx.update(crate::ui::windows::WindowRegistry::init);
+    let (app, mut vcx, _stream) = super::test_window::harness_with_pane(cx);
+    let pane_id = app.read_with(&vcx, |app, _| {
+        app.tabs[0].pane.first_leaf().unwrap().entity_id()
+    });
+    vcx.run_until_parked();
+
+    let header = vcx
+        .debug_bounds(format!("pane-header-{}", pane_id.as_u64()).leak())
+        .expect("single-pane header is drawn");
+    let grip = vcx
+        .debug_bounds(format!("pane-grip-{}", pane_id.as_u64()).leak())
+        .expect("single-pane header draws its drag grip");
+    let mark = vcx
+        .debug_bounds(format!("pane-mark-{}", pane_id.as_u64()).leak())
+        .expect("single-pane header draws its brand mark");
+    let title = vcx
+        .debug_bounds(format!("pane-title-{}", pane_id.as_u64()).leak())
+        .expect("single-pane header draws its title");
+
+    assert_eq!(grip.left() - header.left(), gpui::px(14.));
+    assert_eq!(mark.left() - header.left(), gpui::px(32.));
+    assert_eq!(
+        title.left() - header.left(),
+        gpui::px(32. + super::super::pane_header::MARK_SIZE + 8.)
+    );
+
+    vcx.simulate_mouse_down(grip.center(), gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(
+        grip.center() + gpui::point(gpui::px(24.), gpui::px(12.)),
+        Some(gpui::MouseButton::Left),
+        Modifiers::none(),
+    );
+    app.read_with(&vcx, |app, _| {
+        assert_eq!(
+            crate::ui::pane_drag::lifted(&app.pane_drag),
+            Some(pane_id),
+            "dragging the single-pane grip picks up that pane"
+        );
+    });
+    vcx.simulate_mouse_up(
+        grip.center() + gpui::point(gpui::px(24.), gpui::px(12.)),
+        gpui::MouseButton::Left,
+        Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    app.read_with(&vcx, |app, _| {
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(crate::ui::pane_drag::lifted(&app.pane_drag), None);
+    });
+}

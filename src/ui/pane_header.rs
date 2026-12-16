@@ -18,7 +18,7 @@ pub(crate) const INSET: f32 = 6.;
 pub(crate) const MARK_SIZE: f32 = crate::ui::sidebar_panes::STACK_TILE;
 /// The same optical aspect as the sidebar's front card: 22×20.
 pub(crate) const MARK_HEIGHT: f32 = (MARK_SIZE * crate::ui::sidebar_panes::STACK_ASPECT).round();
-/// Width of the drag grip drawn left of the mark on split panes.
+/// Width of the drag grip drawn left of the mark on draggable panes.
 const GRIP_W: f32 = 10.;
 /// How long the title must be held before it lifts the pane. A press this long
 /// is a deliberate "pick this up", never the front half of a double-click, so
@@ -506,8 +506,7 @@ impl Tty7App {
             window,
             cx,
         );
-        // A dedicated grip left of the mark is the pane's only drag handle;
-        // it exists only when there is a split to rearrange.
+        // A dedicated grip left of the mark is the pane's drag handle.
         let handle = draggable.then(|| {
             let drag_title = gpui::SharedString::from(title.clone());
             let drag_agent = ghost_agent;

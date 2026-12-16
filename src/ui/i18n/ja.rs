@@ -2099,6 +2099,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppSplitPaneFailed => "ペインを分割できませんでした: {error}",
         L10nKey::PaneDragHandleTooltip => "ドラッグしてこのペインを移動",
         L10nKey::PaneDragGhostHint => "配置変更",
+        L10nKey::DockAsTabHint => "ドロップしてタブとして復元",
         L10nKey::AppWorktreeRemoved => "ワークツリー「{branch}」を削除しました",
         L10nKey::AppWorktreeRemoveFailed => "ワークツリーの削除に失敗しました: {error}",
         L10nKey::AppForkStillConnecting => "フォークできませんでした: ペインはまだ接続中です",

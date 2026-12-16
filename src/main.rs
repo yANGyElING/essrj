@@ -743,6 +743,11 @@ fn main() {
         cx.background_executor()
             .spawn(async {
                 crate::core::agent_hooks::refresh_hooks_at_launch();
+                if let Ok(dir) = tty7_core::core::managed_pi::control_dir()
+                    && let Err(error) = tty7_core::core::managed_pi::install_launcher_at(&dir)
+                {
+                    log::warn!("Cannot refresh managed Pi launcher: {error}");
+                }
             })
             .detach();
         keymap::init(cx);

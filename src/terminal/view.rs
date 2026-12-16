@@ -3526,6 +3526,18 @@ impl TerminalView {
         self.owner_workspace
     }
 
+    /// Reassigns this live terminal to a new owning workspace after a
+    /// cross-window tab or pane transfer, and retargets its input window.
+    pub(crate) fn set_owner_workspace(
+        &mut self,
+        owner: Option<crate::core::session::WorkspaceId>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) {
+        self.owner_workspace = owner;
+        self.retarget_input_window(window, cx);
+    }
+
     pub fn spawn_native_ssh_terminal(
         spec: Box<crate::daemon::protocol::NativeSshSpec>,
         working_directory: Option<std::path::PathBuf>,

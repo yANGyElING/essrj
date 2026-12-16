@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::core::managed_pi;
+pub use crate::core::usage_sources::{
+    UsageCollector, UsageRoots, estimate_cost_micros, parse_rfc3339_millis,
+};
 
 /// Days since Unix epoch for a civil date (Howard Hinnant's inverse).
 pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -130,6 +133,15 @@ impl UsageBucket {
         self.cost_micros
     }
 
+    /// Known or estimated spend in micro-dollars along with whether every turn in
+    /// the bucket was priced. Returns `None` only when no turn had a price.
+    pub fn display_cost_micros(&self) -> Option<(u64, bool)> {
+        if self.turns == 0 {
+            return None;
+        }
+        self.cost_micros.map(|micros| (micros, self.cost_complete))
+    }
+
     /// Rounded percentage of total tokens served from cache read (0..=100).
     pub fn cache_hit_pct(&self) -> u8 {
         if self.total_tokens == 0 {
@@ -158,6 +170,10 @@ pub struct ModelUsage {
 impl ModelUsage {
     pub fn known_cost_micros(&self) -> Option<u64> {
         self.cost_complete.then_some(self.cost_micros).flatten()
+    }
+
+    pub fn display_cost_micros(&self) -> Option<(u64, bool)> {
+        self.cost_micros.map(|micros| (micros, self.cost_complete))
     }
 }
 
@@ -224,7 +240,7 @@ fn valid_ymd(value: i64) -> Option<(i64, i64, i64)> {
         .then_some((year, month, day))
 }
 
-fn for_each_record_in_window(
+pub(crate) fn for_each_record_in_window(
     path: &Path,
     today_days: i64,
     span_days: i64,

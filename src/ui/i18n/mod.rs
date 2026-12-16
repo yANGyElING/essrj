@@ -1737,6 +1737,7 @@ l10n_keys! {
     AppSplitPaneFailed,
     PaneDragHandleTooltip,
     PaneDragGhostHint,
+    DockAsTabHint,
     AppWorktreeRemoved,
     AppWorktreeRemoveFailed,
     AppForkStillConnecting,
